@@ -246,5 +246,83 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("tasks", "token_budget", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_col("finding_traffic_links", "note", "TEXT NOT NULL DEFAULT ''")?;
     ensure_col("finding_traffic_links", "sort_order", "INTEGER NOT NULL DEFAULT 0")?;
+    migrate_match_target_check(
+        conn,
+        "intercept_rules",
+        "BEGIN;
+         CREATE TABLE intercept_rules_new (
+             id              INTEGER PRIMARY KEY,
+             name            TEXT NOT NULL UNIQUE,
+             enabled         INTEGER NOT NULL DEFAULT 1,
+             priority        INTEGER NOT NULL DEFAULT 0,
+             match_target    TEXT NOT NULL CHECK (match_target IN ('tool_name','tool_input','shell_command')),
+             match_type      TEXT NOT NULL CHECK (match_type IN ('string','regex')),
+             pattern         TEXT NOT NULL,
+             action          TEXT NOT NULL CHECK (action IN ('allow','deny','ask')),
+             message         TEXT NOT NULL DEFAULT '',
+             timeout_enabled INTEGER NOT NULL DEFAULT 1,
+             timeout_seconds INTEGER NOT NULL DEFAULT 60,
+             timeout_action  TEXT NOT NULL DEFAULT 'deny',
+             updated_at      INTEGER NOT NULL
+         );
+         INSERT INTO intercept_rules_new
+             SELECT id, name, enabled, priority, match_target, match_type, pattern, action, message,
+                    timeout_enabled, timeout_seconds, timeout_action, updated_at
+             FROM intercept_rules;
+         DROP TABLE intercept_rules;
+         ALTER TABLE intercept_rules_new RENAME TO intercept_rules;
+         COMMIT;",
+    )?;
+    migrate_match_target_check(
+        conn,
+        "task_intercept_rules",
+        "BEGIN;
+         CREATE TABLE task_intercept_rules_new (
+             id           INTEGER PRIMARY KEY,
+             task_id      INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+             name         TEXT NOT NULL,
+             enabled      INTEGER NOT NULL DEFAULT 1,
+             priority     INTEGER NOT NULL DEFAULT 0,
+             match_target TEXT NOT NULL CHECK (match_target IN ('tool_name','tool_input','shell_command')),
+             match_type   TEXT NOT NULL CHECK (match_type IN ('string','regex')),
+             pattern      TEXT NOT NULL,
+             action       TEXT NOT NULL CHECK (action IN ('allow','deny','ask')),
+             message      TEXT NOT NULL DEFAULT '',
+             updated_at   INTEGER NOT NULL,
+             UNIQUE(task_id, name)
+         );
+         INSERT INTO task_intercept_rules_new
+             SELECT id, task_id, name, enabled, priority, match_target, match_type, pattern, action, message, updated_at
+             FROM task_intercept_rules;
+         DROP TABLE task_intercept_rules;
+         ALTER TABLE task_intercept_rules_new RENAME TO task_intercept_rules;
+         CREATE INDEX IF NOT EXISTS idx_task_intercept_rules_tid ON task_intercept_rules(task_id, enabled);
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
+fn migrate_match_target_check(conn: &Connection, table: &str, rebuild_sql: &str) -> Result<()> {
+    let sql_opt: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(ddl) = sql_opt else {
+        return Ok(());
+    };
+    if ddl.contains("shell_command") {
+        return Ok(());
+    }
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let res = conn.execute_batch(rebuild_sql);
+    if res.is_err() {
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    let fk_res = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    res?;
+    fk_res?;
     Ok(())
 }

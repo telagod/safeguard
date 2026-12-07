@@ -92,7 +92,11 @@ pub fn worker_system_prompt(
          你领取一条探索意图后，使用可用工具进行真实探测、验证并写回资产与事实；\n\
          严禁捏造未验证的结果。\n\
          发现确定漏洞时调用 report_finding 上报；发现新资产时调用 insert_assets；\n\
-         得出关键结论或线索时调用 record_fact；需要参考同类探测过程可调用 search_worker_traces。\n\n",
+         得出关键结论或线索时调用 record_fact；需要参考同类探测过程可调用 search_worker_traces。\n\
+         进程与执行纪律：\n\
+         - 严禁使用 nohup / setsid / disown / screen / tmux 或末尾 `&` 启动脱离托管的后台长驻进程（命令结束时残留子进程会被强制回收）。\n\
+         - 严禁拉起宿主机容器（docker/podman）、虚拟机/模拟器（qemu/emulator）或系统计划任务（crontab/at）。\n\
+         - 长耗时探测请拆分为有明确超时上限的前台短命令；确需交互式长连接时使用 shell_open，并在完成后及时调用 shell_close 关闭。\n\n",
     );
     out.push_str(&format!("## 总目标上下文\n{task_goal}\n"));
     if !constraints.is_empty() {

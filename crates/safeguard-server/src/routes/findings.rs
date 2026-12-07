@@ -193,6 +193,7 @@ pub async fn start_retest(
     match run_finding_retest(
         state.storage.clone(),
         state.guard.clone(),
+        state.engine.processes(),
         state.http_client.clone(),
         prov,
         finding,

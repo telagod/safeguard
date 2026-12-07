@@ -4545,7 +4545,7 @@ sub.innerHTML = `
 <div class="card-hd"><div class="card-title">任务级 Guard 拦截规则 (${state.taskRules.length})</div></div>
 <div class="form-grid" style="margin-bottom:12px">
 <input id="tg-name" placeholder="规则名称">
-<select id="tg-target"><option value="tool_input">tool_input</option><option value="tool_name">tool_name</option></select>
+<select id="tg-target"><option value="tool_input">tool_input</option><option value="shell_command">shell_command</option><option value="tool_name">tool_name</option></select>
 <select id="tg-type"><option value="string">string</option><option value="regex">regex</option></select>
 <input id="tg-pat" placeholder="匹配模式 (如 nmap -p-)">
 <select id="tg-act"><option value="deny">deny</option><option value="ask">ask</option><option value="allow">allow</option></select>
@@ -5911,7 +5911,7 @@ bodyHtml: `
 <div class="form-grid">
 <label class="field">规则名称<input id="gr-name" placeholder="如：禁止生产删库"></label>
 <label class="field">优先级 (高先匹配)<input id="gr-pri" type="number" value="100"></label>
-<label class="field">匹配字段<select id="gr-target"><option value="tool_input">tool_input</option><option value="tool_name">tool_name</option></select></label>
+<label class="field">匹配字段<select id="gr-target"><option value="tool_input">tool_input</option><option value="shell_command">shell_command (仅命令执行)</option><option value="tool_name">tool_name</option></select></label>
 <label class="field">匹配模式<select id="gr-type"><option value="regex">regex</option><option value="string">string</option></select></label>
 <label class="field">处置动作<select id="gr-act"><option value="deny">deny (阻断)</option><option value="ask">ask (人工审批)</option><option value="allow">allow (放行)</option></select></label>
 <label class="field">审批超时 (秒)<input id="gr-to-sec" type="number" min="5" max="3600" value="60"></label>
@@ -7456,6 +7456,8 @@ await draw();
 }
 function renderSystem(bd) {
 const st = (state.metrics && state.metrics.storage) || {};
+const sb = (state.metrics && state.metrics.sandbox) || {};
+const sbMode = sb.cgroup_v2_active ? "cgroup v2 内核强隔离" : "PGID + /proc 回收";
 bd.innerHTML = `
 <div class="card" style="margin-bottom:14px">
 <div class="card-hd"><div class="card-title">Agent 提示词工程与版本管理 (${state.agents.length})</div></div>
@@ -7520,6 +7522,7 @@ state.skills.length
 <div class="feed-item tnum">SQLite DB: <strong>${UI.fmtBytes(st.db_bytes)}</strong> · WAL: <strong>${UI.fmtBytes(st.wal_bytes)}</strong></div>
 <div class="feed-item tnum">Zstd BlobStore: <strong>${st.blob_objects || 0}</strong> 对象 (${UI.fmtBytes(st.blob_bytes)}) · FTS5: <strong>${st.fts_enabled ? "已开启" : "未开启"}</strong></div>
 <div class="feed-item tnum">进程 RSS 内存: <strong>${UI.fmtBytes(state.metrics && state.metrics.rss_bytes)}</strong></div>
+<div class="feed-item tnum">进程沙箱: <strong>${sbMode}</strong> · 活跃命令/Shell <strong>${sb.active_execs || 0}/${sb.active_shells || 0}</strong> · 已回收 <strong>${sb.total_reaped || 0}</strong> · 截杀脱管 <strong>${sb.total_escaped_killed || 0}</strong></div>
 </div>
 <div class="card-title" style="margin-bottom:8px">修改控制台账号与密码 (Argon2id)</div>
 <div class="form-grid">

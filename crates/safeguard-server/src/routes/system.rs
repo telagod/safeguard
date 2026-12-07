@@ -43,6 +43,7 @@ pub async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
     let tokens = state.storage.token_totals().ok();
     let guard_attrib = state.guard.attributions();
     let guard_rules = state.guard.compiled_snapshot().len();
+    let sandbox = state.engine.sandbox_stats();
 
     Json(json!({
         "storage": storage,
@@ -52,6 +53,7 @@ pub async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
             "attributions": guard_attrib,
             "recent_audit_len": state.guard.recent_audit().len()
         },
+        "sandbox": sandbox,
         "rss_bytes": read_rss_bytes()
     }))
     .into_response()

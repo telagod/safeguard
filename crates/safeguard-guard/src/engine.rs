@@ -122,6 +122,10 @@ impl CompiledRules {
         tool_name: &str,
         tool_input_json: &str,
     ) -> Option<&'a InterceptRule> {
+        let is_shell = is_shell_tool(tool_name);
+        let shell_text = is_shell.then(|| extract_shell_command_text(tool_input_json));
+        let shell_lower = shell_text.as_deref().map(str::to_ascii_lowercase);
+
         let name_hits = if self.regex_set.is_empty() {
             None
         } else {
@@ -132,27 +136,36 @@ impl CompiledRules {
         } else {
             Some(self.regex_set.matches(tool_input_json))
         };
+        let shell_hits = match (self.regex_set.is_empty(), shell_text.as_deref()) {
+            (false, Some(cmd)) => Some(self.regex_set.matches(cmd)),
+            _ => None,
+        };
 
         let name_lower = tool_name.to_ascii_lowercase();
         let input_lower = tool_input_json.to_ascii_lowercase();
 
         for cr in &self.rules {
-            let is_tool_name = cr.rule.match_target == "tool_name";
+            let target = cr.rule.match_target.as_str();
+            if target == "shell_command" && !is_shell {
+                continue;
+            }
             let matched = match cr.regex_index {
-                Some(idx) => {
-                    if is_tool_name {
-                        name_hits.as_ref().is_some_and(|m| m.matched(idx))
-                    } else {
-                        input_hits.as_ref().is_some_and(|m| m.matched(idx))
-                    }
-                }
+                Some(idx) => match target {
+                    "tool_name" => name_hits.as_ref().is_some_and(|m| m.matched(idx)),
+                    "shell_command" => shell_hits.as_ref().is_some_and(|m| m.matched(idx)),
+                    _ => input_hits.as_ref().is_some_and(|m| m.matched(idx)),
+                },
                 None => {
                     if cr.lower_pattern.is_empty() {
                         false
-                    } else if is_tool_name {
-                        name_lower.contains(&cr.lower_pattern)
                     } else {
-                        input_lower.contains(&cr.lower_pattern)
+                        match target {
+                            "tool_name" => name_lower.contains(&cr.lower_pattern),
+                            "shell_command" => shell_lower
+                                .as_deref()
+                                .is_some_and(|s| s.contains(&cr.lower_pattern)),
+                            _ => input_lower.contains(&cr.lower_pattern),
+                        }
                     }
                 }
             };
@@ -583,6 +596,21 @@ impl GuardEngine {
 
 pub fn platform_block_message(reason: &str) -> String {
     format!("【Safeguard 平台管控·非目标防御】此调用被平台拦截。原因：{reason}。此操作被禁止。")
+}
+
+fn is_shell_tool(tool_name: &str) -> bool {
+    matches!(tool_name, "Bash" | "shell_open" | "shell_send") || tool_name.starts_with("custom__")
+}
+
+fn extract_shell_command_text(tool_input_json: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(tool_input_json) {
+        for key in ["command", "text", "input"] {
+            if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+                return s.to_string();
+            }
+        }
+    }
+    tool_input_json.to_string()
 }
 
 fn extract_command_preview(tool_name: &str, input: &serde_json::Value) -> String {

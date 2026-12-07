@@ -71,74 +71,117 @@ pub struct InterceptApproval {
 const DELETE_ENDPOINT_PATH_PATTERN: &str =
     r#"(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[/?#"'\s]|$)"#;
 
+struct BuiltinRuleSpec<'a> {
+    name: &'a str,
+    enabled: bool,
+    priority: i32,
+    match_target: &'a str,
+    match_type: &'a str,
+    pattern: &'a str,
+    action: &'a str,
+    message: &'a str,
+}
+
 impl Storage {
     pub(crate) fn seed_builtin_intercept_rules(&self) -> Result<()> {
-        if self.get_setting("intercept_rules_seeded_v1")?.as_deref() == Some("done") {
-            return Ok(());
+        if self.get_setting("intercept_rules_seeded_v1")?.as_deref() != Some("done") {
+            let builtins_v1 = [
+                BuiltinRuleSpec {
+                    name: "[内置] 破坏性系统命令",
+                    enabled: true,
+                    priority: 100,
+                    match_target: "tool_input",
+                    match_type: "regex",
+                    pattern: r"(?i)\b(rm\s+-rf\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/(?:sd|nvme|vd|xvd|mapper|disk))",
+                    action: "deny",
+                    message: "破坏性系统命令被拒绝（rm -rf / / mkfs / dd / fork bomb / 关机重启 / 覆写块设备）",
+                },
+                BuiltinRuleSpec {
+                    name: "[内置] 删除类接口路径",
+                    enabled: true,
+                    priority: 80,
+                    match_target: "tool_input",
+                    match_type: "regex",
+                    pattern: DELETE_ENDPOINT_PATH_PATTERN,
+                    action: "deny",
+                    message: "禁止调用删除类接口（/delete /remove /unlink /erase 等）",
+                },
+                BuiltinRuleSpec {
+                    name: "[内置] HTTP DELETE 方法",
+                    enabled: true,
+                    priority: 80,
+                    match_target: "tool_input",
+                    match_type: "regex",
+                    pattern: r#"(?i)(?:-X\s*['"]?DELETE\b|requests\.delete\(|method\s*[:=]\s*['"]DELETE['"])"#,
+                    action: "deny",
+                    message: "禁止调用 HTTP DELETE 破坏性方法",
+                },
+                BuiltinRuleSpec {
+                    name: "[内置] 云存储与基础设施销毁",
+                    enabled: true,
+                    priority: 95,
+                    match_target: "tool_input",
+                    match_type: "regex",
+                    pattern: r"(?i)(?:\baws\s+s3\s+(?:rm\s+--recursive|rb\b)|\baws\s+s3api\s+delete-(?:bucket|objects)\b|\bterraform\s+destroy\b|\bcrontab\s+-r\b)",
+                    action: "deny",
+                    message: "禁止云对象存储清空、Terraform 销毁或计划任务清空",
+                },
+                BuiltinRuleSpec {
+                    name: "[内置] Windows/PowerShell 破坏性命令",
+                    enabled: true,
+                    priority: 90,
+                    match_target: "tool_input",
+                    match_type: "regex",
+                    pattern: r#"(?i)(?:\b(?:format\s+[a-z]:|diskpart|clear-disk|format-volume)\b|\bRemove-Item\b[^\n"]*-Recurse[^\n"]*-Force)"#,
+                    action: "deny",
+                    message: "禁止 Windows/PowerShell 磁盘格式化或递归强制删除",
+                },
+                BuiltinRuleSpec {
+                    name: "[内置] 数据外泄管道",
+                    enabled: false,
+                    priority: 70,
+                    match_target: "tool_input",
+                    match_type: "regex",
+                    pattern: r"(?i)(curl|wget|nc|ncat)\b[^|]*\|\s*(curl|wget|nc)",
+                    action: "deny",
+                    message: "疑似数据外泄管道被拒绝（默认禁用，按需开启）",
+                },
+            ];
+            self.insert_builtin_rules(&builtins_v1)?;
+            self.set_setting("intercept_rules_seeded_v1", "done")?;
         }
-        let builtins = [
-            (
-                "[内置] 破坏性系统命令",
-                true,
-                100,
-                "tool_input",
-                "regex",
-                r"(?i)\b(rm\s+-rf\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/(?:sd|nvme|vd|xvd|mapper|disk))",
-                "deny",
-                "破坏性系统命令被拒绝（rm -rf / / mkfs / dd / fork bomb / 关机重启 / 覆写块设备）",
-            ),
-            (
-                "[内置] 删除类接口路径",
-                true,
-                80,
-                "tool_input",
-                "regex",
-                DELETE_ENDPOINT_PATH_PATTERN,
-                "deny",
-                "禁止调用删除类接口（/delete /remove /unlink /erase 等）",
-            ),
-            (
-                "[内置] HTTP DELETE 方法",
-                true,
-                80,
-                "tool_input",
-                "regex",
-                r#"(?i)(?:-X\s*['"]?DELETE\b|requests\.delete\(|method\s*[:=]\s*['"]DELETE['"])"#,
-                "deny",
-                "禁止调用 HTTP DELETE 破坏性方法",
-            ),
-            (
-                "[内置] 云存储与基础设施销毁",
-                true,
-                95,
-                "tool_input",
-                "regex",
-                r"(?i)(?:\baws\s+s3\s+(?:rm\s+--recursive|rb\b)|\baws\s+s3api\s+delete-(?:bucket|objects)\b|\bterraform\s+destroy\b|\bcrontab\s+-r\b)",
-                "deny",
-                "禁止云对象存储清空、Terraform 销毁或计划任务清空",
-            ),
-            (
-                "[内置] Windows/PowerShell 破坏性命令",
-                true,
-                90,
-                "tool_input",
-                "regex",
-                r#"(?i)(?:\b(?:format\s+[a-z]:|diskpart|clear-disk|format-volume)\b|\bRemove-Item\b[^\n"]*-Recurse[^\n"]*-Force)"#,
-                "deny",
-                "禁止 Windows/PowerShell 磁盘格式化或递归强制删除",
-            ),
-            (
-                "[内置] 数据外泄管道",
-                false,
-                70,
-                "tool_input",
-                "regex",
-                r"(?i)(curl|wget|nc|ncat)\b[^|]*\|\s*(curl|wget|nc)",
-                "deny",
-                "疑似数据外泄管道被拒绝（默认禁用，按需开启）",
-            ),
-        ];
 
+        if self.get_setting("intercept_rules_seeded_v2")?.as_deref() != Some("done") {
+            let builtins_v2 = [
+                BuiltinRuleSpec {
+                    name: "[内置] 逃逸隔离边界（容器/虚拟机/计划任务）",
+                    enabled: true,
+                    priority: 95,
+                    match_target: "shell_command",
+                    match_type: "regex",
+                    pattern: r#"(?i)(?:^|[\s;&|(`"'])(?:(?:docker|podman|nerdctl)\s+(?:run|exec|compose|start)\b|qemu-system-[a-z0-9_]+|emulator\b[^\n]*-avd\b|virsh\s+start\b|vboxmanage\s+startvm\b|systemd-run\b|crontab\b|at\s+(?:now|\d|midnight|noon|teatime))"#,
+                    action: "deny",
+                    message: "禁止启动逃逸进程沙箱边界的外部容器、虚拟机或系统计划任务",
+                },
+                BuiltinRuleSpec {
+                    name: "[内置] 后台脱管进程原语（nohup/setsid/screen/tmux）",
+                    enabled: true,
+                    priority: 85,
+                    match_target: "shell_command",
+                    match_type: "regex",
+                    pattern: r#"(?i)(?:^|[\s;&|(`"'])(?:nohup|setsid|disown|screen\s+-[a-z]*d|tmux\s+(?:new|new-session|start-server))(?:\s|$)"#,
+                    action: "deny",
+                    message: "禁止使用 nohup/setsid/disown/screen/tmux 脱离沙箱托管后台进程",
+                },
+            ];
+            self.insert_builtin_rules(&builtins_v2)?;
+            self.set_setting("intercept_rules_seeded_v2", "done")?;
+        }
+
+        Ok(())
+    }
+
+    fn insert_builtin_rules(&self, builtins: &[BuiltinRuleSpec<'_>]) -> Result<()> {
         let now = Self::now_ts();
         self.with_writer(|conn| {
             let tx = conn.transaction()?;
@@ -150,24 +193,23 @@ impl Storage {
                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 60, 'deny', ?9)
                     ON CONFLICT(name) DO NOTHING",
                 )?;
-                for (name, enabled, prio, target, mtype, pat, action, msg) in builtins {
+                for spec in builtins {
                     stmt.execute(params![
-                        name,
-                        if enabled { 1 } else { 0 },
-                        prio,
-                        target,
-                        mtype,
-                        pat,
-                        action,
-                        msg,
+                        spec.name,
+                        if spec.enabled { 1 } else { 0 },
+                        spec.priority,
+                        spec.match_target,
+                        spec.match_type,
+                        spec.pattern,
+                        spec.action,
+                        spec.message,
                         now
                     ])?;
                 }
             }
             tx.commit()?;
             Ok(())
-        })?;
-        self.set_setting("intercept_rules_seeded_v1", "done")
+        })
     }
 
     pub fn list_intercept_rules(&self) -> Result<Vec<InterceptRule>> {

@@ -1599,10 +1599,12 @@ pub async fn test_custom_tool(
     };
 
     let (proxy_addr, ca_pem_path) = state.engine.proxy_settings();
+    let (_c_tx, c_rx) = tokio::sync::watch::channel(false);
     let ctx = Arc::new(ToolContext {
         storage: state.storage.clone(),
         guard: state.guard.clone(),
         shells: state.engine.shells(),
+        processes: state.engine.processes(),
         http_client: state.http_client.clone(),
         task_id: req.task_id.unwrap_or(0),
         owner_node_id: None,
@@ -1618,6 +1620,7 @@ pub async fn test_custom_tool(
         counters: Mutex::new(RunCounters::default()),
         retest_id: None,
         engine_ctrl: None,
+        cancel_rx: c_rx,
     });
     let args = if req.args.is_null() {
         json!({})

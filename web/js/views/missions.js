@@ -1473,7 +1473,7 @@ const MissionsView = (() => {
         <div class="card-hd"><div class="card-title">任务级 Guard 拦截规则 (${state.taskRules.length})</div></div>
         <div class="form-grid" style="margin-bottom:12px">
           <input id="tg-name" placeholder="规则名称">
-          <select id="tg-target"><option value="tool_input">tool_input</option><option value="tool_name">tool_name</option></select>
+          <select id="tg-target"><option value="tool_input">tool_input</option><option value="shell_command">shell_command</option><option value="tool_name">tool_name</option></select>
           <select id="tg-type"><option value="string">string</option><option value="regex">regex</option></select>
           <input id="tg-pat" placeholder="匹配模式 (如 nmap -p-)">
           <select id="tg-act"><option value="deny">deny</option><option value="ask">ask</option><option value="allow">allow</option></select>

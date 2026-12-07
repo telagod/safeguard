@@ -1,4 +1,6 @@
 use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,14 +17,17 @@ use safeguard_storage::exploration::NewFinding;
 use safeguard_storage::traffic::TrafficFilter;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::io::AsyncReadExt;
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 
 use crate::mcp::McpClient;
 use crate::probe::tcp_probe_host;
+use crate::process::{ExecDropGuard, ExecLimits, ProcessSupervisor, wait_cancelled};
 use crate::shell::ShellManager;
 use crate::workspace::{list_dir, read_file as ws_read, task_workspace_root, write_file as ws_write};
 
 const BASH_OUTPUT_CAP: usize = 32 * 1024;
+const BASH_HARD_FLOOD_BYTES: usize = 4 * 1024 * 1024;
 const WEBFETCH_BODY_CAP: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +58,7 @@ pub struct ToolContext {
     pub storage: Arc<Storage>,
     pub guard: Arc<GuardEngine>,
     pub shells: Arc<ShellManager>,
+    pub processes: Arc<ProcessSupervisor>,
     pub http_client: Client,
     pub task_id: i64,
     pub owner_node_id: Option<i64>,
@@ -68,6 +74,7 @@ pub struct ToolContext {
     pub counters: Mutex<RunCounters>,
     pub retest_id: Option<i64>,
     pub engine_ctrl: Option<Arc<dyn EngineControl>>,
+    pub cancel_rx: watch::Receiver<bool>,
 }
 
 pub fn planner_tool_defs_with_mcp(storage: &Storage) -> Vec<ToolDef> {
@@ -280,14 +287,102 @@ async fn exec_bash(ctx: &ToolContext, input: &Value) -> (String, bool) {
     run_shell_cmd(ctx, cmd, timeout_secs, &[]).await
 }
 
+#[derive(Default)]
+struct StreamCapture {
+    buf: Vec<u8>,
+    truncated: bool,
+}
+
+fn spawn_bounded_pipe_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+    mut reader: R,
+    cap: Arc<Mutex<StreamCapture>>,
+    total_emitted: Arc<AtomicUsize>,
+    flood_notify: Arc<Notify>,
+    readers_tx: watch::Sender<usize>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    {
+                        let mut g = cap.lock().expect("stream cap lock");
+                        if g.buf.len() < BASH_OUTPUT_CAP {
+                            let take = (BASH_OUTPUT_CAP - g.buf.len()).min(n);
+                            g.buf.extend_from_slice(&chunk[..take]);
+                            if take < n {
+                                g.truncated = true;
+                            }
+                        } else {
+                            g.truncated = true;
+                        }
+                    }
+                    let prev = total_emitted.fetch_add(n, Ordering::Relaxed);
+                    if prev.saturating_add(n) > BASH_HARD_FLOOD_BYTES {
+                        flood_notify.notify_one();
+                        break;
+                    }
+                }
+            }
+        }
+        readers_tx.send_modify(|cnt| *cnt = cnt.saturating_sub(1));
+    })
+}
+
+async fn wait_readers_done(rx: &mut watch::Receiver<usize>, timeout: Duration) {
+    let _ = tokio::time::timeout(timeout, rx.wait_for(|&n| n == 0)).await;
+}
+
+fn collect_combined_output(
+    out_cap: &Mutex<StreamCapture>,
+    err_cap: &Mutex<StreamCapture>,
+) -> String {
+    let (out_bytes, out_trunc) = {
+        let g = out_cap.lock().expect("stdout cap lock");
+        (g.buf.clone(), g.truncated)
+    };
+    let (err_bytes, err_trunc) = {
+        let g = err_cap.lock().expect("stderr cap lock");
+        (g.buf.clone(), g.truncated)
+    };
+    let mut combined = String::from_utf8_lossy(&out_bytes).into_owned();
+    if !err_bytes.is_empty() {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(&String::from_utf8_lossy(&err_bytes));
+    }
+    let truncated = out_trunc || err_trunc || combined.len() > BASH_OUTPUT_CAP;
+    if combined.len() > BASH_OUTPUT_CAP {
+        combined = truncate_utf8(&combined, BASH_OUTPUT_CAP).to_string();
+    }
+    if truncated {
+        combined.push_str("\n...[output truncated]");
+    }
+    combined
+}
+
 async fn run_shell_cmd(
     ctx: &ToolContext,
     cmd: &str,
     timeout_secs: u64,
     extra_envs: &[(String, String)],
 ) -> (String, bool) {
+    let ws_root = task_workspace_root(&ctx.data_dir, ctx.task_id);
+    if let Err(e) = std::fs::create_dir_all(&ws_root) {
+        return (format!("create workspace failed: {e}"), true);
+    }
+
     let mut command = tokio::process::Command::new("sh");
-    command.arg("-c").arg(cmd).kill_on_drop(true);
+    command
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(&ws_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     if let Some(proxy) = &ctx.proxy_addr {
         let p = if proxy.starts_with("http") {
             proxy.clone()
@@ -303,30 +398,142 @@ async fn run_shell_cmd(
         command.env(k, v);
     }
 
-    let fut = command.output();
-    match tokio::time::timeout(Duration::from_secs(timeout_secs), fut).await {
-        Ok(Ok(out)) => {
-            let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
-            if !out.stderr.is_empty() {
-                if !combined.is_empty() {
-                    combined.push('\n');
-                }
-                combined.push_str(&String::from_utf8_lossy(&out.stderr));
+    let (mut child, exec_handle) = match ctx.processes.spawn_managed(
+        &mut command,
+        ctx.task_id,
+        ctx.owner_node_id,
+        false,
+        ExecLimits::for_command(),
+    ) {
+        Ok(pair) => pair,
+        Err(e) => return (format!("spawn bash failed: {e}"), true),
+    };
+
+    let guard = ExecDropGuard::new(ctx.processes.clone(), exec_handle);
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let out_cap = Arc::new(Mutex::new(StreamCapture::default()));
+    let err_cap = Arc::new(Mutex::new(StreamCapture::default()));
+    let total_emitted = Arc::new(AtomicUsize::new(0));
+    let flood_notify = Arc::new(Notify::new());
+    let initial_readers = usize::from(stdout.is_some()) + usize::from(stderr.is_some());
+    let (readers_tx, mut readers_rx) = watch::channel(initial_readers);
+
+    let out_task = stdout.map(|s| {
+        spawn_bounded_pipe_reader(
+            s,
+            out_cap.clone(),
+            total_emitted.clone(),
+            flood_notify.clone(),
+            readers_tx.clone(),
+        )
+    });
+    let err_task = stderr.map(|s| {
+        spawn_bounded_pipe_reader(
+            s,
+            err_cap.clone(),
+            total_emitted,
+            flood_notify.clone(),
+            readers_tx,
+        )
+    });
+
+    let mut cancel_rx = ctx.cancel_rx.clone();
+    enum Outcome {
+        Exited(std::io::Result<std::process::ExitStatus>),
+        TimedOut,
+        Cancelled,
+        OutputFlood,
+    }
+
+    let outcome = tokio::select! {
+        res = child.wait() => Outcome::Exited(res),
+        _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => Outcome::TimedOut,
+        _ = wait_cancelled(&mut cancel_rx) => Outcome::Cancelled,
+        _ = flood_notify.notified() => Outcome::OutputFlood,
+    };
+
+    match outcome {
+        Outcome::Exited(Ok(status)) => {
+            wait_readers_done(&mut readers_rx, Duration::from_millis(80)).await;
+            let escaped = guard.reap_now(false, true).await;
+            wait_readers_done(&mut readers_rx, Duration::from_millis(200)).await;
+            if let Some(t) = out_task {
+                t.abort();
             }
-            if combined.len() > BASH_OUTPUT_CAP {
-                combined = format!(
-                    "{}\n...[output truncated]",
-                    truncate_utf8(&combined, BASH_OUTPUT_CAP)
-                );
+            if let Some(t) = err_task {
+                t.abort();
             }
-            let ok = out.status.success();
+            let mut combined = collect_combined_output(&out_cap, &err_cap);
+            let ok = status.success();
             if combined.is_empty() {
-                combined = format!("exit={}", out.status.code().unwrap_or(-1));
+                combined = format!("exit={}", status.code().unwrap_or(-1));
+            }
+            if escaped > 0 {
+                combined.push_str(&format!(
+                    "\n[Safeguard] 已自动回收 {escaped} 个脱离前台的残留子进程"
+                ));
             }
             (combined, !ok)
         }
-        Ok(Err(e)) => (format!("spawn bash failed: {e}"), true),
-        Err(_) => (format!("command timed out after {timeout_secs}s"), true),
+        Outcome::Exited(Err(e)) => {
+            let _ = guard.reap_now(false, false).await;
+            if let Some(t) = out_task {
+                t.abort();
+            }
+            if let Some(t) = err_task {
+                t.abort();
+            }
+            (format!("wait bash failed: {e}"), true)
+        }
+        Outcome::TimedOut => {
+            let _ = guard.reap_now(true, false).await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+            wait_readers_done(&mut readers_rx, Duration::from_millis(150)).await;
+            if let Some(t) = out_task {
+                t.abort();
+            }
+            if let Some(t) = err_task {
+                t.abort();
+            }
+            let partial = collect_combined_output(&out_cap, &err_cap);
+            let msg = if partial.is_empty() {
+                format!("command timed out after {timeout_secs}s (process tree reaped)")
+            } else {
+                format!("command timed out after {timeout_secs}s (process tree reaped)\n{partial}")
+            };
+            (msg, true)
+        }
+        Outcome::Cancelled => {
+            let _ = guard.reap_now(true, false).await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+            if let Some(t) = out_task {
+                t.abort();
+            }
+            if let Some(t) = err_task {
+                t.abort();
+            }
+            (
+                "command cancelled (task paused/stopped; process tree reaped)".into(),
+                true,
+            )
+        }
+        Outcome::OutputFlood => {
+            ctx.processes.record_output_flood();
+            let _ = guard.reap_now(false, false).await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+            wait_readers_done(&mut readers_rx, Duration::from_millis(100)).await;
+            if let Some(t) = out_task {
+                t.abort();
+            }
+            if let Some(t) = err_task {
+                t.abort();
+            }
+            let mut partial = collect_combined_output(&out_cap, &err_cap);
+            partial.push_str("\n...[output flood >4MiB terminated and process tree reaped]");
+            (partial, true)
+        }
     }
 }
 
@@ -334,9 +541,17 @@ async fn exec_shell_open(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let Some(cmd) = input.get("command").and_then(|v| v.as_str()) else {
         return ("missing command".into(), true);
     };
+    let ws_root = task_workspace_root(&ctx.data_dir, ctx.task_id);
     match ctx
         .shells
-        .open(ctx.task_id, cmd, ctx.proxy_addr.as_deref(), ctx.ca_pem_path.as_deref())
+        .open(
+            ctx.task_id,
+            ctx.owner_node_id,
+            cmd,
+            &ws_root,
+            ctx.proxy_addr.as_deref(),
+            ctx.ca_pem_path.as_deref(),
+        )
         .await
     {
         Ok(sid) => (json!({"session_id": sid, "alive": true}).to_string(), false),

@@ -12,6 +12,7 @@ use safeguard_storage::exploration::NewActivity;
 use safeguard_storage::platform_ext::NewLlmCallRecord;
 use tokio::sync::{mpsc, watch};
 
+use crate::process::wait_cancelled;
 use crate::tools::{RunCounters, ToolContext, execute_tool};
 
 pub struct RunOptions {
@@ -126,7 +127,19 @@ pub async fn run_agent_loop(
 
         let call_t0 = std::time::Instant::now();
         let req_preview = truncate_utf8(&format!("system_len={} msgs={}", system.len(), messages.len()), 2048).to_string();
-        let resp = match provider.complete(&req).await {
+        let mut llm_c_rx = cancel_rx.clone();
+        let llm_res = tokio::select! {
+            res = provider.complete(&req) => res,
+            _ = wait_cancelled(&mut llm_c_rx) => {
+                return Ok(RunReport {
+                    final_text,
+                    usage: total_usage,
+                    counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
+                    aborted: true,
+                });
+            }
+        };
+        let resp = match llm_res {
             Ok(r) => {
                 let lat = call_t0.elapsed().as_millis() as i64;
                 let resp_preview = truncate_utf8(&r.message.text(), 8192).to_string();
@@ -252,7 +265,19 @@ pub async fn run_agent_loop(
                 0,
             );
 
-            let (mut out, is_err) = execute_tool(&ctx, &tool_name, &input).await;
+            let mut tool_c_rx = cancel_rx.clone();
+            let tool_res = tokio::select! {
+                res = execute_tool(&ctx, &tool_name, &input) => Some(res),
+                _ = wait_cancelled(&mut tool_c_rx) => None,
+            };
+            let Some((mut out, is_err)) = tool_res else {
+                return Ok(RunReport {
+                    final_text,
+                    usage: total_usage,
+                    counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
+                    aborted: true,
+                });
+            };
 
             // Adaptive WAF / rate-limit pivot hint after consecutive target blocks
             let lower = out.to_ascii_lowercase();

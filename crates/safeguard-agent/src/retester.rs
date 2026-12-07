@@ -9,6 +9,7 @@ use safeguard_storage::exploration::FindingRetest;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
 
+use crate::process::ProcessSupervisor;
 use crate::runner::{RunOptions, run_agent_loop};
 use crate::tools::{RunCounters, ToolContext};
 
@@ -52,6 +53,7 @@ pub fn retest_tool_defs() -> Vec<ToolDef> {
 pub async fn run_finding_retest(
     storage: Arc<Storage>,
     guard: Arc<GuardEngine>,
+    processes: Arc<ProcessSupervisor>,
     http_client: reqwest::Client,
     provider: DynProvider,
     finding: Finding,
@@ -79,10 +81,13 @@ pub async fn run_finding_retest(
     );
 
     let task_id = finding.task_id.unwrap_or(0);
+    let shells = Arc::new(crate::shell::ShellManager::with_processes(processes.clone()));
+    let (_c_tx, c_rx) = watch::channel(false);
     let ctx = Arc::new(ToolContext {
         storage: storage.clone(),
         guard,
-        shells: Arc::new(crate::shell::ShellManager::new()),
+        shells: shells.clone(),
+        processes,
         http_client,
         task_id,
         owner_node_id: finding.node_id,
@@ -98,9 +103,9 @@ pub async fn run_finding_retest(
         counters: std::sync::Mutex::new(RunCounters::default()),
         retest_id: Some(retest.id),
         engine_ctrl: None,
+        cancel_rx: c_rx.clone(),
     });
 
-    let (_c_tx, c_rx) = watch::channel(false);
     let res = run_agent_loop(
         provider,
         system.to_string(),
@@ -117,6 +122,7 @@ pub async fn run_finding_retest(
         c_rx,
     )
     .await;
+    shells.close_all().await;
 
     let updated = storage
         .list_finding_retests(finding.id)

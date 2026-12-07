@@ -175,4 +175,59 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn shell_command_builtin_rules_block_escape_without_false_positives() {
+        let dir = temp_dir("shell_cmd_rules");
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let guard = GuardEngine::new(st.clone(), None).unwrap();
+
+        for (tool, input) in [
+            ("Bash", json!({"command": "docker run --rm alpine sleep 60"})),
+            ("Bash", json!({"command": "qemu-system-x86_64 -m 512 -nographic"})),
+            ("Bash", json!({"command": "nohup python3 scan.py >/tmp/x 2>&1 &"})),
+            ("Bash", json!({"command": "setsid sleep 60 >/dev/null 2>&1 &"})),
+            ("Bash", json!({"command": "crontab -l"})),
+            ("Bash", json!({"command": "systemd-run --user sleep 60"})),
+            ("shell_open", json!({"command": "setsid bash -i"})),
+            ("shell_send", json!({"session_id": "sh-1", "text": "nohup nc -lp 9000 &"})),
+        ] {
+            let res = guard
+                .check_tool_call(None, "worker-1", tool, &input)
+                .await;
+            assert!(
+                matches!(res, GuardOutcome::Deny { .. }),
+                "expected deny for {tool} with {input}"
+            );
+        }
+
+        // Reporting or recording findings that mention these terms must NOT trigger shell_command rules
+        for (tool, input) in [
+            (
+                "report_finding",
+                json!({
+                    "title": "Exposed docker run and setsid runner",
+                    "severity": "high",
+                    "summary": "Target exposes crontab, nohup, and qemu-system-x86_64 command execution"
+                }),
+            ),
+            (
+                "record_fact",
+                json!({
+                    "summary": "Observed systemd-run service unit",
+                    "detail": "docker compose and setsid scripts found in repo"
+                }),
+            ),
+        ] {
+            let res = guard
+                .check_tool_call(None, "worker-1", tool, &input)
+                .await;
+            assert!(
+                matches!(res, GuardOutcome::Allow),
+                "unexpected false positive for {tool}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

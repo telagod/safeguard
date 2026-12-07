@@ -1415,6 +1415,7 @@ dependencies = [
  "base64 0.22.1",
  "dashmap",
  "futures-util",
+ "libc",
  "reqwest",
  "safeguard-core",
  "safeguard-guard",

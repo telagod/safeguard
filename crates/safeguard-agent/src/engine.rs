@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::goals::decompose_task_goals;
+use crate::process::{ProcessSupervisor, SandboxStats};
 use crate::prompts::{
     main_agent_system_prompt_for, planner_system_prompt_for, worker_system_prompt_for,
 };
@@ -26,6 +27,7 @@ use crate::tools::{
     EngineControl, RunCounters, TodoItem, ToolContext, main_agent_tool_defs,
     planner_tool_defs_with_mcp, worker_tool_defs_with_mcp,
 };
+use crate::workspace::task_workspace_root;
 
 struct TaskRuntime {
     cancel_tx: watch::Sender<bool>,
@@ -38,6 +40,7 @@ pub struct ExplorationEngine {
     storage: Arc<Storage>,
     guard: Arc<GuardEngine>,
     shells: Arc<ShellManager>,
+    processes: Arc<ProcessSupervisor>,
     data_dir: PathBuf,
     provider: ArcSwapOption<DynProvider>,
     profile_providers: DashMap<i64, DynProvider>,
@@ -70,10 +73,13 @@ impl ExplorationEngine {
         events: Option<broadcast::Sender<ServerEvent>>,
     ) -> Self {
         let (enrich_tx, enrich_rx) = mpsc::channel::<Vec<i64>>(128);
+        let processes = Arc::new(ProcessSupervisor::init());
+        let shells = Arc::new(ShellManager::with_processes(processes.clone()));
         let engine = Self {
             storage,
             guard,
-            shells: Arc::new(ShellManager::new()),
+            shells,
+            processes,
             data_dir,
             provider: ArcSwapOption::empty(),
             profile_providers: DashMap::new(),
@@ -107,6 +113,7 @@ impl ExplorationEngine {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
+        self.shells.spawn_reaper();
         let Some(mut rx) = self.enrich_rx.lock().expect("enrich rx lock").take() else {
             return;
         };
@@ -180,6 +187,14 @@ impl ExplorationEngine {
 
     pub fn shells(&self) -> Arc<ShellManager> {
         self.shells.clone()
+    }
+
+    pub fn processes(&self) -> Arc<ProcessSupervisor> {
+        self.processes.clone()
+    }
+
+    pub fn sandbox_stats(&self) -> SandboxStats {
+        self.processes.stats(self.shells.active_count())
     }
 
     pub fn data_dir(&self) -> &PathBuf {
@@ -411,8 +426,15 @@ impl ExplorationEngine {
             let _ = self.storage.update_task_status(task_id, TaskStatus::Timeout);
             let _ = cancel_tx.send(true);
             wake.notify_waiters();
-            self.shells.close_for_task(task_id);
             self.runtimes.remove(&task_id);
+            self.shells.close_for_task(task_id).await;
+            self.processes.reap_task(task_id).await;
+            let eng_cleanup = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                eng_cleanup.processes.reap_task(task_id).await;
+                eng_cleanup.processes.remove_task_cgroup(task_id);
+            });
             self.promote_queued().await;
             info!(task_id, "task timed out cleanly via deadline coordinator");
         }
@@ -449,7 +471,21 @@ impl ExplorationEngine {
         self.storage.update_task_status(task_id, TaskStatus::Paused)?;
         if let Some(rt) = self.runtimes.get(&task_id) {
             let _ = rt.paused_tx.send(true);
+            rt.planner_wake.notify_waiters();
         }
+        let active_intents: Vec<i64> = self
+            .running_workers
+            .iter()
+            .filter(|e| e.value().0 == task_id)
+            .map(|e| *e.key())
+            .collect();
+        for iid in active_intents {
+            if let Some(tx) = self.intent_cancel.get(&iid) {
+                let _ = tx.send(true);
+            }
+        }
+        self.shells.close_for_task(task_id).await;
+        self.processes.reap_task(task_id).await;
         Ok(())
     }
 
@@ -472,14 +508,37 @@ impl ExplorationEngine {
             let mut q = self.queued_tasks.lock().expect("queue lock");
             q.retain(|&id| id != task_id);
         }
-        if let Some((_, rt)) = self.runtimes.remove(&task_id) {
+        let rt_opt = self.runtimes.remove(&task_id).map(|(_, rt)| rt);
+        if let Some(ref rt) = rt_opt {
             let _ = rt.cancel_tx.send(true);
             rt.planner_wake.notify_waiters();
-            for h in rt.handles {
-                let _ = h.await;
+        }
+        self.shells.close_for_task(task_id).await;
+        self.processes.reap_task(task_id).await;
+        if let Some(rt) = rt_opt {
+            let handles = rt.handles;
+            let abort_handles: Vec<tokio::task::AbortHandle> =
+                handles.iter().map(|h| h.abort_handle()).collect();
+            let join_fut = async move {
+                for h in handles {
+                    let _ = h.await;
+                }
+            };
+            if tokio::time::timeout(Duration::from_secs(4), join_fut)
+                .await
+                .is_err()
+            {
+                warn!(
+                    task_id,
+                    "stop_task handle join timed out; aborting remaining tasks"
+                );
+                for ah in abort_handles {
+                    ah.abort();
+                }
             }
         }
-        self.shells.close_for_task(task_id);
+        self.processes.reap_task(task_id).await;
+        self.processes.remove_task_cgroup(task_id);
         self.promote_queued().await;
         Ok(())
     }
@@ -489,9 +548,49 @@ impl ExplorationEngine {
         let stop_res = self.stop_task(task_id).await;
         self.decomposed_tasks.remove(&task_id);
         let del_res = self.storage.delete_task(task_id);
+        let ws_root = task_workspace_root(&self.data_dir, task_id);
+        if ws_root.exists() {
+            let _ = std::fs::remove_dir_all(&ws_root);
+        }
         self.deleting_tasks.remove(&task_id);
         stop_res?;
         del_res
+    }
+
+    pub async fn shutdown_all(&self) {
+        let keys: Vec<i64> = self.runtimes.iter().map(|e| *e.key()).collect();
+        let mut rts = Vec::with_capacity(keys.len());
+        for k in keys {
+            if let Some((_, rt)) = self.runtimes.remove(&k) {
+                let _ = rt.cancel_tx.send(true);
+                rt.planner_wake.notify_waiters();
+                rts.push(rt);
+            }
+        }
+        self.shells.close_all().await;
+        self.processes.reap_all().await;
+        let mut abort_handles = Vec::new();
+        let mut join_handles = Vec::new();
+        for rt in rts {
+            for h in rt.handles {
+                abort_handles.push(h.abort_handle());
+                join_handles.push(h);
+            }
+        }
+        let join_fut = async move {
+            for h in join_handles {
+                let _ = h.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(2), join_fut)
+            .await
+            .is_err()
+        {
+            for ah in abort_handles {
+                ah.abort();
+            }
+        }
+        self.processes.reap_all().await;
     }
 
     pub fn steer_intent(&self, intent_id: i64, message: String) -> bool {
@@ -504,7 +603,16 @@ impl ExplorationEngine {
 
     pub fn stop_intent(&self, intent_id: i64) -> bool {
         if let Some(tx) = self.intent_cancel.get(&intent_id) {
-            tx.send(true).is_ok()
+            let ok = tx.send(true).is_ok();
+            if tokio::runtime::Handle::try_current().is_ok() {
+                let shells = self.shells.clone();
+                let procs = self.processes.clone();
+                tokio::spawn(async move {
+                    shells.close_for_intent(intent_id).await;
+                    procs.reap_intent(intent_id).await;
+                });
+            }
+            ok
         } else {
             false
         }
@@ -528,14 +636,15 @@ impl ExplorationEngine {
             .get(&task_id)
             .map(|r| r.planner_wake.clone())
             .unwrap_or_else(|| Arc::new(Notify::new()));
+        let (_c_tx, c_rx) = watch::channel(false);
         let ctx = self.build_tool_ctx(
             task_id,
             None,
             "mainagent",
             wake,
             Arc::new(Mutex::new(Vec::new())),
+            c_rx.clone(),
         );
-        let (_c_tx, c_rx) = watch::channel(false);
 
         let report = run_agent_loop(
             prov,
@@ -606,12 +715,29 @@ impl ExplorationEngine {
                     "请检查当前探索态势并决定下一步派发或收尾：\n{}",
                     serde_json::to_string(&overview).unwrap_or_default()
                 );
+                let (round_c_tx, round_c_rx) =
+                    watch::channel(*cancel_rx.borrow() || *paused_rx.borrow());
+                let mut pc = cancel_rx.clone();
+                let mut pp = paused_rx.clone();
+                let round_fwd = tokio::spawn(async move {
+                    loop {
+                        if *pc.borrow() || *pp.borrow() {
+                            let _ = round_c_tx.send(true);
+                            break;
+                        }
+                        tokio::select! {
+                            r = pc.changed() => { if r.is_err() { break; } }
+                            r = pp.changed() => { if r.is_err() { break; } }
+                        }
+                    }
+                });
                 let ctx = self.build_tool_ctx(
                     task_id,
                     None,
                     "planner",
                     wake.clone(),
                     todolist.clone(),
+                    round_c_rx.clone(),
                 );
                 let res = run_agent_loop(
                     prov,
@@ -626,19 +752,27 @@ impl ExplorationEngine {
                         ..Default::default()
                     },
                     None,
-                    cancel_rx.clone(),
+                    round_c_rx,
                 )
                 .await;
+                round_fwd.abort();
 
                 match res {
                     Ok(rep) => {
                         if rep.counters.goal_met {
                             info!(task_id, reason = %rep.counters.goal_met_reason, "task completed by planner");
-                            self.shells.close_for_task(task_id);
                             if let Some((_, rt)) = self.runtimes.remove(&task_id) {
                                 let _ = rt.cancel_tx.send(true);
                                 rt.planner_wake.notify_waiters();
                             }
+                            self.shells.close_for_task(task_id).await;
+                            self.processes.reap_task(task_id).await;
+                            let eng_cleanup = self.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_millis(250)).await;
+                                eng_cleanup.processes.reap_task(task_id).await;
+                                eng_cleanup.processes.remove_task_cgroup(task_id);
+                            });
                             self.promote_queued().await;
                             break;
                         }
@@ -752,21 +886,37 @@ impl ExplorationEngine {
             }
 
             let (steer_tx, steer_rx) = mpsc::channel(8);
-            let (ic_tx, ic_rx) = watch::channel(false);
+            let (ic_tx, ic_rx) = watch::channel(*cancel_rx.borrow() || *paused_rx.borrow());
             self.intent_steer.insert(intent.id, steer_tx);
             self.intent_cancel.insert(intent.id, ic_tx);
             self.running_workers
                 .insert(intent.id, (task_id, intent.summary.clone()));
 
-            // Propagate task cancellation into per-intent cancellation watcher
+            // Propagate task cancellation or pause into per-intent cancellation watcher
             let mut task_c = cancel_rx.clone();
+            let mut task_p = paused_rx.clone();
+            let was_paused = Arc::new(AtomicBool::new(*task_p.borrow()));
+            let was_paused_fwd = was_paused.clone();
             let ic_tx_fwd = self.intent_cancel.get(&intent.id).map(|e| e.value().clone());
             let fwd_handle = tokio::spawn(async move {
-                if task_c.changed().await.is_ok()
-                    && *task_c.borrow()
-                    && let Some(tx) = ic_tx_fwd
-                {
-                    let _ = tx.send(true);
+                loop {
+                    if *task_p.borrow() {
+                        was_paused_fwd.store(true, Ordering::Relaxed);
+                    }
+                    if *task_c.borrow() || *task_p.borrow() {
+                        if let Some(tx) = ic_tx_fwd {
+                            let _ = tx.send(true);
+                        }
+                        break;
+                    }
+                    tokio::select! {
+                        r = task_c.changed() => {
+                            if r.is_err() { break; }
+                        }
+                        r = task_p.changed() => {
+                            if r.is_err() { break; }
+                        }
+                    }
                 }
             });
 
@@ -780,6 +930,7 @@ impl ExplorationEngine {
                     &worker_name,
                     wake.clone(),
                     todolist.clone(),
+                    ic_rx.clone(),
                 );
                 let res = run_agent_loop(
                     prov.clone(),
@@ -827,9 +978,18 @@ impl ExplorationEngine {
             self.running_workers.remove(&intent.id);
             self.intent_steer.remove(&intent.id);
             self.intent_cancel.remove(&intent.id);
+            self.shells.close_for_intent(intent.id).await;
+            self.processes.reap_intent(intent.id).await;
 
+            let paused_abort = was_paused.load(Ordering::Relaxed) && !*cancel_rx.borrow();
             let final_state = match last_res.expect("at least one attempt") {
-                Ok(rep) if rep.aborted => "stopped",
+                Ok(rep) if rep.aborted => {
+                    if paused_abort {
+                        "open"
+                    } else {
+                        "stopped"
+                    }
+                }
                 Ok(rep) => {
                     let writes = rep.counters.facts_written
                         + rep.counters.assets_written
@@ -853,12 +1013,14 @@ impl ExplorationEngine {
         worker_name: &str,
         planner_wake: Arc<Notify>,
         todolist: Arc<Mutex<Vec<TodoItem>>>,
+        cancel_rx: watch::Receiver<bool>,
     ) -> Arc<ToolContext> {
         let (proxy_addr, ca_pem_path) = self.proxy_settings();
         Arc::new(ToolContext {
             storage: self.storage.clone(),
             guard: self.guard.clone(),
             shells: self.shells.clone(),
+            processes: self.processes.clone(),
             http_client: self.http_client.clone(),
             task_id,
             owner_node_id,
@@ -874,6 +1036,7 @@ impl ExplorationEngine {
             counters: Mutex::new(RunCounters::default()),
             retest_id: None,
             engine_ctrl: Some(self.clone()),
+            cancel_rx,
         })
     }
 }

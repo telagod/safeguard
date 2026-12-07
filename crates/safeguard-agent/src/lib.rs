@@ -3,6 +3,7 @@ pub mod enrich;
 pub mod goals;
 pub mod mcp;
 pub mod probe;
+pub mod process;
 pub mod prompts;
 pub mod report;
 pub mod reporter;
@@ -414,6 +415,7 @@ mod tests {
         let rt_res = retester::run_finding_retest(
             st.clone(),
             guard,
+            Arc::new(process::ProcessSupervisor::new_fallback()),
             http,
             rt_prov,
             finding.clone(),
@@ -452,15 +454,17 @@ mod tests {
         assert!(workspace::write_file(&ws_root, "../../escape.txt", "x").is_err());
 
         // 2. ShellManager open/send/read/close + Guard blocking dangerous shell_send
-        let shell_id = shells.open(7, "cat", None, None).await.unwrap();
+        let shell_id = shells.open(7, None, "cat", &ws_root, None, None).await.unwrap();
         shells.send(&shell_id, "hello-shell\n").await.unwrap();
         let (out, _eof) = shells.read(&shell_id, 200).await.unwrap();
         assert!(out.contains("hello-shell"));
 
+        let (_c_tx, c_rx) = tokio::sync::watch::channel(false);
         let ctx = Arc::new(tools::ToolContext {
             storage: st.clone(),
             guard: guard.clone(),
             shells: shells.clone(),
+            processes: Arc::new(process::ProcessSupervisor::new_fallback()),
             http_client: reqwest::Client::new(),
             task_id: 7,
             owner_node_id: None,
@@ -476,6 +480,7 @@ mod tests {
             counters: std::sync::Mutex::new(tools::RunCounters::default()),
             retest_id: None,
             engine_ctrl: None,
+            cancel_rx: c_rx,
         });
         let (msg, is_err) = tools::execute_tool(
             &ctx,
@@ -484,7 +489,7 @@ mod tests {
         )
         .await;
         assert!(is_err, "guard must block rm -rf / in shell_send: {msg}");
-        shells.close_for_task(7);
+        shells.close_for_task(7).await;
 
         // 3. TCP probe against an ephemeral listener sending an HTTP-like banner
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -673,10 +678,12 @@ mod tests {
         let defs = tools::worker_tool_defs_with_mcp(&st);
         assert!(defs.iter().any(|d| d.name == "custom__echo_safe"));
 
+        let (_c_tx, c_rx) = tokio::sync::watch::channel(false);
         let ctx = Arc::new(tools::ToolContext {
             storage: st.clone(),
             guard,
             shells: Arc::new(shell::ShellManager::new()),
+            processes: Arc::new(process::ProcessSupervisor::new_fallback()),
             http_client: reqwest::Client::new(),
             task_id: task.id,
             owner_node_id: None,
@@ -692,6 +699,7 @@ mod tests {
             counters: std::sync::Mutex::new(tools::RunCounters::default()),
             retest_id: None,
             engine_ctrl: None,
+            cancel_rx: c_rx.clone(),
         });
 
         let (ok_out, ok_err) = tools::execute_tool(
@@ -756,6 +764,375 @@ mod tests {
         .unwrap();
         assert!(rep.final_text.contains("预算已达上限"));
         assert_eq!(st.get_task(task.id).unwrap().unwrap().status, TaskStatus::Settling);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_tool_ctx(
+        st: &Arc<Storage>,
+        guard: &Arc<GuardEngine>,
+        processes: &Arc<process::ProcessSupervisor>,
+        dir: &std::path::Path,
+        task_id: i64,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Arc<tools::ToolContext> {
+        Arc::new(tools::ToolContext {
+            storage: st.clone(),
+            guard: guard.clone(),
+            shells: Arc::new(shell::ShellManager::with_processes(processes.clone())),
+            processes: processes.clone(),
+            http_client: reqwest::Client::new(),
+            task_id,
+            owner_node_id: Some(101),
+            worker_name: "worker-test".into(),
+            data_dir: dir.to_path_buf(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.to_path_buf(),
+            todolist: Arc::new(std::sync::Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: std::sync::Mutex::new(tools::RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: None,
+            cancel_rx,
+        })
+    }
+
+    fn is_pid_running(pid: i32) -> bool {
+        if pid <= 1 {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return false;
+            }
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                && let Some(rp) = stat.rfind(')')
+            {
+                let state = stat[rp + 2..].chars().next().unwrap_or('R');
+                return state != 'Z';
+            }
+            true
+        }
+        #[cfg(not(unix))]
+        false
+    }
+
+    async fn wait_pid_dead(pid: i32) -> bool {
+        for _ in 0..25 {
+            if !is_pid_running(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        !is_pid_running(pid)
+    }
+
+    async fn wait_pid_file(path: &std::path::Path) -> i32 {
+        for _ in 0..100 {
+            if let Ok(txt) = std::fs::read_to_string(path)
+                && let Ok(pid) = txt.trim().parse::<i32>()
+                && pid > 1
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("timed out waiting for pid file {}", path.display());
+    }
+
+    #[tokio::test]
+    async fn reaps_detached_setsid_and_background_grandchildren_on_exit() {
+        let dir = temp_dir("reap_setsid");
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        // Disable built-in rules in this test DB so we exercise Layer 1/2 process reaping directly.
+        for r in st.list_intercept_rules().unwrap() {
+            st.delete_intercept_rule(r.id).unwrap();
+        }
+        let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+        let processes = Arc::new(process::ProcessSupervisor::new_fallback());
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let ctx = test_tool_ctx(&st, &guard, &processes, &dir, 11, rx);
+
+        let t0 = std::time::Instant::now();
+        let (out, is_err) = tools::execute_tool(
+            &ctx,
+            "Bash",
+            &json!({
+                "command": "sleep 60 & echo $! > bg.pid; setsid sh -c 'echo $$ > ss.pid; exec sleep 60' >/dev/null 2>&1 & sleep 0.15",
+                "timeout_secs": 15
+            }),
+        )
+        .await;
+        let elapsed = t0.elapsed();
+        assert!(!is_err, "unexpected bash error: {out}");
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "background stdout holder must not hang Bash: elapsed={elapsed:?}"
+        );
+        assert!(
+            out.contains("已自动回收") && processes.stats(0).total_escaped_killed >= 1,
+            "expected escaped process reap counter/message, got out={out}"
+        );
+
+        let ws_root = workspace::task_workspace_root(&dir, 11);
+        let bg_pid = wait_pid_file(&ws_root.join("bg.pid")).await;
+        let ss_pid = wait_pid_file(&ws_root.join("ss.pid")).await;
+        assert!(wait_pid_dead(bg_pid).await, "bg pid {bg_pid} survived!");
+        assert!(wait_pid_dead(ss_pid).await, "setsid pid {ss_pid} survived!");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reaps_process_tree_on_timeout_cancel_and_output_flood() {
+        let dir = temp_dir("reap_tmo_cancel_flood");
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+        let processes = Arc::new(process::ProcessSupervisor::new_fallback());
+        let ws_root = workspace::task_workspace_root(&dir, 12);
+
+        // 1. Timeout reaping
+        let (_tx1, rx1) = tokio::sync::watch::channel(false);
+        let ctx1 = test_tool_ctx(&st, &guard, &processes, &dir, 12, rx1);
+        let t0 = std::time::Instant::now();
+        let (out1, err1) = tools::execute_tool(
+            &ctx1,
+            "Bash",
+            &json!({"command": "echo $$ > to.pid; exec sleep 60", "timeout_secs": 1}),
+        )
+        .await;
+        assert!(err1 && out1.contains("timed out"));
+        assert!(t0.elapsed() < Duration::from_secs(4));
+        let to_pid = wait_pid_file(&ws_root.join("to.pid")).await;
+        assert!(wait_pid_dead(to_pid).await, "timeout pid {to_pid} survived");
+
+        // 2. Mid-flight cancel_rx reaping
+        let (tx2, rx2) = tokio::sync::watch::channel(false);
+        let ctx2 = test_tool_ctx(&st, &guard, &processes, &dir, 12, rx2);
+        let h = tokio::spawn(async move {
+            tools::execute_tool(
+                &ctx2,
+                "Bash",
+                &json!({"command": "echo $$ > can.pid; exec sleep 60", "timeout_secs": 30}),
+            )
+            .await
+        });
+        let can_pid = wait_pid_file(&ws_root.join("can.pid")).await;
+        let tc = std::time::Instant::now();
+        let _ = tx2.send(true);
+        let (out2, err2) = h.await.unwrap();
+        assert!(err2 && out2.contains("cancelled"), "got: {out2}");
+        assert!(tc.elapsed() < Duration::from_secs(2));
+        assert!(wait_pid_dead(can_pid).await, "cancelled pid {can_pid} survived");
+
+        // 3. Output flood (>4 MiB) termination
+        let (_tx3, rx3) = tokio::sync::watch::channel(false);
+        let ctx3 = test_tool_ctx(&st, &guard, &processes, &dir, 12, rx3);
+        let tf = std::time::Instant::now();
+        let (out3, err3) = tools::execute_tool(
+            &ctx3,
+            "Bash",
+            &json!({"command": "yes safeguard_flood_line", "timeout_secs": 30}),
+        )
+        .await;
+        assert!(err3 && out3.contains("output flood"), "got: {out3}");
+        assert!(tf.elapsed() < Duration::from_secs(3));
+        assert!(processes.stats(0).total_output_flood_killed >= 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shell_manager_enforces_per_task_limit_workspace_cwd_and_reaps_children() {
+        let dir = temp_dir("shell_hardening");
+        let processes = Arc::new(process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(shell::ShellManager::with_processes(processes));
+        let ws_root = workspace::task_workspace_root(&dir, 42);
+
+        let sid1 = shells
+            .open(42, Some(9), "sh", &ws_root, None, None)
+            .await
+            .unwrap();
+        shells.send(&sid1, "pwd\n").await.unwrap();
+        let (pwd_out, alive) = shells.read(&sid1, 250).await.unwrap();
+        assert!(alive);
+        assert!(
+            pwd_out.contains(&ws_root.to_string_lossy().to_string()),
+            "expected cwd {}, got {pwd_out}",
+            ws_root.display()
+        );
+
+        shells
+            .send(&sid1, "sleep 60 & echo SHBG=$!\n")
+            .await
+            .unwrap();
+        let mut bg_out = String::new();
+        for _ in 0..20 {
+            let (chunk, _) = shells.read(&sid1, 50).await.unwrap();
+            bg_out.push_str(&chunk);
+            if bg_out.contains("SHBG=") {
+                break;
+            }
+        }
+        let shbg_pid: i32 = bg_out
+            .split("SHBG=")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|s| s.parse().ok())
+            .expect("SHBG pid");
+
+        for _ in 0..3 {
+            shells
+                .open(42, Some(9), "cat", &ws_root, None, None)
+                .await
+                .unwrap();
+        }
+        let fifth = shells.open(42, Some(9), "cat", &ws_root, None, None).await;
+        assert!(
+            matches!(fifth, Err(ref e) if e.contains("max interactive shells per task")),
+            "expected per-task limit error, got {fifth:?}"
+        );
+
+        let closed = shells.close_for_task(42).await;
+        assert_eq!(closed, 4);
+        assert_eq!(shells.active_count(), 0);
+        assert!(wait_pid_dead(shbg_pid).await, "shell child {shbg_pid} survived");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pause_and_delete_task_reap_active_command_and_workspace() {
+        let dir = temp_dir("engine_pause_delete");
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+        let engine = Arc::new(engine::ExplorationEngine::new(
+            st.clone(),
+            guard,
+            dir.clone(),
+            dir.clone(),
+            None,
+        ));
+
+        struct PauseTestLlm {
+            planner_calls: AtomicUsize,
+            worker_calls: AtomicUsize,
+        }
+
+        impl LlmProvider for PauseTestLlm {
+            fn complete<'a>(
+                &'a self,
+                req: &'a LlmRequest,
+            ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    if req.system.contains("Round 0") {
+                        return Ok(LlmResponse {
+                            message: Message::assistant_text("ok"),
+                            usage: Usage::default(),
+                            stop_reason: "stop".into(),
+                        });
+                    }
+                    if req.system.contains("Planner") {
+                        let n = self.planner_calls.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            return Ok(LlmResponse {
+                                message: Message {
+                                    role: Role::Assistant,
+                                    blocks: vec![ContentBlock::ToolUse {
+                                        id: "p_spawn".into(),
+                                        name: "spawn_intent".into(),
+                                        input: json!({
+                                            "summary": "Long running command test",
+                                            "priority": 90
+                                        }),
+                                    }],
+                                },
+                                usage: Usage::default(),
+                                stop_reason: "tool_use".into(),
+                            });
+                        }
+                        return Ok(LlmResponse {
+                            message: Message::assistant_text("waiting"),
+                            usage: Usage::default(),
+                            stop_reason: "stop".into(),
+                        });
+                    }
+                    // Worker spawns a 60s sleep on its first call
+                    let w = self.worker_calls.fetch_add(1, Ordering::SeqCst);
+                    if w == 0 {
+                        return Ok(LlmResponse {
+                            message: Message {
+                                role: Role::Assistant,
+                                blocks: vec![ContentBlock::ToolUse {
+                                    id: "w_bash".into(),
+                                    name: "Bash".into(),
+                                    input: json!({
+                                        "command": "echo $$ > live.pid; exec sleep 60",
+                                        "timeout_secs": 60
+                                    }),
+                                }],
+                            },
+                            usage: Usage::default(),
+                            stop_reason: "tool_use".into(),
+                        });
+                    }
+                    Ok(LlmResponse {
+                        message: Message::assistant_text("done"),
+                        usage: Usage::default(),
+                        stop_reason: "stop".into(),
+                    })
+                })
+            }
+        }
+
+        let prov: DynProvider = Arc::new(PauseTestLlm {
+            planner_calls: AtomicUsize::new(0),
+            worker_calls: AtomicUsize::new(0),
+        });
+        engine.set_provider(Some(prov));
+
+        let task = st
+            .create_task("PauseReapTask", "Verify pause/delete reaping", "", 1, &[])
+            .unwrap();
+        engine.start_task(task.id).await.unwrap();
+
+        let ws_root = workspace::task_workspace_root(&dir, task.id);
+        let live_pid = wait_pid_file(&ws_root.join("live.pid")).await;
+        assert!(is_pid_running(live_pid), "expected live child {live_pid}");
+
+        let tp = std::time::Instant::now();
+        engine.pause_task(task.id).await.unwrap();
+        assert!(
+            tp.elapsed() < Duration::from_secs(3),
+            "pause_task took {:?}",
+            tp.elapsed()
+        );
+        assert!(wait_pid_dead(live_pid).await, "live pid {live_pid} survived pause");
+        assert_eq!(st.get_task(task.id).unwrap().unwrap().status, TaskStatus::Paused);
+
+        // Intent must be restored back to open for future resume
+        let mut intent_state = String::new();
+        for _ in 0..40 {
+            let ov = st.graph_overview(task.id).unwrap();
+            if let Some(intent) = ov.intents.first() {
+                intent_state = intent.state.clone();
+                if intent_state == "open" {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(intent_state, "open", "paused intent should reset to open");
+
+        let td = std::time::Instant::now();
+        let deleted = engine.delete_task(task.id).await.unwrap();
+        assert!(deleted);
+        assert!(td.elapsed() < Duration::from_secs(3));
+        assert!(!ws_root.exists(), "task workspace must be removed on delete_task");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

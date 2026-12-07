@@ -276,6 +276,12 @@ async fn serve(cfg: AppConfig) -> Result<()> {
     let ca_dir = cfg.ca_dir();
 
     let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    let sb = state.engine.sandbox_stats();
+    info!(
+        cgroup_v2_active = sb.cgroup_v2_active,
+        cgroup_root = ?sb.cgroup_root,
+        "sandbox runtime initialized"
+    );
 
     let proxy_handle = if let Some(p_addr) = proxy_addr {
         match safeguard_traffic::start_proxy(&p_addr, ca_dir, state.storage.clone()).await {
@@ -339,6 +345,7 @@ async fn serve(cfg: AppConfig) -> Result<()> {
 
     let _ = sched_stop.send(true);
     let _ = notify_stop.send(true);
+    state.engine.shutdown_all().await;
     if let Some(h) = proxy_handle {
         h.shutdown();
     }
