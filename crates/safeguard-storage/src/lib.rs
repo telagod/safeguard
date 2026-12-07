@@ -752,6 +752,51 @@ mod tests {
         assert_eq!(all[0].category, safeguard_core::asset::AssetCategory::ApiService);
         assert_eq!(all[0].triage_status, "unprocessed");
 
+        // Also test compact_graph_digest, planner_state_snapshot, findings_open_count & legacy cleanups
+        st.with_writer(|conn| {
+            conn.execute(
+                "UPDATE agents SET system_prompt = '旧提示 {{.Goal}} add_intent' WHERE key = 'dispatcher'",
+                [],
+            )?;
+            conn.execute("DELETE FROM settings WHERE key = 'dispatcher_prompt_clean_v1'", [])?;
+            conn.execute("DELETE FROM settings WHERE key = 'backfill_completed_task_assets_v1'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let t_done = st
+            .create_task_full("done-t", "g", "", 3, &[], &[all[0].id], 0, "worker")
+            .unwrap();
+        st.update_task_status(t_done.id, safeguard_core::exploration::TaskStatus::Completed)
+            .unwrap();
+        let st2 = Storage::open(&dir, 8, 8).unwrap();
+        assert_eq!(
+            st2.get_agent("dispatcher").unwrap().unwrap().system_prompt,
+            ""
+        );
+        assert_eq!(st2.get_asset(all[0].id).unwrap().unwrap().triage_status, "done");
+
+        let snap1 = st2.planner_state_snapshot(t_done.id).unwrap();
+        let digest = st2.compact_graph_digest(t_done.id).unwrap();
+        assert_eq!(digest["task_id"], t_done.id);
+        assert_eq!(st2.findings_open_count(None).unwrap(), 0);
+        let _ = st2
+            .create_finding(&exploration::NewFinding {
+                task_id: Some(t_done.id),
+                node_id: None,
+                asset_id: Some(all[0].id),
+                title: "Open issue".into(),
+                severity: safeguard_core::exploration::Severity::High,
+                vuln_type: "idor".into(),
+                summary: "sum".into(),
+                evidence: serde_json::json!({}),
+            })
+            .unwrap();
+        assert_eq!(st2.findings_open_count(None).unwrap(), 1);
+        let snap2 = st2.planner_state_snapshot(t_done.id).unwrap();
+        assert_ne!(snap1.fingerprint, snap2.fingerprint);
+
+        drop(st2);
+        drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

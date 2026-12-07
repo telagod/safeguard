@@ -17,8 +17,7 @@ pub struct CreateTaskReq {
     pub goal: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default = "default_workers")]
-    pub max_workers: usize,
+    pub max_workers: Option<usize>,
     #[serde(default)]
     pub collection_ids: Vec<i64>,
     #[serde(default = "default_true")]
@@ -30,9 +29,6 @@ pub struct CreateTaskReq {
     pub asset_ids: Vec<i64>,
 }
 
-fn default_workers() -> usize {
-    3
-}
 fn default_true() -> bool {
     true
 }
@@ -117,11 +113,16 @@ pub async fn create_task(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("worker");
+    let max_workers = req
+        .max_workers
+        .filter(|&w| w > 0)
+        .unwrap_or_else(|| state.effective_default_workers())
+        .clamp(1, 64);
     match state.storage.create_task_full(
         &req.title,
         &req.goal,
         &req.description,
-        req.max_workers,
+        max_workers,
         &req.collection_ids,
         &req.asset_ids,
         req.timeout_seconds,

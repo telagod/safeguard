@@ -73,6 +73,8 @@ impl Storage {
         storage.seed_builtin_agents()?;
         storage.seed_builtin_scripts()?;
         storage.backfill_asset_categories()?;
+        storage.clean_legacy_dispatcher_prompt()?;
+        storage.backfill_completed_task_assets()?;
         Ok(storage)
     }
 
@@ -341,6 +343,73 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
          COMMIT;",
     )?;
     Ok(())
+}
+
+impl Storage {
+    pub fn clean_legacy_dispatcher_prompt(&self) -> Result<()> {
+        if self.get_setting("dispatcher_prompt_clean_v1")?.as_deref() == Some("done") {
+            return Ok(());
+        }
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            if let Some(prompt) = rusqlite::OptionalExtension::optional(tx.query_row(
+                "SELECT system_prompt FROM agents WHERE key = 'dispatcher'",
+                [],
+                |r| r.get::<_, String>(0),
+            ))? && (prompt.contains("{{.Goal}}")
+                || prompt.contains("add_intent")
+                || prompt.contains("list_facts"))
+            {
+                tx.execute(
+                    "UPDATE agents SET system_prompt = '', updated_at = ?1 WHERE key = 'dispatcher'",
+                    [now],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO settings(key, value, updated_at) VALUES ('dispatcher_prompt_clean_v1', 'done', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                [now],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn backfill_completed_task_assets(&self) -> Result<()> {
+        if self.get_setting("backfill_completed_task_assets_v1")?.as_deref() == Some("done") {
+            return Ok(());
+        }
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "UPDATE assets
+                 SET triage_status = 'done'
+                 WHERE triage_status IN ('unprocessed', 'processing')
+                   AND id IN (
+                       SELECT DISTINCT ta.asset_id
+                       FROM task_assets ta
+                       JOIN tasks t ON t.id = ta.task_id
+                       WHERE t.status = 'completed'
+                   )
+                   AND id NOT IN (
+                       SELECT DISTINCT ta2.asset_id
+                       FROM task_assets ta2
+                       JOIN tasks t2 ON t2.id = ta2.task_id
+                       WHERE t2.status IN ('running', 'paused', 'queued', 'settling')
+                   )",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO settings(key, value, updated_at) VALUES ('backfill_completed_task_assets_v1', 'done', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                [now],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
 }
 
 fn migrate_match_target_check(conn: &Connection, table: &str, rebuild_sql: &str) -> Result<()> {

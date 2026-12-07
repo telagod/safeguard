@@ -14,12 +14,16 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::process::wait_cancelled;
+use crate::token_opt::{TokenEfficiencyStats, distill_tool_output};
 use crate::tools::{RunCounters, ToolContext, execute_tool};
 
 pub struct RunOptions {
     pub max_turns: usize,
     pub timeout: Duration,
     pub context_window_chars: usize,
+    pub max_tokens: Option<i32>,
+    pub distill_outputs: bool,
+    pub stats: Option<Arc<TokenEfficiencyStats>>,
     pub session_id: String,
 }
 
@@ -28,7 +32,10 @@ impl Default for RunOptions {
         Self {
             max_turns: 24,
             timeout: Duration::from_secs(300),
-            context_window_chars: 180_000,
+            context_window_chars: 48_000,
+            max_tokens: None,
+            distill_outputs: true,
+            stats: None,
             session_id: String::new(),
         }
     }
@@ -131,7 +138,11 @@ pub async fn run_agent_loop_with_messages(
             }
         }
 
-        compact_messages_if_needed(&mut messages, opts.context_window_chars);
+        compact_messages_if_needed(
+            &mut messages,
+            opts.context_window_chars,
+            opts.stats.as_deref(),
+        );
 
         if ctx.task_id > 0
             && let Some(reason) = check_token_budget(&ctx)
@@ -162,7 +173,7 @@ pub async fn run_agent_loop_with_messages(
             system: system.clone(),
             messages: messages.clone(),
             tools: tools.clone(),
-            max_tokens: None,
+            max_tokens: opts.max_tokens,
             session_id: (!opts.session_id.is_empty()).then(|| opts.session_id.clone()),
         };
 
@@ -360,9 +371,19 @@ pub async fn run_agent_loop_with_messages(
                 0,
             );
 
+            let llm_out = if opts.distill_outputs {
+                let (distilled, saved) = distill_tool_output(&tool_name, &out, 6144);
+                if let Some(st) = &opts.stats {
+                    st.add_chars_distilled(saved);
+                }
+                distilled
+            } else {
+                out
+            };
+
             result_blocks.push(ContentBlock::ToolResult {
                 tool_use_id: call_id,
-                content: out,
+                content: llm_out,
                 is_error: is_err,
             });
         }
@@ -500,7 +521,11 @@ async fn run_settlement_turns(
     }
 }
 
-fn compact_messages_if_needed(messages: &mut [Message], max_chars: usize) {
+fn compact_messages_if_needed(
+    messages: &mut [Message],
+    max_chars: usize,
+    stats: Option<&TokenEfficiencyStats>,
+) {
     let total: usize = messages
         .iter()
         .map(|m| {
@@ -519,17 +544,27 @@ fn compact_messages_if_needed(messages: &mut [Message], max_chars: usize) {
         return;
     }
 
-    // Preserve first user message and last 4 turns; trim older tool outputs first.
+    // Epoch-based folding: preserve message[0] (goal) + last 4 turns to protect KV cache prefix.
     let keep_tail_start = messages.len().saturating_sub(4);
+    let mut folded_any = false;
     for msg in messages[1..keep_tail_start].iter_mut() {
         for block in &mut msg.blocks {
             if let ContentBlock::ToolResult { content, .. } = block
-                && content.len() > 400
+                && content.len() > 240
             {
-                truncate_utf8_in_place(content, 400);
-                content.push_str("...[compacted]");
+                let before = content.chars().count();
+                truncate_utf8_in_place(content, 200);
+                content.push_str("...[folded]");
+                let after = content.chars().count();
+                if let Some(st) = stats {
+                    st.add_chars_distilled(before.saturating_sub(after));
+                }
+                folded_any = true;
             }
         }
+    }
+    if folded_any && let Some(st) = stats {
+        st.inc_context_fold();
     }
 }
 

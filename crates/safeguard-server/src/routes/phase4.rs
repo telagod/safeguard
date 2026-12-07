@@ -1592,6 +1592,9 @@ pub async fn test_custom_tool(
         counters: Mutex::new(RunCounters::default()),
         retest_id: None,
         engine_ctrl: None,
+        read_cache: None,
+        token_opt: None,
+        token_stats: None,
         cancel_rx: c_rx,
     });
     let args = if req.args.is_null() {

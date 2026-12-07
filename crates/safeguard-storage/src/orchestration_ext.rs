@@ -831,7 +831,7 @@ impl Storage {
         self.with_writer(|conn| {
             let tx = conn.transaction()?;
             for b in &builtins {
-                let ov = legacy.get(b.key).or_else(|| if b.key == "dispatcher" { legacy.get("mainagent") } else { None });
+                let ov = legacy.get(b.key);
                 let sys_p = ov.map(|c| c.system_prompt.as_str()).unwrap_or("");
                 let wrap_p = ov.map(|c| c.wrapup_prompt.as_str()).unwrap_or("");
                 let tg_json = serde_json::to_string(b.groups).unwrap_or_else(|_| "[]".into());

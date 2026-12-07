@@ -1,5 +1,12 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
+fn collapse_ws_lower(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
 use rusqlite::{Connection, OptionalExtension, params};
 use safeguard_core::asset::{
     Asset, AssetCategory, AssetFilter, AttackSurfaceScore, classify_asset, score_asset_priority,
@@ -36,6 +43,18 @@ pub struct FindingLineage {
     pub edges: Vec<ExplorationEdge>,
     pub assets: Vec<Asset>,
     pub pinned_traffic: Vec<TrafficSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlannerStateSnapshot {
+    pub fingerprint: u64,
+    pub open_intents: usize,
+    pub running_intents: usize,
+    pub done_intents: usize,
+    pub facts_count: usize,
+    pub findings_count: usize,
+    pub goals_open: usize,
+    pub hints_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -601,7 +620,7 @@ impl Storage {
     }
 
     pub fn find_duplicate_open_intent(&self, task_id: i64, summary: &str) -> Result<Option<i64>> {
-        let norm = summary.trim().to_ascii_lowercase();
+        let norm = collapse_ws_lower(summary);
         self.with_reader(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, summary FROM exploration_nodes
@@ -611,7 +630,69 @@ impl Storage {
             while let Some(r) = rows.next()? {
                 let id: i64 = r.get(0)?;
                 let s: String = r.get(1)?;
-                if s.trim().to_ascii_lowercase() == norm {
+                if collapse_ws_lower(&s) == norm {
+                    return Ok(Some(id));
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    pub fn find_similar_open_intent(
+        &self,
+        task_id: i64,
+        summary: &str,
+        asset_ids: &[i64],
+    ) -> Result<Option<i64>> {
+        if let Some(exact) = self.find_duplicate_open_intent(task_id, summary)? {
+            return Ok(Some(exact));
+        }
+        if asset_ids.is_empty() {
+            return Ok(None);
+        }
+        let mut target_assets = asset_ids.to_vec();
+        target_assets.sort_unstable();
+        target_assets.dedup();
+        let new_words: HashSet<String> = collapse_ws_lower(summary)
+            .split_whitespace()
+            .filter(|w| w.len() >= 2)
+            .map(str::to_string)
+            .collect();
+        if new_words.is_empty() {
+            return Ok(None);
+        }
+
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, summary FROM exploration_nodes
+                 WHERE task_id = ?1 AND kind = 'intent' AND state IN ('open','running')
+                 ORDER BY id DESC LIMIT 100",
+            )?;
+            let mut anchor_stmt = conn.prepare_cached(
+                "SELECT asset_id FROM exploration_anchors WHERE node_id = ?1 ORDER BY asset_id ASC",
+            )?;
+            let mut rows = stmt.query([task_id])?;
+            while let Some(r) = rows.next()? {
+                let id: i64 = r.get(0)?;
+                let s: String = r.get(1)?;
+                let mut existing_assets: Vec<i64> = anchor_stmt
+                    .query_map([id], |ar| ar.get(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                existing_assets.dedup();
+                if existing_assets != target_assets {
+                    continue;
+                }
+                let ex_words: HashSet<String> = collapse_ws_lower(&s)
+                    .split_whitespace()
+                    .filter(|w| w.len() >= 2)
+                    .map(str::to_string)
+                    .collect();
+                if ex_words.is_empty() {
+                    continue;
+                }
+                let inter = new_words.intersection(&ex_words).count();
+                let union = new_words.union(&ex_words).count();
+                if union > 0 && (inter * 100) / union >= 70 {
                     return Ok(Some(id));
                 }
             }
@@ -983,6 +1064,194 @@ impl Storage {
         })
     }
 
+    pub fn planner_state_snapshot(&self, task_id: i64) -> Result<PlannerStateSnapshot> {
+        use std::hash::{Hash, Hasher};
+        let task = self
+            .get_task(task_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("task {task_id} not found")))?;
+        let coverage = self.task_coverage(task_id)?;
+        let constraints = self.list_task_constraints(task_id)?;
+
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT kind, state, COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(updated_at), 0)
+                 FROM exploration_nodes
+                 WHERE task_id = ?1 AND state != 'deleted'
+                 GROUP BY kind, state
+                 ORDER BY kind ASC, state ASC",
+            )?;
+            let mut snap = PlannerStateSnapshot {
+                fingerprint: 0,
+                open_intents: 0,
+                running_intents: 0,
+                done_intents: 0,
+                facts_count: 0,
+                findings_count: 0,
+                goals_open: 0,
+                hints_count: 0,
+            };
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            task.status.as_str().hash(&mut h);
+            coverage.scoped_total.hash(&mut h);
+            coverage.tested_total.hash(&mut h);
+            constraints.len().hash(&mut h);
+
+            let mut rows = stmt.query([task_id])?;
+            while let Some(r) = rows.next()? {
+                let kind: String = r.get(0)?;
+                let state: String = r.get(1)?;
+                let cnt = r.get::<_, i64>(2)?.max(0) as usize;
+                let max_id: i64 = r.get(3)?;
+                let max_upd: i64 = r.get(4)?;
+                kind.hash(&mut h);
+                state.hash(&mut h);
+                cnt.hash(&mut h);
+                max_id.hash(&mut h);
+                max_upd.hash(&mut h);
+                match (kind.as_str(), state.as_str()) {
+                    ("intent", "open") => snap.open_intents += cnt,
+                    ("intent", "running") => snap.running_intents += cnt,
+                    ("intent", "done" | "exhausted" | "blocked") => snap.done_intents += cnt,
+                    ("fact", _) => snap.facts_count += cnt,
+                    ("finding", _) => snap.findings_count += cnt,
+                    ("goal", "open") => snap.goals_open += cnt,
+                    ("hint", "active") => snap.hints_count += cnt,
+                    _ => {}
+                }
+            }
+            let (tbl_findings, max_f_upd): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), 0) FROM findings WHERE task_id = ?1",
+                [task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            tbl_findings.hash(&mut h);
+            max_f_upd.hash(&mut h);
+            snap.findings_count = snap.findings_count.max(tbl_findings.max(0) as usize);
+            snap.fingerprint = h.finish();
+            Ok(snap)
+        })
+    }
+
+    pub fn compact_graph_digest(&self, task_id: i64) -> Result<serde_json::Value> {
+        let task = self
+            .get_task(task_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("task {task_id} not found")))?;
+        let coverage = self.task_coverage(task_id)?;
+
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, kind, state, priority, summary, owner
+                 FROM exploration_nodes
+                 WHERE task_id = ?1 AND state != 'deleted'
+                 ORDER BY id DESC",
+            )?;
+            let mut goals = Vec::new();
+            let mut open_intents = Vec::new();
+            let mut running_intents = Vec::new();
+            let mut recent_done = Vec::new();
+            let mut done_total = 0usize;
+            let mut recent_facts = Vec::new();
+            let mut facts_total = 0usize;
+            let mut active_hints = Vec::new();
+            let mut digests = Vec::new();
+
+            let mut rows = stmt.query([task_id])?;
+            while let Some(r) = rows.next()? {
+                let id: i64 = r.get(0)?;
+                let kind: String = r.get(1)?;
+                let state: String = r.get(2)?;
+                let priority: i32 = r.get(3)?;
+                let summary: String = r.get(4)?;
+                let owner: String = r.get(5)?;
+                match kind.as_str() {
+                    "goal" => goals.push(serde_json::json!({
+                        "id": id,
+                        "state": state,
+                        "summary": summary
+                    })),
+                    "intent" => match state.as_str() {
+                        "open" if open_intents.len() < 20 => open_intents.push(serde_json::json!({
+                            "id": id,
+                            "priority": priority,
+                            "summary": summary
+                        })),
+                        "running" if running_intents.len() < 20 => {
+                            running_intents.push(serde_json::json!({
+                                "id": id,
+                                "owner": owner,
+                                "summary": summary
+                            }))
+                        }
+                        "done" | "exhausted" | "blocked" => {
+                            done_total += 1;
+                            if recent_done.len() < 10 {
+                                recent_done.push(serde_json::json!({
+                                    "id": id,
+                                    "state": state,
+                                    "summary": summary
+                                }));
+                            }
+                        }
+                        _ => {}
+                    },
+                    "fact" => {
+                        facts_total += 1;
+                        if recent_facts.len() < 12 {
+                            recent_facts.push(serde_json::json!({
+                                "id": id,
+                                "summary": summary
+                            }));
+                        }
+                    }
+                    "hint" if state == "active" && active_hints.len() < 8 => {
+                        active_hints.push(summary);
+                    }
+                    "digest" if digests.len() < 4 => {
+                        digests.push(summary);
+                    }
+                    _ => {}
+                }
+            }
+            goals.reverse();
+
+            let findings_total: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM findings WHERE task_id = ?1",
+                [task_id],
+                |r| r.get(0),
+            )?;
+            let mut f_stmt = conn.prepare_cached(
+                "SELECT id, LOWER(severity), title FROM findings WHERE task_id = ?1 ORDER BY id DESC LIMIT 12",
+            )?;
+            let recent_findings: Vec<serde_json::Value> = f_stmt
+                .query_map([task_id], |r| {
+                    Ok(serde_json::json!({
+                        "id": r.get::<_, i64>(0)?,
+                        "severity": r.get::<_, String>(1)?,
+                        "title": r.get::<_, String>(2)?,
+                    }))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+
+            Ok(serde_json::json!({
+                "task_id": task.id,
+                "round_no": task.round_no,
+                "goal": task.goal,
+                "coverage": coverage,
+                "goals": goals,
+                "open_intents": open_intents,
+                "running_intents": running_intents,
+                "done_total": done_total,
+                "recent_done": recent_done,
+                "facts_total": facts_total,
+                "recent_facts": recent_facts,
+                "findings_total": findings_total,
+                "recent_findings": recent_findings,
+                "active_hints": active_hints,
+                "digests": digests,
+            }))
+        })
+    }
+
     pub fn record_activity(&self, ev: &NewActivity) -> Result<ActivityEvent> {
         let now = Self::now_ts();
         let detail_bytes = ev.detail.as_bytes();
@@ -1301,6 +1570,25 @@ impl Storage {
                 }
             }
             Ok((total, counts))
+        })
+    }
+
+    pub fn findings_open_count(&self, task_id: Option<i64>) -> Result<usize> {
+        self.with_reader(|conn| {
+            let cnt: i64 = if let Some(tid) = task_id {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM findings WHERE task_id = ?1 AND status IN ('open', 'confirmed')",
+                    [tid],
+                    |r| r.get(0),
+                )?
+            } else {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM findings WHERE status IN ('open', 'confirmed')",
+                    [],
+                    |r| r.get(0),
+                )?
+            };
+            Ok(cnt.max(0) as usize)
         })
     }
 

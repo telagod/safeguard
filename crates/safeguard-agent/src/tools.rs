@@ -28,6 +28,7 @@ use crate::mcp::McpClient;
 use crate::probe::tcp_probe_host;
 use crate::process::{ExecDropGuard, ExecLimits, ProcessSupervisor, wait_cancelled};
 use crate::shell::ShellManager;
+use crate::token_opt::{ReadToolCache, TokenEfficiencyStats, TokenOptConfig};
 use crate::workspace::{list_dir, read_file as ws_read, task_workspace_root, write_file as ws_write};
 
 const BASH_OUTPUT_CAP: usize = 32 * 1024;
@@ -88,6 +89,9 @@ pub struct ToolContext {
     pub counters: Mutex<RunCounters>,
     pub retest_id: Option<i64>,
     pub engine_ctrl: Option<Arc<dyn EngineControl>>,
+    pub read_cache: Option<Arc<ReadToolCache>>,
+    pub token_opt: Option<Arc<TokenOptConfig>>,
+    pub token_stats: Option<Arc<TokenEfficiencyStats>>,
     pub cancel_rx: watch::Receiver<bool>,
 }
 
@@ -228,6 +232,53 @@ fn tool_def(name: &str, description: &str, parameters: Value) -> ToolDef {
     }
 }
 
+fn is_read_cacheable_tool(name: &str, input: &Value) -> bool {
+    match name {
+        "query_assets"
+        | "list_findings"
+        | "list_untested_assets"
+        | "traffic_search"
+        | "list_scripts"
+        | "list_goals" => true,
+        "web_fetch" => {
+            let method = input
+                .get("method")
+                .and_then(|v| v.as_str())
+                .unwrap_or("GET")
+                .trim()
+                .to_ascii_uppercase();
+            let has_body = input
+                .get("body")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty());
+            matches!(method.as_str(), "" | "GET" | "HEAD") && !has_body
+        }
+        _ => false,
+    }
+}
+
+fn is_mutating_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "insert_assets"
+            | "record_fact"
+            | "report_finding"
+            | "save_reusable_script"
+            | "update_asset_triage"
+            | "prove_goal"
+            | "spawn_intent"
+            | "add_task_scope"
+    )
+}
+
+fn read_sig(name: &str, input: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut h);
+    input.to_string().hash(&mut h);
+    h.finish()
+}
+
 pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (String, bool) {
     let outcome = ctx
         .guard
@@ -236,6 +287,28 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
     if let GuardOutcome::Deny { model_message, .. } = outcome {
         return (model_message, true);
     }
+
+    let dedup_enabled = ctx
+        .token_opt
+        .as_ref()
+        .is_none_or(|c| c.tool_dedup_enabled());
+    let cache_sig = if dedup_enabled && ctx.read_cache.is_some() && is_read_cacheable_tool(name, input)
+    {
+        let sig = read_sig(name, input);
+        if let Some(cache) = &ctx.read_cache
+            && let Some((cached_out, cached_err)) =
+                cache.get(ctx.task_id, sig, Duration::from_secs(90))
+        {
+            if let Some(st) = &ctx.token_stats {
+                st.inc_tool_dedup();
+            }
+            ctx.guard.record_post_tool(name, &cached_out, cached_err);
+            return (cached_out, cached_err);
+        }
+        Some(sig)
+    } else {
+        None
+    };
 
     let (output, is_err) = match name {
         "Bash" => exec_bash(ctx, input).await,
@@ -296,6 +369,17 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
         other if other.starts_with("custom__") => exec_custom_tool(ctx, &other["custom__".len()..], input).await,
         other => (format!("unknown tool: {other}"), true),
     };
+
+    if let Some(cache) = &ctx.read_cache {
+        if let Some(sig) = cache_sig
+            && !is_err
+        {
+            cache.insert(ctx.task_id, sig, output.clone(), false);
+        }
+        if is_mutating_tool(name) && !is_err {
+            cache.invalidate_task(ctx.task_id);
+        }
+    }
 
     ctx.guard.record_post_tool(name, &output, is_err);
     (output, is_err)
@@ -890,19 +974,25 @@ fn exec_spawn_intent(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let Some(summary) = input.get("summary").and_then(|v| v.as_str()) else {
         return ("missing summary".into(), true);
     };
-    if let Ok(Some(dup_id)) = ctx.storage.find_duplicate_open_intent(ctx.task_id, summary) {
-        return (
-            json!({"duplicate": true, "existing_intent_id": dup_id, "message": "identical open/running intent already exists"}).to_string(),
-            false,
-        );
-    }
-
-    let priority = input.get("priority").and_then(|v| v.as_i64()).unwrap_or(50) as i32;
     let asset_ids: Vec<i64> = input
         .get("asset_ids")
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
         .unwrap_or_default();
+    if let Ok(Some(dup_id)) = ctx
+        .storage
+        .find_similar_open_intent(ctx.task_id, summary, &asset_ids)
+    {
+        if let Some(st) = &ctx.token_stats {
+            st.inc_intent_dedup();
+        }
+        return (
+            json!({"duplicate": true, "existing_intent_id": dup_id, "message": "identical or overlapping open/running intent already exists"}).to_string(),
+            false,
+        );
+    }
+
+    let priority = input.get("priority").and_then(|v| v.as_i64()).unwrap_or(50) as i32;
     let mut parent_ids: Vec<i64> = input
         .get("parent_ids")
         .and_then(|v| v.as_array())

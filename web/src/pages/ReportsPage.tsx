@@ -110,6 +110,7 @@ export function ReportsPage({
   const [findings, setFindings] = useState<Finding[]>([]);
   const [loadingFindings, setLoadingFindings] = useState(false);
   const [findingFilter, setFindingFilter] = useState<string>("all");
+  const [findingSearch, setFindingSearch] = useState<string>("");
   const [selectedFindingId, setSelectedFindingId] = useState<number | null>(null);
   const [retests, setRetests] = useState<RetestRow[]>([]);
   const [retestNote, setRetestNote] = useState("");
@@ -147,7 +148,7 @@ export function ReportsPage({
   const loadFindings = useCallback(async () => {
     setLoadingFindings(true);
     try {
-      const res = await api.get<{ items: Finding[] }>("/findings?limit=100");
+      const res = await api.get<{ items: Finding[] }>("/findings?limit=500");
       const items = res.items || [];
       setFindings(items);
       setSelectedFindingId((prev) => {
@@ -177,9 +178,17 @@ export function ReportsPage({
   );
 
   const filteredFindings = useMemo(() => {
-    if (findingFilter === "all") return findings;
-    return findings.filter((f) => f.severity === findingFilter);
-  }, [findings, findingFilter]);
+    const kw = findingSearch.trim().toLowerCase();
+    return findings.filter((f) => {
+      if (findingFilter !== "all" && f.severity !== findingFilter) return false;
+      if (!kw) return true;
+      return (
+        (f.title || "").toLowerCase().includes(kw) ||
+        (f.vuln_type || "").toLowerCase().includes(kw) ||
+        (f.summary || "").toLowerCase().includes(kw)
+      );
+    });
+  }, [findings, findingFilter, findingSearch]);
 
   const selectedFinding = useMemo(
     () => findings.find((f) => f.id === selectedFindingId) || null,
@@ -731,6 +740,13 @@ export function ReportsPage({
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
+              <input
+                type="search"
+                className="sg-input text-xs py-1.5 w-full sm:w-52"
+                placeholder="搜索标题 / 类型 / 摘要..."
+                value={findingSearch}
+                onChange={(e) => setFindingSearch(e.target.value)}
+              />
               <button
                 type="button"
                 onClick={loadFindings}

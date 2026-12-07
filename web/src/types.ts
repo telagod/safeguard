@@ -255,8 +255,11 @@ export interface DashboardSummary {
   tasks: {
     total: number;
     running: number;
+    queued?: number;
     paused: number;
     completed: number;
+    concurrency_limit?: number;
+    default_workers?: number;
     active: Task[];
     recent: Task[];
   };
@@ -282,6 +285,16 @@ export interface DashboardSummary {
     output_tokens: number;
     cache_read_tokens: number;
     today_tokens: number;
+  };
+  token_efficiency?: {
+    prompt_cache_enabled: boolean;
+    cache_hit_pct: number;
+    planner_skips: number;
+    tool_dedup_hits: number;
+    intent_dedups: number;
+    chars_distilled: number;
+    context_folds: number;
+    est_tokens_saved: number;
   };
   scripts: {
     total: number;
@@ -322,6 +335,11 @@ export interface SettingsData {
   auto_evolve: boolean;
   default_agent_key: string;
   sandbox_cmd_timeout_secs: number;
+  prompt_cache_enabled?: boolean;
+  planner_idle_skip?: boolean;
+  tool_output_distill?: boolean;
+  tool_dedup_enabled?: boolean;
+  context_fold_chars?: number;
   ext: Record<string, unknown>;
 }
 

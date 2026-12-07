@@ -21,11 +21,14 @@ use crate::capabilities::{resolve_skills_for_agent, resolve_tools_for_agent};
 use crate::goals::decompose_task_goals;
 use crate::process::{ProcessSupervisor, SandboxStats};
 use crate::prompts::{
-    agent_system_prompt_for, main_agent_system_prompt_for, planner_system_prompt_for,
+    agent_system_prompt_for, main_agent_system_prompt_for, planner_system_prompt_static,
     worker_system_prompt_for,
 };
 use crate::runner::{RunOptions, ToolTraceEntry, run_agent_loop, run_agent_loop_with_messages};
 use crate::shell::ShellManager;
+use crate::token_opt::{
+    ReadToolCache, TokenEfficiencySnapshot, TokenEfficiencyStats, TokenOptConfig,
+};
 use crate::tools::{
     EngineControl, RunCounters, TodoItem, ToolContext, main_agent_tool_defs,
     planner_tool_defs_with_mcp, worker_tool_defs_with_mcp,
@@ -65,6 +68,9 @@ pub struct ExplorationEngine {
     enrich_tx: mpsc::Sender<Vec<i64>>,
     enrich_rx: Mutex<Option<mpsc::Receiver<Vec<i64>>>>,
     self_weak: Mutex<Option<Weak<Self>>>,
+    token_opt: Arc<TokenOptConfig>,
+    token_stats: Arc<TokenEfficiencyStats>,
+    read_cache: Arc<ReadToolCache>,
 }
 
 impl ExplorationEngine {
@@ -107,9 +113,20 @@ impl ExplorationEngine {
             enrich_tx,
             enrich_rx: Mutex::new(Some(enrich_rx)),
             self_weak: Mutex::new(None),
+            token_opt: Arc::new(TokenOptConfig::new()),
+            token_stats: Arc::new(TokenEfficiencyStats::default()),
+            read_cache: Arc::new(ReadToolCache::new()),
         };
         engine.ensure_enricher_started();
         engine
+    }
+
+    pub fn token_opt(&self) -> Arc<TokenOptConfig> {
+        self.token_opt.clone()
+    }
+
+    pub fn token_efficiency_stats(&self) -> TokenEfficiencySnapshot {
+        self.token_stats.snapshot()
     }
 
     fn ensure_enricher_started(&self) {
@@ -478,10 +495,16 @@ impl ExplorationEngine {
         }
     }
 
-    pub async fn pause_task(&self, task_id: i64) -> safeguard_storage::Result<()> {
+    pub async fn pause_task(self: &Arc<Self>, task_id: i64) -> safeguard_storage::Result<()> {
         self.storage.update_task_status(task_id, TaskStatus::Paused)?;
-        if let Some(rt) = self.runtimes.get(&task_id) {
+        {
+            let mut q = self.queued_tasks.lock().expect("queue lock");
+            q.retain(|&id| id != task_id);
+        }
+        let rt_opt = self.runtimes.remove(&task_id).map(|(_, rt)| rt);
+        if let Some(ref rt) = rt_opt {
             let _ = rt.paused_tx.send(true);
+            let _ = rt.cancel_tx.send(true);
             rt.planner_wake.notify_waiters();
         }
         let active_intents: Vec<i64> = self
@@ -497,6 +520,28 @@ impl ExplorationEngine {
         }
         self.shells.close_for_task(task_id).await;
         self.processes.reap_task(task_id).await;
+        if let Some(rt) = rt_opt {
+            let handles = rt.handles;
+            let abort_handles: Vec<tokio::task::AbortHandle> =
+                handles.iter().map(|h| h.abort_handle()).collect();
+            let join_fut = async move {
+                for h in handles {
+                    let _ = h.await;
+                }
+            };
+            if tokio::time::timeout(Duration::from_millis(1200), join_fut)
+                .await
+                .is_err()
+            {
+                for ah in abort_handles {
+                    ah.abort();
+                }
+            }
+        }
+        self.processes.reap_task(task_id).await;
+        self.processes.remove_task_cgroup(task_id);
+        let _ = self.storage.reset_running_intents(task_id);
+        self.promote_queued().await;
         Ok(())
     }
 
@@ -731,8 +776,11 @@ impl ExplorationEngine {
             RunOptions {
                 max_turns: agent.max_turns.clamp(2, 32) as usize,
                 timeout: Duration::from_secs(agent.timeout_seconds.clamp(30, 600) as u64),
+                context_window_chars: self.token_opt.context_fold_chars(),
+                max_tokens: Some(4096),
+                distill_outputs: self.token_opt.tool_output_distill(),
+                stats: Some(self.token_stats.clone()),
                 session_id: format!("conv-{conv_id}-{}", agent.key),
-                ..Default::default()
             },
             None,
             c_rx,
@@ -800,6 +848,7 @@ impl ExplorationEngine {
         mut cancel_rx: watch::Receiver<bool>,
         mut paused_rx: watch::Receiver<bool>,
     ) {
+        let mut last_fp: Option<u64> = None;
         loop {
             if *cancel_rx.borrow() || self.deleting_tasks.contains_key(&task_id) {
                 break;
@@ -831,134 +880,162 @@ impl ExplorationEngine {
                 decompose_task_goals(&self.storage, Some(&prov), &task).await;
             }
 
-            let round_no = self.storage.increment_task_round(task_id).unwrap_or(0);
-            let _ = self.storage.compact_cold_nodes(task_id, round_no, 5);
-            if let Ok(overview) = self.storage.graph_overview(task_id) {
-                let skills = load_skills(&self.skill_dir);
-                let sys = planner_system_prompt_for(&self.storage, &overview, &skills);
-                let prompt = format!(
-                    "请检查当前探索态势并决定下一步派发或收尾：\n{}",
-                    serde_json::to_string(&overview).unwrap_or_default()
-                );
-                let (round_c_tx, round_c_rx) =
-                    watch::channel(*cancel_rx.borrow() || *paused_rx.borrow());
-                let mut pc = cancel_rx.clone();
-                let mut pp = paused_rx.clone();
-                let round_fwd = tokio::spawn(async move {
-                    loop {
-                        if *pc.borrow() || *pp.borrow() {
-                            let _ = round_c_tx.send(true);
-                            break;
-                        }
-                        tokio::select! {
-                            r = pc.changed() => { if r.is_err() { break; } }
-                            r = pp.changed() => { if r.is_err() { break; } }
-                        }
+            // Zero-token planner gate: skip redundant LLM calls while frontier backlog is healthy
+            // or graph fingerprint has not changed since last planning round.
+            let mut skip_round = false;
+            if let Ok(snap) = self.storage.planner_state_snapshot(task_id) {
+                if self.token_opt.planner_idle_skip() && task.round_no > 0 {
+                    let backlog_full = snap.open_intents >= task.max_workers.saturating_mul(2).max(4);
+                    let unchanged_with_work = Some(snap.fingerprint) == last_fp
+                        && (snap.open_intents > 0 || snap.running_intents > 0);
+                    if backlog_full || unchanged_with_work {
+                        self.token_stats.inc_planner_skip();
+                        skip_round = true;
                     }
-                });
-                let ctx = self.build_tool_ctx(
-                    task_id,
-                    None,
-                    "planner",
-                    wake.clone(),
-                    todolist.clone(),
-                    round_c_rx.clone(),
-                );
-                let res = run_agent_loop(
-                    prov,
-                    sys,
-                    prompt,
-                    planner_tool_defs_with_mcp(&self.storage),
-                    ctx,
-                    RunOptions {
-                        max_turns: 10,
-                        timeout: Duration::from_secs(180),
-                        session_id: format!("task-{task_id}-planner"),
-                        ..Default::default()
-                    },
-                    None,
-                    round_c_rx,
-                )
-                .await;
-                round_fwd.abort();
+                }
+                last_fp = Some(snap.fingerprint);
+            }
 
-                match res {
-                    Ok(rep) => {
-                        if rep.counters.goal_met {
-                            info!(task_id, reason = %rep.counters.goal_met_reason, "task completed by planner");
-                            let _ = self.storage.mark_task_assets_done(task_id);
-                            if let Some((_, rt)) = self.runtimes.remove(&task_id) {
-                                let _ = rt.cancel_tx.send(true);
-                                rt.planner_wake.notify_waiters();
+            if !skip_round {
+                let round_no = self.storage.increment_task_round(task_id).unwrap_or(0);
+                let _ = self.storage.compact_cold_nodes(task_id, round_no, 5);
+                if let Ok(digest) = self.storage.compact_graph_digest(task_id) {
+                    let constraints = self.storage.list_task_constraints(task_id).unwrap_or_default();
+                    let skills = load_skills(&self.skill_dir);
+                    let sys = planner_system_prompt_static(
+                        &self.storage,
+                        &task.goal,
+                        &task.description,
+                        &constraints,
+                        &skills,
+                    );
+                    let prompt = format!(
+                        "请检查当前探索态势并决定下一步派发或收尾：\n{}",
+                        serde_json::to_string(&digest).unwrap_or_default()
+                    );
+                    let (round_c_tx, round_c_rx) =
+                        watch::channel(*cancel_rx.borrow() || *paused_rx.borrow());
+                    let mut pc = cancel_rx.clone();
+                    let mut pp = paused_rx.clone();
+                    let round_fwd = tokio::spawn(async move {
+                        loop {
+                            if *pc.borrow() || *pp.borrow() {
+                                let _ = round_c_tx.send(true);
+                                break;
                             }
-                            self.shells.close_for_task(task_id).await;
-                            self.processes.reap_task(task_id).await;
-                            let eng_cleanup = self.clone();
-                            tokio::spawn(async move {
-                                tokio::time::sleep(Duration::from_millis(250)).await;
-                                eng_cleanup.processes.reap_task(task_id).await;
-                                eng_cleanup.processes.remove_task_cgroup(task_id);
-
-                                let auto_rpt = eng_cleanup
-                                    .storage
-                                    .get_setting("auto_plain_report")
-                                    .ok()
-                                    .flatten()
-                                    .as_deref()
-                                    != Some("0");
-                                let prov_opt = eng_cleanup.provider_for_task(task_id);
-                                if auto_rpt
-                                    && let Ok(rpt) = crate::plain_report::generate_plain_report(
-                                        &eng_cleanup.storage,
-                                        prov_opt.as_ref(),
-                                        Some(task_id),
-                                        None,
-                                        None,
-                                    )
-                                    .await
-                                    && let Some(bus) = &eng_cleanup.events
-                                {
-                                    let _ = bus.send(ServerEvent::ReportGenerated {
-                                        report_id: rpt.id,
-                                        task_id: Some(task_id),
-                                        title: rpt.title,
-                                        ts: safeguard_storage::Storage::now_ts(),
-                                    });
-                                }
-
-                                let auto_evo = eng_cleanup
-                                    .storage
-                                    .get_setting("auto_evolve")
-                                    .ok()
-                                    .flatten()
-                                    .as_deref()
-                                    != Some("0");
-                                if auto_evo
-                                    && let Ok(props) = crate::evolution::analyze_and_propose(
-                                        &eng_cleanup.storage,
-                                        &eng_cleanup.skill_dir,
-                                        prov_opt.as_ref(),
-                                        Some(task_id),
-                                    )
-                                    .await
-                                    && !props.is_empty()
-                                    && let Some(bus) = &eng_cleanup.events
-                                {
-                                    let _ = bus.send(ServerEvent::EvolutionProposed {
-                                        count: props.len(),
-                                        ts: safeguard_storage::Storage::now_ts(),
-                                    });
-                                }
-                            });
-                            self.promote_queued().await;
-                            break;
+                            tokio::select! {
+                                r = pc.changed() => { if r.is_err() { break; } }
+                                r = pp.changed() => { if r.is_err() { break; } }
+                            }
                         }
-                        if rep.counters.intents_spawned > 0 {
-                            wake.notify_waiters();
+                    });
+                    let ctx = self.build_tool_ctx(
+                        task_id,
+                        None,
+                        "planner",
+                        wake.clone(),
+                        todolist.clone(),
+                        round_c_rx.clone(),
+                    );
+                    let res = run_agent_loop(
+                        prov,
+                        sys,
+                        prompt,
+                        planner_tool_defs_with_mcp(&self.storage),
+                        ctx,
+                        RunOptions {
+                            max_turns: 10,
+                            timeout: Duration::from_secs(180),
+                            context_window_chars: self.token_opt.context_fold_chars(),
+                            max_tokens: Some(1536),
+                            distill_outputs: self.token_opt.tool_output_distill(),
+                            stats: Some(self.token_stats.clone()),
+                            session_id: format!("task-{task_id}-planner"),
+                        },
+                        None,
+                        round_c_rx,
+                    )
+                    .await;
+                    round_fwd.abort();
+
+                    match res {
+                        Ok(rep) => {
+                            if rep.counters.goal_met {
+                                info!(task_id, reason = %rep.counters.goal_met_reason, "task completed by planner");
+                                let _ = self.storage.mark_task_assets_done(task_id);
+                                if let Some((_, rt)) = self.runtimes.remove(&task_id) {
+                                    let _ = rt.cancel_tx.send(true);
+                                    rt.planner_wake.notify_waiters();
+                                }
+                                self.shells.close_for_task(task_id).await;
+                                self.processes.reap_task(task_id).await;
+                                let eng_cleanup = self.clone();
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(250)).await;
+                                    eng_cleanup.processes.reap_task(task_id).await;
+                                    eng_cleanup.processes.remove_task_cgroup(task_id);
+
+                                    let auto_rpt = eng_cleanup
+                                        .storage
+                                        .get_setting("auto_plain_report")
+                                        .ok()
+                                        .flatten()
+                                        .as_deref()
+                                        != Some("0");
+                                    let prov_opt = eng_cleanup.provider_for_task(task_id);
+                                    if auto_rpt
+                                        && let Ok(rpt) = crate::plain_report::generate_plain_report(
+                                            &eng_cleanup.storage,
+                                            prov_opt.as_ref(),
+                                            Some(task_id),
+                                            None,
+                                            None,
+                                        )
+                                        .await
+                                        && let Some(bus) = &eng_cleanup.events
+                                    {
+                                        let _ = bus.send(ServerEvent::ReportGenerated {
+                                            report_id: rpt.id,
+                                            task_id: Some(task_id),
+                                            title: rpt.title,
+                                            ts: safeguard_storage::Storage::now_ts(),
+                                        });
+                                    }
+
+                                    let auto_evo = eng_cleanup
+                                        .storage
+                                        .get_setting("auto_evolve")
+                                        .ok()
+                                        .flatten()
+                                        .as_deref()
+                                        != Some("0");
+                                    if auto_evo
+                                        && let Ok(props) = crate::evolution::analyze_and_propose(
+                                            &eng_cleanup.storage,
+                                            &eng_cleanup.skill_dir,
+                                            prov_opt.as_ref(),
+                                            Some(task_id),
+                                        )
+                                        .await
+                                        && !props.is_empty()
+                                        && let Some(bus) = &eng_cleanup.events
+                                    {
+                                        let _ = bus.send(ServerEvent::EvolutionProposed {
+                                            count: props.len(),
+                                            ts: safeguard_storage::Storage::now_ts(),
+                                        });
+                                    }
+                                });
+                                self.promote_queued().await;
+                                break;
+                            }
+                            if rep.counters.intents_spawned > 0 {
+                                wake.notify_waiters();
+                            }
                         }
-                    }
-                    Err(e) => {
-                        warn!(task_id, error = %e, "planner round failed");
+                        Err(e) => {
+                            warn!(task_id, error = %e, "planner round failed");
+                        }
                     }
                 }
             }
@@ -1154,8 +1231,11 @@ impl ExplorationEngine {
                     RunOptions {
                         max_turns: agent_max_turns,
                         timeout: Duration::from_secs(agent_timeout_secs),
+                        context_window_chars: self.token_opt.context_fold_chars(),
+                        max_tokens: Some(4096),
+                        distill_outputs: self.token_opt.tool_output_distill(),
+                        stats: Some(self.token_stats.clone()),
                         session_id: format!("task-{task_id}-intent-{}", intent.id),
-                        ..Default::default()
                     },
                     steer_opt.take(),
                     ic_rx.clone(),
@@ -1194,7 +1274,13 @@ impl ExplorationEngine {
             self.shells.close_for_intent(intent.id).await;
             self.processes.reap_intent(intent.id).await;
 
-            let paused_abort = was_paused.load(Ordering::Relaxed) && !*cancel_rx.borrow();
+            let paused_abort = self
+                .storage
+                .get_task(task_id)
+                .ok()
+                .flatten()
+                .is_some_and(|t| t.status == TaskStatus::Paused)
+                || (was_paused.load(Ordering::Relaxed) && !*cancel_rx.borrow());
             let final_state = match last_res.expect("at least one attempt") {
                 Ok(rep) if rep.aborted => {
                     if paused_abort {
@@ -1249,6 +1335,9 @@ impl ExplorationEngine {
             counters: Mutex::new(RunCounters::default()),
             retest_id: None,
             engine_ctrl: Some(self.clone()),
+            read_cache: Some(self.read_cache.clone()),
+            token_opt: Some(self.token_opt.clone()),
+            token_stats: Some(self.token_stats.clone()),
             cancel_rx,
         })
     }

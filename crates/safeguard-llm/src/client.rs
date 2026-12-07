@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -8,7 +9,36 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::types::{ContentBlock, LlmError, LlmRequest, LlmResponse, Message, Role, Usage};
+use crate::types::{
+    ContentBlock, LlmError, LlmRequest, LlmResponse, Message, Role, ToolDef, Usage,
+};
+
+static PROMPT_CACHE_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_prompt_cache_enabled(enabled: bool) {
+    PROMPT_CACHE_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn is_prompt_cache_enabled() -> bool {
+    PROMPT_CACHE_ENABLED.load(Ordering::Relaxed)
+}
+
+fn sorted_tools(tools: &[ToolDef]) -> Vec<&ToolDef> {
+    let mut out: Vec<&ToolDef> = tools.iter().collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn extract_openai_cached_tokens(u: Option<&Value>) -> i64 {
+    let Some(u) = u else {
+        return 0;
+    };
+    u.get("prompt_tokens_details")
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(|x| x.as_i64())
+        .or_else(|| u.get("prompt_cache_hit_tokens").and_then(|x| x.as_i64()))
+        .unwrap_or(0)
+}
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -80,6 +110,8 @@ pub struct HttpLlmProvider {
     cfg: ProfileConfig,
     client: Client,
     rate_gate: Mutex<RateGate>,
+    anthropic_cache_ok: AtomicBool,
+    openai_stream_usage_ok: AtomicBool,
 }
 
 impl HttpLlmProvider {
@@ -112,6 +144,8 @@ impl HttpLlmProvider {
                 min_interval,
                 last_call: None,
             }),
+            anthropic_cache_ok: AtomicBool::new(true),
+            openai_stream_usage_ok: AtomicBool::new(true),
         })
     }
 
@@ -139,6 +173,53 @@ impl HttpLlmProvider {
         if let Some(d) = sleep_for {
             tokio::time::sleep(d).await;
         }
+    }
+
+    fn build_openai_body(
+        &self,
+        req: &LlmRequest,
+        msgs: &[Value],
+        include_stream_usage: bool,
+    ) -> Value {
+        let mut body = serde_json::Map::new();
+        body.insert("model".into(), json!(self.cfg.model));
+        body.insert("messages".into(), Value::Array(msgs.to_vec()));
+        body.insert("stream".into(), json!(self.cfg.streaming));
+        if self.cfg.streaming && include_stream_usage {
+            body.insert("stream_options".into(), json!({ "include_usage": true }));
+        }
+
+        if !req.tools.is_empty() {
+            let tools: Vec<Value> = sorted_tools(&req.tools)
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.parameters
+                        }
+                    })
+                })
+                .collect();
+            body.insert("tools".into(), Value::Array(tools));
+        }
+
+        let cap = req
+            .max_tokens
+            .filter(|&v| v > 0)
+            .or_else(|| (self.cfg.max_tokens > 0).then_some(self.cfg.max_tokens));
+        if let Some(m) = cap {
+            let field = if self.cfg.max_tokens_field.trim().is_empty() {
+                "max_tokens"
+            } else {
+                self.cfg.max_tokens_field.trim()
+            };
+            body.insert(field.into(), json!(m));
+        }
+
+        Value::Object(body)
     }
 
     async fn call_openai(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
@@ -203,61 +284,48 @@ impl HttpLlmProvider {
             }
         }
 
-        let mut body = serde_json::Map::new();
-        body.insert("model".into(), json!(self.cfg.model));
-        body.insert("messages".into(), Value::Array(msgs));
-        body.insert("stream".into(), json!(self.cfg.streaming));
+        let include_usage =
+            self.cfg.streaming && self.openai_stream_usage_ok.load(Ordering::Relaxed);
+        let body = self.build_openai_body(req, &msgs, include_usage);
+        let send_body = |payload: Value| {
+            let mut rb = self
+                .client
+                .post(&url)
+                .bearer_auth(&self.cfg.api_key)
+                .json(&payload);
+            if !self.cfg.session_header_key.trim().is_empty()
+                && let Some(sid) = &req.session_id
+            {
+                rb = rb.header(self.cfg.session_header_key.trim(), sid);
+            }
+            rb
+        };
 
-        if !req.tools.is_empty() {
-            let tools: Vec<Value> = req
-                .tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": t.parameters
-                        }
-                    })
-                })
-                .collect();
-            body.insert("tools".into(), Value::Array(tools));
-        }
-
-        let cap = req
-            .max_tokens
-            .filter(|&v| v > 0)
-            .or_else(|| (self.cfg.max_tokens > 0).then_some(self.cfg.max_tokens));
-        if let Some(m) = cap {
-            let field = if self.cfg.max_tokens_field.trim().is_empty() {
-                "max_tokens"
-            } else {
-                self.cfg.max_tokens_field.trim()
-            };
-            body.insert(field.into(), json!(m));
-        }
-
-        let mut rb = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.cfg.api_key)
-            .json(&Value::Object(body));
-        if !self.cfg.session_header_key.trim().is_empty()
-            && let Some(sid) = &req.session_id
-        {
-            rb = rb.header(self.cfg.session_header_key.trim(), sid);
-        }
-
-        let resp = rb
+        let mut resp = send_body(body)
             .send()
             .await
             .map_err(|e| LlmError::transport(e.to_string()))?;
-        let status = resp.status().as_u16();
+        let mut status = resp.status().as_u16();
         if !resp.status().is_success() {
             let txt = resp.text().await.unwrap_or_default();
-            return Err(LlmError::http(status, txt));
+            if status == 400
+                && include_usage
+                && txt.to_ascii_lowercase().contains("stream_options")
+            {
+                self.openai_stream_usage_ok.store(false, Ordering::Relaxed);
+                let retry_body = self.build_openai_body(req, &msgs, false);
+                resp = send_body(retry_body)
+                    .send()
+                    .await
+                    .map_err(|e| LlmError::transport(e.to_string()))?;
+                status = resp.status().as_u16();
+                if !resp.status().is_success() {
+                    let retry_txt = resp.text().await.unwrap_or_default();
+                    return Err(LlmError::http(status, retry_txt));
+                }
+            } else {
+                return Err(LlmError::http(status, txt));
+            }
         }
 
         if self.cfg.streaming {
@@ -271,10 +339,8 @@ impl HttpLlmProvider {
         }
     }
 
-    async fn call_anthropic(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
-        let url = resolve_anthropic_messages_url(&self.cfg.base_url);
-
-        let mut msgs = Vec::new();
+    fn build_anthropic_body(&self, req: &LlmRequest, use_cache: bool) -> Value {
+        let mut msgs: Vec<Value> = Vec::with_capacity(req.messages.len());
         for m in &req.messages {
             let role_s = match m.role {
                 Role::Assistant => "assistant",
@@ -300,6 +366,17 @@ impl HttpLlmProvider {
             msgs.push(json!({"role": role_s, "content": blocks}));
         }
 
+        if use_cache && msgs.len() >= 2 {
+            let pen_idx = msgs.len() - 2;
+            if let Some(arr) = msgs[pen_idx]
+                .get_mut("content")
+                .and_then(|v| v.as_array_mut())
+                && let Some(last_blk) = arr.last_mut().and_then(|v| v.as_object_mut())
+            {
+                last_blk.insert("cache_control".into(), json!({"type":"ephemeral"}));
+            }
+        }
+
         let max_tok = req
             .max_tokens
             .filter(|&v| v > 0)
@@ -311,12 +388,22 @@ impl HttpLlmProvider {
         body.insert("max_tokens".into(), json!(max_tok));
         body.insert("messages".into(), Value::Array(msgs));
         if !req.system.trim().is_empty() {
-            body.insert("system".into(), json!(req.system));
+            if use_cache {
+                body.insert(
+                    "system".into(),
+                    json!([{
+                        "type": "text",
+                        "text": req.system,
+                        "cache_control": { "type": "ephemeral" }
+                    }]),
+                );
+            } else {
+                body.insert("system".into(), json!(req.system));
+            }
         }
         if !req.tools.is_empty() {
-            let tools: Vec<Value> = req
-                .tools
-                .iter()
+            let mut tools: Vec<Value> = sorted_tools(&req.tools)
+                .into_iter()
                 .map(|t| {
                     json!({
                         "name": t.name,
@@ -325,15 +412,30 @@ impl HttpLlmProvider {
                     })
                 })
                 .collect();
+            if use_cache
+                && let Some(last_tool) = tools.last_mut().and_then(|v| v.as_object_mut())
+            {
+                last_tool.insert("cache_control".into(), json!({"type":"ephemeral"}));
+            }
             body.insert("tools".into(), Value::Array(tools));
         }
 
+        Value::Object(body)
+    }
+
+    async fn send_anthropic(
+        &self,
+        url: &str,
+        req: &LlmRequest,
+        use_cache: bool,
+    ) -> Result<LlmResponse, LlmError> {
+        let body = self.build_anthropic_body(req, use_cache);
         let mut rb = self
             .client
-            .post(&url)
+            .post(url)
             .header("x-api-key", &self.cfg.api_key)
             .header("anthropic-version", "2023-06-01")
-            .json(&Value::Object(body));
+            .json(&body);
         if !self.cfg.session_header_key.trim().is_empty()
             && let Some(sid) = &req.session_id
         {
@@ -354,6 +456,28 @@ impl HttpLlmProvider {
             .await
             .map_err(|e| LlmError::transport(e.to_string()))?;
         parse_anthropic_json(&v)
+    }
+
+    async fn call_anthropic(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
+        let url = resolve_anthropic_messages_url(&self.cfg.base_url);
+        let use_cache =
+            is_prompt_cache_enabled() && self.anthropic_cache_ok.load(Ordering::Relaxed);
+        match self.send_anthropic(&url, req, use_cache).await {
+            Ok(resp) => Ok(resp),
+            Err(e) if use_cache && e.status == Some(400) => {
+                let low = e.message.to_ascii_lowercase();
+                if low.contains("cache_control")
+                    || low.contains("system")
+                    || low.contains("unexpected")
+                    || low.contains("unsupported")
+                {
+                    self.anthropic_cache_ok.store(false, Ordering::Relaxed);
+                    return self.send_anthropic(&url, req, false).await;
+                }
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     async fn call_openai_responses(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
@@ -413,9 +537,8 @@ impl HttpLlmProvider {
             body.insert("instructions".into(), json!(req.system));
         }
         if !req.tools.is_empty() {
-            let tools: Vec<Value> = req
-                .tools
-                .iter()
+            let tools: Vec<Value> = sorted_tools(&req.tools)
+                .into_iter()
                 .map(|t| {
                     json!({
                         "type": "function",
@@ -524,11 +647,7 @@ pub fn parse_openai_json(v: &Value) -> Result<LlmResponse, LlmError> {
             .and_then(|u| u.get("completion_tokens"))
             .and_then(|x| x.as_i64())
             .unwrap_or(0),
-        cache_read_tokens: usage_obj
-            .and_then(|u| u.get("prompt_tokens_details"))
-            .and_then(|d| d.get("cached_tokens"))
-            .and_then(|x| x.as_i64())
-            .unwrap_or(0),
+        cache_read_tokens: extract_openai_cached_tokens(usage_obj),
     };
     let stop_reason = choice
         .get("finish_reason")
@@ -579,6 +698,10 @@ async fn parse_openai_sse(resp: reqwest::Response) -> Result<LlmResponse, LlmErr
                     .get("completion_tokens")
                     .and_then(|x| x.as_i64())
                     .unwrap_or(usage.output_tokens);
+                let cached = extract_openai_cached_tokens(Some(u));
+                if cached > 0 {
+                    usage.cache_read_tokens = cached;
+                }
             }
             if let Some(ch) = v.get("choices").and_then(|c| c.get(0)) {
                 if let Some(fr) = ch.get("finish_reason").and_then(|x| x.as_str()) {
@@ -751,7 +874,10 @@ pub fn parse_openai_responses_json(v: &Value) -> Result<LlmResponse, LlmError> {
             .and_then(|x| x.as_i64())
             .unwrap_or(0),
         cache_read_tokens: u
-            .and_then(|x| x.get("input_tokens_details"))
+            .and_then(|x| {
+                x.get("input_tokens_details")
+                    .or_else(|| x.get("prompt_tokens_details"))
+            })
             .and_then(|d| d.get("cached_tokens"))
             .and_then(|x| x.as_i64())
             .unwrap_or(0),
@@ -954,6 +1080,99 @@ mod tests {
         assert_eq!(
             resolve_openai_responses_url("https://proxy.example/v1/responses"),
             "https://proxy.example/v1/responses"
+        );
+    }
+
+    #[test]
+    fn anthropic_cache_breakpoints_and_deterministic_tool_order() {
+        let cfg = ProfileConfig {
+            id: 1,
+            name: "test".into(),
+            format: "anthropic".into(),
+            base_url: "https://api.anthropic.com".into(),
+            proxy: String::new(),
+            model: "claude-sonnet".into(),
+            api_key: "sk".into(),
+            rate_per_second: 0.0,
+            max_tokens: 1024,
+            max_tokens_field: String::new(),
+            session_header_key: String::new(),
+            streaming: false,
+        };
+        let prov = HttpLlmProvider::new(cfg, None).unwrap();
+        let req = LlmRequest {
+            system: "Static sys prompt".into(),
+            messages: vec![
+                Message::user("first"),
+                Message::assistant_text("reply"),
+                Message::user("second"),
+            ],
+            tools: vec![
+                ToolDef {
+                    name: "z_tool".into(),
+                    description: "z".into(),
+                    parameters: json!({"type":"object"}),
+                },
+                ToolDef {
+                    name: "a_tool".into(),
+                    description: "a".into(),
+                    parameters: json!({"type":"object"}),
+                },
+            ],
+            max_tokens: None,
+            session_id: None,
+        };
+        let body = prov.build_anthropic_body(&req, true);
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["tools"][0]["name"], "a_tool");
+        assert_eq!(body["tools"][1]["name"], "z_tool");
+        assert_eq!(body["tools"][1]["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            body["messages"][1]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+
+        let ds = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": "hi" }
+            }],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 10,
+                "prompt_cache_hit_tokens": 80
+            }
+        });
+        assert_eq!(parse_openai_json(&ds).unwrap().usage.cache_read_tokens, 80);
+
+        let oa = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": "hi" }
+            }],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 10,
+                "prompt_tokens_details": { "cached_tokens": 64 }
+            }
+        });
+        assert_eq!(parse_openai_json(&oa).unwrap().usage.cache_read_tokens, 64);
+
+        let resp = json!({
+            "status": "completed",
+            "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "ok" }] }],
+            "usage": {
+                "input_tokens": 50,
+                "output_tokens": 5,
+                "input_tokens_details": { "cached_tokens": 40 }
+            }
+        });
+        assert_eq!(
+            parse_openai_responses_json(&resp)
+                .unwrap()
+                .usage
+                .cache_read_tokens,
+            40
         );
     }
 }

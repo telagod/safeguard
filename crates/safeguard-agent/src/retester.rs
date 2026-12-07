@@ -103,6 +103,9 @@ pub async fn run_finding_retest(
         counters: std::sync::Mutex::new(RunCounters::default()),
         retest_id: Some(retest.id),
         engine_ctrl: None,
+        read_cache: None,
+        token_opt: None,
+        token_stats: None,
         cancel_rx: c_rx.clone(),
     });
 

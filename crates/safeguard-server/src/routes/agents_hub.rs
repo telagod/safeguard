@@ -8,7 +8,7 @@ use safeguard_agent::capabilities::capability_groups_catalog;
 use safeguard_agent::evolution::{analyze_and_propose, apply_evolution_proposal};
 use safeguard_agent::plain_report::{extract_json_object, generate_plain_report};
 use safeguard_core::asset::AssetCategory;
-use safeguard_core::exploration::{ServerEvent, Severity, TaskStatus};
+use safeguard_core::exploration::{ServerEvent, TaskStatus};
 use safeguard_core::skills::load_skills;
 use safeguard_core::text::truncate_utf8;
 use safeguard_llm::{LlmRequest, Message};
@@ -34,6 +34,10 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
         .iter()
         .filter(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Settling))
         .count();
+    let queued = tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Queued)
+        .count();
     let paused = tasks
         .iter()
         .filter(|t| t.status == TaskStatus::Paused)
@@ -45,9 +49,23 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
     let active_tasks: Vec<_> = tasks
         .iter()
         .filter(|t| !t.status.is_terminal())
-        .take(8)
+        .take(16)
         .cloned()
         .collect();
+    let conc_enabled = state.get_bool_setting("task_concurrency_enabled", false);
+    let conc_limit = if conc_enabled {
+        state
+            .storage
+            .get_setting("task_concurrency_limit")
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(5)
+    } else {
+        64
+    };
+    let default_workers = state.effective_default_workers();
 
     let agents = state.storage.list_agents().unwrap_or_default();
     let report_counts = state.storage.action_report_counts().unwrap_or_default();
@@ -56,27 +74,29 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
         .list_action_reports(None, None, None, 6)
         .unwrap_or_default();
 
-    let findings = state.storage.list_findings(None, 500).unwrap_or_default();
-    let mut crit = 0usize;
-    let mut high = 0usize;
-    let mut med = 0usize;
-    let mut low = 0usize;
-    let mut info = 0usize;
-    let mut open_f = 0usize;
-    for f in &findings {
-        if matches!(f.status.as_str(), "open" | "confirmed") {
-            open_f += 1;
-        }
-        match f.severity {
-            Severity::Critical => crit += 1,
-            Severity::High => high += 1,
-            Severity::Medium => med += 1,
-            Severity::Low => low += 1,
-            Severity::Info => info += 1,
-        }
-    }
+    let (f_total, sev_counts) = state
+        .storage
+        .findings_summary_counts(None)
+        .unwrap_or_default();
+    let open_f = state.storage.findings_open_count(None).unwrap_or(0);
+    let crit = sev_counts.get("critical").copied().unwrap_or(0);
+    let high = sev_counts.get("high").copied().unwrap_or(0);
+    let med = sev_counts.get("medium").copied().unwrap_or(0);
+    let low = sev_counts.get("low").copied().unwrap_or(0);
+    let info = sev_counts.get("info").copied().unwrap_or(0);
 
     let tokens = state.storage.token_totals().ok();
+    let in_tok = tokens.as_ref().map(|t| t.input_tokens).unwrap_or(0);
+    let out_tok = tokens.as_ref().map(|t| t.output_tokens).unwrap_or(0);
+    let cache_tok = tokens.as_ref().map(|t| t.cache_read_tokens).unwrap_or(0);
+    let cache_denom = in_tok + cache_tok;
+    let cache_hit_pct = if cache_denom > 0 {
+        ((cache_tok as f64 / cache_denom as f64) * 1000.0).round() / 10.0
+    } else {
+        0.0
+    };
+    let eff = state.engine.token_efficiency_stats();
+    let prompt_cache_enabled = state.get_bool_setting("prompt_cache_enabled", true);
     let today_tokens = state.storage.today_total_tokens().unwrap_or(0);
     let scripts = state.storage.list_custom_tools().unwrap_or_default();
     let total_script_uses: i64 = scripts.iter().map(|s| s.use_count).sum();
@@ -97,10 +117,13 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
         "tasks": {
             "total": tasks.len(),
             "running": running,
+            "queued": queued,
             "paused": paused,
             "completed": completed,
+            "concurrency_limit": conc_limit,
+            "default_workers": default_workers,
             "active": active_tasks,
-            "recent": tasks.into_iter().take(10).collect::<Vec<_>>(),
+            "recent": tasks.into_iter().take(50).collect::<Vec<_>>(),
         },
         "agents": agents,
         "reports": {
@@ -111,7 +134,7 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
             "recent": recent_reports,
         },
         "findings": {
-            "total": findings.len(),
+            "total": f_total,
             "open": open_f,
             "critical": crit,
             "high": high,
@@ -120,10 +143,20 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
             "info": info,
         },
         "tokens": {
-            "input_tokens": tokens.as_ref().map(|t| t.input_tokens).unwrap_or(0),
-            "output_tokens": tokens.as_ref().map(|t| t.output_tokens).unwrap_or(0),
-            "cache_read_tokens": tokens.as_ref().map(|t| t.cache_read_tokens).unwrap_or(0),
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cache_read_tokens": cache_tok,
             "today_tokens": today_tokens,
+        },
+        "token_efficiency": {
+            "prompt_cache_enabled": prompt_cache_enabled,
+            "cache_hit_pct": cache_hit_pct,
+            "planner_skips": eff.planner_skips,
+            "tool_dedup_hits": eff.tool_dedup_hits,
+            "intent_dedups": eff.intent_dedups,
+            "chars_distilled": eff.chars_distilled,
+            "context_folds": eff.context_folds,
+            "est_tokens_saved": eff.est_tokens_saved,
         },
         "scripts": {
             "total": scripts.len(),
@@ -153,17 +186,13 @@ pub struct DispatchReq {
     pub only_unprocessed: bool,
     #[serde(default)]
     pub collection_ids: Vec<i64>,
-    #[serde(default = "default_workers")]
-    pub max_workers: usize,
+    pub max_workers: Option<usize>,
     #[serde(default)]
     pub timeout_seconds: i64,
 }
 
 fn default_true() -> bool {
     true
-}
-fn default_workers() -> usize {
-    3
 }
 
 pub async fn dispatch_mission(
@@ -222,11 +251,16 @@ pub async fn dispatch_mission(
         }
     }
 
+    let max_workers = req
+        .max_workers
+        .filter(|&w| w > 0)
+        .unwrap_or_else(|| state.effective_default_workers())
+        .clamp(1, 64);
     match state.storage.create_task_full(
         &title,
         goal,
         req.description.trim(),
-        req.max_workers,
+        max_workers,
         &req.collection_ids,
         &asset_ids,
         req.timeout_seconds,

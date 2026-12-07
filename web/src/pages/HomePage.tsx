@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Send,
   ShieldAlert,
   Sparkles,
@@ -73,12 +74,24 @@ export function HomePage({
   const [scopeCat, setScopeCat] = useState("web_app");
   const [scopeColId, setScopeColId] = useState<string>("");
   const [dispatchAgent, setDispatchAgent] = useState("worker");
+  const [dispatchWorkers, setDispatchWorkers] = useState("");
   const [dispatching, setDispatching] = useState(false);
   const [collections, setCollections] = useState<CollectionItem[]>([]);
 
   // Active task detail drawer
   const [inspectTask, setInspectTask] = useState<Task | null>(null);
   const [taskActivity, setTaskActivity] = useState<Array<Record<string, unknown>>>([]);
+
+  // All-tasks & concurrency drawer
+  const [tasksDrawerOpen, setTasksDrawerOpen] = useState(false);
+  const [allTasks, setAllTasks] = useState<Task[]>([]);
+  const [loadingTasks, setLoadingTasks] = useState(false);
+  const [taskStatusFilter, setTaskStatusFilter] = useState<
+    "all" | "running" | "queued" | "paused" | "completed"
+  >("all");
+  const [workerEdits, setWorkerEdits] = useState<Record<number, string>>({});
+  const [savingTaskId, setSavingTaskId] = useState<number | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   // Agent roster & chat state
   const [selectedAgentKey, setSelectedAgentKey] = useState<string>("dispatcher");
@@ -160,11 +173,20 @@ export function HomePage({
       } else if (scopeMode === "collection" && scopeColId) {
         payload.collection_ids = [Number(scopeColId)];
       }
+      if (dispatchWorkers.trim()) {
+        const w = Number.parseInt(dispatchWorkers.trim(), 10);
+        if (!Number.isInteger(w) || w < 1 || w > 64) {
+          notify("error", "并发 Worker 数需为 1–64 的整数");
+          return;
+        }
+        payload.max_workers = w;
+      }
       const res = await api.post<{ task: Task; attached_assets: number }>(
         "/dispatch",
         payload
       );
       setGoal("");
+      setDispatchWorkers("");
       notify(
         "success",
         `任务 #${res.task.id} 已派发给 ${dispatchAgent}（关联 ${res.attached_assets} 个资产）`
@@ -177,13 +199,83 @@ export function HomePage({
     }
   };
 
+  const loadAllTasks = useCallback(async () => {
+    setLoadingTasks(true);
+    try {
+      const res = await api.get<{ items: Task[] }>("/tasks");
+      const list = res.items || [];
+      setAllTasks(list);
+      setWorkerEdits((prev) => {
+        const next: Record<number, string> = { ...prev };
+        for (const t of list) {
+          next[t.id] = String(t.max_workers);
+        }
+        return next;
+      });
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "加载任务列表失败");
+    } finally {
+      setLoadingTasks(false);
+    }
+  }, [notify]);
+
+  const openTasksDrawer = () => {
+    setTasksDrawerOpen(true);
+    void loadAllTasks();
+  };
+
   const handleTaskAction = async (tid: number, action: "pause" | "resume" | "stop") => {
     try {
       await api.post(`/tasks/${tid}/control`, { action });
       notify("info", `任务 #${tid} 已执行 ${action}`);
       onRefresh();
+      if (tasksDrawerOpen) {
+        void loadAllTasks();
+      }
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "操作失败");
+    }
+  };
+
+  const handleSaveTaskWorkers = async (taskId: number) => {
+    const raw = (workerEdits[taskId] ?? "").trim();
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 64) {
+      notify("error", "并发 Worker 数需为 1–64 的整数");
+      return;
+    }
+    setSavingTaskId(taskId);
+    try {
+      await api.patch<Task>(`/tasks/${taskId}`, { max_workers: parsed });
+      notify("success", `任务 #${taskId} 并行数已更新为 ${parsed}`);
+      await loadAllTasks();
+      onRefresh();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "更新并发数失败");
+    } finally {
+      setSavingTaskId(null);
+    }
+  };
+
+  const handleBatchPauseRunning = async () => {
+    const ids = allTasks.filter((t) => t.status === "running").map((t) => t.id);
+    if (ids.length === 0) {
+      notify("info", "当前没有运行中任务");
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      const res = await api.post<{ ok_ids: number[]; errors: unknown[] }>(
+        "/tasks/control/batch",
+        { ids, action: "pause" }
+      );
+      notify("success", `已暂停 ${res.ok_ids?.length ?? 0} 个运行中任务`);
+      await loadAllTasks();
+      onRefresh();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "批量暂停失败");
+    } finally {
+      setBatchBusy(false);
     }
   };
 
@@ -358,16 +450,16 @@ export function HomePage({
               <span>总调度运行态</span>
               <Activity className="w-4 h-4 text-emerald-500" />
             </div>
-            <div className="mt-2 flex items-baseline justify-between">
+            <div className="mt-2 flex items-baseline justify-between gap-2">
               <span className="text-2xl font-bold tabular-nums">
                 {summary?.tasks.running ?? 0}
                 <span className="text-xs font-normal text-slate-400 ml-1">运行中</span>
               </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                已完成 {summary?.tasks.completed ?? 0} / 总 {summary?.tasks.total ?? 0}
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                排队 {summary?.tasks.queued ?? 0} · 完成 {summary?.tasks.completed ?? 0} / 总 {summary?.tasks.total ?? 0}
               </span>
             </div>
-            <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between">
+            <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
               <span>脚本库复用</span>
               <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
                 {summary?.scripts.total_uses ?? 0} 次 ({summary?.scripts.total ?? 0} 个)
@@ -402,22 +494,26 @@ export function HomePage({
 
           <div className="sg-card p-4">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>算力消耗与隔离沙箱</span>
+              <span>算力与 Token 效率</span>
               <Cpu className="w-4 h-4 text-slate-700 dark:text-slate-200" />
             </div>
-            <div className="mt-2 flex items-baseline justify-between">
+            <div className="mt-2 flex items-baseline justify-between gap-2">
               <span className="text-2xl font-bold tabular-nums">
                 {formatNumber(summary?.tokens.today_tokens ?? 0)}
                 <span className="text-xs font-normal text-slate-400 ml-1">今日Token</span>
               </span>
-              <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 font-mono">
-                {summary?.sandbox.mode || "cgroup-v2"}
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono shrink-0">
+                KV 命中 {(summary?.token_efficiency?.cache_hit_pct ?? 0).toFixed(1)}%
               </span>
             </div>
-            <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between">
-              <span>活跃命令 / 截杀逃逸</span>
-              <span className="tabular-nums font-mono">
-                {summary?.sandbox.active_commands ?? 0} / {summary?.sandbox.total_escaped_killed ?? 0}
+            <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
+              <span className="truncate min-w-0 tabular-nums">
+                估省 {formatNumber(summary?.token_efficiency?.est_tokens_saved ?? 0)} · 跳过{" "}
+                {summary?.token_efficiency?.planner_skips ?? 0} · 去重{" "}
+                {summary?.token_efficiency?.tool_dedup_hits ?? 0}
+              </span>
+              <span className="tabular-nums font-mono shrink-0">
+                {summary?.sandbox.mode || "cgroup-v2"}
               </span>
             </div>
           </div>
@@ -468,11 +564,19 @@ export function HomePage({
               选定目标范围并指派任意 Agent 一键拉起执行
             </span>
           </div>
+          <button
+            type="button"
+            onClick={openTasksDrawer}
+            className="sg-btn-secondary text-xs py-1 px-2.5"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>全部任务与并行 ({summary?.tasks.total ?? 0})</span>
+          </button>
         </div>
 
         <form onSubmit={handleDispatch} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
           <input
-            className="sg-input md:col-span-5"
+            className="sg-input md:col-span-4"
             placeholder="输入调度目标（如：排查所有待处理 API 接口未授权访问并生成人话简报）"
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
@@ -520,6 +624,17 @@ export function HomePage({
             </div>
           )}
 
+          <input
+            type="number"
+            min={1}
+            max={64}
+            className="sg-input md:col-span-1 tabular-nums"
+            placeholder={`${summary?.tasks.default_workers ?? 3}并发`}
+            title="单任务并行 Worker 数（留空继承全局默认）"
+            value={dispatchWorkers}
+            onChange={(e) => setDispatchWorkers(e.target.value)}
+          />
+
           <select
             className="sg-input md:col-span-2"
             value={dispatchAgent}
@@ -561,7 +676,9 @@ export function HomePage({
                   <span className={`px-1.5 py-0.5 rounded border text-[10px] ${badge.cls}`}>
                     {badge.label}
                   </span>
-                  <span className="text-[10px] font-mono text-slate-400">@{t.agent_key}</span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    @{t.agent_key} · {t.max_workers}W
+                  </span>
                   {t.status === "running" && (
                     <button
                       onClick={() => handleTaskAction(t.id, "pause")}
@@ -580,7 +697,7 @@ export function HomePage({
                       <Play className="w-3 h-3" />
                     </button>
                   )}
-                  {(t.status === "running" || t.status === "paused") && (
+                  {(t.status === "running" || t.status === "paused" || t.status === "queued") && (
                     <button
                       onClick={() => handleTaskAction(t.id, "stop")}
                       className="p-0.5 text-rose-500 hover:bg-rose-500/10 rounded"
@@ -913,6 +1030,190 @@ export function HomePage({
             </div>
           </div>
         )}
+      </Drawer>
+
+      {/* All-Tasks & Concurrency Management Drawer */}
+      <Drawer
+        open={tasksDrawerOpen}
+        onClose={() => setTasksDrawerOpen(false)}
+        title="全部任务与并行调度"
+        subtitle={`全局并行上限 ${summary?.tasks.concurrency_limit ?? 3} 任务 · 新任务默认 ${summary?.tasks.default_workers ?? 3} Worker`}
+      >
+        <div className="space-y-4 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { key: "all", label: `全部 (${allTasks.length})` },
+                  {
+                    key: "running",
+                    label: `运行中 (${allTasks.filter((t) => t.status === "running").length})`,
+                  },
+                  {
+                    key: "queued",
+                    label: `排队 (${allTasks.filter((t) => t.status === "queued").length})`,
+                  },
+                  {
+                    key: "paused",
+                    label: `已暂停 (${allTasks.filter((t) => t.status === "paused").length})`,
+                  },
+                  {
+                    key: "completed",
+                    label: `已完成 (${allTasks.filter((t) => t.status === "completed").length})`,
+                  },
+                ] as const
+              ).map((tabItem) => (
+                <button
+                  key={tabItem.key}
+                  type="button"
+                  onClick={() => setTaskStatusFilter(tabItem.key)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                    taskStatusFilter === tabItem.key
+                      ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
+                      : "border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-[#EEEAE0] dark:hover:bg-[#22201D]"
+                  }`}
+                >
+                  {tabItem.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {allTasks.some((t) => t.status === "running") && (
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={handleBatchPauseRunning}
+                  className="sg-btn-secondary text-xs py-1 px-2.5 text-amber-700 dark:text-amber-300"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                  <span>{batchBusy ? "处理中..." : "批量暂停运行中"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={loadingTasks}
+                onClick={() => void loadAllTasks()}
+                className="sg-btn-secondary text-xs py-1 px-2.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingTasks ? "animate-spin" : ""}`} />
+                <span>刷新</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {allTasks.filter((t) =>
+              taskStatusFilter === "all" ? true : t.status === taskStatusFilter
+            ).length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                {loadingTasks ? "加载任务列表中..." : "当前筛选条件下暂无任务"}
+              </div>
+            ) : (
+              allTasks
+                .filter((t) =>
+                  taskStatusFilter === "all" ? true : t.status === taskStatusFilter
+                )
+                .map((t) => {
+                  const badge = TASK_STATUS_BADGE[t.status] || TASK_STATUS_BADGE.stopped;
+                  const canResume =
+                    t.status === "paused" || t.status === "stopped" || t.status === "failed";
+                  const canStop =
+                    t.status === "running" || t.status === "paused" || t.status === "queued";
+                  return (
+                    <div
+                      key={t.id}
+                      className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#151412] space-y-2 min-w-0"
+                    >
+                      <div className="flex items-start justify-between gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTasksDrawerOpen(false);
+                            void openTaskInspector(t);
+                          }}
+                          className="text-left min-w-0 flex-1 hover:underline"
+                          title={t.goal}
+                        >
+                          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            #{t.id} {t.title}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                            {t.goal}
+                          </div>
+                        </button>
+                        <span className={`px-1.5 py-0.5 rounded border text-[10px] shrink-0 ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          @{t.agent_key} · 第 {t.round_no} 轮 · {formatTimeAgo(t.updated_at)}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">并发</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={64}
+                            aria-label={`任务 #${t.id} 并行数`}
+                            className="w-16 sg-input py-1 px-2 text-xs tabular-nums"
+                            value={workerEdits[t.id] ?? String(t.max_workers)}
+                            onChange={(e) =>
+                              setWorkerEdits((prev) => ({ ...prev, [t.id]: e.target.value }))
+                            }
+                          />
+                          <button
+                            type="button"
+                            disabled={savingTaskId === t.id}
+                            onClick={() => void handleSaveTaskWorkers(t.id)}
+                            className="sg-btn-secondary text-xs py-1 px-2"
+                          >
+                            {savingTaskId === t.id ? "保存中" : "保存"}
+                          </button>
+
+                          {t.status === "running" && (
+                            <button
+                              type="button"
+                              onClick={() => void handleTaskAction(t.id, "pause")}
+                              className="sg-btn-secondary text-xs py-1 px-2 text-amber-600 dark:text-amber-300"
+                              title="暂停"
+                            >
+                              <Pause className="w-3 h-3" />
+                              <span>暂停</span>
+                            </button>
+                          )}
+                          {canResume && (
+                            <button
+                              type="button"
+                              onClick={() => void handleTaskAction(t.id, "resume")}
+                              className="sg-btn-secondary text-xs py-1 px-2 text-emerald-700 dark:text-emerald-300"
+                              title="继续"
+                            >
+                              <Play className="w-3 h-3" />
+                              <span>继续</span>
+                            </button>
+                          )}
+                          {canStop && (
+                            <button
+                              type="button"
+                              onClick={() => void handleTaskAction(t.id, "stop")}
+                              className="sg-btn-secondary text-xs py-1 px-2 text-rose-600 dark:text-rose-300"
+                              title="停止"
+                            >
+                              <Square className="w-3 h-3" />
+                              <span>停止</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+            )}
+          </div>
+        </div>
       </Drawer>
     </div>
   );

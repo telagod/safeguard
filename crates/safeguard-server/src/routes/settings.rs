@@ -58,6 +58,11 @@ pub struct PutSettingsReq {
     pub auto_evolve: Option<bool>,
     pub default_agent_key: Option<String>,
     pub sandbox_cmd_timeout_secs: Option<usize>,
+    pub prompt_cache_enabled: Option<bool>,
+    pub planner_idle_skip: Option<bool>,
+    pub tool_output_distill: Option<bool>,
+    pub tool_dedup_enabled: Option<bool>,
+    pub context_fold_chars: Option<usize>,
     pub ext: Option<serde_json::Map<String, Value>>,
 }
 
@@ -110,10 +115,11 @@ fn settings_payload(state: &AppState) -> Value {
             b.trim().to_string()
         }
     };
-    let workers = read_usize(state, "workers", state.cfg.max_workers.max(1));
+    let workers = state.effective_default_workers();
     let conc_limit = read_usize(state, "task_concurrency_limit", 5);
     let digest_min = read_usize(state, "notify_digest_interval_min", 15);
     let cmd_timeout = read_usize(state, "sandbox_cmd_timeout_secs", 120);
+    let fold_chars = read_usize(state, "context_fold_chars", 48_000).clamp(12_000, 256_000);
     let default_agent = {
         let s = read_str(state, "default_agent_key", "dispatcher");
         if s.trim().is_empty() {
@@ -163,6 +169,11 @@ fn settings_payload(state: &AppState) -> Value {
         "auto_evolve": state.get_bool_setting("auto_evolve", true),
         "default_agent_key": default_agent,
         "sandbox_cmd_timeout_secs": cmd_timeout,
+        "prompt_cache_enabled": state.get_bool_setting("prompt_cache_enabled", true),
+        "planner_idle_skip": state.get_bool_setting("planner_idle_skip", true),
+        "tool_output_distill": state.get_bool_setting("tool_output_distill", true),
+        "tool_dedup_enabled": state.get_bool_setting("tool_dedup_enabled", true),
+        "context_fold_chars": fold_chars,
         "ext": ext,
     })
 }
@@ -215,6 +226,11 @@ pub async fn get_settings_schema() -> impl IntoResponse {
                             { "key": "workers", "label": "单任务默认并发 Worker 数", "type": "number", "min": 1, "max": 64, "default": 3 },
                             { "key": "task_concurrency_enabled", "label": "限制同时运行任务上限", "type": "boolean", "default": false },
                             { "key": "task_concurrency_limit", "label": "最大并行任务数", "type": "number", "min": 1, "max": 64, "default": 5 },
+                            { "key": "prompt_cache_enabled", "label": "启用 KV Prompt 缓存 (大幅降低重复输入 Token)", "type": "boolean", "default": true },
+                            { "key": "planner_idle_skip", "label": "开启零消耗调度门控 (无变更或积压时跳过空转规划)", "type": "boolean", "default": true },
+                            { "key": "tool_output_distill", "label": "工具输出智能蒸馏 (过滤噪声并保留首尾关键信息)", "type": "boolean", "default": true },
+                            { "key": "tool_dedup_enabled", "label": "只读工具短期去重缓存 (90秒 TTL)", "type": "boolean", "default": true },
+                            { "key": "context_fold_chars", "label": "长对话自动折叠阈值 (字符数)", "type": "number", "min": 12000, "max": 256000, "default": 48000 },
                             { "key": "sandbox_cmd_timeout_secs", "label": "单命令默认超时 (秒)", "type": "number", "min": 5, "max": 600, "default": 120 },
                             { "key": "auto_plain_report", "label": "任务完成后自动生成人话简报", "type": "boolean", "default": true },
                             { "key": "auto_evolve", "label": "任务完成后自动复盘并提出进化建议", "type": "boolean", "default": true },
@@ -385,11 +401,27 @@ pub async fn put_settings(
         ("notify_enabled", req.notify_enabled),
         ("auto_plain_report", req.auto_plain_report),
         ("auto_evolve", req.auto_evolve),
+        ("prompt_cache_enabled", req.prompt_cache_enabled),
+        ("planner_idle_skip", req.planner_idle_skip),
+        ("tool_output_distill", req.tool_output_distill),
+        ("tool_dedup_enabled", req.tool_dedup_enabled),
     ] {
         if let Some(v) = val_opt
             && let Err(e) = state.set_bool_setting(key, v)
         {
             return bad_req(e);
+        }
+    }
+
+    if let Some(chars) = req.context_fold_chars {
+        if !(12_000..=256_000).contains(&chars) {
+            return bad_req("context_fold_chars 需在 12000 到 256000 之间");
+        }
+        if let Err(e) = state
+            .storage
+            .set_setting("context_fold_chars", &chars.to_string())
+        {
+            return bad_req(e.to_string());
         }
     }
 

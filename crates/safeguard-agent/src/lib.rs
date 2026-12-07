@@ -14,6 +14,7 @@ pub mod retester;
 pub mod runner;
 pub mod shell;
 pub mod side_question;
+pub mod token_opt;
 pub mod tools;
 pub mod workspace;
 
@@ -485,6 +486,9 @@ mod tests {
             counters: std::sync::Mutex::new(tools::RunCounters::default()),
             retest_id: None,
             engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
             cancel_rx: c_rx,
         });
         let (msg, is_err) = tools::execute_tool(
@@ -705,6 +709,9 @@ mod tests {
             counters: std::sync::Mutex::new(tools::RunCounters::default()),
             retest_id: None,
             engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
             cancel_rx: c_rx.clone(),
         });
 
@@ -802,6 +809,9 @@ mod tests {
             counters: std::sync::Mutex::new(tools::RunCounters::default()),
             retest_id: None,
             engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
             cancel_rx,
         })
     }
@@ -1204,6 +1214,9 @@ mod tests {
             counters: std::sync::Mutex::new(tools::RunCounters::default()),
             retest_id: None,
             engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
             cancel_rx: c_rx,
         });
         let (out, err) =
@@ -1255,6 +1268,104 @@ mod tests {
         assert_eq!(applied.status, "applied");
         assert!(skill_dir.join("graphql-audit/SKILL.md").is_file());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pause_releases_concurrency_slot_and_planner_gate_skips_backlog() {
+        let dir = temp_dir("pause_slot_gate");
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+        let engine = Arc::new(ExplorationEngine::new(
+            st.clone(),
+            guard,
+            dir.clone(),
+            dir.join("skills"),
+            None,
+        ));
+        engine.set_max_concurrent_tasks(1);
+
+        struct GateLlm {
+            planner_calls: AtomicUsize,
+        }
+        impl LlmProvider for GateLlm {
+            fn complete<'a>(
+                &'a self,
+                req: &'a LlmRequest,
+            ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    if req.system.contains("Round 0") {
+                        return Ok(LlmResponse {
+                            message: Message::assistant_text("ok"),
+                            usage: Usage::default(),
+                            stop_reason: "stop".into(),
+                        });
+                    }
+                    if req.system.contains("Planner") {
+                        self.planner_calls.fetch_add(1, Ordering::SeqCst);
+                        return Ok(LlmResponse {
+                            message: Message::assistant_text("waiting on backlog"),
+                            usage: Usage::default(),
+                            stop_reason: "stop".into(),
+                        });
+                    }
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    Ok(LlmResponse {
+                        message: Message::assistant_text("done"),
+                        usage: Usage::default(),
+                        stop_reason: "stop".into(),
+                    })
+                })
+            }
+        }
+        let llm = Arc::new(GateLlm {
+            planner_calls: AtomicUsize::new(0),
+        });
+        let prov: DynProvider = llm.clone();
+        engine.set_provider(Some(prov));
+
+        let t1 = st.create_task("T1", "Goal 1", "", 1, &[]).unwrap();
+        let t2 = st.create_task("T2", "Goal 2", "", 1, &[]).unwrap();
+        // Pre-fill 4 open intents on T1 so planner gate skips with backlog_full once round_no > 0
+        for idx in 0..4 {
+            st.add_exploration_node(
+                t1.id,
+                safeguard_core::exploration::NodeKind::Intent,
+                "open",
+                50,
+                &format!("Queued work item {idx}"),
+                &json!({}),
+                "planner",
+                &[],
+                safeguard_core::exploration::EdgeRel::Spawns,
+                &[],
+            )
+            .unwrap();
+        }
+        st.increment_task_round(t1.id).unwrap();
+
+        engine.start_task(t1.id).await.unwrap();
+        engine.start_task(t2.id).await.unwrap();
+        assert_eq!(st.get_task(t2.id).unwrap().unwrap().status, TaskStatus::Queued);
+
+        // Allow spawned planner_loop on t1 to evaluate the zero-token backlog gate before pausing.
+        for _ in 0..40 {
+            if engine.token_efficiency_stats().planner_skips >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(engine.token_efficiency_stats().planner_skips >= 1);
+        assert_eq!(llm.planner_calls.load(Ordering::SeqCst), 0);
+
+        // Pausing t1 must release the single parallel slot and immediately promote t2 to Running!
+        engine.pause_task(t1.id).await.unwrap();
+        assert_eq!(st.get_task(t1.id).unwrap().unwrap().status, TaskStatus::Paused);
+        assert_eq!(st.get_task(t2.id).unwrap().unwrap().status, TaskStatus::Running);
+
+        engine.stop_task(t1.id).await.unwrap();
+        engine.stop_task(t2.id).await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

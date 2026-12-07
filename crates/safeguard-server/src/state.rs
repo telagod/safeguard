@@ -210,6 +210,17 @@ impl AppState {
         }
     }
 
+    pub fn effective_default_workers(&self) -> usize {
+        self.storage
+            .get_setting("workers")
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| self.cfg.max_workers.max(1))
+            .clamp(1, 64)
+    }
+
     pub fn apply_runtime_settings(&self) -> Result<(), String> {
         let gp = self.effective_global_proxy();
         let cap = self.get_bool_setting("traffic_capture", true);
@@ -228,6 +239,31 @@ impl AppState {
         self.engine.set_traffic_capture(cap);
         self.engine
             .set_max_concurrent_tasks(if conc_on { conc_limit } else { 64 });
+
+        let prompt_cache = self.get_bool_setting("prompt_cache_enabled", true);
+        safeguard_llm::set_prompt_cache_enabled(prompt_cache);
+
+        let planner_skip = self.get_bool_setting("planner_idle_skip", true);
+        let distill = self.get_bool_setting("tool_output_distill", true);
+        let dedup = self.get_bool_setting("tool_dedup_enabled", true);
+        let fold_chars = self
+            .storage
+            .get_setting("context_fold_chars")
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&n| n >= 12_000)
+            .unwrap_or(48_000);
+        self.engine
+            .token_opt()
+            .apply(planner_skip, distill, dedup, fold_chars);
+
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let eng = self.engine.clone();
+            tokio::spawn(async move {
+                eng.promote_queued().await;
+            });
+        }
 
         let handle_opt = self.proxy_handle.lock().expect("proxy handle lock").clone();
         if let Some(h) = handle_opt {

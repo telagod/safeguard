@@ -1879,14 +1879,21 @@ mod tests {
             "/api/v1/settings",
             Some(&token),
             Some(json!({
+                "workers": 12,
                 "auto_plain_report": true,
                 "auto_evolve": false,
+                "prompt_cache_enabled": true,
+                "planner_idle_skip": true,
+                "context_fold_chars": 36000,
                 "ext": { "team_tag": "redteam-alpha" }
             })),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
+        assert_eq!(set_res["workers"], 12);
         assert_eq!(set_res["auto_evolve"], false);
+        assert_eq!(set_res["prompt_cache_enabled"], true);
+        assert_eq!(set_res["context_fold_chars"], 36000);
         assert_eq!(set_res["ext"]["team_tag"], "redteam-alpha");
 
         // 3. Agent Builder Chat + Create + Capabilities + Dispatch
@@ -1927,6 +1934,7 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::CREATED);
         assert_eq!(disp["task"]["agent_key"], "api_swagger_bot");
+        assert_eq!(disp["task"]["max_workers"], 12);
         assert_eq!(disp["attached_assets"], 1);
         let disp_tid = disp["task"]["id"].as_i64().unwrap();
 
@@ -1958,6 +1966,9 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert!(summary["agents"].as_array().unwrap().len() >= 6);
         assert_eq!(summary["assets"]["total"], 2);
+        assert_eq!(summary["tasks"]["default_workers"], 12);
+        assert_eq!(summary["token_efficiency"]["prompt_cache_enabled"], true);
+        assert!(summary["token_efficiency"]["cache_hit_pct"].is_number());
 
         let (st, evo) = json_req(
             &app,

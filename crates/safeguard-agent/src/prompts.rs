@@ -3,13 +3,29 @@ use safeguard_storage::Storage;
 use safeguard_storage::exploration::GraphOverview;
 use safeguard_storage::orchestration_ext::{AgentRecord, CustomTool};
 
+pub fn planner_system_prompt_static(
+    storage: &Storage,
+    goal: &str,
+    description: &str,
+    constraints: &[safeguard_core::exploration::TaskConstraint],
+    skills: &[SkillMeta],
+) -> String {
+    let base = build_static_planner_prompt(goal, description, constraints, skills);
+    apply_agent_override(storage, "planner", &base)
+}
+
 pub fn planner_system_prompt_for(
     storage: &Storage,
     overview: &GraphOverview,
     skills: &[SkillMeta],
 ) -> String {
-    let base = planner_system_prompt(overview, skills);
-    apply_agent_override(storage, "planner", &base)
+    planner_system_prompt_static(
+        storage,
+        &overview.task.goal,
+        &overview.task.description,
+        &overview.constraints,
+        skills,
+    )
 }
 
 pub fn worker_system_prompt_for(
@@ -45,6 +61,20 @@ fn apply_agent_override(storage: &Storage, key: &str, builtin: &str) -> String {
 }
 
 pub fn planner_system_prompt(overview: &GraphOverview, skills: &[SkillMeta]) -> String {
+    build_static_planner_prompt(
+        &overview.task.goal,
+        &overview.task.description,
+        &overview.constraints,
+        skills,
+    )
+}
+
+fn build_static_planner_prompt(
+    goal: &str,
+    description: &str,
+    constraints: &[safeguard_core::exploration::TaskConstraint],
+    skills: &[SkillMeta],
+) -> String {
     let mut out = String::from(
         "你是 Safeguard 自主渗透测试系统的 Planner（唯一意图生成器）。\n\
          你的职责是阅读当前探索图态势、任务范围和约束，只在有未覆盖的明确方向时调用 spawn_intent 派发高价值意图；\n\
@@ -55,21 +85,14 @@ pub fn planner_system_prompt(overview: &GraphOverview, skills: &[SkillMeta]) -> 
          3. 严格遵守操作约束。\n\n",
     );
 
-    out.push_str(&format!("## 任务目标\n{}\n", overview.task.goal));
-    if !overview.task.description.trim().is_empty() {
-        out.push_str(&format!("说明：{}\n", overview.task.description));
+    out.push_str(&format!("## 任务目标\n{}\n", goal));
+    if !description.trim().is_empty() {
+        out.push_str(&format!("说明：{}\n", description));
     }
-    out.push_str(&format!(
-        "\n## 当前态势\nRound: {} | 范围内资产: {} | 已测: {} ({:.1}%)\n",
-        overview.round_no,
-        overview.coverage.scoped_total,
-        overview.coverage.tested_total,
-        overview.coverage.coverage_pct
-    ));
 
-    if !overview.constraints.is_empty() {
+    if !constraints.is_empty() {
         out.push_str("\n## 操作约束\n");
-        for c in &overview.constraints {
+        for c in constraints {
             out.push_str(&format!("- [{}] {}\n", c.kind, c.text));
         }
     }
