@@ -5980,7 +5980,7 @@ bodyHtml: `
 <label class="field" style="margin-top:10px">Base URL<input id="lm-url" value="${UI.esc(p ? p.base_url || "" : "")}" placeholder="如 https://api.openai.com/v1"></label>
 <div class="form-grid" style="margin-top:10px">
 <label class="field">API Key<input id="lm-key" type="password" autocomplete="new-password" placeholder="${UI.esc(keyHint)}"></label>
-<label class="field">模型专用代理 (Proxy)<input id="lm-proxy" value="${UI.esc(p ? p.proxy || "" : "")}" placeholder="留空沿用全局代理，如 socks5://127.0.0.1:1080"></label>
+<label class="field">模型专用代理 (Proxy)<input id="lm-proxy" value="${UI.esc(p ? p.proxy || "" : "")}" placeholder="可选模型专用代理，留空直连 (如 socks5://127.0.0.1:1080)"></label>
 </div>
 <div class="toolbar" style="margin-top:10px">
 <button class="btn sm" id="lm-fetch-models">拉取远程模型</button>

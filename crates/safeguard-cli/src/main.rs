@@ -301,10 +301,14 @@ async fn serve(cfg: AppConfig) -> Result<()> {
     let notify_stop = state.notify.clone().spawn();
     let sched_stop = safeguard_server::scheduler::spawn_scheduler(state.clone());
 
-    // Resume any previously running tasks cleanly
+    // Resume only actively running/settling tasks on boot (never wake Paused/Queued tasks)
     if let Ok(tasks) = state.storage.list_tasks() {
         for t in tasks {
-            if !t.status.is_terminal() {
+            if matches!(
+                t.status,
+                safeguard_core::exploration::TaskStatus::Running
+                    | safeguard_core::exploration::TaskStatus::Settling
+            ) {
                 let _ = state.engine.start_task(t.id).await;
             }
         }
@@ -316,9 +320,22 @@ async fn serve(cfg: AppConfig) -> Result<()> {
         .with_context(|| format!("bind HTTP server on {listen_addr}"))?;
     info!(addr = %listener.local_addr()?, "safeguard HTTP API & Console listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
+    let srv = std::future::IntoFuture::into_future(
+        axum::serve(listener, app).with_graceful_shutdown(async move {
+            let _ = drain_rx.await;
+        }),
+    );
+    tokio::pin!(srv);
+    tokio::select! {
+        res = &mut srv => {
+            res?;
+        }
+        _ = shutdown_signal() => {
+            let _ = drain_tx.send(());
+            let _ = tokio::time::timeout(Duration::from_secs(3), &mut srv).await;
+        }
+    }
 
     let _ = sched_stop.send(true);
     let _ = notify_stop.send(true);

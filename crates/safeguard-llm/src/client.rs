@@ -37,6 +37,45 @@ struct RateGate {
     last_call: Option<Instant>,
 }
 
+pub fn resolve_openai_chat_url(base_url: &str) -> String {
+    let mut b = base_url.trim().trim_end_matches('/');
+    if b.is_empty() {
+        return "https://api.openai.com/v1/chat/completions".to_string();
+    }
+    if let Some(stripped) = b.strip_suffix("/chat/completions") {
+        b = stripped.trim_end_matches('/');
+    }
+    format!("{b}/chat/completions")
+}
+
+pub fn resolve_anthropic_messages_url(base_url: &str) -> String {
+    let mut b = base_url.trim().trim_end_matches('/');
+    if b.is_empty() {
+        return "https://api.anthropic.com/v1/messages".to_string();
+    }
+    if let Some(stripped) = b.strip_suffix("/v1/messages") {
+        b = stripped.trim_end_matches('/');
+    } else if let Some(stripped) = b.strip_suffix("/messages") {
+        b = stripped.trim_end_matches('/');
+    }
+    if b.ends_with("/v1") {
+        format!("{b}/messages")
+    } else {
+        format!("{b}/v1/messages")
+    }
+}
+
+pub fn resolve_openai_responses_url(base_url: &str) -> String {
+    let mut b = base_url.trim().trim_end_matches('/');
+    if b.is_empty() {
+        return "https://api.openai.com/v1/responses".to_string();
+    }
+    if let Some(stripped) = b.strip_suffix("/responses") {
+        b = stripped.trim_end_matches('/');
+    }
+    format!("{b}/responses")
+}
+
 pub struct HttpLlmProvider {
     cfg: ProfileConfig,
     client: Client,
@@ -103,12 +142,7 @@ impl HttpLlmProvider {
     }
 
     async fn call_openai(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
-        let base = if self.cfg.base_url.trim().is_empty() {
-            "https://api.openai.com/v1"
-        } else {
-            self.cfg.base_url.trim().trim_end_matches('/')
-        };
-        let url = format!("{base}/chat/completions");
+        let url = resolve_openai_chat_url(&self.cfg.base_url);
 
         let mut msgs = Vec::new();
         if !req.system.trim().is_empty() {
@@ -238,12 +272,7 @@ impl HttpLlmProvider {
     }
 
     async fn call_anthropic(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
-        let base = if self.cfg.base_url.trim().is_empty() {
-            "https://api.anthropic.com/v1"
-        } else {
-            self.cfg.base_url.trim().trim_end_matches('/')
-        };
-        let url = format!("{base}/messages");
+        let url = resolve_anthropic_messages_url(&self.cfg.base_url);
 
         let mut msgs = Vec::new();
         for m in &req.messages {
@@ -328,12 +357,7 @@ impl HttpLlmProvider {
     }
 
     async fn call_openai_responses(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
-        let base = if self.cfg.base_url.trim().is_empty() {
-            "https://api.openai.com/v1"
-        } else {
-            self.cfg.base_url.trim().trim_end_matches('/')
-        };
-        let url = format!("{base}/responses");
+        let url = resolve_openai_responses_url(&self.cfg.base_url);
 
         let mut input_items = Vec::new();
         for m in &req.messages {
@@ -891,5 +915,45 @@ mod tests {
         assert_eq!(r_resp.message.text(), "done");
         assert_eq!(r_resp.message.tool_uses()[0].1, "web_fetch");
         assert_eq!(r_resp.usage.input_tokens, 20);
+    }
+
+    #[test]
+    fn resolves_provider_endpoint_urls_cleanly() {
+        assert_eq!(
+            resolve_anthropic_messages_url(""),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            resolve_anthropic_messages_url("https://www.lmnio.com"),
+            "https://www.lmnio.com/v1/messages"
+        );
+        assert_eq!(
+            resolve_anthropic_messages_url("https://www.lmnio.com/"),
+            "https://www.lmnio.com/v1/messages"
+        );
+        assert_eq!(
+            resolve_anthropic_messages_url("https://api.anthropic.com/v1"),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            resolve_anthropic_messages_url("https://www.lmnio.com/v1/messages"),
+            "https://www.lmnio.com/v1/messages"
+        );
+        assert_eq!(
+            resolve_openai_chat_url(""),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_openai_chat_url("https://proxy.example/v1/chat/completions/"),
+            "https://proxy.example/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_openai_responses_url(""),
+            "https://api.openai.com/v1/responses"
+        );
+        assert_eq!(
+            resolve_openai_responses_url("https://proxy.example/v1/responses"),
+            "https://proxy.example/v1/responses"
+        );
     }
 }
