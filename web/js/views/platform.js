@@ -1722,13 +1722,14 @@ const PlatformView = (() => {
             <div class="feed-item tnum">进程 RSS 内存: <strong>${UI.fmtBytes(state.metrics && state.metrics.rss_bytes)}</strong></div>
           </div>
 
-          <div class="card-title" style="margin-bottom:8px">修改控制台密码 (Argon2id)</div>
+          <div class="card-title" style="margin-bottom:8px">修改控制台账号与密码 (Argon2id)</div>
           <div class="form-grid">
-            <input id="pw-old" type="password" placeholder="当前密码">
-            <input id="pw-new" type="password" placeholder="新密码 (至少8位)">
+            <input id="pw-user" autocomplete="username" placeholder="新用户名 (可选，留空不变)">
+            <input id="pw-old" type="password" autocomplete="current-password" placeholder="当前密码">
+            <input id="pw-new" type="password" autocomplete="new-password" placeholder="新密码 (至少8位，留空不变)">
           </div>
           <div class="toolbar" style="margin-top:10px;margin-bottom:0">
-            <button class="btn primary sm" id="pw-save">更新密码</button>
+            <button class="btn primary sm" id="pw-save">更新账号凭据</button>
             <div class="spacer"></div>
             <button class="btn danger sm" id="sys-logout">退出登录</button>
           </div>
@@ -1869,9 +1870,13 @@ description: JWT signing and claim bypass checks
     bd.querySelector("#pw-save")?.addEventListener("click", async () => {
       const old_password = bd.querySelector("#pw-old").value;
       const new_password = bd.querySelector("#pw-new").value;
+      const new_username = bd.querySelector("#pw-user")?.value.trim() || "";
+      const body = { old_password, new_password };
+      if (new_username) body.new_username = new_username;
       try {
-        await Api.post("/auth/change-password", { old_password, new_password });
-        UI.toast("密码已更新，请牢记新密码", "ok");
+        await Api.post("/auth/change-password", body);
+        UI.toast("账号凭据已更新，请牢记新凭据", "ok");
+        if (bd.querySelector("#pw-user")) bd.querySelector("#pw-user").value = "";
         bd.querySelector("#pw-old").value = "";
         bd.querySelector("#pw-new").value = "";
       } catch (e) {

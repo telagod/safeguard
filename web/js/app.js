@@ -53,15 +53,16 @@ const App = (() => {
             <div class="brand-mark">${UI.icon("shield", 18)}</div>
             <div class="brand-copy">
               <div class="brand-title" style="font-size:16px">Safeguard 安全指挥台</div>
-              <div class="brand-sub">${initialized ? "请输入控制台凭据以访问" : "首次部署 · 设置管理员密码 (至少 8 位)"}</div>
+              <div class="brand-sub">${initialized ? "请输入管理员用户名与密码登录" : "首次初始化 · 设置管理员用户名与密码 (密码至少 8 位)"}</div>
             </div>
           </div>
+          <label class="field" style="margin-bottom:10px">用户名<input id="auth-user" name="username" autocomplete="username" value="" placeholder="${initialized ? "输入管理员用户名" : "设置管理员用户名 (2-64位，如 admin)"}" autofocus></label>
+          <label class="field" style="margin-bottom:10px">${initialized ? "密码" : "设置密码"}<input id="auth-pass" name="password" type="password" autocomplete="${initialized ? "current-password" : "new-password"}" placeholder="${initialized ? "••••••••" : "设置强密码 (至少 8 位)"}"></label>
           ${
             initialized
-              ? `<label class="field" style="margin-bottom:10px">用户名<input id="auth-user" name="username" autocomplete="username" value="SAFEGUARD"></label>`
-              : ""
+              ? ""
+              : `<label class="field" style="margin-bottom:14px">确认密码<input id="auth-pass2" name="password_confirm" type="password" autocomplete="new-password" placeholder="再次输入密码确认"></label>`
           }
-          <label class="field" style="margin-bottom:14px">控制台密码<input id="auth-pass" name="password" type="password" autocomplete="${initialized ? "current-password" : "new-password"}" placeholder="••••••••" autofocus></label>
           <div id="auth-err" class="wrap-any" style="color:var(--danger);margin-bottom:10px;min-height:18px;font-size:12px"></div>
           <button class="btn primary" id="auth-submit" type="submit" style="width:100%;height:36px">${initialized ? "登录控制台" : "初始化并进入"}</button>
         </form>
@@ -69,18 +70,34 @@ const App = (() => {
 
     root.querySelector("#auth-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      const username = root.querySelector("#auth-user")?.value.trim() || "";
       const password = root.querySelector("#auth-pass").value;
       const errBox = root.querySelector("#auth-err");
       const btn = root.querySelector("#auth-submit");
       errBox.textContent = "";
+      if (!username) {
+        errBox.textContent = "请输入用户名";
+        return;
+      }
+      if (!initialized) {
+        const pass2 = root.querySelector("#auth-pass2")?.value || "";
+        if (password.length < 8) {
+          errBox.textContent = "密码长度至少 8 位";
+          return;
+        }
+        if (password !== pass2) {
+          errBox.textContent = "两次输入的密码不一致";
+          return;
+        }
+      } else if (!password) {
+        errBox.textContent = "请输入密码";
+        return;
+      }
       btn.disabled = true;
       try {
         const res = initialized
-          ? await Api.post("/auth/login", {
-              username: root.querySelector("#auth-user")?.value.trim() || "SAFEGUARD",
-              password,
-            }, { auth: false })
-          : await Api.post("/auth/init", { password }, { auth: false });
+          ? await Api.post("/auth/login", { username, password }, { auth: false })
+          : await Api.post("/auth/init", { username, password }, { auth: false });
         Api.setToken(res.token);
         initialized = true;
         renderShell();

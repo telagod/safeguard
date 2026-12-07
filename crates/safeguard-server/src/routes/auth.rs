@@ -7,12 +7,15 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::auth::{
-    AUTH_PASS_KEY, extract_token, hash_password, sign_jwt, verify_jwt, verify_password,
+    AUTH_PASS_KEY, AUTH_USER_KEY, extract_token, hash_password, sign_jwt, verify_jwt,
+    verify_password,
 };
 use crate::state::AppState;
 
 #[derive(Deserialize)]
 pub struct InitReq {
+    #[serde(default)]
+    pub username: Option<String>,
     pub password: String,
 }
 
@@ -25,7 +28,23 @@ pub struct LoginReq {
 #[derive(Deserialize)]
 pub struct ChangePasswordReq {
     pub old_password: String,
+    #[serde(default)]
     pub new_password: String,
+    #[serde(default)]
+    pub new_username: Option<String>,
+}
+
+fn validate_username(raw: &str) -> Result<String, &'static str> {
+    let u = raw.trim();
+    let len = u.chars().count();
+    if !(2..=64).contains(&len)
+        || !u
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'))
+    {
+        return Err("用户名需为 2-64 位字母、数字或 . _ - @");
+    }
+    Ok(u.to_string())
 }
 
 pub async fn status(State(state): State<AppState>) -> impl IntoResponse {
@@ -40,6 +59,15 @@ pub async fn status(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 pub async fn init(State(state): State<AppState>, Json(req): Json<InitReq>) -> impl IntoResponse {
+    let username = match req.username.as_deref() {
+        None => "SAFEGUARD".to_string(),
+        Some(raw) => match validate_username(raw) {
+            Ok(u) => u,
+            Err(msg) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
+            }
+        },
+    };
     if req.password.chars().count() < 8 {
         return (
             StatusCode::BAD_REQUEST,
@@ -58,14 +86,23 @@ pub async fn init(State(state): State<AppState>, Json(req): Json<InitReq>) -> im
         }
     };
     match state.storage.insert_setting_if_absent(AUTH_PASS_KEY, &hash) {
-        Ok(true) => match sign_jwt(&state.jwt_key) {
-            Ok(tok) => Json(json!({ "token": tok })).into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e })),
-            )
-                .into_response(),
-        },
+        Ok(true) => {
+            if let Err(e) = state.storage.set_setting(AUTH_USER_KEY, &username) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+            match sign_jwt(&state.jwt_key, &username) {
+                Ok(tok) => Json(json!({ "token": tok, "username": username })).into_response(),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e })),
+                )
+                    .into_response(),
+            }
+        }
         Ok(false) => (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "密码已设置" })),
@@ -87,17 +124,6 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> 
         )
             .into_response();
     }
-    if let Some(u) = req.username.as_deref()
-        && u != "SAFEGUARD"
-        && u != "ARTEX"
-    {
-        state.login_limiter.record_failure();
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "用户名或密码错误" })),
-        )
-            .into_response();
-    }
     let stored = match state.storage.get_setting(AUTH_PASS_KEY) {
         Ok(Some(h)) if !h.is_empty() => h,
         Ok(_) => {
@@ -115,7 +141,30 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> 
                 .into_response();
         }
     };
-    if !verify_password(&req.password, &stored) {
+    let stored_user = state
+        .storage
+        .get_setting(AUTH_USER_KEY)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let provided_user = req.username.as_deref().map(str::trim);
+    let (user_ok, effective_user) = match stored_user {
+        Some(expected) => (provided_user == Some(expected.as_str()), expected),
+        None => {
+            let ok = matches!(provided_user, None | Some("SAFEGUARD") | Some("ARTEX"));
+            let eff = provided_user
+                .filter(|s| !s.is_empty())
+                .unwrap_or("SAFEGUARD")
+                .to_string();
+            (ok, eff)
+        }
+    };
+
+    // Always verify Argon2id hash so timing does not enumerate usernames.
+    let pass_ok = verify_password(&req.password, &stored);
+    if !user_ok || !pass_ok {
         state.login_limiter.record_failure();
         return (
             StatusCode::UNAUTHORIZED,
@@ -124,8 +173,8 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> 
             .into_response();
     }
     state.login_limiter.reset();
-    match sign_jwt(&state.jwt_key) {
-        Ok(tok) => Json(json!({ "token": tok })).into_response(),
+    match sign_jwt(&state.jwt_key, &effective_user) {
+        Ok(tok) => Json(json!({ "token": tok, "username": effective_user })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e })),
@@ -173,13 +222,32 @@ pub async fn change_password(
                 .into_response();
         }
     };
-    if body.new_password.chars().count() < 8 {
+
+    let next_user = match body.new_username.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => match validate_username(raw) {
+            Ok(u) => Some(u),
+            Err(msg) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
+            }
+        },
+        _ => None,
+    };
+    let has_new_pass = !body.new_password.is_empty();
+    if !has_new_pass && next_user.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "请填写新用户名或新密码" })),
+        )
+            .into_response();
+    }
+    if has_new_pass && body.new_password.chars().count() < 8 {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "新密码长度至少 8 位" })),
         )
             .into_response();
     }
+
     let stored = match state.storage.get_setting(AUTH_PASS_KEY) {
         Ok(Some(h)) if !h.is_empty() => h,
         Ok(_) => {
@@ -204,22 +272,35 @@ pub async fn change_password(
         )
             .into_response();
     }
-    let new_hash = match hash_password(&body.new_password) {
-        Ok(h) => h,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e })),
-            )
-                .into_response();
-        }
-    };
-    match state.storage.set_setting(AUTH_PASS_KEY, &new_hash) {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
-        Err(e) => (
+
+    if let Some(ref u) = next_user
+        && let Err(e) = state.storage.set_setting(AUTH_USER_KEY, u)
+    {
+        return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
-            .into_response(),
+            .into_response();
     }
+    if has_new_pass {
+        let new_hash = match hash_password(&body.new_password) {
+            Ok(h) => h,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e })),
+                )
+                    .into_response();
+            }
+        };
+        if let Err(e) = state.storage.set_setting(AUTH_PASS_KEY, &new_hash) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    }
+
+    Json(json!({ "ok": true })).into_response()
 }

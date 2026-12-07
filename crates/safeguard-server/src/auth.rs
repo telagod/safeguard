@@ -19,6 +19,7 @@ use crate::state::AppState;
 type HmacSha256 = Hmac<Sha256>;
 
 pub const AUTH_PASS_KEY: &str = "auth.password_hash";
+pub const AUTH_USER_KEY: &str = "auth.username";
 const JWT_TTL_SECS: i64 = 7 * 24 * 3600;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -100,11 +101,11 @@ pub fn verify_password(password: &str, phc_hash: &str) -> bool {
         .is_ok()
 }
 
-pub fn sign_jwt(key: &[u8]) -> Result<String, String> {
+pub fn sign_jwt(key: &[u8], subject: &str) -> Result<String, String> {
     let now = now_secs();
     let header_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
     let claims = Claims {
-        sub: "SAFEGUARD".to_string(),
+        sub: subject.to_string(),
         iat: now,
         exp: now + JWT_TTL_SECS,
     };

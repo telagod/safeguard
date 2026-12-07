@@ -1691,4 +1691,95 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn custom_username_init_login_and_change_credentials() {
+        let dir = temp_dir("custom_auth");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let app = build_router(state);
+
+        // 1. Pre-init status does not leak username
+        let (st, status_res) = json_req(&app, "GET", "/api/v1/auth/status", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(status_res["initialized"], false);
+        assert!(status_res.get("username").is_none());
+
+        // 2. Init with custom username + password
+        let (st, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "username": "secops", "password": "MyStrongPassword123" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let token = init_res["token"].as_str().unwrap().to_string();
+
+        // 3. Default SAFEGUARD username is rejected; configured secops succeeds
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": "SAFEGUARD", "password": "MyStrongPassword123" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let (st, login_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": "secops", "password": "MyStrongPassword123" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(login_res["token"].as_str().is_some());
+
+        // 4. Change both username and password
+        let (st, ch_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/change-password",
+            Some(&token),
+            Some(json!({
+                "old_password": "MyStrongPassword123",
+                "new_username": "rootadmin",
+                "new_password": "NewStrongPassword456"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ch_res["ok"], true);
+
+        // Old username fails even with new password; new username + new password succeeds
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": "secops", "password": "NewStrongPassword456" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let (st, login_res2) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": "rootadmin", "password": "NewStrongPassword456" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(login_res2["token"].as_str().is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
