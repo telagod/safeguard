@@ -1,11 +1,15 @@
 const OutcomesView = (() => {
+  const PAGE_SIZE = 50;
   let state = {
     sev: "all",
     status: "all",
     taskId: "",
     q: "",
     viewMode: "list",
+    page: 1,
     findings: [],
+    findingsTotal: 0,
+    sevCounts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
     groups: [],
     assetTree: [],
     tasks: [],
@@ -16,12 +20,15 @@ const OutcomesView = (() => {
     judge: null,
   };
 
+  let currentRoot = null;
+  let unsubSse = null;
+
   async function openFindingDrawer(fid) {
     const baseFinding = state.findings.find((f) => f.id === fid) || {};
     UI.openDrawer({
       title: baseFinding.title || `漏洞 #${fid}`,
-      subtitle: `ID #${fid} · ${baseFinding.vuln_type || ""} · 任务 ${baseFinding.task_id || "-"}`,
-      bodyHtml: `<div class="muted">正在加载完整证据链与复测历史...</div>`,
+      subtitle: `ID #${fid} · ${baseFinding.vuln_type || "-"} · 任务 ${baseFinding.task_id ? `#${baseFinding.task_id}` : "-"}`,
+      bodyHtml: UI.skeleton(6),
     });
 
     try {
@@ -42,9 +49,9 @@ const OutcomesView = (() => {
         <div class="toolbar">
           ${UI.sevBadge(f.severity)}
           ${UI.statusBadge(f.status)}
-          <span class="badge st-muted mono">${UI.esc(f.vuln_type)}</span>
+          ${UI.badge(f.vuln_type || "-", "st-muted mono", f.vuln_type)}
           <div class="spacer"></div>
-          <select id="fd-status" aria-label="状态">
+          <select id="fd-status" class="sel-sm" aria-label="状态">
             ${["open", "confirmed", "fixed", "false_positive"]
               .map((s) => `<option value="${s}" ${f.status === s ? "selected" : ""}>${s}</option>`)
               .join("")}
@@ -54,8 +61,8 @@ const OutcomesView = (() => {
 
         <div class="card" style="margin-bottom:12px">
           <div class="card-title" style="margin-bottom:6px">漏洞摘要</div>
-          <div>${UI.esc(f.summary || "-")}</div>
-          <div style="margin-top:8px" class="muted">更新时间: ${UI.fmtTime(f.updated_at)}</div>
+          <div class="wrap-any">${UI.esc(f.summary || "-")}</div>
+          <div style="margin-top:8px;font-size:12px" class="muted tnum">更新时间: ${UI.fmtTime(f.updated_at)}</div>
         </div>
 
         <div class="toolbar">
@@ -63,8 +70,8 @@ const OutcomesView = (() => {
           <button class="btn sm primary" id="fd-retest">发起复测</button>
           <button class="btn sm" id="fd-poc-curl">生成 cURL PoC</button>
           <button class="btn sm" id="fd-poc-py">生成 Python PoC</button>
-          <button class="btn sm" id="fd-report">生成 / 刷新 Markdown 报告</button>
-          ${f.task_id ? `<button class="btn sm" id="fd-goto-task">打开所属任务 #${f.task_id}</button>` : ""}
+          <button class="btn sm" id="fd-report">生成 / 刷新报告</button>
+          ${f.task_id ? `<button class="btn sm" id="fd-goto-task">查看任务 #${f.task_id}</button>` : ""}
         </div>
 
         <div class="card hidden" id="fd-poc-wrap" style="margin-bottom:12px">
@@ -77,14 +84,11 @@ const OutcomesView = (() => {
 
         <div class="card" style="margin-bottom:12px">
           <div class="card-hd"><div class="card-title">证据链 (Lineage)</div></div>
-          <div class="muted" style="margin-bottom:6px">关联节点 (${nodes.length}) · 关联资产 (${assets.length}) · 钉选流量 (${pinned.length})</div>
+          <div class="muted" style="margin-bottom:8px;font-size:12px">关联节点 (${nodes.length}) · 关联资产 (${assets.length}) · 钉选流量 (${pinned.length})</div>
           ${
             assets.length
-              ? `<div style="margin-bottom:8px">${assets
-                  .map(
-                    (a) =>
-                      `<span class="badge st-muted mono" style="margin:2px">${UI.esc(a.proto_or_method)} ${UI.esc(a.host)}:${a.port}${UI.esc(a.path || "")}</span>`
-                  )
+              ? `<div class="pills" style="margin-bottom:8px">${assets
+                  .map((a) => UI.badge(`${a.proto_or_method ? `${a.proto_or_method} ` : ""}${a.host}:${a.port}${a.path || ""}`, "st-muted mono", `${a.host}:${a.port}${a.path || ""}`))
                   .join("")}</div>`
               : ""
           }
@@ -94,16 +98,17 @@ const OutcomesView = (() => {
                   .map(
                     (t) => `
                   <div class="feed-item">
-                    <div class="toolbar" style="margin-bottom:4px">
-                      <span class="badge st-accent mono">${UI.esc(t.method)} ${t.status}</span>
-                      <span class="mono" style="word-break:break-all">${UI.esc(t.url)}</span>
-                      <span class="muted tnum">(${UI.fmtBytes(t.resp_len)})</span>
-                      <div class="spacer"></div>
-                      <button class="btn sm danger" data-pt-unpin="${t.id}">取消关联</button>
+                    <div class="feed-item-hd">
+                      <div class="feed-item-meta">
+                        <span class="badge st-accent mono"><span class="badge-lbl">${UI.esc(t.method)} ${t.status}</span></span>
+                        <span class="mono truncate" title="${UI.esc(t.url)}">${UI.esc(t.url)}</span>
+                      </div>
+                      <span class="muted tnum nowrap" style="font-size:11.5px">${UI.fmtBytes(t.resp_len)}</span>
+                      <button class="btn xs danger" data-pt-unpin="${t.id}">取消</button>
                     </div>
                     <div class="toolbar" style="margin-bottom:0">
                       <input class="field-grow" data-pt-note="${t.id}" placeholder="添加流量说明备注...">
-                      <button class="btn sm" data-pt-save="${t.id}">保存备注</button>
+                      <button class="btn sm" data-pt-save="${t.id}">保存</button>
                     </div>
                   </div>`
                   )
@@ -121,11 +126,11 @@ const OutcomesView = (() => {
                   .map(
                     (r) => `
                   <div class="feed-item" style="margin-bottom:6px">
-                    <div class="toolbar" style="margin-bottom:4px">
+                    <div class="feed-item-hd">
                       ${UI.statusBadge(r.verdict || r.status)}
-                      <span class="muted">${UI.fmtTime(r.created_at)}</span>
+                      <span class="muted tnum" style="font-size:11.5px">${UI.fmtTime(r.created_at)}</span>
                     </div>
-                    <div>${UI.esc(r.summary || r.note || "-")}</div>
+                    <div class="wrap-any">${UI.esc(r.summary || r.note || "-")}</div>
                   </div>`
                   )
                   .join("")
@@ -135,7 +140,7 @@ const OutcomesView = (() => {
 
         <div class="card">
           <div class="card-hd"><div class="card-title">分析报告预览</div></div>
-          <div id="fd-report-box">${f.report_md ? UI.renderMarkdownSafe(f.report_md) : `<div class="muted">点击上方「生成 / 刷新 Markdown 报告」即时生成结构化报告</div>`}</div>
+          <div id="fd-report-box">${f.report_md ? UI.renderMarkdownSafe(f.report_md) : `<div class="muted">点击上方「生成 / 刷新报告」即时生成结构化 Markdown 报告</div>`}</div>
         </div>
       `;
 
@@ -267,21 +272,15 @@ const OutcomesView = (() => {
     const st = m.storage || {};
     const tok = m.tokens || {};
     const gd = m.guard || {};
-    const fs = state.findings;
-
-    const sevCounts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
-    for (const f of fs) {
-      const k = String(f.severity || "info").toLowerCase();
-      sevCounts[k] = (sevCounts[k] || 0) + 1;
-    }
-    const totF = Math.max(fs.length, 1);
+    const sc = state.sevCounts;
+    const totalF = state.findingsTotal || state.findings.length;
+    const totF = Math.max(totalF, 1);
 
     const runningCnt = state.tasks.filter((t) => ["running", "settling"].includes(t.status)).length;
     const completedCnt = state.tasks.filter((t) => t.status === "completed").length;
     const bPerAsset = st.asset_count ? (st.db_bytes / st.asset_count).toFixed(1) : "0";
     const totalTokens = (tok.input_tokens || 0) + (tok.output_tokens || 0);
 
-    const list = filteredFindings();
     const recentEvents = Api.sse.getRecent().slice(0, 14);
     const activeTasks = state.tasks.slice(0, 8);
 
@@ -295,7 +294,7 @@ const OutcomesView = (() => {
         <div class="pills">
           <button class="btn sm ok" data-decide-id="${state.approvals[0].id}" data-allow="1">放行首条</button>
           <button class="btn sm danger" data-decide-id="${state.approvals[0].id}" data-allow="0">拒绝首条</button>
-          <button class="btn sm" onclick="location.hash='#/platform'">全部审批</button>
+          <button class="btn sm" data-goto-platform="1">全部审批</button>
         </div>
       </div>`
       : "";
@@ -305,7 +304,7 @@ const OutcomesView = (() => {
         ? `
       <div class="banner info">
         <div><strong>尚未配置可用的 LLM 模型</strong> <span class="muted">— Agent 自主探索、旁路问答与 AI 报告需要先接入至少一个模型配置。</span></div>
-        <button class="btn sm primary" onclick="location.hash='#/platform'">立即配置模型</button>
+        <button class="btn sm primary" data-goto-platform="1">立即配置模型</button>
       </div>`
         : "";
 
@@ -314,29 +313,41 @@ const OutcomesView = (() => {
       ${llmWarn}
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-label"><span>成果交付 (漏洞总数)</span><span class="tnum">${sevCounts.critical} 严重 / ${sevCounts.high} 高危</span></div>
-          <div class="kpi-val tnum">${UI.fmtNum(fs.length)}</div>
+          <div class="kpi-label"><span>${UI.icon("award", 14)} 成果交付 (漏洞总计)</span><span class="tnum">${UI.fmtNum(sc.critical || 0)} 严重 · ${UI.fmtNum(sc.high || 0)} 高危</span></div>
+          <div class="kpi-val-row">
+            <span class="kpi-val tnum">${UI.fmtNum(totalF)}</span>
+            ${state.findings.length < totalF ? `<span class="kpi-val-meta tnum">已载入最新 ${state.findings.length} 条</span>` : ""}
+          </div>
           <div class="sev-bar">
-            <div class="sev-seg-critical" style="width:${(sevCounts.critical / totF) * 100}%"></div>
-            <div class="sev-seg-high" style="width:${(sevCounts.high / totF) * 100}%"></div>
-            <div class="sev-seg-medium" style="width:${(sevCounts.medium / totF) * 100}%"></div>
-            <div class="sev-seg-low" style="width:${(sevCounts.low / totF) * 100}%"></div>
+            <div class="sev-seg-critical" style="width:${((sc.critical || 0) / totF) * 100}%"></div>
+            <div class="sev-seg-high" style="width:${((sc.high || 0) / totF) * 100}%"></div>
+            <div class="sev-seg-medium" style="width:${((sc.medium || 0) / totF) * 100}%"></div>
+            <div class="sev-seg-low" style="width:${((sc.low || 0) / totF) * 100}%"></div>
           </div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label"><span>作战任务状态</span><span>总计 ${state.tasks.length}</span></div>
-          <div class="kpi-val tnum">${runningCnt} <span class="muted" style="font-size:13px;font-weight:500">运行中 · ${completedCnt} 已完成</span></div>
-          <div class="kpi-sub">支持预算收敛 (settling) 与原子重启</div>
+          <div class="kpi-label"><span>${UI.icon("crosshair", 14)} 作战任务状态</span><span class="tnum">总计 ${state.tasks.length}</span></div>
+          <div class="kpi-val-row">
+            <span class="kpi-val tnum">${runningCnt}</span>
+            <span class="kpi-val-meta tnum">运行中 · ${completedCnt} 已完成</span>
+          </div>
+          <div class="kpi-sub">支持预算收敛 (settling) 与原子恢复</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label"><span>攻击面规模与存储效率</span><span class="tnum">${bPerAsset} B/资产</span></div>
-          <div class="kpi-val tnum">${UI.fmtNum(st.asset_count || 0)}</div>
-          <div class="kpi-sub tnum">DB ${UI.fmtBytes(st.db_bytes)} · Blob ${UI.fmtBytes(st.blob_bytes)} · RSS ${UI.fmtBytes(m.rss_bytes)}</div>
+          <div class="kpi-label"><span>${UI.icon("radar", 14)} 攻击面与存储效率</span><span class="tnum">${bPerAsset} B/资产</span></div>
+          <div class="kpi-val-row">
+            <span class="kpi-val tnum">${UI.fmtNum(st.asset_count || 0)}</span>
+            <span class="kpi-val-meta tnum">RSS ${UI.fmtBytes(m.rss_bytes)}</span>
+          </div>
+          <div class="kpi-sub tnum">DB ${UI.fmtBytes(st.db_bytes)} · Blob ${UI.fmtBytes(st.blob_bytes)} · 流量 ${UI.fmtNum(st.traffic_count || 0)}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label"><span>安全管控与模型开销</span><span>${gd.compiled_rules || 0} 条规则</span></div>
-          <div class="kpi-val tnum">${UI.fmtNum(totalTokens)} <span class="muted" style="font-size:13px;font-weight:500">Tokens</span></div>
-          <div class="kpi-sub tnum">今日 ${UI.fmtNum((state.budget && state.budget.today_total) || 0)}${state.budget && state.budget.daily_token_budget ? ` / ${UI.fmtNum(state.budget.daily_token_budget)}` : ""} · 兜底 ${state.judge && state.judge.enabled ? "开" : "关"} · 流量 ${UI.fmtNum(st.traffic_count || 0)}</div>
+          <div class="kpi-label"><span>${UI.icon("cpu", 14)} 安全管控与模型开销</span><span class="tnum">${gd.compiled_rules || 0} 规则</span></div>
+          <div class="kpi-val-row">
+            <span class="kpi-val tnum">${UI.fmtNum(totalTokens)}</span>
+            <span class="kpi-val-meta">Tokens</span>
+          </div>
+          <div class="kpi-sub tnum">今日 ${UI.fmtNum((state.budget && state.budget.today_total) || 0)}${state.budget && state.budget.daily_token_budget ? ` / ${UI.fmtNum(state.budget.daily_token_budget)}` : ""} · 兜底审批 ${state.judge && state.judge.enabled ? "开" : "关"}</div>
         </div>
       </div>
 
@@ -344,68 +355,75 @@ const OutcomesView = (() => {
         <div class="card-hd">
           <div class="toolbar" style="margin:0">
             <div class="card-title">漏洞成果交付台</div>
-            <div class="seg">
+            <div class="seg" id="out-mode-seg">
               ${[
-                ["list", "列表"],
+                ["list", "明细列表"],
                 ["groups", "漏洞分组"],
-                ["tree", "资产树"],
+                ["tree", "资产视角"],
               ]
-                .map(([m, lbl]) => `<button class="${state.viewMode === m ? "active" : ""}" data-fmode="${m}">${lbl}</button>`)
+                .map(([mKey, lbl]) => `<button class="${state.viewMode === mKey ? "active" : ""}" data-fmode="${mKey}">${lbl}</button>`)
                 .join("")}
             </div>
           </div>
           <div class="pills">
-            <button class="btn sm" data-export="sarif">导出 SARIF 2.1.0</button>
-            <button class="btn sm" data-export="html">导出 HTML 报告</button>
-            <button class="btn sm" data-export="markdown">导出 Markdown</button>
-            <button class="btn sm" data-export="json">导出 JSON</button>
+            <button class="btn sm" data-export="sarif">${UI.icon("download", 13)} SARIF</button>
+            <button class="btn sm" data-export="html">${UI.icon("download", 13)} HTML</button>
+            <button class="btn sm" data-export="markdown">${UI.icon("download", 13)} Markdown</button>
+            <button class="btn sm" data-export="json">${UI.icon("download", 13)} JSON</button>
           </div>
         </div>
 
         <div class="toolbar">
           <div class="pills" id="out-sev-pills">
-            ${["all", "critical", "high", "medium", "low"]
-              .map((s) => `<button class="pill ${state.sev === s ? "active" : ""}" data-sev="${s}">${s === "all" ? "全部级别" : s}</button>`)
+            ${[
+              ["all", "全部级别"],
+              ["critical", "严重"],
+              ["high", "高危"],
+              ["medium", "中危"],
+              ["low", "低危"],
+            ]
+              .map(([s, lbl]) => `<button class="pill ${state.sev === s ? "active" : ""}" data-sev="${s}">${lbl}</button>`)
               .join("")}
           </div>
-          <select id="out-status-sel">
+          <select id="out-status-sel" class="sel-sm" aria-label="状态筛选">
             <option value="all" ${state.status === "all" ? "selected" : ""}>全部状态</option>
-            <option value="open" ${state.status === "open" ? "selected" : ""}>open</option>
-            <option value="confirmed" ${state.status === "confirmed" ? "selected" : ""}>confirmed</option>
-            <option value="fixed" ${state.status === "fixed" ? "selected" : ""}>fixed</option>
-            <option value="false_positive" ${state.status === "false_positive" ? "selected" : ""}>false_positive</option>
+            <option value="open" ${state.status === "open" ? "selected" : ""}>未修复 (open)</option>
+            <option value="confirmed" ${state.status === "confirmed" ? "selected" : ""}>已确认 (confirmed)</option>
+            <option value="fixed" ${state.status === "fixed" ? "selected" : ""}>已修复 (fixed)</option>
+            <option value="false_positive" ${state.status === "false_positive" ? "selected" : ""}>误报</option>
           </select>
-          <select id="out-task-sel">
+          <select id="out-task-sel" class="sel-md" aria-label="任务筛选">
             <option value="">全部任务</option>
             ${state.tasks
-              .map((t) => `<option value="${t.id}" ${state.taskId === String(t.id) ? "selected" : ""}>#${t.id} ${UI.esc(t.title)}</option>`)
+              .map((t) => `<option value="${t.id}" ${state.taskId === String(t.id) ? "selected" : ""}>#${t.id} ${UI.esc(UI.clip(t.title, 22))}</option>`)
               .join("")}
           </select>
-          <input id="out-q" class="field-grow" placeholder="搜索漏洞标题 / 类型 / 摘要" value="${UI.esc(state.q)}">
+          <input id="out-q" class="field-grow" placeholder="搜索漏洞标题 / 类型 / 摘要..." value="${UI.esc(state.q)}">
         </div>
 
-        ${renderFindingsBody(list)}
+        <div id="out-table-host"></div>
       </div>
 
       <div class="two-col">
         <div class="card">
           <div class="card-hd">
             <div class="card-title">最近任务进展</div>
-            <button class="btn sm" onclick="location.hash='#/missions'">进入任务作战室</button>
+            <button class="btn sm" id="out-goto-missions">进入任务作战室</button>
           </div>
           ${
             activeTasks.length
               ? `<div class="feed-list">${activeTasks
                   .map(
                     (t) => `
-                  <div class="feed-item clickable" style="cursor:pointer" data-goto-task="${t.id}">
-                    <div class="toolbar" style="margin-bottom:3px">
-                      <strong class="truncate">#${t.id} ${UI.esc(t.title)}</strong>
-                      <div class="spacer"></div>
+                  <div class="feed-item clickable" data-goto-task="${t.id}">
+                    <div class="feed-item-hd">
+                      <div class="feed-item-meta">
+                        <strong class="truncate" title="${UI.esc(t.title)}">#${t.id} ${UI.esc(t.title)}</strong>
+                      </div>
+                      <span class="muted mono tnum nowrap" style="font-size:11.5px">R${t.round_no}</span>
                       ${UI.statusBadge(t.status)}
-                      <span class="muted mono tnum">R${t.round_no}</span>
                     </div>
-                    <div class="muted truncate">${UI.esc(t.goal)}</div>
+                    <div class="muted truncate" title="${UI.esc(t.goal)}">${UI.esc(t.goal)}</div>
                   </div>`
                   )
                   .join("")}</div>`
@@ -416,7 +434,7 @@ const OutcomesView = (() => {
         <div class="card">
           <div class="card-hd">
             <div class="card-title">实时运行事件流 (SSE)</div>
-            <span class="badge st-ok"><span class="dot ok"></span> 实时订阅</span>
+            <span class="badge st-ok"><span class="badge-dot"></span><span class="badge-lbl">实时订阅</span></span>
           </div>
           <div class="feed-list" id="out-sse-feed">
             ${renderSseFeed(recentEvents)}
@@ -424,75 +442,117 @@ const OutcomesView = (() => {
         </div>
       </div>`;
 
+    renderTableHost();
     wireEvents(root);
   }
 
-  function renderFindingsBody(list) {
+  function renderTableHost() {
+    if (!currentRoot) return;
+    const host = currentRoot.querySelector("#out-table-host");
+    if (!host) return;
+
     if (state.viewMode === "groups") {
-      if (!state.groups.length) return `<div class="empty">暂无漏洞分组统计</div>`;
-      return `<div class="table-wrap"><table>
+      if (!state.groups.length) {
+        host.innerHTML = `<div class="empty">暂无漏洞分组统计</div>`;
+        return;
+      }
+      host.innerHTML = `<div class="table-wrap"><table class="data-table" style="min-width:680px">
+        <colgroup><col><col style="width:92px"><col style="width:90px"><col style="width:90px"><col style="width:130px"></colgroup>
         <thead><tr><th>漏洞类型</th><th>最高级别</th><th>总计</th><th>未修复</th><th>最近发现</th></tr></thead>
         <tbody>
           ${state.groups
             .map(
               (g) => `<tr class="clickable" data-grp-type="${UI.esc(g.vuln_type)}">
-                <td class="mono" style="font-weight:600">${UI.esc(g.vuln_type || "-")}</td>
+                <td><span class="cell-clip mono" style="font-weight:600" title="${UI.esc(g.vuln_type || "-")}">${UI.esc(g.vuln_type || "-")}</span></td>
                 <td>${UI.sevBadge(g.max_severity)}</td>
-                <td class="tnum">${g.count}</td>
-                <td class="tnum">${g.open_count}</td>
-                <td class="muted tnum">${UI.fmtTime(g.latest_at)}</td>
+                <td class="tnum">${UI.fmtNum(g.count)}</td>
+                <td class="tnum">${UI.fmtNum(g.open_count)}</td>
+                <td class="muted tnum nowrap">${UI.fmtTime(g.latest_at)}</td>
               </tr>`
             )
             .join("")}
         </tbody>
       </table></div>`;
+      return;
     }
 
     if (state.viewMode === "tree") {
-      if (!state.assetTree.length) return `<div class="empty">暂无资产维度的漏洞分布数据</div>`;
-      return `<div class="table-wrap"><table>
+      if (!state.assetTree.length) {
+        host.innerHTML = `<div class="empty">暂无资产维度的漏洞分布数据</div>`;
+        return;
+      }
+      host.innerHTML = `<div class="table-wrap"><table class="data-table" style="min-width:680px">
+        <colgroup><col><col style="width:96px"><col style="width:96px"><col style="width:104px"><col style="width:130px"></colgroup>
         <thead><tr><th>受影响主机</th><th>资产 ID</th><th>漏洞数量</th><th>严重/高危</th><th>最近更新</th></tr></thead>
         <tbody>
           ${state.assetTree
             .map(
               (a) => `<tr class="clickable" data-tree-host="${UI.esc(a.host)}">
-                <td class="mono" style="font-weight:600">${UI.esc(a.host)}</td>
+                <td><span class="cell-clip mono" style="font-weight:600" title="${UI.esc(a.host)}">${UI.esc(a.host)}</span></td>
                 <td class="mono tnum">${a.asset_id ? `#${a.asset_id}` : "-"}</td>
-                <td class="tnum">${a.count}</td>
-                <td class="tnum"><span class="badge ${a.critical_high ? "sev-high" : "st-muted"}">${a.critical_high}</span></td>
-                <td class="muted tnum">${UI.fmtTime(a.latest_at)}</td>
+                <td class="tnum">${UI.fmtNum(a.count)}</td>
+                <td class="tnum">${UI.badge(String(a.critical_high), a.critical_high ? "sev-high" : "st-muted")}</td>
+                <td class="muted tnum nowrap">${UI.fmtTime(a.latest_at)}</td>
               </tr>`
             )
             .join("")}
         </tbody>
       </table></div>`;
+      return;
     }
 
-    return list.length
-      ? `<div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>ID</th><th>级别</th><th>标题</th><th>类型</th><th>状态</th><th>任务</th><th>更新时间</th></tr>
-            </thead>
-            <tbody>
-              ${list
-                .map(
-                  (f) => `
-                <tr class="clickable" data-fid="${f.id}">
-                  <td class="mono tnum">#${f.id}</td>
-                  <td>${UI.sevBadge(f.severity)}</td>
-                  <td style="font-weight:600;color:var(--text-strong)">${UI.esc(f.title)}</td>
-                  <td class="mono muted">${UI.esc(f.vuln_type || "-")}</td>
-                  <td>${UI.statusBadge(f.status)}</td>
-                  <td class="mono">${f.task_id ? `#${f.task_id}` : "-"}</td>
-                  <td class="muted tnum">${UI.fmtTime(f.updated_at)}</td>
-                </tr>`
-                )
-                .join("")}
-            </tbody>
-          </table>
-        </div>`
-      : `<div class="empty">暂无匹配漏洞记录。点击左侧「任务作战」创建或启动探索任务后，高可信结果将汇聚至此。</div>`;
+    const list = filteredFindings();
+    if (!list.length) {
+      host.innerHTML = `<div class="empty">暂无匹配漏洞记录。点击右上角「新建任务」或在「任务作战」启动探索后，结果将汇聚至此。</div>`;
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+    if (state.page > totalPages) state.page = totalPages;
+    if (state.page < 1) state.page = 1;
+    const startIdx = (state.page - 1) * PAGE_SIZE;
+    const pageItems = list.slice(startIdx, startIdx + PAGE_SIZE);
+
+    host.innerHTML = `
+      <div class="table-wrap">
+        <table class="data-table" style="min-width:820px">
+          <colgroup>
+            <col style="width:70px">
+            <col style="width:80px">
+            <col>
+            <col style="width:184px">
+            <col style="width:102px">
+            <col style="width:76px">
+            <col style="width:124px">
+          </colgroup>
+          <thead>
+            <tr><th>ID</th><th>级别</th><th>标题</th><th>类型</th><th>状态</th><th>任务</th><th>更新时间</th></tr>
+          </thead>
+          <tbody>
+            ${pageItems
+              .map(
+                (f) => `
+              <tr class="clickable" data-fid="${f.id}">
+                <td class="mono tnum">#${f.id}</td>
+                <td>${UI.sevBadge(f.severity)}</td>
+                <td><span class="cell-clip" style="font-weight:600;color:var(--text-strong)" title="${UI.esc(f.title)}">${UI.esc(f.title)}</span></td>
+                <td>${UI.badge(f.vuln_type || "-", "st-muted mono", f.vuln_type || "-")}</td>
+                <td>${UI.statusBadge(f.status)}</td>
+                <td class="mono tnum">${f.task_id ? `#${f.task_id}` : "-"}</td>
+                <td class="muted tnum nowrap">${UI.fmtTime(f.updated_at)}</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+      <div class="toolbar" style="margin-top:10px;margin-bottom:0">
+        <span class="muted tnum" style="font-size:12px">显示第 ${startIdx + 1}-${startIdx + pageItems.length} 条，匹配 ${UI.fmtNum(list.length)} 条</span>
+        <div class="spacer"></div>
+        <button class="btn sm" data-out-page="${state.page - 1}" ${state.page <= 1 ? "disabled" : ""}>上一页</button>
+        <span class="mono tnum muted" style="font-size:12px">${state.page} / ${totalPages}</span>
+        <button class="btn sm primary" data-out-page="${state.page + 1}" ${state.page >= totalPages ? "disabled" : ""}>下一页</button>
+      </div>`;
   }
 
   function renderSseFeed(items) {
@@ -503,41 +563,33 @@ const OutcomesView = (() => {
         const msg = ev.summary || ev.title || ev.reason || ev.status || JSON.stringify(ev);
         return `
           <div class="feed-item">
-            <div class="toolbar" style="margin-bottom:2px">
-              <span class="badge st-muted mono">${UI.esc(typ)}</span>
-              ${ev.task_id ? `<span class="mono muted">T#${ev.task_id}</span>` : ""}
-              ${ev.worker ? `<span class="mono muted">${UI.esc(ev.worker)}</span>` : ""}
-              <div class="spacer"></div>
-              <span class="muted tnum">${UI.fmtTime(ev.ts)}</span>
+            <div class="feed-item-hd">
+              <div class="feed-item-meta">
+                ${UI.badge(typ, "st-muted mono", typ)}
+                ${ev.task_id ? `<span class="mono muted nowrap">T#${ev.task_id}</span>` : ""}
+                ${ev.worker ? `<span class="mono muted truncate">${UI.esc(ev.worker)}</span>` : ""}
+              </div>
+              <span class="muted tnum nowrap" style="font-size:11.5px">${UI.fmtTime(ev.ts)}</span>
             </div>
-            <div class="truncate">${UI.esc(msg)}</div>
+            <div class="truncate" title="${UI.esc(msg)}">${UI.esc(msg)}</div>
           </div>`;
       })
       .join("");
   }
 
   function wireEvents(root) {
+    root.querySelectorAll("[data-goto-platform]").forEach((btn) => {
+      btn.addEventListener("click", () => (location.hash = "#/platform"));
+    });
+    root.querySelector("#out-goto-missions")?.addEventListener("click", () => {
+      location.hash = "#/missions";
+    });
+
     root.querySelectorAll("[data-fmode]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.viewMode = btn.dataset.fmode;
-        renderBody(root);
-      });
-    });
-
-    root.querySelectorAll("[data-grp-type]").forEach((row) => {
-      row.addEventListener("click", () => {
-        state.q = row.dataset.grpType || "";
-        state.viewMode = "list";
-        renderBody(root);
-      });
-    });
-
-    root.querySelectorAll("[data-tree-host]").forEach((row) => {
-      row.addEventListener("click", () => {
-        const h = row.dataset.treeHost || "";
-        state.q = h === "unlinked" ? "" : h;
-        state.viewMode = "list";
-        renderBody(root);
+        root.querySelectorAll("[data-fmode]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderTableHost();
       });
     });
 
@@ -558,24 +610,29 @@ const OutcomesView = (() => {
     root.querySelectorAll("[data-sev]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.sev = btn.dataset.sev;
-        renderBody(root);
+        state.page = 1;
+        root.querySelectorAll("[data-sev]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderTableHost();
       });
     });
 
     root.querySelector("#out-status-sel")?.addEventListener("change", (ev) => {
       state.status = ev.target.value;
-      renderBody(root);
+      state.page = 1;
+      renderTableHost();
     });
     root.querySelector("#out-task-sel")?.addEventListener("change", (ev) => {
       state.taskId = ev.target.value;
-      renderBody(root);
+      state.page = 1;
+      load();
     });
     root.querySelector("#out-q")?.addEventListener(
       "input",
       UI.debounce((ev) => {
         state.q = ev.target.value;
-        renderBody(root);
-      }, 160)
+        state.page = 1;
+        renderTableHost();
+      }, 150)
     );
 
     root.querySelectorAll("[data-export]").forEach((btn) => {
@@ -592,8 +649,41 @@ const OutcomesView = (() => {
       });
     });
 
-    root.querySelectorAll("tr[data-fid]").forEach((row) => {
-      row.addEventListener("click", () => openFindingDrawer(Number(row.dataset.fid)));
+    const host = root.querySelector("#out-table-host");
+    host?.addEventListener("click", (ev) => {
+      const pageBtn = ev.target.closest("[data-out-page]");
+      if (pageBtn && !pageBtn.disabled) {
+        state.page = Number(pageBtn.dataset.outPage);
+        renderTableHost();
+        return;
+      }
+      const fRow = ev.target.closest("tr[data-fid]");
+      if (fRow) {
+        openFindingDrawer(Number(fRow.dataset.fid));
+        return;
+      }
+      const grpRow = ev.target.closest("tr[data-grp-type]");
+      if (grpRow) {
+        state.q = grpRow.dataset.grpType || "";
+        state.viewMode = "list";
+        state.page = 1;
+        const qInp = root.querySelector("#out-q");
+        if (qInp) qInp.value = state.q;
+        root.querySelectorAll("[data-fmode]").forEach((b) => b.classList.toggle("active", b.dataset.fmode === "list"));
+        renderTableHost();
+        return;
+      }
+      const treeRow = ev.target.closest("tr[data-tree-host]");
+      if (treeRow) {
+        const h = treeRow.dataset.treeHost || "";
+        state.q = h === "unlinked" ? "" : h;
+        state.viewMode = "list";
+        state.page = 1;
+        const qInp = root.querySelector("#out-q");
+        if (qInp) qInp.value = state.q;
+        root.querySelectorAll("[data-fmode]").forEach((b) => b.classList.toggle("active", b.dataset.fmode === "list"));
+        renderTableHost();
+      }
     });
 
     root.querySelectorAll("[data-goto-task]").forEach((el) => {
@@ -603,17 +693,15 @@ const OutcomesView = (() => {
     });
   }
 
-  let currentRoot = null;
-  let unsubSse = null;
-
   async function load() {
     if (!currentRoot) return;
     try {
       const taskQs = state.taskId ? `?task_id=${encodeURIComponent(state.taskId)}` : "";
+      const fTaskQs = state.taskId ? `&task_id=${encodeURIComponent(state.taskId)}` : "";
       const [health, metrics, fRes, tRes, apRes, judge, budgetRes, grpRes, treeRes] = await Promise.all([
         Api.get("/health", { auth: false }),
         Api.get("/metrics", { abortKey: "out_metrics" }),
-        Api.get("/findings?limit=200", { abortKey: "out_findings" }),
+        Api.get(`/findings?brief=true&limit=500${fTaskQs}`, { abortKey: "out_findings" }),
         Api.get("/tasks", { abortKey: "out_tasks" }),
         Api.get("/guard/approvals?status=pending&limit=20", { abortKey: "out_approvals" }),
         Api.get("/guard/judge", { abortKey: "out_judge" }),
@@ -624,6 +712,14 @@ const OutcomesView = (() => {
       state.health = health;
       state.metrics = metrics;
       state.findings = (fRes && fRes.items) || [];
+      state.findingsTotal = Number((fRes && fRes.total) ?? state.findings.length);
+      state.sevCounts = (fRes && fRes.severity_counts) || {
+        critical: state.findings.filter((f) => String(f.severity).toLowerCase() === "critical").length,
+        high: state.findings.filter((f) => String(f.severity).toLowerCase() === "high").length,
+        medium: state.findings.filter((f) => String(f.severity).toLowerCase() === "medium").length,
+        low: state.findings.filter((f) => String(f.severity).toLowerCase() === "low").length,
+        info: state.findings.filter((f) => String(f.severity).toLowerCase() === "info").length,
+      };
       state.tasks = (tRes && tRes.items) || [];
       state.approvals = (apRes && apRes.items) || [];
       state.judge = judge;
@@ -638,7 +734,7 @@ const OutcomesView = (() => {
 
   function mount(root) {
     currentRoot = root;
-    root.innerHTML = `<div class="card"><span class="muted">正在加载成果交付面板...</span></div>`;
+    root.innerHTML = `<div class="card">${UI.skeleton(5)}</div>`;
     load();
     if (unsubSse) unsubSse();
     unsubSse = Api.sse.subscribe((events) => {

@@ -22,6 +22,42 @@ const SurfaceView = (() => {
 
   let currentRoot = null;
 
+  function openAssetDrawer(a) {
+    const props = a.props || {};
+    const tech = Array.isArray(props.technologies) ? props.technologies : [];
+    const mmh3 = props.favicon_mmh3 || "";
+    const fullUrl = `${a.proto_or_method ? `${a.proto_or_method}://` : ""}${a.host || ""}${a.path || ""}`;
+    UI.openDrawer({
+      title: `资产详情 #${a.id}`,
+      subtitle: `${a.kind} · ${fullUrl}`,
+      bodyHtml: `
+        <div class="toolbar">
+          ${UI.badge(a.kind, "st-muted mono")}
+          ${a.status_code ? UI.badge(`HTTP ${a.status_code}`, a.status_code < 400 ? "st-ok tnum" : "st-warn tnum") : ""}
+          ${a.ip ? UI.badge(`${a.ip}${a.port ? `:${a.port}` : ""}`, "st-accent mono tnum") : ""}
+          ${mmh3 ? UI.badge(`MMH3 ${mmh3}`, "st-muted mono") : ""}
+        </div>
+        <div class="card" style="margin-bottom:12px">
+          <div class="card-title" style="margin-bottom:6px">完整地址与标题</div>
+          <div class="mono wrap-any" style="font-size:12.5px;margin-bottom:6px">${UI.esc(fullUrl || "-")}</div>
+          <div class="muted wrap-any">${UI.esc(a.title || "无页面标题")}</div>
+        </div>
+        ${
+          tech.length
+            ? `<div class="card" style="margin-bottom:12px">
+                <div class="card-title" style="margin-bottom:8px">识别指纹 (${tech.length})</div>
+                <div class="pills">${tech.map((t) => UI.badge(t, "st-accent mono", t)).join("")}</div>
+              </div>`
+            : ""
+        }
+        <div class="card">
+          <div class="card-title" style="margin-bottom:6px">扩展属性 JSON</div>
+          <pre class="codebox">${UI.esc(JSON.stringify(props, null, 2))}</pre>
+        </div>
+      `,
+    });
+  }
+
   function openImportModal() {
     UI.openModal({
       title: "批量导入资产",
@@ -29,7 +65,7 @@ const SurfaceView = (() => {
         <div class="muted" style="margin-bottom:8px">支持每行一个 URL / 域名 / IP（自动识别协议与类型），或直接粘贴 JSON 数组。</div>
         <div class="form-grid" style="margin-bottom:10px">
           <label class="field">关联集合 (可选)<select id="imp-col"><option value="">无</option>${state.collections
-            .map((c) => `<option value="${c.id}">${UI.esc(c.name)}</option>`)
+            .map((c) => `<option value="${c.id}">${UI.esc(UI.clip(c.name, 28))}</option>`)
             .join("")}</select></label>
           <label class="field">默认类型 (非 URL 行)<select id="imp-kind">
             <option value="subdomain">subdomain</option>
@@ -90,142 +126,11 @@ const SurfaceView = (() => {
     });
   }
 
-  function openShodanDrawer() {
-    UI.openDrawer({
-      title: "Shodan 全球资产与漏洞画像同步",
-      subtitle: "凭据积分探活 · 零积分统计 · 批量检索入库 · 单 IP 端口与 CVE 被动画像",
-      bodyHtml: `<div class="muted">正在读取 Shodan 凭据状态...</div>`,
-      onMount: async (root) => {
-        let st = { configured: false, reachable: false, base_url: "https://api.shodan.io", api_key_hint: "", plan: "", query_credits: 0, scan_credits: 0 };
-        try {
-          st = await Api.get("/sync/shodan/status");
-        } catch {
-          // keep default
-        }
-        const bd = root.querySelector("#sg-overlay-body");
-        if (!bd) return;
-        bd.innerHTML = `
-          <div class="banner ${st.reachable ? "info" : "warn"}">
-            <span>状态: ${st.configured ? (st.reachable ? `已连接 (${UI.esc(st.plan || "active")})` : "已保存 Key 但不可达") : "未配置 API Key"}</span>
-            <span class="mono tnum">Query ${st.query_credits || 0} · Scan ${st.scan_credits || 0}</span>
-          </div>
-          <div class="card" style="margin-bottom:12px">
-            <div class="card-title" style="margin-bottom:8px">API 凭据配置</div>
-            <div class="form-grid">
-              <input id="sh-key" type="password" placeholder="Shodan API Key (${UI.esc(st.api_key_hint || "留空不改")})">
-              <input id="sh-base" placeholder="https://api.shodan.io" value="${UI.esc(st.base_url || "https://api.shodan.io")}">
-              <button class="btn primary" id="sh-save">保存凭据</button>
-            </div>
-          </div>
-          <div class="card" style="margin-bottom:12px">
-            <div class="card-title" style="margin-bottom:8px">查询统计、预览与批量同步</div>
-            <div class="form-grid">
-              <input id="sh-q" placeholder='如 hostname:example.com 或 org:"Acme" port:443'>
-              <input id="sh-col" placeholder="目标合集名" value="shodan-sync">
-              <input id="sh-max" type="number" value="200" min="1" max="2000" placeholder="最大条数">
-            </div>
-            <div class="toolbar" style="margin-top:10px;margin-bottom:0">
-              <button class="btn" id="sh-count">计数 (0积分)</button>
-              <button class="btn" id="sh-preview">预览 (最多20条)</button>
-              <button class="btn primary" id="sh-sync">同步落库到合集</button>
-            </div>
-          </div>
-          <div class="card" style="margin-bottom:12px">
-            <div class="card-title" style="margin-bottom:8px">单 IP 深度端口 / 指纹 / CVE 画像</div>
-            <div class="form-grid">
-              <input id="sh-ip" placeholder="目标 IPv4/IPv6，如 1.1.1.1">
-              <input id="sh-host-col" placeholder="保存集合名 (可选)">
-            </div>
-            <div class="toolbar" style="margin-top:10px;margin-bottom:0">
-              <button class="btn" id="sh-host-lookup">查单IP画像</button>
-              <button class="btn primary" id="sh-host-save">查并入库</button>
-            </div>
-          </div>
-          <div id="sh-out"></div>`;
-
-        bd.querySelector("#sh-save")?.addEventListener("click", async () => {
-          try {
-            const res = await Api.post("/sync/shodan/creds", {
-              api_key: bd.querySelector("#sh-key").value.trim(),
-              base_url: bd.querySelector("#sh-base").value.trim(),
-            });
-            UI.toast(res.reachable ? "Shodan 凭据已保存并连通" : "Shodan 凭据已保存", res.reachable ? "ok" : "info");
-          } catch (e) {
-            UI.toast(e.message, "err");
-          }
-        });
-        bd.querySelector("#sh-count")?.addEventListener("click", async () => {
-          const out = bd.querySelector("#sh-out");
-          out.innerHTML = `<div class="muted">统计中...</div>`;
-          try {
-            const res = await Api.post("/sync/shodan/count", {
-              query: bd.querySelector("#sh-q").value.trim(),
-            });
-            out.innerHTML = `<pre class="codebox">${UI.esc(JSON.stringify(res, null, 2))}</pre>`;
-          } catch (e) {
-            out.innerHTML = `<div class="empty">${UI.esc(e.message)}</div>`;
-          }
-        });
-        bd.querySelector("#sh-preview")?.addEventListener("click", async () => {
-          const out = bd.querySelector("#sh-out");
-          out.innerHTML = `<div class="muted">检索预览中...</div>`;
-          try {
-            const res = await Api.post("/sync/shodan/preview", {
-              query: bd.querySelector("#sh-q").value.trim(),
-              limit: 20,
-            });
-            out.innerHTML = `<pre class="codebox">${UI.esc(JSON.stringify(res, null, 2))}</pre>`;
-          } catch (e) {
-            out.innerHTML = `<div class="empty">${UI.esc(e.message)}</div>`;
-          }
-        });
-        bd.querySelector("#sh-sync")?.addEventListener("click", async () => {
-          try {
-            const res = await Api.post("/sync/shodan/sync", {
-              query: bd.querySelector("#sh-q").value.trim(),
-              collection_name: bd.querySelector("#sh-col").value.trim() || "shodan-sync",
-              max_results: Number(bd.querySelector("#sh-max").value || 200),
-            });
-            bd.querySelector("#sh-out").innerHTML = `<pre class="codebox">${UI.esc(JSON.stringify(res, null, 2))}</pre>`;
-            UI.toast("Shodan 资产同步完成", "ok");
-            Api.invalidate("collections");
-            loadAssets(true);
-          } catch (e) {
-            UI.toast(e.message, "err");
-          }
-        });
-        const runHost = async (save) => {
-          const out = bd.querySelector("#sh-out");
-          const ip = bd.querySelector("#sh-ip").value.trim();
-          if (!ip) return UI.toast("请填写目标 IP", "err");
-          out.innerHTML = `<div class="muted">查询中...</div>`;
-          try {
-            const res = await Api.post("/sync/shodan/host", {
-              ip,
-              save,
-              collection_name: bd.querySelector("#sh-host-col").value.trim(),
-            });
-            out.innerHTML = `<pre class="codebox">${UI.esc(JSON.stringify(res, null, 2))}</pre>`;
-            if (save) {
-              UI.toast(`IP ${ip} Shodan 画像已落库`, "ok");
-              Api.invalidate("collections");
-              loadAssets(true);
-            }
-          } catch (e) {
-            out.innerHTML = `<div class="empty">${UI.esc(e.message)}</div>`;
-          }
-        };
-        bd.querySelector("#sh-host-lookup")?.addEventListener("click", () => runHost(false));
-        bd.querySelector("#sh-host-save")?.addEventListener("click", () => runHost(true));
-      },
-    });
-  }
-
   function openCompanyModal() {
     const drawModal = (root) => {
       root.querySelector("#sg-overlay-body").innerHTML = `
         <div class="toolbar">
-          <input id="cmp-new-name" placeholder="新增企业/组织名称" style="flex:1">
+          <input id="cmp-new-name" class="field-grow" placeholder="新增企业/组织名称">
           <button class="btn primary sm" id="cmp-add-btn">创建企业</button>
           <button class="btn sm" id="cmp-reattrib">重算资产归属</button>
         </div>
@@ -233,7 +138,7 @@ const SurfaceView = (() => {
           <div class="card-title" style="margin-bottom:8px">为企业绑定资产归属规则 (ScopeIndex 无锁热更新)</div>
           <div class="form-grid">
             <select id="sc-cid">${state.companies
-              .map((c) => `<option value="${c.id}">${UI.esc(c.name)}</option>`)
+              .map((c) => `<option value="${c.id}">${UI.esc(UI.clip(c.name, 26))}</option>`)
               .join("")}</select>
             <select id="sc-kind">
               <option value="domain">domain</option>
@@ -251,7 +156,7 @@ const SurfaceView = (() => {
             state.companies.length
               ? state.companies
                   .map(
-                    (c) => `<div class="feed-item"><strong>#${c.id} ${UI.esc(c.name)}</strong> <span class="muted mono">${UI.esc(c.nkey)}</span></div>`
+                    (c) => `<div class="feed-item"><strong class="wrap-any">#${c.id} ${UI.esc(c.name)}</strong> <span class="muted mono">${UI.esc(c.nkey)}</span></div>`
                   )
                   .join("")
               : `<div class="empty">暂无企业记录</div>`
@@ -264,10 +169,11 @@ const SurfaceView = (() => {
         try {
           await Api.post("/companies", { name });
           UI.toast("企业已创建", "ok");
+          Api.invalidate("companies");
           const cRes = await Api.get("/companies");
           state.companies = cRes.items || [];
           drawModal(root);
-          render();
+          renderAssetsShellAndTable();
         } catch (e) {
           UI.toast(e.message, "err");
         }
@@ -308,7 +214,7 @@ const SurfaceView = (() => {
     UI.openDrawer({
       title: "FOFA 资产测绘同步",
       subtitle: "凭据检验 · 结果预览 · 增量去重写入资产合集",
-      bodyHtml: `<div class="muted">正在检测 FOFA 凭据状态...</div>`,
+      bodyHtml: UI.skeleton(5),
       onMount: async (root) => {
         let st = { configured: false, reachable: false, email: "" };
         try {
@@ -317,10 +223,11 @@ const SurfaceView = (() => {
           // keep default
         }
         const bd = root.querySelector("#sg-overlay-body");
+        if (!bd) return;
         bd.innerHTML = `
           <div class="banner ${st.reachable ? "info" : "warn"}">
-            <span>状态: ${st.configured ? (st.reachable ? "已连接" : "已保存凭据但不可达") : "未配置 Key"}</span>
-            <span class="mono">${UI.esc(st.email || "")}</span>
+            <div>状态: ${st.configured ? (st.reachable ? "已连接" : "已保存凭据但不可达") : "未配置 Key"}</div>
+            <span class="mono truncate">${UI.esc(st.email || "")}</span>
           </div>
           <div class="card" style="margin-bottom:12px">
             <div class="card-title" style="margin-bottom:8px">凭据配置</div>
@@ -375,7 +282,9 @@ const SurfaceView = (() => {
               collection_name: bd.querySelector("#ff-col").value.trim() || "fofa-sync",
               max_results: Number(bd.querySelector("#ff-max").value || 200),
             });
-            UI.toast(`FOFA 同步完成: ${JSON.stringify(res)}`, "ok");
+            bd.querySelector("#ff-out").innerHTML = `<pre class="codebox">${UI.esc(JSON.stringify(res, null, 2))}</pre>`;
+            UI.toast("FOFA 资产同步完成", "ok");
+            Api.invalidate("collections");
             loadAssets(true);
           } catch (e) {
             UI.toast(e.message, "err");
@@ -389,7 +298,7 @@ const SurfaceView = (() => {
     UI.openDrawer({
       title: "Shodan 全球资产与漏洞画像同步",
       subtitle: "凭据积分探活 · 零积分统计 · 批量检索入库 · 单 IP 端口与 CVE 被动画像",
-      bodyHtml: `<div class="muted">正在读取 Shodan 凭据状态...</div>`,
+      bodyHtml: UI.skeleton(5),
       onMount: async (root) => {
         let st = { configured: false, reachable: false, base_url: "https://api.shodan.io", api_key_hint: "", plan: "", query_credits: 0, scan_credits: 0 };
         try {
@@ -401,8 +310,8 @@ const SurfaceView = (() => {
         if (!bd) return;
         bd.innerHTML = `
           <div class="banner ${st.reachable ? "info" : "warn"}">
-            <span>状态: ${st.configured ? (st.reachable ? `已连接 (${UI.esc(st.plan || "active")})` : "已保存 Key 但不可达") : "未配置 API Key"}</span>
-            <span class="mono tnum">Query ${st.query_credits || 0} · Scan ${st.scan_credits || 0}</span>
+            <div>状态: ${st.configured ? (st.reachable ? `已连接 (${UI.esc(st.plan || "active")})` : "已保存 Key 但不可达") : "未配置 API Key"}</div>
+            <span class="mono tnum nowrap">Query ${st.query_credits || 0} · Scan ${st.scan_credits || 0}</span>
           </div>
           <div class="card" style="margin-bottom:12px">
             <div class="card-title" style="margin-bottom:8px">API 凭据配置</div>
@@ -520,7 +429,7 @@ const SurfaceView = (() => {
     UI.openDrawer({
       title: "ScopeSentry 资产同步",
       subtitle: "接入外部 ScopeSentry 实例，按项目拉取增量写入资产库",
-      bodyHtml: `<div class="muted">正在读取 ScopeSentry 配置...</div>`,
+      bodyHtml: UI.skeleton(5),
       onMount: async (root) => {
         let st = { configured: false, base_url: "", api_key_hint: "" };
         let projects = [];
@@ -537,8 +446,8 @@ const SurfaceView = (() => {
         if (!bd) return;
         bd.innerHTML = `
           <div class="banner ${st.configured ? "info" : "warn"}">
-            <span>状态: ${st.configured ? "已配置凭据" : "未配置凭据"}</span>
-            <span class="mono">${UI.esc(st.base_url || "")}</span>
+            <div>状态: ${st.configured ? "已配置凭据" : "未配置凭据"}</div>
+            <span class="mono truncate">${UI.esc(st.base_url || "")}</span>
           </div>
           <div class="card" style="margin-bottom:12px">
             <div class="card-title" style="margin-bottom:8px">服务端连接凭据</div>
@@ -557,7 +466,7 @@ const SurfaceView = (() => {
               <select id="ss-proj">
                 ${
                   projects.length
-                    ? projects.map((p) => `<option value="${UI.esc(p.id)}">${UI.esc(p.name)} (${UI.esc(p.id)})</option>`).join("")
+                    ? projects.map((p) => `<option value="${UI.esc(p.id)}">${UI.esc(UI.clip(`${p.name} (${p.id})`, 28))}</option>`).join("")
                     : `<option value="">请先配置凭据并刷新项目</option>`
                 }
               </select>
@@ -586,7 +495,7 @@ const SurfaceView = (() => {
             const items = (pRes && pRes.items) || [];
             const sel = bd.querySelector("#ss-proj");
             sel.innerHTML = items.length
-              ? items.map((p) => `<option value="${UI.esc(p.id)}">${UI.esc(p.name)} (${UI.esc(p.id)})</option>`).join("")
+              ? items.map((p) => `<option value="${UI.esc(p.id)}">${UI.esc(UI.clip(`${p.name} (${p.id})`, 28))}</option>`).join("")
               : `<option value="">未返回项目</option>`;
             UI.toast(`已拉取 ${items.length} 个项目`, "ok");
           } catch (e) {
@@ -615,162 +524,31 @@ const SurfaceView = (() => {
     });
   }
 
-  function openShodanDrawer() {
-    UI.openDrawer({
-      title: "Shodan 全球资产与漏洞画像同步",
-      subtitle: "凭据积分探活 · 零积分统计 · 批量检索入库 · 单 IP 端口与 CVE 被动画像",
-      bodyHtml: `<div class="muted">正在读取 Shodan 凭据状态...</div>`,
-      onMount: async (root) => {
-        let st = { configured: false, reachable: false, base_url: "https://api.shodan.io", api_key_hint: "", plan: "", query_credits: 0, scan_credits: 0 };
-        try {
-          st = await Api.get("/sync/shodan/status");
-        } catch {
-          // keep default
-        }
-        const bd = root.querySelector("#sg-overlay-body");
-        if (!bd) return;
-        bd.innerHTML = `
-          <div class="banner ${st.reachable ? "info" : "warn"}">
-            <span>状态: ${st.configured ? (st.reachable ? `已连接 (${UI.esc(st.plan || "active")})` : "已保存 Key 但不可达") : "未配置 API Key"}</span>
-            <span class="mono tnum">Query ${st.query_credits || 0} · Scan ${st.scan_credits || 0}</span>
-          </div>
-          <div class="card" style="margin-bottom:12px">
-            <div class="card-title" style="margin-bottom:8px">API 凭据配置</div>
-            <div class="form-grid">
-              <input id="sh-key" type="password" placeholder="Shodan API Key (${UI.esc(st.api_key_hint || "留空不改")})">
-              <input id="sh-base" placeholder="https://api.shodan.io" value="${UI.esc(st.base_url || "https://api.shodan.io")}">
-              <button class="btn primary" id="sh-save">保存凭据</button>
-            </div>
-          </div>
-          <div class="card" style="margin-bottom:12px">
-            <div class="card-title" style="margin-bottom:8px">查询统计、预览与批量同步</div>
-            <div class="form-grid">
-              <input id="sh-q" placeholder='如 hostname:example.com 或 org:"Acme" port:443'>
-              <input id="sh-col" placeholder="目标合集名" value="shodan-sync">
-              <input id="sh-max" type="number" value="200" min="1" max="2000" placeholder="最大条数">
-            </div>
-            <div class="toolbar" style="margin-top:10px;margin-bottom:0">
-              <button class="btn" id="sh-count">计数 (0积分)</button>
-              <button class="btn" id="sh-preview">预览 (最多20条)</button>
-              <button class="btn primary" id="sh-sync">同步落库到合集</button>
-            </div>
-          </div>
-          <div class="card" style="margin-bottom:12px">
-            <div class="card-title" style="margin-bottom:8px">单 IP 深度端口 / 指纹 / CVE 画像</div>
-            <div class="form-grid">
-              <input id="sh-ip" placeholder="目标 IPv4/IPv6，如 1.1.1.1">
-              <input id="sh-host-col" placeholder="保存集合名 (可选)">
-            </div>
-            <div class="toolbar" style="margin-top:10px;margin-bottom:0">
-              <button class="btn" id="sh-host-lookup">查单IP画像</button>
-              <button class="btn primary" id="sh-host-save">查并入库</button>
-            </div>
-          </div>
-          <div id="sh-out"></div>`;
-
-        bd.querySelector("#sh-save")?.addEventListener("click", async () => {
-          try {
-            const res = await Api.post("/sync/shodan/creds", {
-              api_key: bd.querySelector("#sh-key").value.trim(),
-              base_url: bd.querySelector("#sh-base").value.trim(),
-            });
-            UI.toast(res.reachable ? "Shodan 凭据已保存并连通" : "Shodan 凭据已保存", res.reachable ? "ok" : "info");
-          } catch (e) {
-            UI.toast(e.message, "err");
-          }
-        });
-        bd.querySelector("#sh-count")?.addEventListener("click", async () => {
-          const out = bd.querySelector("#sh-out");
-          out.innerHTML = `<div class="muted">统计中...</div>`;
-          try {
-            const res = await Api.post("/sync/shodan/count", {
-              query: bd.querySelector("#sh-q").value.trim(),
-            });
-            out.innerHTML = `<pre class="codebox">${UI.esc(JSON.stringify(res, null, 2))}</pre>`;
-          } catch (e) {
-            out.innerHTML = `<div class="empty">${UI.esc(e.message)}</div>`;
-          }
-        });
-        bd.querySelector("#sh-preview")?.addEventListener("click", async () => {
-          const out = bd.querySelector("#sh-out");
-          out.innerHTML = `<div class="muted">检索预览中...</div>`;
-          try {
-            const res = await Api.post("/sync/shodan/preview", {
-              query: bd.querySelector("#sh-q").value.trim(),
-              limit: 20,
-            });
-            out.innerHTML = `<pre class="codebox">${UI.esc(JSON.stringify(res, null, 2))}</pre>`;
-          } catch (e) {
-            out.innerHTML = `<div class="empty">${UI.esc(e.message)}</div>`;
-          }
-        });
-        bd.querySelector("#sh-sync")?.addEventListener("click", async () => {
-          try {
-            const res = await Api.post("/sync/shodan/sync", {
-              query: bd.querySelector("#sh-q").value.trim(),
-              collection_name: bd.querySelector("#sh-col").value.trim() || "shodan-sync",
-              max_results: Number(bd.querySelector("#sh-max").value || 200),
-            });
-            bd.querySelector("#sh-out").innerHTML = `<pre class="codebox">${UI.esc(JSON.stringify(res, null, 2))}</pre>`;
-            UI.toast("Shodan 资产同步完成", "ok");
-            Api.invalidate("collections");
-            loadAssets(true);
-          } catch (e) {
-            UI.toast(e.message, "err");
-          }
-        });
-        const runHost = async (save) => {
-          const out = bd.querySelector("#sh-out");
-          const ip = bd.querySelector("#sh-ip").value.trim();
-          if (!ip) return UI.toast("请填写目标 IP", "err");
-          out.innerHTML = `<div class="muted">查询中...</div>`;
-          try {
-            const res = await Api.post("/sync/shodan/host", {
-              ip,
-              save,
-              collection_name: bd.querySelector("#sh-host-col").value.trim(),
-            });
-            out.innerHTML = `<pre class="codebox">${UI.esc(JSON.stringify(res, null, 2))}</pre>`;
-            if (save) {
-              UI.toast(`IP ${ip} Shodan 画像已落库`, "ok");
-              Api.invalidate("collections");
-              loadAssets(true);
-            }
-          } catch (e) {
-            out.innerHTML = `<div class="empty">${UI.esc(e.message)}</div>`;
-          }
-        };
-        bd.querySelector("#sh-host-lookup")?.addEventListener("click", () => runHost(false));
-        bd.querySelector("#sh-host-save")?.addEventListener("click", () => runHost(true));
-      },
-    });
-  }
-
   async function openTrafficDrawer(tid) {
     UI.openDrawer({
       title: `流量明细 #${tid}`,
       subtitle: "完整请求/响应头与 Zstd 内容寻址大载荷切片",
-      bodyHtml: `<div class="muted">加载中...</div>`,
+      bodyHtml: UI.skeleton(6),
       onMount: async (root) => {
         try {
           const [d, fRes] = await Promise.all([
             Api.get(`/traffic/${tid}`),
-            Api.get("/findings?limit=50"),
+            Api.get("/findings?brief=true&limit=50"),
           ]);
           const findings = (fRes && fRes.items) || [];
           const bd = root.querySelector("#sg-overlay-body");
           bd.innerHTML = `
             <div class="toolbar">
-              <span class="badge st-accent mono">${UI.esc(d.method)} ${d.status}</span>
-              <span class="mono" style="word-break:break-all">${UI.esc(d.url)}</span>
+              ${UI.badge(`${d.method} ${d.status}`, "st-accent mono")}
+              <span class="mono wrap-any" style="flex:1;font-size:12.5px">${UI.esc(d.url)}</span>
             </div>
             ${
               findings.length
                 ? `<div class="toolbar">
-                    <select id="tr-pin-fid">${findings
-                      .map((f) => `<option value="${f.id}">#${f.id} ${UI.esc(f.title)}</option>`)
+                    <select id="tr-pin-fid" class="field-grow">${findings
+                      .map((f) => `<option value="${f.id}">#${f.id} ${UI.esc(UI.clip(f.title, 36))}</option>`)
                       .join("")}</select>
-                    <button class="btn sm primary" id="tr-pin-btn">钉选到该漏洞 (免疫配额回收)</button>
+                    <button class="btn sm primary" id="tr-pin-btn">钉选到该漏洞</button>
                   </div>`
                 : ""
             }
@@ -824,151 +602,229 @@ const SurfaceView = (() => {
     });
   }
 
-  function render() {
+  function renderTopBar() {
     if (!currentRoot) return;
     const c = state.counts || {};
     currentRoot.innerHTML = `
-      <div class="toolbar">
-        <div class="seg">
-          <button class="${state.mode === "assets" ? "active" : ""}" data-smode="assets">资产与范围 (${UI.fmtNum(c.total || 0)})</button>
+      <div class="section-bar">
+        <div class="seg" id="sf-mode-seg">
+          <button class="${state.mode === "assets" ? "active" : ""}" data-smode="assets">资产与范围 (<span id="sf-total-lbl">${UI.fmtNum(c.total || 0)}</span>)</button>
           <button class="${state.mode === "traffic" ? "active" : ""}" data-smode="traffic">录痕流量 (FTS5)</button>
-          <button class="${state.mode === "drifts" ? "active" : ""}" data-smode="drifts">暴露面漂移 (${state.drifts.length})</button>
+          <button class="${state.mode === "drifts" ? "active" : ""}" data-smode="drifts">暴露面漂移 (<span id="sf-drift-lbl">${state.drifts.length}</span>)</button>
         </div>
-        <div class="spacer"></div>
-        ${
-          state.mode === "assets"
-            ? `<div class="pills">
-                <button class="btn sm primary" id="sf-import">+ 导入资产</button>
-                <button class="btn sm" id="sf-enrich">异步补全 DNS/HTTP</button>
-                <button class="btn sm" id="sf-companies">企业与范围</button>
-                <button class="btn sm" id="sf-fofa">FOFA 同步</button>
-                <button class="btn sm" id="sf-shodan">Shodan 同步</button>
-                <button class="btn sm" id="sf-scopesentry">ScopeSentry 同步</button>
-              </div>`
-            : state.mode === "traffic"
-            ? `<button class="btn sm danger" id="tr-prune">按配额清理流量</button>`
-            : `<button class="btn sm" id="dr-refresh">刷新漂移事件</button>`
-        }
+        <div class="pills" id="sf-top-actions"></div>
       </div>
+      <div id="sf-panel-host"></div>`;
 
-      ${state.mode === "assets" ? renderAssetsPanel(c) : state.mode === "traffic" ? renderTrafficPanel() : renderDriftsPanel()}
-    `;
+    currentRoot.querySelector("#sf-mode-seg")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-smode]");
+      if (!btn) return;
+      state.mode = btn.dataset.smode;
+      currentRoot.querySelectorAll("[data-smode]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderPanelShell();
+      if (state.mode === "traffic") loadTraffic();
+      else if (state.mode === "drifts") loadDrifts();
+      else loadAssets(false);
+    });
 
-    wireEvents();
+    renderPanelShell();
   }
 
-  function renderAssetsPanel(c) {
-    const kinds = [
-      ["all", `全部 (${c.total || 0})`],
-      ["root_domain", `根域 (${c.root_domain || 0})`],
-      ["subdomain", `子域 (${c.subdomain || 0})`],
-      ["ip", `IP (${c.ip || 0})`],
-      ["service", `服务 (${c.service || 0})`],
-      ["endpoint", `接口 (${c.endpoint || 0})`],
-      ["app", `应用 (${c.app || 0})`],
-    ];
-    const lastId = state.assets.length ? state.assets[state.assets.length - 1].id : null;
+  function renderPanelShell() {
+    if (!currentRoot) return;
+    const actions = currentRoot.querySelector("#sf-top-actions");
+    const host = currentRoot.querySelector("#sf-panel-host");
+    if (!actions || !host) return;
 
-    return `
-      <div class="card">
-        <div class="toolbar">
-          <div class="pills">
-            ${kinds
-              .map(([k, lbl]) => `<button class="pill ${state.kind === k ? "active" : ""}" data-kind="${k}">${lbl}</button>`)
-              .join("")}
+    if (state.mode === "assets") {
+      actions.innerHTML = `
+        <button class="btn sm primary" id="sf-import">${UI.icon("plus", 13)} 导入资产</button>
+        <button class="btn sm" id="sf-enrich">补全 DNS/HTTP</button>
+        <button class="btn sm" id="sf-companies">企业与范围</button>
+        <button class="btn sm" id="sf-fofa">FOFA</button>
+        <button class="btn sm" id="sf-shodan">Shodan</button>
+        <button class="btn sm" id="sf-scopesentry">ScopeSentry</button>`;
+      host.innerHTML = `
+        <div class="card">
+          <div class="toolbar">
+            <div class="pills" id="sf-kind-pills"></div>
           </div>
-        </div>
-        <div class="toolbar">
-          <select id="sf-cmp">
-            <option value="">全部企业</option>
-            ${state.companies
-              .map((cm) => `<option value="${cm.id}" ${state.companyId === String(cm.id) ? "selected" : ""}>${UI.esc(cm.name)}</option>`)
-              .join("")}
-          </select>
-          <select id="sf-col">
-            <option value="">全部集合</option>
-            ${state.collections
-              .map((cl) => `<option value="${cl.id}" ${state.collectionId === String(cl.id) ? "selected" : ""}>${UI.esc(cl.name)} (${cl.asset_count})</option>`)
-              .join("")}
-          </select>
-          ${state.collectionId ? `<button class="btn sm danger" id="sf-del-col">删此合集</button>` : ""}
-          <input id="sf-q" class="field-grow" placeholder="搜索主机 / 标题..." value="${UI.esc(state.q)}">
-          ${
-            state.selectedIds.size
-              ? `<button class="btn sm danger" id="sf-del-sel">删除已选 (${state.selectedIds.size})</button>`
-              : ""
-          }
-        </div>
-        ${
-          state.assets.length
-            ? `<div class="table-wrap"><table>
-                <thead><tr><th style="width:28px"><input type="checkbox" id="sf-chk-all"></th><th>ID</th><th>类型</th><th>主机 / 路径</th><th>IP:端口</th><th>状态 / 标题</th><th>指纹 / MMH3</th></tr></thead>
-                <tbody>
-                  ${state.assets
-                    .map((a) => {
-                      const tech = (a.props && a.props.technologies) || [];
-                      const mmh3 = (a.props && a.props.favicon_mmh3) || "";
-                      return `<tr>
-                        <td><input type="checkbox" class="sf-chk" value="${a.id}" ${state.selectedIds.has(a.id) ? "checked" : ""}></td>
-                        <td class="mono tnum">#${a.id}</td>
-                        <td><span class="badge st-muted mono">${UI.esc(a.kind)}</span></td>
-                        <td class="mono" style="max-width:300px;word-break:break-all">${UI.esc(a.proto_or_method ? `${a.proto_or_method}://` : "")}${UI.esc(a.host)}${UI.esc(a.path || "")}</td>
-                        <td class="mono tnum">${UI.esc(a.ip || "-")}${a.port ? `:${a.port}` : ""}</td>
-                        <td>${a.status_code ? `<span class="badge st-muted tnum">${a.status_code}</span> ` : ""}${UI.esc(a.title || "-")}</td>
-                        <td class="mono muted">${UI.esc(tech.join(", "))}${mmh3 ? ` · ${UI.esc(mmh3)}` : ""}</td>
-                      </tr>`;
-                    })
-                    .join("")}
-                </tbody>
-              </table></div>
-              <div class="toolbar" style="margin-top:10px;margin-bottom:0">
-                <span class="muted">Keyset 游标分页（每页 50 条）</span>
-                <div class="spacer"></div>
-                ${state.cursorStack.length ? `<button class="btn sm" id="sf-prev">上一页</button>` : ""}
-                ${state.assets.length >= 50 && lastId ? `<button class="btn sm primary" id="sf-next" data-next="${lastId}">下一页</button>` : ""}
-              </div>`
-            : `<div class="empty">暂无匹配资产，点击「+ 导入资产」或通过 FOFA 同步引入目标资产</div>`
-        }
+          <div class="toolbar">
+            <select id="sf-cmp" class="sel-md" aria-label="按企业筛选"></select>
+            <select id="sf-col" class="sel-md" aria-label="按集合筛选"></select>
+            <span id="sf-del-col-wrap"></span>
+            <input id="sf-q" class="field-grow" placeholder="搜索主机 / URL / 标题..." value="${UI.esc(state.q)}">
+            <span id="sf-sel-bar"></span>
+          </div>
+          <div id="sf-table-host">${UI.skeleton(6)}</div>
+        </div>`;
+      wireAssetsShell(actions, host);
+      renderAssetsMetaAndTable();
+    } else if (state.mode === "traffic") {
+      actions.innerHTML = `<button class="btn sm danger" id="tr-prune">按配额清理流量</button>`;
+      host.innerHTML = `
+        <div class="card">
+          <div class="toolbar">
+            <input id="tr-q" class="field-grow" placeholder="FTS5 trigram 全文检索 (>=3字符)..." value="${UI.esc(state.trQ)}">
+            <input id="tr-host" class="field-sm" placeholder="Host 过滤" value="${UI.esc(state.trHost)}">
+            <input id="tr-method" class="field-xs" placeholder="Method" value="${UI.esc(state.trMethod)}">
+            <input id="tr-status" class="field-xs" placeholder="状态码" value="${UI.esc(state.trStatus)}">
+            <button class="btn primary sm" id="tr-search-btn">${UI.icon("search", 13)} 检索</button>
+          </div>
+          <div id="tr-table-host">${UI.skeleton(5)}</div>
+        </div>`;
+      wireTrafficShell(actions, host);
+      renderTrafficTable();
+    } else {
+      actions.innerHTML = `<button class="btn sm" id="dr-refresh">${UI.icon("refresh", 13)} 刷新漂移事件</button>`;
+      host.innerHTML = `<div id="dr-table-host">${UI.skeleton(5)}</div>`;
+      actions.querySelector("#dr-refresh")?.addEventListener("click", loadDrifts);
+      renderDriftsTable();
+    }
+  }
+
+  function renderAssetsMetaAndTable() {
+    if (!currentRoot || state.mode !== "assets") return;
+    const c = state.counts || {};
+    const totLbl = currentRoot.querySelector("#sf-total-lbl");
+    if (totLbl) totLbl.textContent = UI.fmtNum(c.total || 0);
+
+    const kindsBox = currentRoot.querySelector("#sf-kind-pills");
+    if (kindsBox) {
+      const kinds = [
+        ["all", `全部 (${UI.fmtNum(c.total || 0)})`],
+        ["root_domain", `根域 (${UI.fmtNum(c.root_domain || 0)})`],
+        ["subdomain", `子域 (${UI.fmtNum(c.subdomain || 0)})`],
+        ["ip", `IP (${UI.fmtNum(c.ip || 0)})`],
+        ["service", `服务 (${UI.fmtNum(c.service || 0)})`],
+        ["endpoint", `接口 (${UI.fmtNum(c.endpoint || 0)})`],
+        ["app", `应用 (${UI.fmtNum(c.app || 0)})`],
+      ];
+      kindsBox.innerHTML = kinds
+        .map(([k, lbl]) => `<button class="pill ${state.kind === k ? "active" : ""}" data-kind="${k}">${lbl}</button>`)
+        .join("");
+    }
+
+    const cmpSel = currentRoot.querySelector("#sf-cmp");
+    if (cmpSel) {
+      cmpSel.innerHTML = `<option value="">全部企业</option>` +
+        state.companies
+          .map((cm) => `<option value="${cm.id}" ${state.companyId === String(cm.id) ? "selected" : ""}>${UI.esc(UI.clip(cm.name, 22))}</option>`)
+          .join("");
+    }
+    const colSel = currentRoot.querySelector("#sf-col");
+    if (colSel) {
+      colSel.innerHTML = `<option value="">全部集合</option>` +
+        state.collections
+          .map((cl) => `<option value="${cl.id}" ${state.collectionId === String(cl.id) ? "selected" : ""}>${UI.esc(UI.clip(cl.name, 18))} (${cl.asset_count})</option>`)
+          .join("");
+    }
+    const delColWrap = currentRoot.querySelector("#sf-del-col-wrap");
+    if (delColWrap) {
+      delColWrap.innerHTML = state.collectionId ? `<button class="btn sm danger" id="sf-del-col">删此合集</button>` : "";
+    }
+    updateSelectionBar();
+
+    const tableHost = currentRoot.querySelector("#sf-table-host");
+    if (!tableHost) return;
+    if (!state.assets.length) {
+      tableHost.innerHTML = `<div class="empty">暂无匹配资产，点击「导入资产」或通过 FOFA / Shodan 同步引入目标资产</div>`;
+      return;
+    }
+
+    const lastId = state.assets[state.assets.length - 1].id;
+    tableHost.innerHTML = `
+      <div class="table-wrap"><table class="data-table" style="min-width:880px">
+        <colgroup>
+          <col style="width:36px">
+          <col style="width:74px">
+          <col style="width:104px">
+          <col>
+          <col style="width:152px">
+          <col style="width:210px">
+          <col style="width:160px">
+        </colgroup>
+        <thead><tr><th><input type="checkbox" id="sf-chk-all" aria-label="全选"></th><th>ID</th><th>类型</th><th>主机 / 路径</th><th>IP:端口</th><th>状态 / 标题</th><th>指纹 / MMH3</th></tr></thead>
+        <tbody>
+          ${state.assets
+            .map((a) => {
+              const tech = (a.props && a.props.technologies) || [];
+              const mmh3 = (a.props && a.props.favicon_mmh3) || "";
+              const fullHost = `${a.proto_or_method ? `${a.proto_or_method}://` : ""}${a.host || ""}${a.path || ""}`;
+              const ipPort = `${a.ip || "-"}${a.port ? `:${a.port}` : ""}`;
+              const fpText = `${tech.join(", ")}${mmh3 ? ` · ${mmh3}` : ""}` || "-";
+              return `<tr class="clickable" data-aid="${a.id}">
+                <td onclick="event.stopPropagation()"><input type="checkbox" class="sf-chk" value="${a.id}" ${state.selectedIds.has(a.id) ? "checked" : ""} aria-label="选择资产 #${a.id}"></td>
+                <td class="mono tnum">#${a.id}</td>
+                <td>${UI.badge(a.kind, "st-muted mono", a.kind)}</td>
+                <td><span class="cell-clip mono" title="${UI.esc(fullHost)}">${UI.esc(fullHost)}</span></td>
+                <td><span class="cell-clip mono tnum" title="${UI.esc(ipPort)}">${UI.esc(ipPort)}</span></td>
+                <td><span class="cell-clip" title="${UI.esc(a.title || "-")}">${a.status_code ? `<span class="badge st-muted tnum" style="margin-right:4px"><span class="badge-lbl">${a.status_code}</span></span>` : ""}${UI.esc(a.title || "-")}</span></td>
+                <td><span class="cell-clip mono muted" title="${UI.esc(fpText)}">${UI.esc(fpText)}</span></td>
+              </tr>`;
+            })
+            .join("")}
+        </tbody>
+      </table></div>
+      <div class="toolbar" style="margin-top:10px;margin-bottom:0">
+        <span class="muted" style="font-size:12px">Keyset 游标分页（每页 50 条，点击行查看完整资产信息）</span>
+        <div class="spacer"></div>
+        ${state.cursorStack.length ? `<button class="btn sm" id="sf-prev">上一页</button>` : ""}
+        ${state.assets.length >= 50 && lastId ? `<button class="btn sm primary" id="sf-next" data-next="${lastId}">下一页</button>` : ""}
       </div>`;
   }
 
-  function renderTrafficPanel() {
-    return `
-      <div class="card">
-        <div class="toolbar">
-          <input id="tr-q" class="field-grow" placeholder="FTS5 trigram 全文检索 (>=3字符)..." value="${UI.esc(state.trQ)}">
-          <input id="tr-host" class="field-sm" placeholder="Host 过滤" value="${UI.esc(state.trHost)}">
-          <input id="tr-method" class="field-xs" placeholder="Method" value="${UI.esc(state.trMethod)}">
-          <input id="tr-status" class="field-xs" placeholder="状态码" value="${UI.esc(state.trStatus)}">
-          <button class="btn primary sm" id="tr-search-btn">检索</button>
-        </div>
-        ${
-          state.traffic.length
-            ? `<div class="table-wrap"><table>
-                <thead><tr><th>ID</th><th>方法</th><th>Host</th><th>URL</th><th>状态</th><th>Req/Resp</th><th>时间</th></tr></thead>
-                <tbody>
-                  ${state.traffic
-                    .map(
-                      (t) => `<tr class="clickable" data-trid="${t.id}">
-                        <td class="mono tnum">#${t.id}</td>
-                        <td><span class="badge st-accent mono">${UI.esc(t.method)}</span></td>
-                        <td class="mono">${UI.esc(t.host)}</td>
-                        <td class="mono truncate" style="max-width:340px">${UI.esc(t.url)}</td>
-                        <td class="tnum">${t.status}</td>
-                        <td class="mono tnum muted">${UI.fmtBytes(t.req_len)} / ${UI.fmtBytes(t.resp_len)}</td>
-                        <td class="muted tnum">${UI.fmtTime(t.ts)}</td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table></div>`
-            : `<div class="empty">暂无录痕流量（Agent 通过代理发出的 HTTP/HTTPS 请求将自动去重录痕并建 FTS5 索引）</div>`
-        }
-      </div>`;
+  function updateSelectionBar() {
+    if (!currentRoot) return;
+    const bar = currentRoot.querySelector("#sf-sel-bar");
+    if (!bar) return;
+    bar.innerHTML = state.selectedIds.size
+      ? `<button class="btn sm danger" id="sf-del-sel">删除已选 (${state.selectedIds.size})</button>`
+      : "";
   }
 
-  function renderDriftsPanel() {
-    return `
+  function renderTrafficTable() {
+    if (!currentRoot || state.mode !== "traffic") return;
+    const host = currentRoot.querySelector("#tr-table-host");
+    if (!host) return;
+    host.innerHTML = state.traffic.length
+      ? `<div class="table-wrap"><table class="data-table" style="min-width:840px">
+          <colgroup>
+            <col style="width:70px">
+            <col style="width:82px">
+            <col style="width:190px">
+            <col>
+            <col style="width:74px">
+            <col style="width:136px">
+            <col style="width:124px">
+          </colgroup>
+          <thead><tr><th>ID</th><th>方法</th><th>Host</th><th>URL</th><th>状态</th><th>Req / Resp</th><th>时间</th></tr></thead>
+          <tbody>
+            ${state.traffic
+              .map(
+                (t) => `<tr class="clickable" data-trid="${t.id}">
+                  <td class="mono tnum">#${t.id}</td>
+                  <td>${UI.badge(t.method, "st-accent mono")}</td>
+                  <td><span class="cell-clip mono" title="${UI.esc(t.host)}">${UI.esc(t.host)}</span></td>
+                  <td><span class="cell-clip mono" title="${UI.esc(t.url)}">${UI.esc(t.url)}</span></td>
+                  <td class="tnum">${t.status}</td>
+                  <td class="mono tnum muted nowrap">${UI.fmtBytes(t.req_len)} / ${UI.fmtBytes(t.resp_len)}</td>
+                  <td class="muted tnum nowrap">${UI.fmtTime(t.ts)}</td>
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table></div>`
+      : `<div class="empty">暂无录痕流量（Agent 通过代理发出的 HTTP/HTTPS 请求将自动去重录痕并建 FTS5 索引）</div>`;
+  }
+
+  function renderDriftsTable() {
+    if (!currentRoot || state.mode !== "drifts") return;
+    const lbl = currentRoot.querySelector("#sf-drift-lbl");
+    if (lbl) lbl.textContent = String(state.drifts.length);
+    const host = currentRoot.querySelector("#dr-table-host");
+    if (!host) return;
+    host.innerHTML = `
       <div class="card">
         <div class="card-hd">
           <div class="card-title">零开销触发器实时漂移监控 (${state.drifts.length})</div>
@@ -976,18 +832,19 @@ const SurfaceView = (() => {
         </div>
         ${
           state.drifts.length
-            ? `<div class="table-wrap"><table>
+            ? `<div class="table-wrap"><table class="data-table" style="min-width:780px">
+                <colgroup><col style="width:70px"><col style="width:200px"><col style="width:108px"><col><col><col style="width:124px"></colgroup>
                 <thead><tr><th>ID</th><th>主机</th><th>变更字段</th><th>旧值</th><th>新值</th><th>检测时间</th></tr></thead>
                 <tbody>
                   ${state.drifts
                     .map(
                       (d) => `<tr>
                         <td class="mono tnum">#${d.id}</td>
-                        <td class="mono" style="font-weight:600">${UI.esc(d.host)}</td>
-                        <td><span class="badge st-warn mono">${UI.esc(d.kind)}</span></td>
-                        <td class="mono muted">${UI.esc(d.old_val || "-")}</td>
-                        <td class="mono" style="color:var(--text-strong)">${UI.esc(d.new_val || "-")}</td>
-                        <td class="muted tnum">${UI.fmtTime(d.created_at)}</td>
+                        <td><span class="cell-clip mono" style="font-weight:600" title="${UI.esc(d.host)}">${UI.esc(d.host)}</span></td>
+                        <td>${UI.badge(d.kind, "st-warn mono", d.kind)}</td>
+                        <td><span class="cell-clip mono muted" title="${UI.esc(d.old_val || "-")}">${UI.esc(d.old_val || "-")}</span></td>
+                        <td><span class="cell-clip mono" style="color:var(--text-strong)" title="${UI.esc(d.new_val || "-")}">${UI.esc(d.new_val || "-")}</span></td>
+                        <td class="muted tnum nowrap">${UI.fmtTime(d.created_at)}</td>
                       </tr>`
                     )
                     .join("")}
@@ -998,35 +855,13 @@ const SurfaceView = (() => {
       </div>`;
   }
 
-  function wireEvents() {
-    currentRoot.querySelectorAll("[data-smode]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.mode = btn.dataset.smode;
-        if (state.mode === "traffic") loadTraffic();
-        else if (state.mode === "drifts") loadDrifts();
-        else loadAssets(false);
-      });
-    });
-
-    currentRoot.querySelector("#sf-import")?.addEventListener("click", openImportModal);
-    currentRoot.querySelector("#sf-companies")?.addEventListener("click", openCompanyModal);
-    currentRoot.querySelector("#sf-fofa")?.addEventListener("click", openFofaDrawer);
-    currentRoot.querySelector("#sf-shodan")?.addEventListener("click", openShodanDrawer);
-    currentRoot.querySelector("#sf-scopesentry")?.addEventListener("click", openScopeSentryDrawer);
-    currentRoot.querySelector("#dr-refresh")?.addEventListener("click", loadDrifts);
-    currentRoot.querySelector("#sf-del-col")?.addEventListener("click", async () => {
-      if (!state.collectionId || !window.confirm(`确认删除合集 #${state.collectionId}？`)) return;
-      try {
-        await Api.del(`/collections/${state.collectionId}`);
-        state.collectionId = "";
-        Api.invalidate("collections");
-        UI.toast("集合已删除", "ok");
-        loadAssets(true);
-      } catch (e) {
-        UI.toast(e.message, "err");
-      }
-    });
-    currentRoot.querySelector("#sf-enrich")?.addEventListener("click", async () => {
+  function wireAssetsShell(actions, host) {
+    actions.querySelector("#sf-import")?.addEventListener("click", openImportModal);
+    actions.querySelector("#sf-companies")?.addEventListener("click", openCompanyModal);
+    actions.querySelector("#sf-fofa")?.addEventListener("click", openFofaDrawer);
+    actions.querySelector("#sf-shodan")?.addEventListener("click", openShodanDrawer);
+    actions.querySelector("#sf-scopesentry")?.addEventListener("click", openScopeSentryDrawer);
+    actions.querySelector("#sf-enrich")?.addEventListener("click", async () => {
       try {
         UI.toast("正在批量补全 DNS / HTTP / Favicon MMH3...", "info");
         const rep = await Api.post("/assets/enrich", { limit: 100, concurrency: 32 });
@@ -1037,44 +872,42 @@ const SurfaceView = (() => {
       }
     });
 
-    currentRoot.querySelectorAll("[data-kind]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.kind = btn.dataset.kind;
-        loadAssets(true);
-      });
+    host.querySelector("#sf-kind-pills")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-kind]");
+      if (!btn) return;
+      state.kind = btn.dataset.kind;
+      loadAssets(true);
     });
-
-    currentRoot.querySelector("#sf-cmp")?.addEventListener("change", (ev) => {
+    host.querySelector("#sf-cmp")?.addEventListener("change", (ev) => {
       state.companyId = ev.target.value;
       loadAssets(true);
     });
-    currentRoot.querySelector("#sf-col")?.addEventListener("change", (ev) => {
+    host.querySelector("#sf-col")?.addEventListener("change", (ev) => {
       state.collectionId = ev.target.value;
       loadAssets(true);
     });
-    currentRoot.querySelector("#sf-q")?.addEventListener(
+    host.querySelector("#sf-del-col-wrap")?.addEventListener("click", async (ev) => {
+      if (!ev.target.closest("#sf-del-col") || !state.collectionId) return;
+      if (!window.confirm(`确认删除合集 #${state.collectionId}？`)) return;
+      try {
+        await Api.del(`/collections/${state.collectionId}`);
+        state.collectionId = "";
+        Api.invalidate("collections");
+        UI.toast("集合已删除", "ok");
+        loadAssets(true);
+      } catch (e) {
+        UI.toast(e.message, "err");
+      }
+    });
+    host.querySelector("#sf-q")?.addEventListener(
       "input",
       UI.debounce((ev) => {
         state.q = ev.target.value;
         loadAssets(true);
       }, 220)
     );
-
-    currentRoot.querySelector("#sf-chk-all")?.addEventListener("change", (ev) => {
-      if (ev.target.checked) state.assets.forEach((a) => state.selectedIds.add(a.id));
-      else state.selectedIds.clear();
-      render();
-    });
-    currentRoot.querySelectorAll(".sf-chk").forEach((chk) => {
-      chk.addEventListener("change", () => {
-        const id = Number(chk.value);
-        if (chk.checked) state.selectedIds.add(id);
-        else state.selectedIds.delete(id);
-        render();
-      });
-    });
-
-    currentRoot.querySelector("#sf-del-sel")?.addEventListener("click", async () => {
+    host.querySelector("#sf-sel-bar")?.addEventListener("click", async (ev) => {
+      if (!ev.target.closest("#sf-del-sel")) return;
       const ids = Array.from(state.selectedIds);
       if (!ids.length || !window.confirm(`确认删除选中的 ${ids.length} 条资产？`)) return;
       try {
@@ -1087,29 +920,54 @@ const SurfaceView = (() => {
       }
     });
 
-    currentRoot.querySelector("#sf-next")?.addEventListener("click", (ev) => {
-      state.cursorStack.push(state.cursorId);
-      state.cursorId = Number(ev.target.dataset.next);
-      loadAssets(false);
+    const th = host.querySelector("#sf-table-host");
+    th?.addEventListener("change", (ev) => {
+      if (ev.target.id === "sf-chk-all") {
+        if (ev.target.checked) state.assets.forEach((a) => state.selectedIds.add(a.id));
+        else state.selectedIds.clear();
+        th.querySelectorAll(".sf-chk").forEach((c) => (c.checked = ev.target.checked));
+        updateSelectionBar();
+      } else if (ev.target.classList.contains("sf-chk")) {
+        const id = Number(ev.target.value);
+        if (ev.target.checked) state.selectedIds.add(id);
+        else state.selectedIds.delete(id);
+        updateSelectionBar();
+      }
     });
-    currentRoot.querySelector("#sf-prev")?.addEventListener("click", () => {
-      state.cursorId = state.cursorStack.pop() ?? null;
-      loadAssets(false);
+    th?.addEventListener("click", (ev) => {
+      const nextBtn = ev.target.closest("#sf-next");
+      if (nextBtn) {
+        state.cursorStack.push(state.cursorId);
+        state.cursorId = Number(nextBtn.dataset.next);
+        loadAssets(false);
+        return;
+      }
+      if (ev.target.closest("#sf-prev")) {
+        state.cursorId = state.cursorStack.pop() ?? null;
+        loadAssets(false);
+        return;
+      }
+      const row = ev.target.closest("tr[data-aid]");
+      if (row) {
+        const asset = state.assets.find((a) => a.id === Number(row.dataset.aid));
+        if (asset) openAssetDrawer(asset);
+      }
     });
+  }
 
+  function wireTrafficShell(actions, host) {
     const runTr = () => {
-      state.trQ = currentRoot.querySelector("#tr-q")?.value.trim() || "";
-      state.trHost = currentRoot.querySelector("#tr-host")?.value.trim() || "";
-      state.trMethod = currentRoot.querySelector("#tr-method")?.value.trim() || "";
-      state.trStatus = currentRoot.querySelector("#tr-status")?.value.trim() || "";
+      state.trQ = host.querySelector("#tr-q")?.value.trim() || "";
+      state.trHost = host.querySelector("#tr-host")?.value.trim() || "";
+      state.trMethod = host.querySelector("#tr-method")?.value.trim() || "";
+      state.trStatus = host.querySelector("#tr-status")?.value.trim() || "";
       loadTraffic();
     };
-    currentRoot.querySelector("#tr-search-btn")?.addEventListener("click", runTr);
-    currentRoot.querySelector("#tr-q")?.addEventListener("keydown", (ev) => {
+    host.querySelector("#tr-search-btn")?.addEventListener("click", runTr);
+    host.querySelector("#tr-q")?.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") runTr();
     });
-
-    currentRoot.querySelector("#tr-prune")?.addEventListener("click", async () => {
+    actions.querySelector("#tr-prune")?.addEventListener("click", async () => {
       try {
         const r = await Api.post("/traffic/prune", {});
         UI.toast(`已按配额清理 ${r.evicted || 0} 条未钉选流量`, "ok");
@@ -1118,9 +976,9 @@ const SurfaceView = (() => {
         UI.toast(e.message, "err");
       }
     });
-
-    currentRoot.querySelectorAll("tr[data-trid]").forEach((row) => {
-      row.addEventListener("click", () => openTrafficDrawer(Number(row.dataset.trid)));
+    host.querySelector("#tr-table-host")?.addEventListener("click", (ev) => {
+      const row = ev.target.closest("tr[data-trid]");
+      if (row) openTrafficDrawer(Number(row.dataset.trid));
     });
   }
 
@@ -1148,7 +1006,7 @@ const SurfaceView = (() => {
       state.counts = counts;
       state.companies = (cRes && cRes.items) || [];
       state.collections = (colRes && colRes.items) || [];
-      render();
+      renderAssetsMetaAndTable();
     } catch (e) {
       if (e.name !== "AbortError") UI.toast(e.message, "err");
     }
@@ -1164,7 +1022,7 @@ const SurfaceView = (() => {
     try {
       const res = await Api.get(`/traffic?${qs.toString()}`, { abortKey: "sf_traffic" });
       state.traffic = (res && res.items) || [];
-      render();
+      renderTrafficTable();
     } catch (e) {
       if (e.name !== "AbortError") UI.toast(e.message, "err");
     }
@@ -1175,7 +1033,7 @@ const SurfaceView = (() => {
     try {
       const res = await Api.get("/assets/drifts?limit=120", { abortKey: "sf_drifts" });
       state.drifts = (res && res.items) || [];
-      render();
+      renderDriftsTable();
     } catch (e) {
       if (e.name !== "AbortError") UI.toast(e.message, "err");
     }
@@ -1183,7 +1041,7 @@ const SurfaceView = (() => {
 
   function mount(root) {
     currentRoot = root;
-    root.innerHTML = `<div class="card"><span class="muted">正在加载攻击面与流量工作台...</span></div>`;
+    renderTopBar();
     if (state.mode === "traffic") loadTraffic();
     else if (state.mode === "drifts") loadDrifts();
     else loadAssets(true);

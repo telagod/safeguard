@@ -1497,4 +1497,93 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn brief_findings_and_paged_task_scope_endpoints() {
+        let dir = temp_dir("brief_paged");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let task = state
+            .storage
+            .create_task_with_timeout("Scope Test", "Check paging", "", 2, &[], 0)
+            .unwrap();
+        for dom in ["alpha.example.com", "beta.example.com", "gamma.internal", "alpha-api.example.com"] {
+            state.storage.add_task_scope(task.id, "domain", dom).unwrap();
+        }
+        let f1 = state
+            .storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: None,
+                title: "SQLi in login".into(),
+                severity: safeguard_core::exploration::Severity::Critical,
+                vuln_type: "sqli".into(),
+                summary: "Union injection".into(),
+                evidence: json!({ "raw": "big-blob-evidence" }),
+            })
+            .unwrap();
+        state
+            .storage
+            .update_finding_report(f1.id, "# Full Markdown Report")
+            .unwrap();
+        state
+            .storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: None,
+                title: "Reflected XSS".into(),
+                severity: safeguard_core::exploration::Severity::High,
+                vuln_type: "xss".into(),
+                summary: "Reflected".into(),
+                evidence: json!({}),
+            })
+            .unwrap();
+
+        let app = build_router(state);
+        let (_, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "BriefPagedPassword1" })),
+        )
+        .await;
+        let token = init_res["token"].as_str().unwrap().to_string();
+
+        let (st, brief) = json_req(
+            &app,
+            "GET",
+            "/api/v1/findings?brief=1&limit=1",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(brief["total"], 2);
+        assert_eq!(brief["severity_counts"]["critical"], 1);
+        assert_eq!(brief["severity_counts"]["high"], 1);
+        assert_eq!(brief["items"].as_array().unwrap().len(), 1);
+        assert_eq!(brief["items"][0]["report_md"], "");
+        assert!(brief["items"][0]["evidence"].is_null());
+
+        let (st, paged) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/tasks/{}/scope?limit=1&q=alpha", task.id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(paged["total"], 2);
+        assert_eq!(paged["items"].as_array().unwrap().len(), 1);
+        assert!(paged["items"][0]["value"].as_str().unwrap().contains("alpha"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

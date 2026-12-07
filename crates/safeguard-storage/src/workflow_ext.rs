@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::db::Storage;
 use crate::error::{Result, StorageError};
 
+pub type TaskScopeRow = (i64, String, String);
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TaskCategory {
     pub id: i64,
@@ -409,7 +411,7 @@ impl Storage {
         })
     }
 
-    pub fn list_task_scopes_rows(&self, task_id: i64) -> Result<Vec<(i64, String, String)>> {
+    pub fn list_task_scopes_rows(&self, task_id: i64) -> Result<Vec<TaskScopeRow>> {
         self.with_reader(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, kind, value FROM task_scopes WHERE task_id = ?1 ORDER BY id ASC",
@@ -417,6 +419,53 @@ impl Storage {
             let rows = stmt.query_map([task_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
+        })
+    }
+
+    pub fn list_task_scopes_paged(
+        &self,
+        task_id: i64,
+        q: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<TaskScopeRow>, usize)> {
+        let lim = limit.clamp(1, 500) as i64;
+        let query = q.map(str::trim).filter(|s| !s.is_empty());
+        self.with_reader(|conn| {
+            let total: i64 = if let Some(needle) = query {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM task_scopes
+                     WHERE task_id = ?1 AND instr(LOWER(kind || ':' || value), LOWER(?2)) > 0",
+                    params![task_id, needle],
+                    |r| r.get(0),
+                )?
+            } else {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM task_scopes WHERE task_id = ?1",
+                    [task_id],
+                    |r| r.get(0),
+                )?
+            };
+            let items = if let Some(needle) = query {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT id, kind, value FROM task_scopes
+                     WHERE task_id = ?1 AND instr(LOWER(kind || ':' || value), LOWER(?2)) > 0
+                     ORDER BY id ASC LIMIT ?3",
+                )?;
+                let rows = stmt.query_map(params![task_id, needle, lim], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            } else {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT id, kind, value FROM task_scopes
+                     WHERE task_id = ?1 ORDER BY id ASC LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![task_id, lim], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            Ok((items, total.max(0) as usize))
         })
     }
 

@@ -769,19 +769,45 @@ pub async fn delete_constraint(
     }
 }
 
+#[derive(Deserialize, Default)]
+pub struct TaskScopeQuery {
+    pub limit: Option<usize>,
+    pub q: Option<String>,
+}
+
 pub async fn list_task_scope(
     State(state): State<AppState>,
     Path(tid): Path<i64>,
+    Query(query): Query<TaskScopeQuery>,
 ) -> impl IntoResponse {
-    match state.storage.list_task_scopes_rows(tid) {
-        Ok(rows) => {
-            let items: Vec<Value> = rows
-                .into_iter()
-                .map(|(id, kind, value)| json!({ "id": id, "kind": kind, "value": value }))
-                .collect();
-            Json(json!({ "items": items })).into_response()
+    let has_q = query.q.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
+    if query.limit.is_some() || has_q {
+        match state.storage.list_task_scopes_paged(
+            tid,
+            query.q.as_deref(),
+            query.limit.unwrap_or(100),
+        ) {
+            Ok((rows, total)) => {
+                let items: Vec<Value> = rows
+                    .into_iter()
+                    .map(|(id, kind, value)| json!({ "id": id, "kind": kind, "value": value }))
+                    .collect();
+                Json(json!({ "items": items, "total": total })).into_response()
+            }
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    } else {
+        match state.storage.list_task_scopes_rows(tid) {
+            Ok(rows) => {
+                let total = rows.len();
+                let items: Vec<Value> = rows
+                    .into_iter()
+                    .map(|(id, kind, value)| json!({ "id": id, "kind": kind, "value": value }))
+                    .collect();
+                Json(json!({ "items": items, "total": total })).into_response()
+            }
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        }
     }
 }
 

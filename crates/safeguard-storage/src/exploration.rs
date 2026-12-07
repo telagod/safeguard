@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use safeguard_core::asset::{Asset, AssetFilter, AttackSurfaceScore, score_asset_priority};
@@ -1159,6 +1159,67 @@ impl Storage {
         })
     }
 
+    pub fn list_findings_brief(&self, task_id: Option<i64>, limit: usize) -> Result<Vec<Finding>> {
+        let lim = limit.clamp(1, 500) as i64;
+        self.with_reader(|conn| {
+            let mut stmt = if task_id.is_some() {
+                conn.prepare_cached(
+                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at
+                     FROM findings WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2",
+                )?
+            } else {
+                conn.prepare_cached(
+                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at
+                     FROM findings ORDER BY id DESC LIMIT ?1",
+                )?
+            };
+            let rows = if let Some(tid) = task_id {
+                stmt.query_map(params![tid, lim], scan_finding_brief_row)?
+            } else {
+                stmt.query_map(params![lim], scan_finding_brief_row)?
+            };
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn findings_summary_counts(
+        &self,
+        task_id: Option<i64>,
+    ) -> Result<(usize, BTreeMap<String, usize>)> {
+        self.with_reader(|conn| {
+            let mut stmt = if task_id.is_some() {
+                conn.prepare_cached(
+                    "SELECT LOWER(severity), COUNT(*) FROM findings WHERE task_id = ?1 GROUP BY LOWER(severity)",
+                )?
+            } else {
+                conn.prepare_cached(
+                    "SELECT LOWER(severity), COUNT(*) FROM findings GROUP BY LOWER(severity)",
+                )?
+            };
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            let mut total = 0usize;
+            if let Some(tid) = task_id {
+                let mut rows = stmt.query(params![tid])?;
+                while let Some(r) = rows.next()? {
+                    let sev: String = r.get(0)?;
+                    let cnt = r.get::<_, i64>(1)?.max(0) as usize;
+                    total += cnt;
+                    *counts.entry(sev).or_insert(0) += cnt;
+                }
+            } else {
+                let mut rows = stmt.query([])?;
+                while let Some(r) = rows.next()? {
+                    let sev: String = r.get(0)?;
+                    let cnt = r.get::<_, i64>(1)?.max(0) as usize;
+                    total += cnt;
+                    *counts.entry(sev).or_insert(0) += cnt;
+                }
+            }
+            Ok((total, counts))
+        })
+    }
+
     pub fn update_finding_status(&self, finding_id: i64, status: &str) -> Result<bool> {
         let valid = matches!(
             status,
@@ -1582,6 +1643,25 @@ fn scan_finding_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
         report_md: r.get(10)?,
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
+    })
+}
+
+fn scan_finding_brief_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
+    let sev: String = r.get(5)?;
+    Ok(Finding {
+        id: r.get(0)?,
+        task_id: r.get(1)?,
+        node_id: r.get(2)?,
+        asset_id: r.get(3)?,
+        title: r.get(4)?,
+        severity: Severity::parse_str(&sev),
+        vuln_type: r.get(6)?,
+        status: r.get(7)?,
+        summary: r.get(8)?,
+        evidence: serde_json::Value::Null,
+        report_md: String::new(),
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
     })
 }
 

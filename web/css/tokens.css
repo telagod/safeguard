@@ -1,55 +1,65 @@
 :root {
   color-scheme: dark;
-  --bg: #090d16;
-  --surface: #111827;
-  --surface-2: #192234;
-  --surface-3: #222e44;
-  --border: #25324a;
-  --border-strong: #374a6d;
-  --text: #e6edf7;
-  --text-strong: #ffffff;
-  --muted: #8b9bb4;
-  --accent: #38bdf8;
-  --accent-strong: #0ea5e9;
-  --accent-soft: rgba(56, 189, 248, 0.14);
-  --ok: #22c55e;
-  --ok-soft: rgba(34, 197, 94, 0.14);
+  --bg: #0a0c10;
+  --surface: #11141b;
+  --surface-2: #171b24;
+  --surface-3: #1f2532;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #e2e8f0;
+  --text-strong: #f8fafc;
+  --muted: #8b95a5;
+  --subtle: #647084;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-text: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-ring: rgba(59, 130, 246, 0.34);
+  --ok: #10b981;
+  --ok-soft: rgba(16, 185, 129, 0.14);
   --warn: #f59e0b;
-  --warn-soft: rgba(245, 158, 11, 0.15);
+  --warn-soft: rgba(245, 158, 11, 0.14);
   --danger: #ef4444;
   --danger-soft: rgba(239, 68, 68, 0.15);
-  --sev-critical: #ff4d6d;
+  --sev-critical: #f43f5e;
   --sev-high: #fb923c;
-  --sev-medium: #facc15;
+  --sev-medium: #eab308;
   --sev-low: #38bdf8;
   --sev-info: #94a3b8;
   --radius-sm: 6px;
   --radius: 10px;
   --radius-lg: 14px;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.25);
+  --shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --rail-w: 224px;
-  --topbar-h: 54px;
-  --mobile-nav-h: 60px;
+  --rail-w: 228px;
+  --topbar-h: 52px;
+  --mobile-nav-h: 58px;
+  --ctl-h: 32px;
+  --ctl-sm-h: 28px;
+  --ctl-xs-h: 24px;
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f4f6fa;
+  --bg: #f4f6f9;
   --surface: #ffffff;
-  --surface-2: #f0f4fa;
-  --surface-3: #e4eaf4;
-  --border: #dce3ef;
-  --border-strong: #bcc8dc;
-  --text: #172033;
-  --text-strong: #0a1020;
-  --muted: #5c6b84;
-  --accent: #0284c7;
-  --accent-strong: #0369a1;
-  --accent-soft: rgba(2, 132, 199, 0.11);
-  --ok: #16a34a;
-  --ok-soft: rgba(22, 163, 74, 0.12);
+  --surface-2: #f8fafc;
+  --surface-3: #eef2f6;
+  --border: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --text: #1e293b;
+  --text-strong: #0f172a;
+  --muted: #64748b;
+  --subtle: #94a3b8;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --accent-ring: rgba(37, 99, 235, 0.25);
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.11);
   --warn: #d97706;
   --warn-soft: rgba(217, 119, 6, 0.12);
   --danger: #dc2626;
@@ -59,7 +69,8 @@
   --sev-medium: #ca8a04;
   --sev-low: #0284c7;
   --sev-info: #64748b;
-  --shadow: 0 12px 28px rgba(15, 23, 42, 0.1);
+  --shadow-sm: 0 1px 4px rgba(15, 23, 42, 0.06);
+  --shadow: 0 14px 32px rgba(15, 23, 42, 0.12);
 }
 
 *, *::before, *::after {
@@ -72,10 +83,25 @@ html, body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 13.5px;
-  line-height: 1.48;
+  font-size: 13px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   overflow-x: clip;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
 }
 
 .mono {
@@ -90,6 +116,10 @@ html, body {
   color: var(--muted);
 }
 
+.subtle {
+  color: var(--subtle);
+}
+
 .hidden {
   display: none !important;
 }
@@ -98,4 +128,38 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cell-clip {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.wrap-any {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.icon-svg {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
 }

@@ -13,6 +13,7 @@ use crate::state::AppState;
 pub struct FindingsQuery {
     pub task_id: Option<i64>,
     pub limit: Option<usize>,
+    pub brief: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -52,13 +53,37 @@ pub async fn list(
     State(state): State<AppState>,
     Query(q): Query<FindingsQuery>,
 ) -> impl IntoResponse {
-    match state.storage.list_findings(q.task_id, q.limit.unwrap_or(100)) {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
+    let lim = q.limit.unwrap_or(100);
+    let is_brief = q
+        .brief
+        .as_deref()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if is_brief {
+        match (
+            state.storage.list_findings_brief(q.task_id, lim),
+            state.storage.findings_summary_counts(q.task_id),
+        ) {
+            (Ok(items), Ok((total, severity_counts))) => Json(json!({
+                "items": items,
+                "total": total,
+                "severity_counts": severity_counts,
+            }))
             .into_response(),
+            (Err(e), _) | (_, Err(e)) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        }
+    } else {
+        match state.storage.list_findings(q.task_id, lim) {
+            Ok(items) => Json(json!({ "items": items })).into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        }
     }
 }
 

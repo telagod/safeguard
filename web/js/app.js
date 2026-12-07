@@ -1,9 +1,9 @@
 const App = (() => {
   const ROUTES = {
-    outcomes: { title: "成果交付", label: "成果", icon: "◆", view: OutcomesView },
-    missions: { title: "任务作战室", label: "作战", icon: "◈", view: MissionsView },
-    surface: { title: "攻击面与流量", label: "资产", icon: "◎", view: SurfaceView },
-    platform: { title: "安全管控与平台", label: "管控", icon: "⛨", view: PlatformView },
+    outcomes: { title: "成果交付", label: "成果", sub: "漏洞交付 · 证据链 · 自动化报告", icon: "award", view: OutcomesView },
+    missions: { title: "任务作战室", label: "作战", sub: "DAG 编排 · 实时轨迹 · 沙箱工作区", icon: "crosshair", view: MissionsView },
+    surface: { title: "攻击面与流量", label: "资产", sub: "全局资产 · FOFA / Shodan · FTS5", icon: "radar", view: SurfaceView },
+    platform: { title: "安全管控与平台", label: "管控", sub: "Guard · LLM 容灾池 · MCP 与告警", icon: "sliders", view: PlatformView },
   };
 
   let cleanupView = null;
@@ -19,10 +19,11 @@ const App = (() => {
     } catch {
       // ignore storage error
     }
+    const ico = UI.icon(t === "light" ? "moon" : "sun", 14);
     const btn = document.getElementById("theme-toggle");
-    if (btn) btn.textContent = t === "light" ? "深色主题" : "浅色主题";
+    if (btn) btn.innerHTML = `${ico}<span class="btn-label">${t === "light" ? "深色主题" : "浅色主题"}</span>`;
     const mobBtn = document.getElementById("top-theme");
-    if (mobBtn) mobBtn.textContent = t === "light" ? "深色" : "浅色";
+    if (mobBtn) mobBtn.innerHTML = `${ico}<span>${t === "light" ? "深色" : "浅色"}</span>`;
   }
 
   function toggleTheme() {
@@ -47,29 +48,32 @@ const App = (() => {
     const root = document.getElementById("app");
     root.innerHTML = `
       <div class="auth-gate">
-        <div class="auth-card">
-          <div class="brand" style="border:0;padding:0 0 16px">
-            <div class="brand-mark">S</div>
-            <div>
-              <div class="brand-title" style="font-size:16px">Safeguard 指挥台</div>
-              <div class="brand-sub">${initialized ? "请输入控制台密码登录" : "首次部署 · 设置管理员密码 (至少 8 位)"}</div>
+        <form class="auth-card" id="auth-form" autocomplete="on">
+          <div class="brand" style="border:0;padding:0 0 18px">
+            <div class="brand-mark">${UI.icon("shield", 18)}</div>
+            <div class="brand-copy">
+              <div class="brand-title" style="font-size:16px">Safeguard 安全指挥台</div>
+              <div class="brand-sub">${initialized ? "请输入控制台凭据以访问" : "首次部署 · 设置管理员密码 (至少 8 位)"}</div>
             </div>
           </div>
           ${
             initialized
-              ? `<label class="field" style="margin-bottom:10px">用户名<input id="auth-user" value="SAFEGUARD"></label>`
+              ? `<label class="field" style="margin-bottom:10px">用户名<input id="auth-user" name="username" autocomplete="username" value="SAFEGUARD"></label>`
               : ""
           }
-          <label class="field" style="margin-bottom:14px">密码<input id="auth-pass" type="password" placeholder="••••••••" autofocus></label>
-          <div id="auth-err" class="muted" style="color:var(--danger);margin-bottom:10px;min-height:18px;font-size:12.5px"></div>
-          <button class="btn primary" id="auth-submit" style="width:100%;padding:9px">${initialized ? "登录进入控制台" : "初始化并进入"}</button>
-        </div>
+          <label class="field" style="margin-bottom:14px">控制台密码<input id="auth-pass" name="password" type="password" autocomplete="${initialized ? "current-password" : "new-password"}" placeholder="••••••••" autofocus></label>
+          <div id="auth-err" class="wrap-any" style="color:var(--danger);margin-bottom:10px;min-height:18px;font-size:12px"></div>
+          <button class="btn primary" id="auth-submit" type="submit" style="width:100%;height:36px">${initialized ? "登录控制台" : "初始化并进入"}</button>
+        </form>
       </div>`;
 
-    const submit = async () => {
+    root.querySelector("#auth-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
       const password = root.querySelector("#auth-pass").value;
       const errBox = root.querySelector("#auth-err");
+      const btn = root.querySelector("#auth-submit");
       errBox.textContent = "";
+      btn.disabled = true;
       try {
         const res = initialized
           ? await Api.post("/auth/login", {
@@ -82,12 +86,8 @@ const App = (() => {
         renderShell();
       } catch (e) {
         errBox.textContent = e.message;
+        btn.disabled = false;
       }
-    };
-
-    root.querySelector("#auth-submit")?.addEventListener("click", submit);
-    root.querySelector("#auth-pass")?.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") submit();
     });
   }
 
@@ -95,7 +95,7 @@ const App = (() => {
     pendingBadgeCount = n;
     document.querySelectorAll("[data-badge-platform]").forEach((el) => {
       if (pendingBadgeCount > 0) {
-        el.textContent = String(pendingBadgeCount);
+        el.textContent = pendingBadgeCount > 99 ? "99+" : String(pendingBadgeCount);
         el.classList.remove("hidden");
       } else {
         el.classList.add("hidden");
@@ -110,18 +110,18 @@ const App = (() => {
       <div class="app-shell">
         <aside class="nav-rail">
           <div class="brand">
-            <div class="brand-mark">S</div>
+            <div class="brand-mark">${UI.icon("shield", 17)}</div>
             <div class="brand-copy">
               <div class="brand-title">Safeguard</div>
-              <div class="brand-sub">Rust 自主安全引擎</div>
+              <div class="brand-sub">自主安全指挥台</div>
             </div>
           </div>
-          <nav class="rail-nav">
+          <nav class="rail-nav" aria-label="主导航">
             ${routeKeys
               .map((k) => {
                 const r = ROUTES[k];
                 return `<button class="rail-btn" data-nav="${k}" title="${r.title}">
-                  <span class="rail-icon">${r.icon}</span>
+                  <span class="rail-icon">${UI.icon(r.icon, 16)}</span>
                   <span class="rail-label">${r.title}</span>
                   ${k === "platform" ? `<span class="rail-badge hidden" data-badge-platform>0</span>` : ""}
                 </button>`;
@@ -129,8 +129,12 @@ const App = (() => {
               .join("")}
           </nav>
           <div class="rail-foot">
-            <button class="btn sm" id="theme-toggle">浅色主题</button>
-            <button class="btn sm" id="cmdk-open"><span class="btn-label">快捷命令</span> <span class="mono">⌘K</span></button>
+            <div class="rail-status" title="实时事件总线 SSE 已连接">
+              <span class="dot ok"></span>
+              <span class="rail-status-label truncate">SSE 实时总线在线</span>
+            </div>
+            <button class="btn sm" id="theme-toggle">${UI.icon("sun", 14)}<span class="btn-label">浅色主题</span></button>
+            <button class="btn sm" id="cmdk-open">${UI.icon("terminal", 14)}<span class="btn-label">快捷命令</span><span class="mono subtle">⌘K</span></button>
           </div>
         </aside>
 
@@ -138,24 +142,25 @@ const App = (() => {
           <header class="topbar">
             <div class="topbar-left">
               <span class="topbar-title" id="topbar-title">成果交付</span>
+              <span class="topbar-sub" id="topbar-sub"></span>
             </div>
             <div class="topbar-actions">
-              <button class="btn sm show-mobile" id="top-theme" title="切换主题">浅色</button>
-              <button class="btn sm show-mobile" id="top-cmdk" title="快捷命令">⌘K</button>
-              <button class="btn sm" id="top-new-task">+ <span class="hide-mobile">新建</span>任务</button>
-              <button class="btn sm primary" id="top-refresh">刷新</button>
+              <button class="btn sm show-mobile" id="top-theme" title="切换主题">${UI.icon("sun", 14)}</button>
+              <button class="btn sm show-mobile" id="top-cmdk" title="快捷命令">${UI.icon("terminal", 14)}</button>
+              <button class="btn sm" id="top-new-task">${UI.icon("plus", 14)}<span><span class="hide-mobile">新建</span>任务</span></button>
+              <button class="btn sm primary" id="top-refresh">${UI.icon("refresh", 14)}<span>刷新</span></button>
             </div>
           </header>
           <main class="view-root" id="view-root"></main>
         </div>
       </div>
 
-      <nav class="mobile-bar">
+      <nav class="mobile-bar" aria-label="移动端导航">
         ${routeKeys
           .map((k) => {
             const r = ROUTES[k];
             return `<button class="mobile-tab" data-nav="${k}">
-              <span>${r.icon}</span>
+              ${UI.icon(r.icon, 17)}
               <span>${r.label}</span>
               ${k === "platform" ? `<span class="rail-badge hidden" data-badge-platform>0</span>` : ""}
             </button>`;
@@ -211,6 +216,8 @@ const App = (() => {
     const { key, params } = parseRoute();
     const route = ROUTES[key];
     document.getElementById("topbar-title").textContent = route.title;
+    const subEl = document.getElementById("topbar-sub");
+    if (subEl) subEl.textContent = route.sub || "";
     document.querySelectorAll("[data-nav]").forEach((el) => {
       el.classList.toggle("active", el.dataset.nav === key);
     });
@@ -225,7 +232,7 @@ const App = (() => {
     UI.openCommandPalette([
       { label: "前往：成果交付台 (漏洞与报告)", hint: "#/outcomes", run: () => (location.hash = "#/outcomes") },
       { label: "前往：任务作战室 (DAG / 轨迹 / 工作区)", hint: "#/missions", run: () => (location.hash = "#/missions") },
-      { label: "前往：攻击面与流量 (资产 / FOFA / FTS5)", hint: "#/surface", run: () => (location.hash = "#/surface") },
+      { label: "前往：攻击面与流量 (资产 / FOFA / Shodan / FTS5)", hint: "#/surface", run: () => (location.hash = "#/surface") },
       { label: "前往：安全管控与平台 (Guard / LLM / MCP / 告警)", hint: "#/platform", run: () => (location.hash = "#/platform") },
       {
         label: "动作：新建安全探索任务",
@@ -311,5 +318,5 @@ const App = (() => {
   }
 
   boot();
-  return { boot };
+  return { boot, refreshPendingCount };
 })();

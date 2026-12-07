@@ -8,6 +8,7 @@ const MissionsView = (() => {
     q: "",
     overview: null,
     selectedNode: null,
+    lastDagSig: "",
     activity: [],
     chatMode: "ask",
     chatHistory: new Map(),
@@ -15,10 +16,17 @@ const MissionsView = (() => {
     wsData: null,
     taskRules: [],
     taskScopes: [],
+    taskScopeTotal: 0,
+    scopeQ: "",
+    scopeLimit: 80,
     categories: [],
     templates: [],
     llmProfiles: [],
   };
+
+  let currentRoot = null;
+  let unsubSse = null;
+  let sseTimer = null;
 
   function openNewTaskModal(onCreated, prefill = null) {
     const p = prefill || {};
@@ -89,11 +97,11 @@ const MissionsView = (() => {
           <label class="field">单任务 Token 上限 (0=不限)<input id="et-budget" type="number" min="0" value="${curTask.token_budget || 0}"></label>
           <label class="field">任务分类<select id="et-cat">
             <option value="">未分类</option>
-            ${state.categories.map((c) => `<option value="${c.id}" ${curTask.category_id === c.id ? "selected" : ""}>${UI.esc(c.name)}</option>`).join("")}
+            ${state.categories.map((c) => `<option value="${c.id}" ${curTask.category_id === c.id ? "selected" : ""}>${UI.esc(UI.clip(c.name, 26))}</option>`).join("")}
           </select></label>
           <label class="field">专属 LLM 配置<select id="et-llm">
             <option value="">跟随全局容灾池</option>
-            ${state.llmProfiles.map((p) => `<option value="${p.id}" ${curTask.llm_profile_id === p.id ? "selected" : ""}>${UI.esc(p.name)} (${UI.esc(p.model)})</option>`).join("")}
+            ${state.llmProfiles.map((p) => `<option value="${p.id}" ${curTask.llm_profile_id === p.id ? "selected" : ""}>${UI.esc(UI.clip(`${p.name} (${p.model})`, 28))}</option>`).join("")}
           </select></label>
         </div>
         <label class="field" style="margin-top:10px">目标<textarea id="et-goal">${UI.esc(curTask.goal)}</textarea></label>
@@ -133,7 +141,7 @@ const MissionsView = (() => {
     UI.openDrawer({
       title: "任务分类与模板库",
       subtitle: "按业务域归类任务 · 一键保存/复用高频探索模板",
-      bodyHtml: `<div class="muted">加载中...</div>`,
+      bodyHtml: UI.skeleton(5),
       onMount: async (root) => {
         const draw = async () => {
           const [catRes, tplRes] = await Promise.all([
@@ -156,11 +164,12 @@ const MissionsView = (() => {
                   state.categories.length
                     ? state.categories.map((c) => `
                       <div class="feed-item">
-                        <div class="toolbar" style="margin:0">
-                          <strong>${UI.esc(c.name)}</strong>
-                          <div class="spacer"></div>
-                          <button class="btn sm" data-ren-cat="${c.id}" data-cur="${UI.esc(c.name)}">重命名</button>
-                          <button class="btn sm danger" data-del-cat="${c.id}">删</button>
+                        <div class="feed-item-hd" style="margin:0">
+                          <strong class="truncate">${UI.esc(c.name)}</strong>
+                          <div class="row-actions">
+                            <button class="btn xs" data-ren-cat="${c.id}" data-cur="${UI.esc(c.name)}">重命名</button>
+                            <button class="btn xs danger" data-del-cat="${c.id}">删除</button>
+                          </div>
                         </div>
                       </div>`).join("")
                     : `<div class="empty">暂无分类</div>`
@@ -186,12 +195,15 @@ const MissionsView = (() => {
                   state.templates.length
                     ? state.templates.map((t) => `
                       <div class="feed-item">
-                        <div class="toolbar" style="margin-bottom:4px">
-                          <strong>${UI.esc(t.name)}</strong>
-                          <span class="badge st-muted tnum">W=${t.max_workers}</span>
-                          <div class="spacer"></div>
-                          <button class="btn sm ok" data-use-tpl="${t.id}">从此模板新建</button>
-                          <button class="btn sm danger" data-del-tpl="${t.id}">删</button>
+                        <div class="feed-item-hd">
+                          <div class="feed-item-meta">
+                            <strong class="truncate">${UI.esc(t.name)}</strong>
+                            ${UI.badge(`W=${t.max_workers}`, "st-muted tnum")}
+                          </div>
+                          <div class="row-actions">
+                            <button class="btn xs ok" data-use-tpl="${t.id}">从此新建</button>
+                            <button class="btn xs danger" data-del-tpl="${t.id}">删除</button>
+                          </div>
                         </div>
                         <div class="muted truncate">${UI.esc(t.goal || t.title)}</div>
                       </div>`).join("")
@@ -280,7 +292,7 @@ const MissionsView = (() => {
     UI.openDrawer({
       title: "定时持续巡检 & 新增漏洞 Diff 告警",
       subtitle: "后台自动调度执行 · 对比上次任务基线识别新增暴露漏洞",
-      bodyHtml: `<div class="muted">加载调度任务中...</div>`,
+      bodyHtml: UI.skeleton(5),
       onMount: async (root) => {
         const draw = async () => {
           const res = await Api.get("/schedules");
@@ -304,14 +316,17 @@ const MissionsView = (() => {
                 jobs.length
                   ? jobs.map((j) => `
                     <div class="feed-item">
-                      <div class="toolbar" style="margin-bottom:4px">
-                        <strong>#${j.id} ${UI.esc(j.name)}</strong>
-                        ${UI.statusBadge(j.enabled ? "active" : "paused")}
-                        <span class="badge st-muted tnum">每 ${j.interval_minutes}m</span>
-                        <div class="spacer"></div>
-                        <button class="btn sm ok" data-run-sj="${j.id}">立即执行</button>
-                        <button class="btn sm" data-tog-sj="${j.id}">${j.enabled ? "停用" : "启用"}</button>
-                        <button class="btn sm danger" data-del-sj="${j.id}">删</button>
+                      <div class="feed-item-hd">
+                        <div class="feed-item-meta">
+                          <strong class="truncate">#${j.id} ${UI.esc(j.name)}</strong>
+                          ${UI.statusBadge(j.enabled ? "active" : "paused")}
+                          ${UI.badge(`每 ${j.interval_minutes}m`, "st-muted tnum")}
+                        </div>
+                        <div class="row-actions">
+                          <button class="btn xs ok" data-run-sj="${j.id}">执行</button>
+                          <button class="btn xs" data-tog-sj="${j.id}">${j.enabled ? "停用" : "启用"}</button>
+                          <button class="btn xs danger" data-del-sj="${j.id}">删除</button>
+                        </div>
                       </div>
                       <div class="muted truncate">${UI.esc(j.goal)}</div>
                       <div class="muted tnum" style="font-size:11px;margin-top:4px">
@@ -388,7 +403,7 @@ const MissionsView = (() => {
     UI.openDrawer({
       title: "服务端托管归档库 (Zstd 快照)",
       subtitle: "内置 Zstd 压缩任务快照管理 · 一键克隆恢复为新任务",
-      bodyHtml: `<div class="muted">加载归档列表...</div>`,
+      bodyHtml: UI.skeleton(4),
       onMount: async (root) => {
         const draw = async () => {
           const res = await Api.get("/task-archives");
@@ -399,18 +414,21 @@ const MissionsView = (() => {
             ? `<div class="feed-list" style="max-height:540px">${list
                 .map(
                   (a) => `<div class="feed-item">
-                    <div class="toolbar" style="margin-bottom:4px">
-                      <strong>#${a.id} ${UI.esc(a.title)}</strong>
-                      <span class="badge st-muted tnum">${UI.fmtBytes(a.size_bytes)}</span>
-                      <div class="spacer"></div>
-                      <button class="btn sm ok" data-rest-ar="${a.id}">恢复为任务</button>
-                      <button class="btn sm danger" data-del-ar="${a.id}">删除</button>
+                    <div class="feed-item-hd">
+                      <div class="feed-item-meta">
+                        <strong class="truncate">#${a.id} ${UI.esc(a.title)}</strong>
+                        ${UI.badge(UI.fmtBytes(a.size_bytes), "st-muted tnum")}
+                      </div>
+                      <div class="row-actions">
+                        <button class="btn xs ok" data-rest-ar="${a.id}">恢复</button>
+                        <button class="btn xs danger" data-del-ar="${a.id}">删除</button>
+                      </div>
                     </div>
                     <div class="muted truncate">${UI.esc(a.goal)} · 来源任务 #${a.task_id || "-"} · ${UI.fmtTime(a.created_at)}</div>
                   </div>`
                 )
                 .join("")}</div>`
-            : `<div class="empty">归档库为空（请在任务卡片右上角点击「存归档库」）</div>`;
+            : `<div class="empty">归档库为空（请在任务卡片点击「存归档库」）</div>`;
 
           bd.querySelectorAll("[data-rest-ar]").forEach((b) => {
             b.addEventListener("click", async () => {
@@ -445,7 +463,7 @@ const MissionsView = (() => {
     UI.openDrawer({
       title: "持久化多会话 AI 指挥对话",
       subtitle: "支持上下文持久化 · @ 引用资产/任务/漏洞",
-      bodyHtml: `<div class="muted">加载对话会话...</div>`,
+      bodyHtml: UI.skeleton(5),
       onMount: async (root) => {
         const draw = async () => {
           const cRes = await Api.get("/conversations");
@@ -463,7 +481,7 @@ const MissionsView = (() => {
           bd.innerHTML = `
             <div class="toolbar">
               <select id="cv-sel" class="field-grow">
-                ${convs.length ? convs.map((c) => `<option value="${c.id}" ${c.id === activeId ? "selected" : ""}>#${c.id} ${UI.esc(c.title)}${c.task_id ? ` (T#${c.task_id})` : ""}</option>`).join("") : `<option value="">暂无会话</option>`}
+                ${convs.length ? convs.map((c) => `<option value="${c.id}" ${c.id === activeId ? "selected" : ""}>#${c.id} ${UI.esc(UI.clip(c.title, 26))}${c.task_id ? ` (T#${c.task_id})` : ""}</option>`).join("") : `<option value="">暂无会话</option>`}
               </select>
               <button class="btn sm primary" id="cv-new">+ 新建会话</button>
               ${activeId ? `<button class="btn sm danger" id="cv-del">删会话</button>` : ""}
@@ -528,7 +546,7 @@ const MissionsView = (() => {
               const items = (r && r.items) || [];
               const box = bd.querySelector("#cv-mention-res");
               box.innerHTML = items.length
-                ? items.map((m) => `<button class="pill" data-ins="${UI.esc(m.label)}">${UI.esc(m.label)}</button>`).join("")
+                ? items.map((m) => `<button class="pill" data-ins="${UI.esc(m.label)}">${UI.esc(UI.clip(m.label, 28))}</button>`).join("")
                 : `<span class="muted">无匹配上下文对象</span>`;
               box.querySelectorAll("[data-ins]").forEach((btn) => {
                 btn.addEventListener("click", () => {
@@ -579,35 +597,64 @@ const MissionsView = (() => {
   async function selectTask(tid) {
     state.selectedId = tid;
     state.selectedNode = null;
+    state.lastDagSig = "";
     state.wsPath = "";
+    state.scopeQ = "";
+    state.scopeLimit = 80;
+    renderTaskList();
     await loadTaskDetail();
+  }
+
+  async function loadTaskScopesOnly() {
+    if (!state.selectedId || !currentRoot) return;
+    try {
+      const qs = new URLSearchParams({ limit: String(state.scopeLimit) });
+      if (state.scopeQ.trim()) qs.set("q", state.scopeQ.trim());
+      const scRes = await Api.get(`/tasks/${state.selectedId}/scope?${qs.toString()}`, { abortKey: "ms_scopes" });
+      state.taskScopes = (scRes && scRes.items) || [];
+      state.taskScopeTotal = Number((scRes && scRes.total) ?? state.taskScopes.length);
+      renderScopeHost();
+    } catch (e) {
+      if (e.name !== "AbortError") UI.toast(e.message, "err");
+    }
   }
 
   async function loadTaskDetail() {
     if (!state.selectedId || !currentRoot) {
-      render();
+      renderDetailPane();
       return;
     }
     const tid = state.selectedId;
     try {
+      const scQs = new URLSearchParams({ limit: String(state.scopeLimit) });
+      if (state.scopeQ.trim()) scQs.set("q", state.scopeQ.trim());
       const [ov, act, rules, scRes] = await Promise.all([
         Api.get(`/tasks/${tid}/graph`, { abortKey: "ms_graph" }),
         Api.get(`/tasks/${tid}/activity?limit=100`, { abortKey: "ms_act" }),
         Api.get(`/tasks/${tid}/guard/rules`, { abortKey: "ms_rules" }),
-        Api.get(`/tasks/${tid}/scope`, { abortKey: "ms_scopes" }),
+        Api.get(`/tasks/${tid}/scope?${scQs.toString()}`, { abortKey: "ms_scopes" }),
       ]);
       state.overview = ov;
       state.activity = (act && act.items) || [];
       state.taskRules = (rules && rules.items) || [];
       state.taskScopes = (scRes && scRes.items) || [];
+      state.taskScopeTotal = Number((scRes && scRes.total) ?? state.taskScopes.length);
       if (state.subtab === "workspace") {
         await loadWorkspace(state.wsPath);
       } else {
-        render();
+        renderDetailPane();
       }
     } catch (e) {
       if (e.name !== "AbortError") UI.toast(e.message, "err");
     }
+  }
+
+  function scheduleDetailRefresh() {
+    if (sseTimer) return;
+    sseTimer = setTimeout(() => {
+      sseTimer = null;
+      loadTaskDetail();
+    }, 1500);
   }
 
   async function loadWorkspace(path = "") {
@@ -619,7 +666,7 @@ const MissionsView = (() => {
       );
       state.wsPath = path;
       state.wsData = res;
-      render();
+      renderDetailPane();
     } catch (e) {
       if (e.name !== "AbortError") UI.toast(e.message, "err");
     }
@@ -627,128 +674,171 @@ const MissionsView = (() => {
 
   function render() {
     if (!currentRoot) return;
-    const tList = filteredTasks();
-    const curTask = state.tasks.find((t) => t.id === state.selectedId) || null;
-    const ov = state.overview;
-    const cov = (ov && ov.coverage) || { scoped_total: 0, tested_total: 0, coverage_pct: 0 };
-
     currentRoot.innerHTML = `
+      <div class="section-bar">
+        <div class="pills">
+          <button class="btn primary sm" id="ms-new">${UI.icon("plus", 14)} 新建任务</button>
+          <button class="btn sm" id="ms-cat-tpl">${UI.icon("layers", 14)} 分类与模板</button>
+          <button class="btn sm" id="ms-schedules">定时巡检</button>
+          <button class="btn sm" id="ms-archives">托管归档库</button>
+          <button class="btn sm" id="ms-convos">AI 指挥对话</button>
+          <label class="btn sm" style="cursor:pointer">
+            ${UI.icon("download", 13)} 导入归档
+            <input type="file" id="ms-restore-file" accept=".zst,.sgarch" class="hidden">
+          </label>
+        </div>
+        <div class="muted tnum nowrap" style="font-size:12px">总任务数 ${state.tasks.length}</div>
+      </div>
+
       <div class="split-pane">
         <div class="card">
-          <div class="toolbar">
-            <button class="btn primary sm" id="ms-new">+ 新建任务</button>
-            <label class="btn sm" style="cursor:pointer">
-              导入归档
-              <input type="file" id="ms-restore-file" accept=".zst,.sgarch" class="hidden">
-            </label>
-            <button class="btn sm" id="ms-cat-tpl">分类/模板</button>
-            <button class="btn sm" id="ms-schedules">定时巡检</button>
-            <button class="btn sm" id="ms-archives">归档库</button>
-            <button class="btn sm" id="ms-convos">AI 对话</button>
+          <div class="toolbar" style="margin-bottom:8px">
+            <input id="ms-search" class="field-grow" placeholder="筛选任务标题或目标..." value="${UI.esc(state.q)}">
           </div>
-          <div class="toolbar">
-            <input id="ms-search" placeholder="筛选任务..." value="${UI.esc(state.q)}" style="flex:1">
-            <select id="ms-st-filter">
+          <div class="mission-filter-row">
+            <select id="ms-st-filter" aria-label="状态筛选">
               <option value="all" ${state.statusFilter === "all" ? "selected" : ""}>全部状态</option>
               <option value="active" ${state.statusFilter === "active" ? "selected" : ""}>活跃中</option>
               <option value="terminal" ${state.statusFilter === "terminal" ? "selected" : ""}>已结束</option>
             </select>
-            <select id="ms-cat-filter">
+            <select id="ms-cat-filter" aria-label="分类筛选">
               <option value="all" ${state.categoryFilter === "all" ? "selected" : ""}>全部分类</option>
-              ${state.categories.map((c) => `<option value="${c.id}" ${state.categoryFilter === String(c.id) ? "selected" : ""}>${UI.esc(c.name)}</option>`).join("")}
+              ${state.categories.map((c) => `<option value="${c.id}" ${state.categoryFilter === String(c.id) ? "selected" : ""}>${UI.esc(UI.clip(c.name, 16))}</option>`).join("")}
             </select>
           </div>
-          <div class="mission-list">
-            ${
-              tList.length
-                ? tList
-                    .map(
-                      (t) => `
-                  <button class="mission-item ${t.id === state.selectedId ? "active" : ""}" data-tid="${t.id}">
-                    <div class="toolbar" style="margin:0;width:100%">
-                      <strong class="truncate">#${t.id} ${UI.esc(t.title)}</strong>
-                      <div class="spacer"></div>
-                      ${UI.statusBadge(t.status)}
-                    </div>
-                    <div class="muted truncate" style="font-size:12px">${UI.esc(t.goal)}</div>
-                    <div class="muted tnum" style="font-size:11px">Round ${t.round_no} · 并发 ${t.max_workers}</div>
-                  </button>`
-                    )
-                    .join("")
-                : `<div class="empty">暂无匹配任务</div>`
-            }
-          </div>
+          <div class="mission-list" id="ms-task-list"></div>
         </div>
 
-        <div>
-          ${
-            curTask
-              ? `
-            <div class="card" style="margin-bottom:12px">
-              <div class="card-hd">
-                <div style="min-width:0;flex:1">
-                  <div class="toolbar" style="margin-bottom:4px">
-                    <span class="card-title">#${curTask.id} ${UI.esc(curTask.title)}</span>
-                    ${UI.statusBadge(curTask.status)}
-                    <span class="badge st-muted mono tnum">Round ${ov ? ov.round_no : curTask.round_no}</span>
-                    ${curTask.timeout_seconds ? `<span class="badge st-muted tnum">超时 ${curTask.timeout_seconds}s</span>` : ""}
-                    ${curTask.token_budget ? `<span class="badge st-muted tnum">预算 ${UI.fmtNum(curTask.token_budget)} tok</span>` : ""}
-                  </div>
-                  <div class="muted">${UI.esc(curTask.goal)}</div>
-                </div>
-                <div class="pills">
-                  <button class="btn sm ok" data-ctrl="resume">启动/恢复</button>
-                  <button class="btn sm" data-ctrl="pause">暂停</button>
-                  <button class="btn sm danger" data-ctrl="stop">停止</button>
-                  <button class="btn sm" id="ms-edit-task">编辑任务</button>
-                  <button class="btn sm" id="ms-rerun-blocked">重试阻塞</button>
-                  <button class="btn sm" id="ms-save-arch">存归档库</button>
-                  <button class="btn sm" id="ms-export-arch">下载归档</button>
-                  <button class="btn sm danger" id="ms-del-task">删除</button>
-                </div>
-              </div>
-              <div class="toolbar" style="margin-bottom:0">
-                <span class="muted" style="font-size:12px">资产覆盖进度</span>
-                <div class="progress-track" style="flex:1;min-width:120px">
-                  <div class="progress-fill" style="width:${Math.min(100, cov.coverage_pct || 0).toFixed(1)}%"></div>
-                </div>
-                <span class="mono tnum" style="font-size:12px">${cov.tested_total || 0} / ${cov.scoped_total || 0} (${(cov.coverage_pct || 0).toFixed(1)}%)</span>
-              </div>
-            </div>
-
-            <div class="toolbar">
-              <div class="seg">
-                ${[
-                  ["graph", "图谱与目标"],
-                  ["activity", "实时轨迹"],
-                  ["askchat", "问答与指挥"],
-                  ["workspace", "任务工作区"],
-                  ["guard", "任务级风控"],
-                ]
-                  .map(
-                    ([k, label]) =>
-                      `<button class="${state.subtab === k ? "active" : ""}" data-subtab="${k}">${label}</button>`
-                  )
-                  .join("")}
-              </div>
-            </div>
-
-            <div id="ms-sub-body"></div>`
-              : `<div class="card"><div class="empty">请从左侧选择一个任务，或点击「+ 新建任务」开始自主探索</div></div>`
-          }
-        </div>
+        <div id="ms-detail-pane"></div>
       </div>`;
 
-    if (curTask) {
-      const sub = currentRoot.querySelector("#ms-sub-body");
-      if (state.subtab === "graph") renderGraphSubtab(sub, curTask);
-      else if (state.subtab === "activity") renderActivitySubtab(sub);
-      else if (state.subtab === "askchat") renderAskChatSubtab(sub, curTask.id);
-      else if (state.subtab === "workspace") renderWorkspaceSubtab(sub);
-      else if (state.subtab === "guard") renderGuardSubtab(sub, curTask.id);
+    renderTaskList();
+    renderDetailPane();
+    wireShellEvents();
+  }
+
+  function renderTaskList() {
+    if (!currentRoot) return;
+    const box = currentRoot.querySelector("#ms-task-list");
+    if (!box) return;
+    const tList = filteredTasks();
+    box.innerHTML = tList.length
+      ? tList
+          .map(
+            (t) => `
+          <button class="mission-item ${t.id === state.selectedId ? "active" : ""}" data-tid="${t.id}">
+            <div class="mission-item-hd">
+              <strong class="truncate" title="#${t.id} ${UI.esc(t.title)}">#${t.id} ${UI.esc(t.title)}</strong>
+              ${UI.statusBadge(t.status)}
+            </div>
+            <div class="muted truncate" style="font-size:12px" title="${UI.esc(t.goal)}">${UI.esc(t.goal)}</div>
+            <div class="muted tnum" style="font-size:11px">Round ${t.round_no} · 并发 ${t.max_workers}</div>
+          </button>`
+          )
+          .join("")
+      : `<div class="empty">暂无匹配任务</div>`;
+  }
+
+  function renderDetailPane() {
+    if (!currentRoot) return;
+    const pane = currentRoot.querySelector("#ms-detail-pane");
+    if (!pane) return;
+    const curTask = state.tasks.find((t) => t.id === state.selectedId) || null;
+    if (!curTask) {
+      pane.innerHTML = `<div class="card"><div class="empty">请从左侧选择一个任务，或点击「新建任务」开始自主探索</div></div>`;
+      return;
     }
 
-    wireShellEvents();
+    const ov = state.overview;
+    const cov = (ov && ov.coverage) || { scoped_total: 0, tested_total: 0, coverage_pct: 0 };
+
+    pane.innerHTML = `
+      <div class="card" style="margin-bottom:12px">
+        <div class="card-hd" style="align-items:flex-start">
+          <div class="card-hd-copy">
+            <div class="toolbar" style="margin-bottom:6px">
+              <span class="card-title wrap-any">#${curTask.id} ${UI.esc(curTask.title)}</span>
+              ${UI.statusBadge(curTask.status)}
+              ${UI.badge(`Round ${ov ? ov.round_no : curTask.round_no}`, "st-muted mono tnum")}
+              ${curTask.timeout_seconds ? UI.badge(`超时 ${curTask.timeout_seconds}s`, "st-muted tnum") : ""}
+              ${curTask.token_budget ? UI.badge(`预算 ${UI.fmtNum(curTask.token_budget)}`, "st-muted tnum") : ""}
+            </div>
+            <div class="muted clamp-2" style="font-size:12.5px" title="${UI.esc(curTask.goal)}">${UI.esc(curTask.goal)}</div>
+          </div>
+          <div class="pills">
+            <button class="btn sm ok" data-ctrl="resume">${UI.icon("play", 13)} 启动/恢复</button>
+            <button class="btn sm" data-ctrl="pause">${UI.icon("pause", 13)} 暂停</button>
+            <button class="btn sm danger" data-ctrl="stop">${UI.icon("square", 13)} 停止</button>
+            <button class="btn sm" id="ms-edit-task">编辑</button>
+            <button class="btn sm" id="ms-rerun-blocked">重试阻塞</button>
+            <button class="btn sm" id="ms-save-arch">存归档</button>
+            <button class="btn sm" id="ms-export-arch">导出</button>
+            <button class="btn sm danger" id="ms-del-task">删除</button>
+          </div>
+        </div>
+        <div class="toolbar" style="margin-bottom:0">
+          <span class="muted nowrap" style="font-size:12px">资产覆盖进度</span>
+          <div class="progress-track" style="flex:1;min-width:120px">
+            <div class="progress-fill" style="width:${Math.min(100, cov.coverage_pct || 0).toFixed(1)}%"></div>
+          </div>
+          <span class="mono tnum nowrap" style="font-size:12px">${cov.tested_total || 0} / ${cov.scoped_total || 0} (${(cov.coverage_pct || 0).toFixed(1)}%)</span>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="seg">
+          ${[
+            ["graph", "图谱与目标"],
+            ["activity", "实时轨迹"],
+            ["askchat", "问答与指挥"],
+            ["workspace", "任务工作区"],
+            ["guard", "任务级风控"],
+          ]
+            .map(([k, label]) => `<button class="${state.subtab === k ? "active" : ""}" data-subtab="${k}">${label}</button>`)
+            .join("")}
+        </div>
+      </div>
+
+      <div id="ms-sub-body"></div>`;
+
+    wireDetailControls(pane, curTask.id);
+    const sub = pane.querySelector("#ms-sub-body");
+    if (state.subtab === "graph") renderGraphSubtab(sub, curTask);
+    else if (state.subtab === "activity") renderActivitySubtab(sub);
+    else if (state.subtab === "askchat") renderAskChatSubtab(sub, curTask.id);
+    else if (state.subtab === "workspace") renderWorkspaceSubtab(sub);
+    else if (state.subtab === "guard") renderGuardSubtab(sub, curTask.id);
+  }
+
+  function renderScopeHost() {
+    if (!currentRoot) return;
+    const host = currentRoot.querySelector("#tsc-chip-host");
+    const cnt = currentRoot.querySelector("#tsc-count-label");
+    if (cnt) cnt.textContent = `显示 ${UI.fmtNum(state.taskScopes.length)} / 共 ${UI.fmtNum(state.taskScopeTotal)} 条`;
+    if (!host) return;
+    if (!state.taskScopes.length) {
+      host.innerHTML = `<span class="muted">${state.scopeQ.trim() ? "无匹配范围规则" : "尚未绑定局部范围规则"}</span>`;
+      return;
+    }
+    const moreBtn =
+      state.taskScopes.length < state.taskScopeTotal && state.scopeLimit < 500
+        ? `<button class="btn xs" id="tsc-more">加载更多 (${state.taskScopes.length}/${state.taskScopeTotal})</button>`
+        : state.taskScopes.length < state.taskScopeTotal
+        ? `<span class="muted" style="font-size:11.5px;align-self:center">请输入关键词精确筛选其余 ${UI.fmtNum(state.taskScopeTotal - state.taskScopes.length)} 条</span>`
+        : "";
+    host.innerHTML = `
+      <div class="scope-list">
+        ${state.taskScopes
+          .map(
+            (s) => `
+          <span class="scope-chip" title="${UI.esc(s.kind)}:${UI.esc(s.value)}">
+            <span class="scope-chip-txt">${UI.esc(s.kind)}:${UI.esc(s.value)}</span>
+            <button class="scope-chip-del" data-del-tsc="${s.id}" aria-label="移除规则">×</button>
+          </span>`
+          )
+          .join("")}
+        ${moreBtn}
+      </div>`;
   }
 
   function renderGraphSubtab(sub, curTask) {
@@ -758,7 +848,7 @@ const MissionsView = (() => {
     const sel = state.selectedNode;
 
     sub.innerHTML = `
-      <div class="card" style="margin-bottom:12px">
+      <div class="card" style="margin-bottom:12px;padding:10px">
         <div class="dag-stage" id="ms-dag-stage"></div>
       </div>
 
@@ -779,13 +869,13 @@ const MissionsView = (() => {
                 : ""
             }
           </div>
-          <div style="margin-bottom:8px"><strong>${UI.esc(sel.summary)}</strong></div>
+          <div class="wrap-any" style="margin-bottom:8px"><strong>${UI.esc(sel.summary)}</strong></div>
           <pre class="codebox">${UI.esc(JSON.stringify(sel.payload || {}, null, 2))}</pre>
         </div>`
           : ""
       }
 
-      <div class="two-col">
+      <div class="two-col-eq">
         <div class="card">
           <div class="card-hd"><div class="card-title">任务子目标 (${goals.length})</div></div>
           <div class="toolbar">
@@ -800,11 +890,15 @@ const MissionsView = (() => {
                     .map(
                       (g) => `
                   <div class="feed-item">
-                    <div class="toolbar" style="margin:0">
-                      ${UI.statusBadge(g.state)}
-                      <span style="flex:1">${UI.esc(g.summary)}</span>
-                      <button class="btn sm" data-edit-goal="${g.id}" data-cur="${UI.esc(g.summary)}">编</button>
-                      <button class="btn sm danger" data-del-goal="${g.id}">删</button>
+                    <div class="feed-item-hd" style="margin:0">
+                      <div class="feed-item-meta">
+                        ${UI.statusBadge(g.state)}
+                        <span class="truncate" title="${UI.esc(g.summary)}">${UI.esc(g.summary)}</span>
+                      </div>
+                      <div class="row-actions">
+                        <button class="btn xs" data-edit-goal="${g.id}" data-cur="${UI.esc(g.summary)}">编</button>
+                        <button class="btn xs danger" data-del-goal="${g.id}">删</button>
+                      </div>
                     </div>
                   </div>`
                     )
@@ -817,8 +911,8 @@ const MissionsView = (() => {
         <div class="card">
           <div class="card-hd"><div class="card-title">执行约束 (${constraints.length})</div></div>
           <div class="toolbar">
-            <select id="mc-kind"><option value="deny">deny (禁止)</option><option value="allow">allow (允许)</option></select>
-            <input id="mc-text" placeholder="约束条件文本..." style="flex:1">
+            <select id="mc-kind" class="sel-sm"><option value="deny">deny (禁止)</option><option value="allow">allow (允许)</option></select>
+            <input id="mc-text" class="field-grow" placeholder="约束条件文本...">
             <button class="btn sm primary" id="mc-add">添加</button>
           </div>
           <div class="feed-list">
@@ -828,11 +922,15 @@ const MissionsView = (() => {
                     .map(
                       (c) => `
                   <div class="feed-item">
-                    <div class="toolbar" style="margin:0">
-                      <span class="badge ${c.kind === "deny" ? "st-danger" : "st-ok"}">${UI.esc(c.kind)}</span>
-                      <span style="flex:1">${UI.esc(c.text)}</span>
-                      <button class="btn sm" data-edit-con="${c.id}" data-ckind="${UI.esc(c.kind)}" data-ctext="${UI.esc(c.text)}">编</button>
-                      <button class="btn sm danger" data-del-con="${c.id}">删</button>
+                    <div class="feed-item-hd" style="margin:0">
+                      <div class="feed-item-meta">
+                        ${UI.badge(c.kind, c.kind === "deny" ? "st-danger" : "st-ok")}
+                        <span class="truncate" title="${UI.esc(c.text)}">${UI.esc(c.text)}</span>
+                      </div>
+                      <div class="row-actions">
+                        <button class="btn xs" data-edit-con="${c.id}" data-ckind="${UI.esc(c.kind)}" data-ctext="${UI.esc(c.text)}">编</button>
+                        <button class="btn xs danger" data-del-con="${c.id}">删</button>
+                      </div>
                     </div>
                   </div>`
                     )
@@ -844,25 +942,52 @@ const MissionsView = (() => {
       </div>
 
       <div class="card" style="margin-top:12px">
-        <div class="card-hd"><div class="card-title">任务范围规则 Scope (${state.taskScopes.length})</div></div>
+        <div class="card-hd">
+          <div class="card-title">任务范围规则 Scope</div>
+          <span class="muted tnum" id="tsc-count-label" style="font-size:12px"></span>
+        </div>
         <div class="toolbar">
-          <select id="tsc-kind"><option value="domain">domain</option><option value="cidr">cidr</option><option value="ip">ip</option><option value="url">url</option></select>
-          <input id="tsc-val" class="field-grow" placeholder="如 example.com 或 10.0.0.0/24">
-          <button class="btn sm primary" id="tsc-add">添加范围</button>
+          <select id="tsc-kind" class="sel-xs"><option value="domain">domain</option><option value="cidr">cidr</option><option value="ip">ip</option><option value="url">url</option></select>
+          <input id="tsc-val" class="field-grow" placeholder="新增规则：example.com 或 10.0.0.0/24">
+          <button class="btn sm primary" id="tsc-add">添加</button>
+          <input id="tsc-q" class="field-sm" placeholder="筛选已有范围..." value="${UI.esc(state.scopeQ)}">
         </div>
-        <div class="pills">
-          ${
-            state.taskScopes.length
-              ? state.taskScopes.map((s) => `<span class="badge st-muted mono" style="gap:6px">${UI.esc(s.kind)}:${UI.esc(s.value)} <button class="btn ghost sm" style="padding:0 3px" data-del-tsc="${s.id}">×</button></span>`).join("")
-              : `<span class="muted">尚未绑定局部范围规则</span>`
-          }
-        </div>
+        <div id="tsc-chip-host"></div>
       </div>`;
 
     const stage = sub.querySelector("#ms-dag-stage");
+    state.lastDagSig = Graph.signature(ov, sel ? sel.id : null);
     Graph.render(stage, ov, sel ? sel.id : null, (node) => {
       state.selectedNode = node;
-      render();
+      renderDetailPane();
+    });
+    renderScopeHost();
+
+    sub.querySelector("#tsc-q")?.addEventListener(
+      "input",
+      UI.debounce((ev) => {
+        state.scopeQ = ev.target.value;
+        state.scopeLimit = 80;
+        loadTaskScopesOnly();
+      }, 200)
+    );
+
+    sub.querySelector("#tsc-chip-host")?.addEventListener("click", async (ev) => {
+      const more = ev.target.closest("#tsc-more");
+      if (more) {
+        state.scopeLimit = Math.min(500, state.scopeLimit + 120);
+        loadTaskScopesOnly();
+        return;
+      }
+      const delBtn = ev.target.closest("[data-del-tsc]");
+      if (delBtn) {
+        try {
+          await Api.del(`/tasks/${curTask.id}/scope/${delBtn.dataset.delTsc}`);
+          loadTaskScopesOnly();
+        } catch (e) {
+          UI.toast(e.message, "err");
+        }
+      }
     });
 
     sub.querySelector("#mg-add")?.addEventListener("click", async () => {
@@ -953,21 +1078,11 @@ const MissionsView = (() => {
       try {
         await Api.post(`/tasks/${curTask.id}/scope`, { kind, value });
         UI.toast("任务范围已添加", "ok");
-        await loadTaskDetail();
+        sub.querySelector("#tsc-val").value = "";
+        await loadTaskScopesOnly();
       } catch (e) {
         UI.toast(e.message, "err");
       }
-    });
-
-    sub.querySelectorAll("[data-del-tsc]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          await Api.del(`/tasks/${curTask.id}/scope/${btn.dataset.delTsc}`);
-          await loadTaskDetail();
-        } catch (e) {
-          UI.toast(e.message, "err");
-        }
-      });
     });
 
     if (sel && sel.kind === "intent") {
@@ -1021,14 +1136,15 @@ const MissionsView = (() => {
             .map(
               (a) => `
             <div class="feed-item">
-              <div class="toolbar" style="margin-bottom:3px">
-                <span class="badge ${a.is_error ? "st-danger" : "st-muted"} mono">${UI.esc(a.kind)}</span>
-                <strong class="mono">${UI.esc(a.worker)}</strong>
-                ${a.tool ? `<code class="mono">${UI.esc(a.tool)}</code>` : ""}
-                <div class="spacer"></div>
-                <span class="muted tnum">${a.input_tokens + a.output_tokens} tok · ${UI.fmtTime(a.created_at)}</span>
+              <div class="feed-item-hd">
+                <div class="feed-item-meta">
+                  ${UI.badge(a.kind, a.is_error ? "st-danger mono" : "st-muted mono", a.kind)}
+                  <strong class="mono truncate">${UI.esc(a.worker)}</strong>
+                  ${a.tool ? `<code class="mono muted truncate">${UI.esc(a.tool)}</code>` : ""}
+                </div>
+                <span class="muted tnum nowrap" style="font-size:11.5px">${a.input_tokens + a.output_tokens} tok · ${UI.fmtTime(a.created_at)}</span>
               </div>
-              <div>${UI.esc(a.summary)}</div>
+              <div class="wrap-any">${UI.esc(a.summary)}</div>
               ${a.detail ? `<pre class="codebox" style="margin-top:6px;max-height:140px">${UI.esc(a.detail)}</pre>` : ""}
             </div>`
             )
@@ -1071,7 +1187,7 @@ const MissionsView = (() => {
           }
         </div>
         <div class="toolbar" style="margin-top:10px;margin-bottom:0">
-          <input id="ac-input" placeholder="${state.chatMode === "ask" ? "询问当前覆盖率、失败原因或关键发现..." : "下达主控指挥指令..."}" style="flex:1">
+          <input id="ac-input" class="field-grow" placeholder="${state.chatMode === "ask" ? "询问当前覆盖率、失败原因或关键发现..." : "下达主控指挥指令..."}">
           <button class="btn primary" id="ac-send">发送</button>
         </div>
       </div>`;
@@ -1118,35 +1234,36 @@ const MissionsView = (() => {
     let acc = "";
     for (const p of parts) {
       acc = acc ? `${acc}/${p}` : p;
-      crumbs.push(`<span>/</span><button class="btn sm" data-wspath="${UI.esc(acc)}">${UI.esc(p)}</button>`);
+      crumbs.push(`<span class="muted">/</span><button class="btn sm" data-wspath="${UI.esc(acc)}">${UI.esc(UI.clip(p, 24))}</button>`);
     }
 
     sub.innerHTML = `
       <div class="card">
         <div class="card-hd">
           <div class="toolbar" style="margin:0">${crumbs.join("")}</div>
-          <button class="btn sm primary" id="ws-new-file">+ 新建 / 写入文件</button>
+          <button class="btn sm primary" id="ws-new-file">${UI.icon("plus", 13)} 新建 / 写入文件</button>
         </div>
         ${
           d.kind === "file"
             ? `
             <div class="toolbar">
-              <span class="mono muted">${UI.esc(state.wsPath)} (${UI.fmtBytes(d.total_bytes)}${d.truncated ? ", 已截断" : ""})</span>
+              <span class="mono muted truncate">${UI.esc(state.wsPath)} (${UI.fmtBytes(d.total_bytes)}${d.truncated ? ", 已截断" : ""})</span>
               <div class="spacer"></div>
               <button class="btn sm primary" id="ws-save-file">保存修改</button>
             </div>
             <textarea id="ws-editor" style="min-height:280px">${UI.esc(d.content || "")}</textarea>`
             : d.entries && d.entries.length
-            ? `<div class="table-wrap"><table>
+            ? `<div class="table-wrap"><table class="data-table" style="min-width:520px">
+                <colgroup><col><col style="width:90px"><col style="width:110px"></colgroup>
                 <thead><tr><th>名称</th><th>类型</th><th>大小</th></tr></thead>
                 <tbody>
                   ${d.entries
                     .map((en) => {
                       const next = state.wsPath ? `${state.wsPath}/${en.name}` : en.name;
                       return `<tr class="clickable" data-wspath="${UI.esc(next)}">
-                        <td class="mono">${en.is_dir ? "📁" : "📄"} ${UI.esc(en.name)}</td>
+                        <td><span class="cell-clip mono" title="${UI.esc(en.name)}">${en.is_dir ? UI.icon("folder", 14) : UI.icon("file", 14)} ${UI.esc(en.name)}</span></td>
                         <td class="muted">${en.is_dir ? "目录" : "文件"}</td>
-                        <td class="tnum muted">${en.is_dir ? "-" : UI.fmtBytes(en.size)}</td>
+                        <td class="tnum muted nowrap">${en.is_dir ? "-" : UI.fmtBytes(en.size)}</td>
                       </tr>`;
                     })
                     .join("")}
@@ -1212,16 +1329,17 @@ const MissionsView = (() => {
         </div>
         ${
           state.taskRules.length
-            ? `<div class="table-wrap"><table>
-                <thead><tr><th>名称</th><th>目标/模式</th><th>动作</th><th>操作</th></tr></thead>
+            ? `<div class="table-wrap"><table class="data-table" style="min-width:600px">
+                <colgroup><col style="width:160px"><col><col style="width:92px"><col style="width:84px"></colgroup>
+                <thead><tr><th>名称</th><th>目标 / 模式</th><th>动作</th><th>操作</th></tr></thead>
                 <tbody>
                   ${state.taskRules
                     .map(
                       (r) => `<tr>
-                        <td>${UI.esc(r.name)}</td>
-                        <td class="mono">${UI.esc(r.match_target)} · ${UI.esc(r.match_type)}: ${UI.esc(r.pattern)}</td>
+                        <td><span class="cell-clip" title="${UI.esc(r.name)}">${UI.esc(r.name)}</span></td>
+                        <td><span class="cell-clip mono" title="${UI.esc(`${r.match_target} · ${r.match_type}: ${r.pattern}`)}">${UI.esc(r.match_target)} · ${UI.esc(r.match_type)}: ${UI.esc(r.pattern)}</span></td>
                         <td>${UI.statusBadge(r.action)}</td>
-                        <td><button class="btn sm danger" data-del-tr="${r.id}">删除</button></td>
+                        <td><div class="row-actions"><button class="btn xs danger" data-del-tr="${r.id}">删除</button></div></td>
                       </tr>`
                     )
                     .join("")}
@@ -1294,34 +1412,34 @@ const MissionsView = (() => {
       "input",
       UI.debounce((ev) => {
         state.q = ev.target.value;
-        render();
+        renderTaskList();
       }, 150)
     );
     currentRoot.querySelector("#ms-st-filter")?.addEventListener("change", (ev) => {
       state.statusFilter = ev.target.value;
-      render();
+      renderTaskList();
     });
     currentRoot.querySelector("#ms-cat-filter")?.addEventListener("change", (ev) => {
       state.categoryFilter = ev.target.value;
-      render();
+      renderTaskList();
     });
 
-    currentRoot.querySelectorAll("[data-tid]").forEach((el) => {
-      el.addEventListener("click", () => selectTask(Number(el.dataset.tid)));
+    currentRoot.querySelector("#ms-task-list")?.addEventListener("click", (ev) => {
+      const item = ev.target.closest("[data-tid]");
+      if (item) selectTask(Number(item.dataset.tid));
     });
+  }
 
-    currentRoot.querySelectorAll("[data-subtab]").forEach((btn) => {
+  function wireDetailControls(pane, tid) {
+    pane.querySelectorAll("[data-subtab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.subtab = btn.dataset.subtab;
         if (state.subtab === "workspace") loadWorkspace(state.wsPath);
-        else render();
+        else renderDetailPane();
       });
     });
 
-    const tid = state.selectedId;
-    if (!tid) return;
-
-    currentRoot.querySelectorAll("[data-ctrl]").forEach((btn) => {
+    pane.querySelectorAll("[data-ctrl]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
           await Api.post(`/tasks/${tid}/control`, { action: btn.dataset.ctrl });
@@ -1333,7 +1451,7 @@ const MissionsView = (() => {
       });
     });
 
-    currentRoot.querySelector("#ms-rerun-blocked")?.addEventListener("click", async () => {
+    pane.querySelector("#ms-rerun-blocked")?.addEventListener("click", async () => {
       try {
         const r = await Api.post(`/tasks/${tid}/intents/rerun-blocked`, {});
         UI.toast(`已重新入队 ${r.rerun_count || 0} 个阻塞意图`, "ok");
@@ -1343,12 +1461,12 @@ const MissionsView = (() => {
       }
     });
 
-    currentRoot.querySelector("#ms-edit-task")?.addEventListener("click", () => {
+    pane.querySelector("#ms-edit-task")?.addEventListener("click", () => {
       const cur = state.tasks.find((t) => t.id === tid);
       if (cur) openEditTaskModal(cur);
     });
 
-    currentRoot.querySelector("#ms-save-arch")?.addEventListener("click", async () => {
+    pane.querySelector("#ms-save-arch")?.addEventListener("click", async () => {
       try {
         const meta = await Api.post(`/tasks/${tid}/archive-save`, {});
         UI.toast(`已保存到托管归档库 #${meta.id}`, "ok");
@@ -1357,7 +1475,7 @@ const MissionsView = (() => {
       }
     });
 
-    currentRoot.querySelector("#ms-export-arch")?.addEventListener("click", async () => {
+    pane.querySelector("#ms-export-arch")?.addEventListener("click", async () => {
       try {
         await Api.download(`/tasks/${tid}/archive`, `safeguard-task-${tid}.sgarch.zst`, { method: "POST" });
         UI.toast("归档已导出 (.sgarch.zst)", "ok");
@@ -1366,7 +1484,7 @@ const MissionsView = (() => {
       }
     });
 
-    currentRoot.querySelector("#ms-del-task")?.addEventListener("click", async () => {
+    pane.querySelector("#ms-del-task")?.addEventListener("click", async () => {
       if (!window.confirm(`确认停止并永久删除任务 #${tid}？`)) return;
       try {
         await Api.del(`/tasks/${tid}`);
@@ -1379,9 +1497,6 @@ const MissionsView = (() => {
       }
     });
   }
-
-  let currentRoot = null;
-  let unsubSse = null;
 
   async function loadTasks(preferId = null) {
     if (!currentRoot) return;
@@ -1399,6 +1514,7 @@ const MissionsView = (() => {
       } else if (!state.selectedId || !state.tasks.some((t) => t.id === state.selectedId)) {
         state.selectedId = state.tasks[0] ? state.tasks[0].id : null;
       }
+      render();
       await loadTaskDetail();
     } catch (e) {
       if (e.name !== "AbortError") UI.toast(e.message, "err");
@@ -1408,19 +1524,21 @@ const MissionsView = (() => {
   function mount(root, params) {
     currentRoot = root;
     const reqTid = params && params.get("task") ? Number(params.get("task")) : null;
-    root.innerHTML = `<div class="card"><span class="muted">正在加载任务作战室...</span></div>`;
+    root.innerHTML = `<div class="card">${UI.skeleton(6)}</div>`;
     loadTasks(reqTid);
     if (unsubSse) unsubSse();
     unsubSse = Api.sse.subscribe((events) => {
       if (!state.selectedId || !events.length) return;
       const latest = events[0];
       if (latest.task_id === state.selectedId && ["activity", "task_status", "finding_created"].includes(latest.type)) {
-        loadTaskDetail();
+        scheduleDetailRefresh();
       }
     });
     return () => {
       if (unsubSse) unsubSse();
       unsubSse = null;
+      clearTimeout(sseTimer);
+      sseTimer = null;
       currentRoot = null;
     };
   }
