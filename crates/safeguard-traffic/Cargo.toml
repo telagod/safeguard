@@ -1,0 +1,25 @@
+[package]
+name = "safeguard-traffic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+safeguard-core = { path = "../safeguard-core" }
+safeguard-storage = { path = "../safeguard-storage" }
+bytes.workspace = true
+dashmap.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rcgen.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

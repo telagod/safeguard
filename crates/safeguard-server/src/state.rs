@@ -1,0 +1,459 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use reqwest::Client;
+use safeguard_core::asset::{AssetInput, AssetKind, AssetProps, Collection};
+use safeguard_core::config::AppConfig;
+use safeguard_core::exploration::ServerEvent;
+use safeguard_guard::GuardEngine;
+use safeguard_llm::client::ProfileConfig;
+use safeguard_llm::{
+    BreakerState, DynProvider, ErrorRule, FailoverPool, HealthRegistry, HttpLlmProvider,
+    PoolMember, normalize_rules,
+};
+use safeguard_storage::Storage;
+use safeguard_storage::assets::{BatchUpsertOptions, BatchUpsertReport};
+use safeguard_storage::llm::LlmHealthRow;
+use safeguard_agent::ExplorationEngine;
+use safeguard_notify::NotifyDispatcher;
+use tokio::sync::broadcast;
+
+use crate::auth::load_or_create_jwt_key;
+use crate::logs::LogHub;
+
+pub const SETTING_GLOBAL_RETRY_RULES: &str = "llm.global_error_rules";
+
+const LOGIN_WINDOW_SECS: i64 = 300;
+const LOGIN_MAX_FAILURES: usize = 10;
+
+pub struct LoginRateLimiter {
+    failures: Mutex<VecDeque<i64>>,
+}
+
+impl Default for LoginRateLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LoginRateLimiter {
+    pub fn new() -> Self {
+        Self {
+            failures: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn now_secs() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+
+    fn prune(q: &mut VecDeque<i64>, now: i64) {
+        let cutoff = now - LOGIN_WINDOW_SECS;
+        while q.front().is_some_and(|&ts| ts < cutoff) {
+            q.pop_front();
+        }
+    }
+
+    pub fn check_allowed(&self) -> bool {
+        let now = Self::now_secs();
+        let mut q = self.failures.lock().expect("login limiter lock");
+        Self::prune(&mut q, now);
+        q.len() < LOGIN_MAX_FAILURES
+    }
+
+    pub fn record_failure(&self) {
+        let now = Self::now_secs();
+        let mut q = self.failures.lock().expect("login limiter lock");
+        Self::prune(&mut q, now);
+        q.push_back(now);
+    }
+
+    pub fn reset(&self) {
+        let mut q = self.failures.lock().expect("login limiter lock");
+        q.clear();
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub cfg: AppConfig,
+    pub storage: Arc<Storage>,
+    pub guard: Arc<GuardEngine>,
+    pub engine: Arc<ExplorationEngine>,
+    pub health: Arc<HealthRegistry>,
+    pub notify: Arc<NotifyDispatcher>,
+    pub logs: Arc<LogHub>,
+    pub login_limiter: Arc<LoginRateLimiter>,
+    pub http_client: Client,
+    pub jwt_key: Arc<Vec<u8>>,
+    pub events: broadcast::Sender<ServerEvent>,
+}
+
+impl AppState {
+    pub fn init(cfg: AppConfig) -> Result<Self, String> {
+        let storage = Arc::new(
+            Storage::open(&cfg.data_dir, cfg.db_cache_mb, cfg.max_traffic_mb)
+                .map_err(|e| format!("open storage: {e}"))?,
+        );
+
+        let jwt_key = Arc::new(
+            load_or_create_jwt_key(&cfg.data_dir)
+                .map_err(|e| format!("jwt key: {e}"))?,
+        );
+
+        let (events, _) = broadcast::channel(512);
+        let guard = Arc::new(
+            GuardEngine::new(storage.clone(), Some(events.clone()))
+                .map_err(|e| format!("init guard: {e}"))?,
+        );
+
+        let st_persist = storage.clone();
+        let persist = Arc::new(move |id: i64, st: BreakerState| {
+            let _ = st_persist.upsert_llm_health(&LlmHealthRow {
+                profile_id: id,
+                fails: st.fails,
+                trips: st.trips,
+                open_until: st.open_until,
+                last_error: st.last_error,
+                last_at: st.last_at,
+            });
+        });
+        let st_forget = storage.clone();
+        let forget = Arc::new(move |id: i64| {
+            let _ = st_forget.delete_llm_health(id);
+        });
+        let health = Arc::new(HealthRegistry::new(Some(persist), Some(forget)));
+        if let Ok(rows) = storage.list_llm_health() {
+            for r in rows {
+                health.restore(
+                    r.profile_id,
+                    BreakerState {
+                        fails: r.fails,
+                        trips: r.trips,
+                        open_until: r.open_until,
+                        last_error: r.last_error,
+                        last_at: r.last_at,
+                    },
+                );
+            }
+        }
+
+        let engine = Arc::new(ExplorationEngine::new(
+            storage.clone(),
+            guard.clone(),
+            cfg.data_dir.clone(),
+            cfg.skill_dir.clone(),
+            Some(events.clone()),
+        ));
+
+        let http_client = Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("http client: {e}"))?;
+
+        let notify = Arc::new(NotifyDispatcher::new(storage.clone()));
+        let logs = Arc::new(LogHub::new());
+        let login_limiter = Arc::new(LoginRateLimiter::new());
+        logs.push("info", "safeguard::server", "AppState initialized");
+        let state = Self {
+            cfg,
+            storage,
+            guard,
+            engine,
+            health,
+            notify,
+            logs,
+            login_limiter,
+            http_client,
+            jwt_key,
+            events,
+        };
+        state.rebuild_llm_pool();
+        state.sync_guard_judge_from_settings();
+        Ok(state)
+    }
+
+    pub fn sync_guard_judge_from_settings(&self) {
+        let enabled = self
+            .storage
+            .get_setting("guard.judge_enabled")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
+        let prov = self.engine.provider();
+        self.guard.set_judge(prov, enabled);
+    }
+
+    pub fn global_error_rules(&self) -> Vec<ErrorRule> {
+        self.storage
+            .get_setting(SETTING_GLOBAL_RETRY_RULES)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<Vec<ErrorRule>>(&s).ok())
+            .and_then(|r| normalize_rules(&r).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn rebuild_llm_pool(&self) {
+        let Ok(profiles) = self.storage.list_llm_profiles(true) else {
+            return;
+        };
+        let mut members = Vec::new();
+        let mut per_profile: Vec<(i64, DynProvider)> = Vec::new();
+        for p in profiles {
+            let excluded = p.pool_exclude && !p.is_default;
+            let rules = serde_json::from_str::<Vec<ErrorRule>>(&p.error_rules_json)
+                .ok()
+                .and_then(|r| normalize_rules(&r).ok())
+                .unwrap_or_default();
+            let cfg = ProfileConfig {
+                id: p.id,
+                name: p.name.clone(),
+                format: p.format,
+                base_url: p.base_url,
+                proxy: p.proxy,
+                model: p.model,
+                api_key: p.api_key,
+                rate_per_second: p.rate_per_second,
+                max_tokens: p.max_tokens,
+                max_tokens_field: p.max_tokens_field,
+                session_header_key: p.session_header_key,
+                streaming: p.streaming,
+            };
+            if let Ok(prov) = HttpLlmProvider::new(cfg, Some(self.http_client.clone())) {
+                let prov_arc: DynProvider = Arc::new(prov);
+                per_profile.push((p.id, prov_arc.clone()));
+                if !excluded {
+                    members.push(PoolMember {
+                        profile_id: p.id,
+                        name: p.name,
+                        provider: prov_arc,
+                        rules,
+                    });
+                }
+            }
+        }
+        self.engine.set_profile_providers(per_profile);
+        if members.is_empty() {
+            self.engine.set_provider(None);
+        } else {
+            let pool: DynProvider = Arc::new(FailoverPool::new(
+                members,
+                self.health.clone(),
+                self.global_error_rules(),
+            ));
+            self.engine.set_provider(Some(pool));
+        }
+        self.sync_guard_judge_from_settings();
+    }
+
+    pub async fn sync_fofa_to_collection(
+        &self,
+        query: &str,
+        collection_name: &str,
+        max_results: usize,
+        company_id: Option<i64>,
+    ) -> Result<(Collection, BatchUpsertReport), String> {
+        let email = self
+            .storage
+            .get_setting("fofa.email")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let key = self
+            .storage
+            .get_setting("fofa.key")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if key.trim().is_empty() {
+            return Err("FOFA API key 未配置".into());
+        }
+
+        let rows = crate::fofa::fetch_fofa_results(
+            &self.http_client,
+            &email,
+            &key,
+            query,
+            max_results,
+        )
+        .await?;
+        let col = self
+            .storage
+            .ensure_collection(collection_name, "fofa", query)
+            .map_err(|e| e.to_string())?;
+
+        let inputs: Vec<AssetInput> = rows
+            .into_iter()
+            .filter_map(|r| fofa_row_to_asset(r, company_id))
+            .collect();
+
+        let rep = self
+            .storage
+            .upsert_assets_batch(
+                &inputs,
+                &BatchUpsertOptions {
+                    collection_id: Some(col.id),
+                    link_parents: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let updated_col = self
+            .storage
+            .ensure_collection(collection_name, "fofa", query)
+            .map_err(|e| e.to_string())?;
+        Ok((updated_col, rep))
+    }
+
+    pub fn read_shodan_creds(&self) -> (String, String) {
+        let base_url = self
+            .storage
+            .get_setting("shodan.base_url")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let key = self
+            .storage
+            .get_setting("shodan.key")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        (base_url, key)
+    }
+
+    pub async fn sync_shodan_to_collection(
+        &self,
+        query: &str,
+        collection_name: &str,
+        max_results: usize,
+        company_id: Option<i64>,
+    ) -> Result<(Collection, BatchUpsertReport, u64), String> {
+        let (base_url, key) = self.read_shodan_creds();
+        let (total, rows) = crate::shodan::fetch_shodan_search(
+            &self.http_client,
+            &base_url,
+            &key,
+            query,
+            max_results,
+        )
+        .await?;
+        let col = self
+            .storage
+            .ensure_collection(collection_name, "shodan", query)
+            .map_err(|e| e.to_string())?;
+        let inputs: Vec<AssetInput> = rows
+            .iter()
+            .filter_map(|r| crate::shodan::shodan_row_to_asset(r, company_id))
+            .collect();
+        let rep = self
+            .storage
+            .upsert_assets_batch(
+                &inputs,
+                &BatchUpsertOptions {
+                    collection_id: Some(col.id),
+                    link_parents: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let updated_col = self
+            .storage
+            .ensure_collection(collection_name, "shodan", query)
+            .map_err(|e| e.to_string())?;
+        self.logs.push(
+            "info",
+            "safeguard::shodan",
+            format!(
+                "Shodan sync '{}' -> collection #{} '{}' (total={}, inserted={}, updated={})",
+                query, updated_col.id, updated_col.name, total, rep.inserted, rep.updated
+            ),
+        );
+        Ok((updated_col, rep, total))
+    }
+
+    pub async fn sync_shodan_host_to_collection(
+        &self,
+        ip: &str,
+        collection_name: &str,
+        company_id: Option<i64>,
+    ) -> Result<(Collection, BatchUpsertReport, Vec<crate::shodan::ShodanRow>), String> {
+        let (base_url, key) = self.read_shodan_creds();
+        let rows =
+            crate::shodan::fetch_shodan_host(&self.http_client, &base_url, &key, ip).await?;
+        let col = self
+            .storage
+            .ensure_collection(collection_name, "shodan-host", ip)
+            .map_err(|e| e.to_string())?;
+        let inputs: Vec<AssetInput> = rows
+            .iter()
+            .filter_map(|r| crate::shodan::shodan_row_to_asset(r, company_id))
+            .collect();
+        let rep = self
+            .storage
+            .upsert_assets_batch(
+                &inputs,
+                &BatchUpsertOptions {
+                    collection_id: Some(col.id),
+                    link_parents: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let updated_col = self
+            .storage
+            .ensure_collection(collection_name, "shodan-host", ip)
+            .map_err(|e| e.to_string())?;
+        self.logs.push(
+            "info",
+            "safeguard::shodan",
+            format!(
+                "Shodan host {} -> collection #{} '{}' (services={}, inserted={}, updated={})",
+                ip,
+                updated_col.id,
+                updated_col.name,
+                rows.len(),
+                rep.inserted,
+                rep.updated
+            ),
+        );
+        Ok((updated_col, rep, rows))
+    }
+}
+
+fn fofa_row_to_asset(r: crate::fofa::FofaRow, company_id: Option<i64>) -> Option<AssetInput> {
+    let host = if !r.host.trim().is_empty() {
+        r.host.trim().to_string()
+    } else if !r.domain.trim().is_empty() {
+        r.domain.trim().to_string()
+    } else {
+        r.ip.trim().to_string()
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = r.port.trim().parse::<u16>().unwrap_or(0);
+    let mut props = AssetProps {
+        icp: r.icp,
+        service_name: r.server,
+        ..Default::default()
+    };
+    let _ = &mut props;
+    Some(AssetInput {
+        kind: AssetKind::Service,
+        host,
+        ip: r.ip,
+        port,
+        proto_or_method: r.protocol,
+        path: "/".into(),
+        status_code: 0,
+        title: r.title,
+        company_id,
+        props,
+    })
+}

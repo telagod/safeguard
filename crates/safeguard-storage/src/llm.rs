@@ -1,0 +1,327 @@
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::db::Storage;
+use crate::error::{Result, StorageError};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmProfile {
+    pub id: i64,
+    pub name: String,
+    pub format: String,
+    pub base_url: String,
+    pub proxy: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub api_key_hint: String,
+    pub rate_per_second: f64,
+    pub rate_per_minute: f64,
+    pub context_window_k: i32,
+    pub max_tokens: i32,
+    pub max_tokens_field: String,
+    pub session_header_key: String,
+    pub priority: i32,
+    pub pool_exclude: bool,
+    pub is_default: bool,
+    pub streaming: bool,
+    pub error_rules_json: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveLlmProfile {
+    pub id: Option<i64>,
+    pub name: String,
+    pub format: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub proxy: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub rate_per_second: f64,
+    #[serde(default)]
+    pub rate_per_minute: f64,
+    #[serde(default = "default_ctx_k")]
+    pub context_window_k: i32,
+    #[serde(default)]
+    pub max_tokens: i32,
+    #[serde(default)]
+    pub max_tokens_field: String,
+    #[serde(default)]
+    pub session_header_key: String,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub pool_exclude: bool,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default = "default_true")]
+    pub streaming: bool,
+    #[serde(default = "default_rules_json")]
+    pub error_rules_json: String,
+}
+
+fn default_ctx_k() -> i32 {
+    128
+}
+fn default_true() -> bool {
+    true
+}
+fn default_rules_json() -> String {
+    "[]".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmHealthRow {
+    pub profile_id: i64,
+    pub fails: i32,
+    pub trips: i32,
+    pub open_until: i64,
+    pub last_error: String,
+    pub last_at: i64,
+}
+
+impl Storage {
+    pub fn save_llm_profile(&self, p: &SaveLlmProfile) -> Result<LlmProfile> {
+        let fmt = p.format.trim().to_ascii_lowercase();
+        if !matches!(fmt.as_str(), "openai" | "anthropic" | "openai-responses") {
+            return Err(StorageError::Core(
+                safeguard_core::CoreError::InvalidInput(format!("invalid llm format: {}", p.format)),
+            ));
+        }
+        let name = p.name.trim();
+        let model = p.model.trim();
+        if name.is_empty() || model.is_empty() {
+            return Err(StorageError::Core(
+                safeguard_core::CoreError::InvalidInput("name and model are required".into()),
+            ));
+        }
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            if p.is_default {
+                tx.execute("UPDATE llm_profiles SET is_default = 0", [])?;
+            }
+            if let Some(id) = p.id {
+                let keep_key = p.api_key.trim().is_empty() || p.api_key.contains("****");
+                if keep_key {
+                    tx.execute(
+                        "UPDATE llm_profiles SET
+                            name = ?2, format = ?3, base_url = ?4, proxy = ?5, model = ?6,
+                            rate_per_second = ?7, rate_per_minute = ?8, context_window_k = ?9,
+                            max_tokens = ?10, max_tokens_field = ?11, session_header_key = ?12,
+                            priority = ?13, pool_exclude = ?14, is_default = ?15, streaming = ?16,
+                            error_rules_json = ?17, updated_at = ?18
+                         WHERE id = ?1",
+                        params![
+                            id, name, fmt, p.base_url.trim(), p.proxy.trim(), model,
+                            p.rate_per_second, p.rate_per_minute, p.context_window_k,
+                            p.max_tokens, p.max_tokens_field.trim(), p.session_header_key.trim(),
+                            p.priority, if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
+                            if p.streaming { 1 } else { 0 }, p.error_rules_json, now
+                        ],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE llm_profiles SET
+                            name = ?2, format = ?3, base_url = ?4, proxy = ?5, model = ?6,
+                            api_key = ?7, rate_per_second = ?8, rate_per_minute = ?9, context_window_k = ?10,
+                            max_tokens = ?11, max_tokens_field = ?12, session_header_key = ?13,
+                            priority = ?14, pool_exclude = ?15, is_default = ?16, streaming = ?17,
+                            error_rules_json = ?18, updated_at = ?19
+                         WHERE id = ?1",
+                        params![
+                            id, name, fmt, p.base_url.trim(), p.proxy.trim(), model,
+                            p.api_key.trim(), p.rate_per_second, p.rate_per_minute, p.context_window_k,
+                            p.max_tokens, p.max_tokens_field.trim(), p.session_header_key.trim(),
+                            p.priority, if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
+                            if p.streaming { 1 } else { 0 }, p.error_rules_json, now
+                        ],
+                    )?;
+                }
+            } else {
+                tx.execute(
+                    "INSERT INTO llm_profiles(
+                        name, format, base_url, proxy, model, api_key,
+                        rate_per_second, rate_per_minute, context_window_k, max_tokens,
+                        max_tokens_field, session_header_key, priority, pool_exclude,
+                        is_default, streaming, error_rules_json, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                    ON CONFLICT(name) DO UPDATE SET
+                        format = excluded.format, base_url = excluded.base_url, proxy = excluded.proxy,
+                        model = excluded.model,
+                        api_key = CASE WHEN excluded.api_key != '' THEN excluded.api_key ELSE llm_profiles.api_key END,
+                        rate_per_second = excluded.rate_per_second, rate_per_minute = excluded.rate_per_minute,
+                        context_window_k = excluded.context_window_k, max_tokens = excluded.max_tokens,
+                        max_tokens_field = excluded.max_tokens_field, session_header_key = excluded.session_header_key,
+                        priority = excluded.priority, pool_exclude = excluded.pool_exclude,
+                        is_default = excluded.is_default, streaming = excluded.streaming,
+                        error_rules_json = excluded.error_rules_json, updated_at = excluded.updated_at",
+                    params![
+                        name, fmt, p.base_url.trim(), p.proxy.trim(), model, p.api_key.trim(),
+                        p.rate_per_second, p.rate_per_minute, p.context_window_k, p.max_tokens,
+                        p.max_tokens_field.trim(), p.session_header_key.trim(), p.priority,
+                        if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
+                        if p.streaming { 1 } else { 0 }, p.error_rules_json, now
+                    ],
+                )?;
+            }
+
+            let saved = tx.query_row(
+                "SELECT id, name, format, base_url, proxy, model, api_key, rate_per_second,
+                        rate_per_minute, context_window_k, max_tokens, max_tokens_field,
+                        session_header_key, priority, pool_exclude, is_default, streaming,
+                        error_rules_json, updated_at
+                 FROM llm_profiles WHERE name = ?1",
+                [name],
+                scan_llm_profile,
+            )?;
+            tx.commit()?;
+            Ok(saved)
+        })
+    }
+
+    pub fn list_llm_profiles(&self, include_secrets: bool) -> Result<Vec<LlmProfile>> {
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, name, format, base_url, proxy, model, api_key, rate_per_second,
+                        rate_per_minute, context_window_k, max_tokens, max_tokens_field,
+                        session_header_key, priority, pool_exclude, is_default, streaming,
+                        error_rules_json, updated_at
+                 FROM llm_profiles
+                 ORDER BY is_default DESC, priority DESC, id ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                let mut prof = scan_llm_profile(r)?;
+                if !include_secrets {
+                    prof.api_key.clear();
+                }
+                Ok(prof)
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn activate_llm_profile(&self, id: i64) -> Result<bool> {
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            tx.execute("UPDATE llm_profiles SET is_default = 0", [])?;
+            let changed = tx.execute("UPDATE llm_profiles SET is_default = 1 WHERE id = ?1", [id])?;
+            tx.commit()?;
+            Ok(changed > 0)
+        })
+    }
+
+    pub fn delete_llm_profile(&self, id: i64) -> Result<bool> {
+        self.with_writer(|conn| {
+            Ok(conn.execute("DELETE FROM llm_profiles WHERE id = ?1", [id])? > 0)
+        })
+    }
+
+    pub fn upsert_llm_health(&self, h: &LlmHealthRow) -> Result<()> {
+        self.with_writer(|conn| {
+            conn.execute(
+                "INSERT INTO llm_profile_health(profile_id, fails, trips, open_until, last_error, last_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(profile_id) DO UPDATE SET
+                   fails = excluded.fails, trips = excluded.trips, open_until = excluded.open_until,
+                   last_error = excluded.last_error, last_at = excluded.last_at",
+                params![h.profile_id, h.fails, h.trips, h.open_until, h.last_error, h.last_at],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_llm_health(&self, profile_id: i64) -> Result<()> {
+        self.with_writer(|conn| {
+            conn.execute(
+                "DELETE FROM llm_profile_health WHERE profile_id = ?1",
+                [profile_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn list_llm_health(&self) -> Result<Vec<LlmHealthRow>> {
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT profile_id, fails, trips, open_until, last_error, last_at FROM llm_profile_health",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(LlmHealthRow {
+                    profile_id: r.get(0)?,
+                    fails: r.get(1)?,
+                    trips: r.get(2)?,
+                    open_until: r.get(3)?,
+                    last_error: r.get(4)?,
+                    last_at: r.get(5)?,
+                })
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn get_llm_profile(&self, id: i64) -> Result<Option<LlmProfile>> {
+        self.with_reader(|conn| {
+            conn.query_row(
+                "SELECT id, name, format, base_url, proxy, model, api_key, rate_per_second,
+                        rate_per_minute, context_window_k, max_tokens, max_tokens_field,
+                        session_header_key, priority, pool_exclude, is_default, streaming,
+                        error_rules_json, updated_at
+                 FROM llm_profiles WHERE id = ?1",
+                [id],
+                scan_llm_profile,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+}
+
+fn mask_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 6 {
+        return "****".to_string();
+    }
+    let head: String = chars[..3].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}****{tail}")
+}
+
+fn scan_llm_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<LlmProfile> {
+    let api_key: String = r.get(6)?;
+    let hint = mask_key(&api_key);
+    Ok(LlmProfile {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        format: r.get(2)?,
+        base_url: r.get(3)?,
+        proxy: r.get(4)?,
+        model: r.get(5)?,
+        api_key,
+        api_key_hint: hint,
+        rate_per_second: r.get(7)?,
+        rate_per_minute: r.get(8)?,
+        context_window_k: r.get(9)?,
+        max_tokens: r.get(10)?,
+        max_tokens_field: r.get(11)?,
+        session_header_key: r.get(12)?,
+        priority: r.get(13)?,
+        pool_exclude: r.get::<_, i64>(14)? != 0,
+        is_default: r.get::<_, i64>(15)? != 0,
+        streaming: r.get::<_, i64>(16)? != 0,
+        error_rules_json: r.get(17)?,
+        updated_at: r.get(18)?,
+    })
+}

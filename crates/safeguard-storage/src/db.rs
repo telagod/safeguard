@@ -1,0 +1,250 @@
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use arc_swap::ArcSwap;
+use rusqlite::{Connection, OpenFlags};
+use safeguard_core::scope::{AssetBlacklistIndex, ScopeIndex};
+use serde::Serialize;
+
+use crate::blob::BlobStore;
+use crate::error::Result;
+
+const SCHEMA_SQL: &str = include_str!("schema.sql");
+const FTS_SQL: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS traffic_fts USING fts5(content, tokenize='trigram', content='', contentless_delete=1);";
+const READ_POOL_SIZE: usize = 4;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StorageStats {
+    pub db_bytes: u64,
+    pub wal_bytes: u64,
+    pub blob_bytes: u64,
+    pub blob_objects: u64,
+    pub asset_count: u64,
+    pub traffic_count: u64,
+    pub fts_enabled: bool,
+}
+
+pub struct Storage {
+    pub(crate) writer: Mutex<Connection>,
+    pub(crate) readers: Vec<Mutex<Connection>>,
+    pub(crate) next_reader: AtomicUsize,
+    pub(crate) blobs: BlobStore,
+    pub(crate) scope_index: ArcSwap<ScopeIndex>,
+    pub(crate) blacklist_index: ArcSwap<AssetBlacklistIndex>,
+    pub(crate) db_path: PathBuf,
+    pub(crate) max_traffic_bytes: u64,
+    pub(crate) fts_enabled: bool,
+}
+
+impl Storage {
+    pub fn open(data_dir: impl AsRef<Path>, cache_mb: u64, max_traffic_mb: u64) -> Result<Self> {
+        let data_dir = data_dir.as_ref();
+        std::fs::create_dir_all(data_dir)?;
+        let db_path = data_dir.join("safeguard.db");
+        let blobs = BlobStore::new(data_dir.join("blobs"))?;
+
+        let writer = open_rw_conn(&db_path, cache_mb)?;
+        writer.execute_batch(SCHEMA_SQL)?;
+        apply_column_migrations(&writer)?;
+        let fts_enabled = writer.execute_batch(FTS_SQL).is_ok();
+
+        let mut readers = Vec::with_capacity(READ_POOL_SIZE);
+        for _ in 0..READ_POOL_SIZE {
+            readers.push(Mutex::new(open_ro_conn(&db_path, cache_mb)?));
+        }
+
+        let storage = Self {
+            writer: Mutex::new(writer),
+            readers,
+            next_reader: AtomicUsize::new(0),
+            blobs,
+            scope_index: ArcSwap::from_pointee(ScopeIndex::default()),
+            blacklist_index: ArcSwap::from_pointee(AssetBlacklistIndex::default()),
+            db_path,
+            max_traffic_bytes: max_traffic_mb.saturating_mul(1024 * 1024),
+            fts_enabled,
+        };
+
+        storage.reload_scope_index()?;
+        storage.reload_blacklist_index()?;
+        storage.seed_builtin_intercept_rules()?;
+        Ok(storage)
+    }
+
+    pub fn with_reader<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&Connection) -> Result<T>,
+    {
+        let idx = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
+        let guard = self.readers[idx].lock().expect("reader lock poisoned");
+        f(&guard)
+    }
+
+    pub fn with_writer<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&mut Connection) -> Result<T>,
+    {
+        let mut guard = self.writer.lock().expect("writer lock poisoned");
+        f(&mut guard)
+    }
+
+    pub fn blobs(&self) -> &BlobStore {
+        &self.blobs
+    }
+
+    pub fn scope_index(&self) -> arc_swap::Guard<std::sync::Arc<ScopeIndex>> {
+        self.scope_index.load()
+    }
+
+    pub fn blacklist_index(&self) -> arc_swap::Guard<std::sync::Arc<AssetBlacklistIndex>> {
+        self.blacklist_index.load()
+    }
+
+    pub fn fts_enabled(&self) -> bool {
+        self.fts_enabled
+    }
+
+    pub fn now_ts() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached("SELECT value FROM settings WHERE key = ?1")?;
+            let mut rows = stmt.query([key])?;
+            if let Some(row) = rows.next()? {
+                Ok(Some(row.get(0)?))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            conn.execute(
+                "INSERT INTO settings(key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                rusqlite::params![key, value, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn insert_setting_if_absent(&self, key: &str, value: &str) -> Result<bool> {
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            let changed = conn.execute(
+                "INSERT INTO settings(key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO NOTHING",
+                rusqlite::params![key, value, now],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    pub fn stats(&self) -> Result<StorageStats> {
+        // Flush WAL frames cleanly enough to report realistic disk size.
+        let db_bytes = std::fs::metadata(&self.db_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let wal_path = PathBuf::from(format!("{}-wal", self.db_path.display()));
+        let wal_bytes = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+
+        self.with_reader(|conn| {
+            let (blob_bytes, blob_objects): (i64, i64) = conn.query_row(
+                "SELECT COALESCE(SUM(stored_len), 0), COUNT(*) FROM blob_objects",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let asset_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))?;
+            let traffic_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM traffic_exchanges", [], |r| r.get(0))?;
+            Ok(StorageStats {
+                db_bytes,
+                wal_bytes,
+                blob_bytes: blob_bytes.max(0) as u64,
+                blob_objects: blob_objects.max(0) as u64,
+                asset_count: asset_count.max(0) as u64,
+                traffic_count: traffic_count.max(0) as u64,
+                fts_enabled: self.fts_enabled,
+            })
+        })
+    }
+
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        self.with_writer(|conn| {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(())
+        })
+    }
+}
+
+fn open_rw_conn(path: &Path, cache_mb: u64) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let cache_kib = -((cache_mb.max(4) * 1024) as i64);
+    conn.execute_batch(&format!(
+        "PRAGMA auto_vacuum = INCREMENTAL;
+         PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA mmap_size = 134217728;
+         PRAGMA cache_size = {cache_kib};
+         PRAGMA busy_timeout = 5000;"
+    ))?;
+    Ok(conn)
+}
+
+fn open_ro_conn(path: &Path, cache_mb: u64) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let cache_kib = -(((cache_mb / 2).max(2) * 1024) as i64);
+    conn.execute_batch(&format!(
+        "PRAGMA query_only = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA mmap_size = 134217728;
+         PRAGMA cache_size = {cache_kib};
+         PRAGMA busy_timeout = 5000;"
+    ))?;
+    Ok(conn)
+}
+
+fn apply_column_migrations(conn: &Connection) -> Result<()> {
+    let ensure_col = |table: &str, col: &str, def_sql: &str| -> Result<()> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let exists = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|x| x.ok())
+            .any(|name| name == col);
+        if !exists {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def_sql};"))?;
+        }
+        Ok(())
+    };
+    ensure_col("tasks", "timeout_seconds", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("tasks", "deadline_at", "INTEGER")?;
+    ensure_col("exploration_nodes", "delete_reason", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("findings", "report_md", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("findings", "dedup_hash", "BLOB")?;
+    ensure_col("tasks", "category_id", "INTEGER")?;
+    ensure_col("tasks", "llm_profile_id", "INTEGER")?;
+    ensure_col("tasks", "token_budget", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("finding_traffic_links", "note", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("finding_traffic_links", "sort_order", "INTEGER NOT NULL DEFAULT 0")?;
+    Ok(())
+}

@@ -1,0 +1,1223 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use reqwest::Client;
+use safeguard_core::asset::{AssetFilter, AssetInput, AssetKind, ScopeKind};
+use safeguard_core::exploration::{EdgeRel, NodeKind, ServerEvent, Severity};
+use safeguard_core::skills::read_skill_body;
+use safeguard_core::text::truncate_utf8;
+use safeguard_guard::{GuardEngine, GuardOutcome};
+use safeguard_llm::ToolDef;
+use safeguard_storage::Storage;
+use safeguard_storage::assets::BatchUpsertOptions;
+use safeguard_storage::exploration::NewFinding;
+use safeguard_storage::traffic::TrafficFilter;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, broadcast, mpsc};
+
+use crate::mcp::McpClient;
+use crate::probe::tcp_probe_host;
+use crate::shell::ShellManager;
+use crate::workspace::{list_dir, read_file as ws_read, task_workspace_root, write_file as ws_write};
+
+const BASH_OUTPUT_CAP: usize = 32 * 1024;
+const WEBFETCH_BODY_CAP: usize = 32 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TodoItem {
+    pub id: String,
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RunCounters {
+    pub facts_written: usize,
+    pub assets_written: usize,
+    pub findings_written: usize,
+    pub intents_spawned: usize,
+    pub goal_met: bool,
+    pub goal_met_reason: String,
+}
+
+pub trait EngineControl: Send + Sync {
+    fn list_running_workers(&self, task_id: i64) -> Vec<(i64, String)>;
+    fn steer_worker(&self, intent_id: i64, msg: String) -> bool;
+    fn kill_worker(&self, intent_id: i64) -> bool;
+    fn revive_task(&self, task_id: i64);
+}
+
+pub struct ToolContext {
+    pub storage: Arc<Storage>,
+    pub guard: Arc<GuardEngine>,
+    pub shells: Arc<ShellManager>,
+    pub http_client: Client,
+    pub task_id: i64,
+    pub owner_node_id: Option<i64>,
+    pub worker_name: String,
+    pub data_dir: PathBuf,
+    pub proxy_addr: Option<String>,
+    pub ca_pem_path: Option<PathBuf>,
+    pub skill_dir: PathBuf,
+    pub todolist: Arc<Mutex<Vec<TodoItem>>>,
+    pub planner_wake: Arc<Notify>,
+    pub enrich_tx: Option<mpsc::Sender<Vec<i64>>>,
+    pub events: Option<broadcast::Sender<ServerEvent>>,
+    pub counters: Mutex<RunCounters>,
+    pub retest_id: Option<i64>,
+    pub engine_ctrl: Option<Arc<dyn EngineControl>>,
+}
+
+pub fn planner_tool_defs_with_mcp(storage: &Storage) -> Vec<ToolDef> {
+    let mut defs = planner_tool_defs();
+    append_mcp_tools(storage, &mut defs);
+    defs
+}
+
+pub fn worker_tool_defs_with_mcp(storage: &Storage) -> Vec<ToolDef> {
+    let mut defs = worker_tool_defs();
+    append_mcp_tools(storage, &mut defs);
+    append_custom_tools(storage, &mut defs);
+    defs
+}
+
+fn append_custom_tools(storage: &Storage, defs: &mut Vec<ToolDef>) {
+    if let Ok(tools) = storage.list_custom_tools() {
+        for t in tools {
+            if !t.enabled {
+                continue;
+            }
+            let schema = serde_json::from_str(&t.params_schema_json)
+                .unwrap_or_else(|_| json!({"type":"object","properties":{}}));
+            defs.push(ToolDef {
+                name: format!("custom__{}", sanitize_mcp_part(&t.key)),
+                description: format!("[CustomTool:{}] {}", t.name, t.description),
+                parameters: schema,
+            });
+        }
+    }
+}
+
+fn append_mcp_tools(storage: &Storage, defs: &mut Vec<ToolDef>) {
+    if let Ok(tools) = storage.list_mcp_tools(None) {
+        for t in tools {
+            let schema = serde_json::from_str(&t.schema_json)
+                .unwrap_or_else(|_| json!({"type":"object","properties":{}}));
+            defs.push(ToolDef {
+                name: format!(
+                    "mcp__{}__{}",
+                    sanitize_mcp_part(&t.server_name),
+                    sanitize_mcp_part(&t.name)
+                ),
+                description: format!("[MCP:{}] {}", t.server_name, t.description),
+                parameters: schema,
+            });
+        }
+    }
+}
+
+fn sanitize_mcp_part(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn planner_tool_defs() -> Vec<ToolDef> {
+    vec![
+        tool_def("graph_overview", "读取当前任务探索图态势、目标、意图、事实、提示与覆盖率。", json!({"type":"object","properties":{}})),
+        tool_def("list_goals", "列出本任务全部目标节点及其状态。", json!({"type":"object","properties":{}})),
+        tool_def("node_detail", "查看探索图指定节点 ID 的完整详情与 Payload。", json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}})),
+        tool_def("expand_digest", "展开冷折叠 Digest 节点所覆盖的成员节点详情。", json!({"type":"object","required":["digest_id"],"properties":{"digest_id":{"type":"integer"}}})),
+        tool_def("list_findings", "列出本任务已确认漏洞列表。", json!({"type":"object","properties":{"limit":{"type":"integer"}}})),
+        tool_def("list_untested_assets", "按攻击面价值优先排序列出本任务范围内尚未测试的资产。", json!({"type":"object","properties":{"limit":{"type":"integer"}}})),
+        tool_def("query_assets", "按类型或关键词检索全局或任务资产库。", json!({"type":"object","properties":{"kind":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer"}}})),
+        tool_def("list_companies", "列出企业及其归属规则。", json!({"type":"object","properties":{}})),
+        tool_def("add_company_scope", "为企业新增资产归属范围（自动重算归属）。", json!({"type":"object","required":["company_id","kind","value"],"properties":{"company_id":{"type":"integer"},"kind":{"type":"string"},"value":{"type":"string"}}})),
+        tool_def("add_task_scope", "向本任务授权范围添加域名/IP/CIDR（自动关联已有匹配资产）。", json!({"type":"object","required":["kind","value"],"properties":{"kind":{"type":"string"},"value":{"type":"string"}}})),
+        tool_def("spawn_intent", "派发一条探索意图到 frontier 队列（自动防重复派发同名开放意图）。", json!({"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"priority":{"type":"integer"},"asset_ids":{"type":"array","items":{"type":"integer"}},"parent_ids":{"type":"array","items":{"type":"integer"}}}})),
+        tool_def("prove_goal", "标记指定目标（或全部开放目标）已达成并关联证据节点。", json!({"type":"object","required":["reason"],"properties":{"goal_id":{"type":"integer"},"evidence_node_ids":{"type":"array","items":{"type":"integer"}},"reason":{"type":"string"}}})),
+        tool_def("list_running_workers", "查看当前正在运行的 Worker 与其意图 ID。", json!({"type":"object","properties":{}})),
+        tool_def("steer_worker", "向运行中的指定意图 Worker 注入纠偏指令。", json!({"type":"object","required":["intent_id","message"],"properties":{"intent_id":{"type":"integer"},"message":{"type":"string"}}})),
+        tool_def("kill_worker", "终止正在运行的指定意图 Worker。", json!({"type":"object","required":["intent_id"],"properties":{"intent_id":{"type":"integer"}}})),
+        tool_def("search_worker_traces", "跨 Worker 检索执行轨迹关键字。", json!({"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"integer"}}})),
+        tool_def("get_worker_trace", "读取指定意图的 Worker 轨迹步骤。", json!({"type":"object","required":["intent_id"],"properties":{"intent_id":{"type":"integer"}}})),
+        tool_def("report_finding", "在态势研判已确证漏洞时直接登记漏洞。", json!({"type":"object","required":["title","severity","summary"],"properties":{"title":{"type":"string"},"severity":{"type":"string","enum":["critical","high","medium","low","info"]},"vuln_type":{"type":"string"},"summary":{"type":"string"},"asset_id":{"type":"integer"},"evidence":{"type":"object"}}})),
+        tool_def("todo_read", "读取 Planner 跨唤醒共享待办清单。", json!({"type":"object","properties":{}})),
+        tool_def("todo_write", "更新 Planner 跨唤醒共享待办清单。", json!({"type":"object","required":["items"],"properties":{"items":{"type":"array","items":{"type":"object","required":["id","content","status"],"properties":{"id":{"type":"string"},"content":{"type":"string"},"status":{"type":"string"}}}}}})),
+        tool_def("read_skill", "读取内置安全测试 Skill 指导手册（SKILL.md）。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
+        tool_def("shodan_host_lookup", "被动测绘查询指定 IP 的 Shodan 开放端口、服务指纹、组件及历史 CVE（不向目标发包）。", json!({"type":"object","required":["ip"],"properties":{"ip":{"type":"string"}}})),
+    ]
+}
+
+pub fn worker_tool_defs() -> Vec<ToolDef> {
+    vec![
+        tool_def("Bash", "在受 Guard 管控和流量代理环境中执行 shell 命令（输出截断 32KiB）。", json!({"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_secs":{"type":"integer"}}})),
+        tool_def("shell_open", "开启受控长连接交互式进程会话（如 ssh/nc/python -i，受 Guard 拦截）。", json!({"type":"object","required":["command"],"properties":{"command":{"type":"string"}}})),
+        tool_def("shell_send", "向指定交互式 shell 会话发送输入行（受 Guard 拦截）。", json!({"type":"object","required":["session_id","text"],"properties":{"session_id":{"type":"string"},"text":{"type":"string"}}})),
+        tool_def("shell_read", "读取交互式 shell 会话缓冲输出并查询存活状态。", json!({"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"},"wait_ms":{"type":"integer"}}})),
+        tool_def("shell_close", "关闭指定交互式 shell 会话。", json!({"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"}}})),
+        tool_def("web_fetch", "发起 HTTP/HTTPS 请求获取目标响应状态、头与正文。", json!({"type":"object","required":["url"],"properties":{"url":{"type":"string"},"method":{"type":"string"},"body":{"type":"string"}}})),
+        tool_def("tcp_probe", "纯 Rust 异步并发端口探测与协议 Banner 识别，自动将开放端口写入资产库。", json!({"type":"object","required":["host","ports"],"properties":{"host":{"type":"string"},"ports":{"type":"array","items":{"type":"integer"}},"timeout_ms":{"type":"integer"}}})),
+        tool_def("workspace_list", "列出当前任务沙箱工作区目录文件。", json!({"type":"object","properties":{"path":{"type":"string"}}})),
+        tool_def("workspace_read", "读取当前任务工作区文件切片（最大 32KiB）。", json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}})),
+        tool_def("workspace_write", "将 POC 脚本、字典或中间产物写入当前任务沙箱工作区。", json!({"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}})),
+        tool_def("traffic_search", "检索已录制代理流量（支持 host/method/status/FTS5 子串全文检索）。", json!({"type":"object","properties":{"host":{"type":"string"},"method":{"type":"string"},"status":{"type":"integer"},"query":{"type":"string"},"limit":{"type":"integer"}}})),
+        tool_def("traffic_get", "读取单条录制流量的请求/响应详情及 Blob Hash。", json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}})),
+        tool_def("traffic_blob", "按 hash_hex 分段读取超大流量请求/响应正文（每次最多 8KiB）。", json!({"type":"object","required":["hash_hex"],"properties":{"hash_hex":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}})),
+        tool_def("bind_finding_traffic", "将关键流量 ID 钉选绑定到漏洞，使其免疫配额清理。", json!({"type":"object","required":["finding_id","traffic_id"],"properties":{"finding_id":{"type":"integer"},"traffic_id":{"type":"integer"}}})),
+        tool_def("insert_assets", "批量写入新资产并触发后台异步补全（DNS/HTTP/MMH3）。", json!({"type":"object","required":["assets"],"properties":{"assets":{"type":"array","items":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string"},"host":{"type":"string"},"ip":{"type":"string"},"port":{"type":"integer"},"proto_or_method":{"type":"string"},"path":{"type":"string"},"status_code":{"type":"integer"},"title":{"type":"string"}}}}}})),
+        tool_def("record_fact", "向探索图记录经工具验证的事实或观察。", json!({"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"detail":{"type":"string"},"asset_ids":{"type":"array","items":{"type":"integer"}}}})),
+        tool_def("report_finding", "向探索图与漏洞库上报已确认漏洞（同任务同资产自动去重）。", json!({"type":"object","required":["title","severity","summary"],"properties":{"title":{"type":"string"},"severity":{"type":"string","enum":["critical","high","medium","low","info"]},"vuln_type":{"type":"string"},"summary":{"type":"string"},"asset_id":{"type":"integer"},"evidence":{"type":"object"}}})),
+        tool_def("search_worker_traces", "检索同任务其他 Worker 执行轨迹关键字（自动排除当前意图）。", json!({"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"integer"}}})),
+        tool_def("get_worker_trace", "读取指定意图的完整 Worker 执行轨迹。", json!({"type":"object","required":["intent_id"],"properties":{"intent_id":{"type":"integer"}}})),
+        tool_def("read_skill", "读取内置安全测试 Skill 指导手册（SKILL.md）。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
+        tool_def("shodan_host_lookup", "被动测绘查询指定 IP 的 Shodan 开放端口、服务指纹、组件及历史 CVE（不向目标发包）。", json!({"type":"object","required":["ip"],"properties":{"ip":{"type":"string"}}})),
+    ]
+}
+
+pub fn main_agent_tool_defs() -> Vec<ToolDef> {
+    vec![
+        tool_def("graph_overview", "读取当前任务探索图态势与发现。", json!({"type":"object","properties":{}})),
+        tool_def("node_detail", "查看探索图指定节点完整详情。", json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}})),
+        tool_def("list_goals", "列出本任务目标节点。", json!({"type":"object","properties":{}})),
+        tool_def("list_findings", "列出本任务已发现漏洞。", json!({"type":"object","properties":{"limit":{"type":"integer"}}})),
+        tool_def("query_assets", "查询任务关联或全局资产。", json!({"type":"object","properties":{"kind":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer"}}})),
+        tool_def("set_goals", "向任务补充新的测试目标并唤醒 Planner/复活终态任务。", json!({"type":"object","required":["goals"],"properties":{"goals":{"type":"array","items":{"type":"string"}}}})),
+        tool_def("set_constraints", "向任务新增运行约束（allow/deny）。", json!({"type":"object","required":["kind","text"],"properties":{"kind":{"type":"string","enum":["allow","deny"]},"text":{"type":"string"}}})),
+        tool_def("add_hint", "向探索图注入人工战略提示，并立即唤醒 Planner。", json!({"type":"object","required":["text"],"properties":{"text":{"type":"string"}}})),
+        tool_def("traffic_search", "检索已录制代理流量。", json!({"type":"object","properties":{"host":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer"}}})),
+        tool_def("traffic_get", "读取单条录制流量详情。", json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}})),
+        tool_def("read_skill", "读取内置 Skill。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
+    ]
+}
+
+fn tool_def(name: &str, description: &str, parameters: Value) -> ToolDef {
+    ToolDef {
+        name: name.to_string(),
+        description: description.to_string(),
+        parameters,
+    }
+}
+
+pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (String, bool) {
+    let outcome = ctx
+        .guard
+        .check_tool_call(Some(ctx.task_id), &ctx.worker_name, name, input)
+        .await;
+    if let GuardOutcome::Deny { model_message, .. } = outcome {
+        return (model_message, true);
+    }
+
+    let (output, is_err) = match name {
+        "Bash" => exec_bash(ctx, input).await,
+        "shell_open" => exec_shell_open(ctx, input).await,
+        "shell_send" => exec_shell_send(ctx, input).await,
+        "shell_read" => exec_shell_read(ctx, input).await,
+        "shell_close" => exec_shell_close(ctx, input).await,
+        "web_fetch" => exec_web_fetch(ctx, input).await,
+        "tcp_probe" => exec_tcp_probe(ctx, input).await,
+        "workspace_list" => exec_ws_list(ctx, input),
+        "workspace_read" => exec_ws_read(ctx, input),
+        "workspace_write" => exec_ws_write(ctx, input),
+        "traffic_search" => exec_traffic_search(ctx, input),
+        "traffic_get" => exec_traffic_get(ctx, input),
+        "traffic_blob" => exec_traffic_blob(ctx, input),
+        "bind_finding_traffic" => exec_bind_finding_traffic(ctx, input),
+        "graph_overview" => exec_graph_overview(ctx),
+        "list_goals" => exec_list_goals(ctx),
+        "node_detail" => exec_node_detail(ctx, input),
+        "expand_digest" => exec_expand_digest(ctx, input),
+        "list_findings" => exec_list_findings(ctx, input),
+        "list_untested_assets" => exec_list_untested(ctx, input),
+        "query_assets" => exec_query_assets(ctx, input),
+        "list_companies" => exec_list_companies(ctx),
+        "add_company_scope" => exec_add_company_scope(ctx, input),
+        "add_task_scope" => exec_add_task_scope(ctx, input),
+        "spawn_intent" => exec_spawn_intent(ctx, input),
+        "prove_goal" => exec_prove_goal(ctx, input),
+        "list_running_workers" => exec_list_running_workers(ctx),
+        "steer_worker" => exec_steer_worker(ctx, input),
+        "kill_worker" => exec_kill_worker(ctx, input),
+        "set_goals" => exec_set_goals(ctx, input),
+        "set_constraints" => exec_set_constraints(ctx, input),
+        "todo_read" => exec_todo_read(ctx),
+        "todo_write" => exec_todo_write(ctx, input),
+        "insert_assets" => exec_insert_assets(ctx, input),
+        "record_fact" => exec_record_fact(ctx, input),
+        "report_finding" => exec_report_finding(ctx, input),
+        "search_worker_traces" => exec_search_traces(ctx, input),
+        "get_worker_trace" => exec_get_trace(ctx, input),
+        "add_hint" => exec_add_hint(ctx, input),
+        "read_skill" => exec_read_skill(ctx, input),
+        "shodan_host_lookup" => exec_shodan_host_lookup(ctx, input).await,
+        "submit_retest_verdict" => exec_submit_retest(ctx, input),
+        other if other.starts_with("mcp__") => exec_mcp_tool(ctx, other, input).await,
+        other if other.starts_with("custom__") => exec_custom_tool(ctx, &other["custom__".len()..], input).await,
+        other => (format!("unknown tool: {other}"), true),
+    };
+
+    ctx.guard.record_post_tool(name, &output, is_err);
+    (output, is_err)
+}
+
+async fn exec_bash(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(cmd) = input.get("command").and_then(|v| v.as_str()) else {
+        return ("missing command parameter".into(), true);
+    };
+    let timeout_secs = input
+        .get("timeout_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(120)
+        .clamp(1, 600);
+    run_shell_cmd(ctx, cmd, timeout_secs, &[]).await
+}
+
+async fn run_shell_cmd(
+    ctx: &ToolContext,
+    cmd: &str,
+    timeout_secs: u64,
+    extra_envs: &[(String, String)],
+) -> (String, bool) {
+    let mut command = tokio::process::Command::new("sh");
+    command.arg("-c").arg(cmd).kill_on_drop(true);
+    if let Some(proxy) = &ctx.proxy_addr {
+        let p = if proxy.starts_with("http") {
+            proxy.clone()
+        } else {
+            format!("http://{proxy}")
+        };
+        command.env("HTTP_PROXY", &p).env("HTTPS_PROXY", &p);
+    }
+    if let Some(ca) = &ctx.ca_pem_path {
+        command.env("SSL_CERT_FILE", ca);
+    }
+    for (k, v) in extra_envs {
+        command.env(k, v);
+    }
+
+    let fut = command.output();
+    match tokio::time::timeout(Duration::from_secs(timeout_secs), fut).await {
+        Ok(Ok(out)) => {
+            let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+            if !out.stderr.is_empty() {
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(&String::from_utf8_lossy(&out.stderr));
+            }
+            if combined.len() > BASH_OUTPUT_CAP {
+                combined = format!(
+                    "{}\n...[output truncated]",
+                    truncate_utf8(&combined, BASH_OUTPUT_CAP)
+                );
+            }
+            let ok = out.status.success();
+            if combined.is_empty() {
+                combined = format!("exit={}", out.status.code().unwrap_or(-1));
+            }
+            (combined, !ok)
+        }
+        Ok(Err(e)) => (format!("spawn bash failed: {e}"), true),
+        Err(_) => (format!("command timed out after {timeout_secs}s"), true),
+    }
+}
+
+async fn exec_shell_open(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(cmd) = input.get("command").and_then(|v| v.as_str()) else {
+        return ("missing command".into(), true);
+    };
+    match ctx
+        .shells
+        .open(ctx.task_id, cmd, ctx.proxy_addr.as_deref(), ctx.ca_pem_path.as_deref())
+        .await
+    {
+        Ok(sid) => (json!({"session_id": sid, "alive": true}).to_string(), false),
+        Err(e) => (e, true),
+    }
+}
+
+async fn exec_shell_send(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(sid) = input.get("session_id").and_then(|v| v.as_str()) else {
+        return ("missing session_id".into(), true);
+    };
+    let Some(text) = input.get("text").and_then(|v| v.as_str()) else {
+        return ("missing text".into(), true);
+    };
+    match ctx.shells.send(sid, text).await {
+        Ok(()) => (json!({"ok": true}).to_string(), false),
+        Err(e) => (e, true),
+    }
+}
+
+async fn exec_shell_read(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(sid) = input.get("session_id").and_then(|v| v.as_str()) else {
+        return ("missing session_id".into(), true);
+    };
+    let wait_ms = input.get("wait_ms").and_then(|v| v.as_u64()).unwrap_or(200);
+    match ctx.shells.read(sid, wait_ms).await {
+        Ok((output, alive)) => (json!({"output": output, "alive": alive}).to_string(), false),
+        Err(e) => (e, true),
+    }
+}
+
+async fn exec_shell_close(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(sid) = input.get("session_id").and_then(|v| v.as_str()) else {
+        return ("missing session_id".into(), true);
+    };
+    match ctx.shells.close(sid).await {
+        Ok(()) => (json!({"closed": true}).to_string(), false),
+        Err(e) => (e, true),
+    }
+}
+
+async fn exec_web_fetch(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(url) = input.get("url").and_then(|v| v.as_str()) else {
+        return ("missing url".into(), true);
+    };
+    let method_str = input
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("GET")
+        .to_ascii_uppercase();
+    let method = reqwest::Method::from_bytes(method_str.as_bytes()).unwrap_or(reqwest::Method::GET);
+
+    let mut rb = ctx.http_client.request(method, url);
+    if let Some(b) = input.get("body").and_then(|v| v.as_str()) {
+        rb = rb.body(b.to_string());
+    }
+    match rb.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let mut hdrs = String::new();
+            for (k, v) in resp.headers() {
+                hdrs.push_str(&format!("{k}: {}\n", String::from_utf8_lossy(v.as_bytes())));
+            }
+            let body = resp.text().await.unwrap_or_default();
+            let truncated = truncate_utf8(&body, WEBFETCH_BODY_CAP);
+            (format!("HTTP {status}\n{hdrs}\n{truncated}"), status >= 500)
+        }
+        Err(e) => (format!("request error: {e}"), true),
+    }
+}
+
+async fn exec_tcp_probe(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(host) = input.get("host").and_then(|v| v.as_str()) else {
+        return ("missing host".into(), true);
+    };
+    let ports: Vec<u16> = input
+        .get("ports")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_u64().map(|n| n as u16)).collect())
+        .unwrap_or_default();
+    let timeout_ms = input.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(1500);
+    match tcp_probe_host(&ctx.storage, ctx.task_id, ctx.owner_node_id, host, &ports, timeout_ms).await {
+        Ok(res) => (serde_json::to_string(&res).unwrap_or_default(), false),
+        Err(e) => (e, true),
+    }
+}
+
+fn exec_ws_list(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let root = task_workspace_root(&ctx.data_dir, ctx.task_id);
+    let rel = input.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    match list_dir(&root, rel) {
+        Ok(list) => (serde_json::to_string(&list).unwrap_or_default(), false),
+        Err(e) => (e, true),
+    }
+}
+
+fn exec_ws_read(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(rel) = input.get("path").and_then(|v| v.as_str()) else {
+        return ("missing path".into(), true);
+    };
+    let offset = input.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let limit = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(8192) as usize;
+    let root = task_workspace_root(&ctx.data_dir, ctx.task_id);
+    match ws_read(&root, rel, offset, limit) {
+        Ok((content, total, has_more)) => (json!({"content": content, "total_bytes": total, "has_more": has_more}).to_string(), false),
+        Err(e) => (e, true),
+    }
+}
+
+fn exec_ws_write(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(rel) = input.get("path").and_then(|v| v.as_str()) else {
+        return ("missing path".into(), true);
+    };
+    let Some(content) = input.get("content").and_then(|v| v.as_str()) else {
+        return ("missing content".into(), true);
+    };
+    let root = task_workspace_root(&ctx.data_dir, ctx.task_id);
+    match ws_write(&root, rel, content) {
+        Ok(written) => (json!({"written_bytes": written}).to_string(), false),
+        Err(e) => (e, true),
+    }
+}
+
+fn exec_traffic_search(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let filter = TrafficFilter {
+        host: input.get("host").and_then(|v| v.as_str()).map(str::to_string),
+        method: input.get("method").and_then(|v| v.as_str()).map(str::to_string),
+        status: input.get("status").and_then(|v| v.as_u64()).map(|n| n as u16),
+        query: input.get("query").and_then(|v| v.as_str()).map(str::to_string),
+        limit: input.get("limit").and_then(|v| v.as_u64()).map(|n| (n as usize).min(20)),
+        offset: None,
+    };
+    match ctx.storage.list_traffic(&filter) {
+        Ok(items) => (serde_json::to_string(&items).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_traffic_get(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(id) = input.get("id").and_then(|v| v.as_i64()) else {
+        return ("missing id".into(), true);
+    };
+    match ctx.storage.get_traffic_detail(id) {
+        Ok(Some(mut d)) => {
+            if d.req_body.len() > 8192 {
+                d.req_body = format!("{}...[truncated, use traffic_blob]", truncate_utf8(&d.req_body, 8192));
+            }
+            if d.resp_body.len() > 8192 {
+                d.resp_body = format!("{}...[truncated, use traffic_blob]", truncate_utf8(&d.resp_body, 8192));
+            }
+            (serde_json::to_string(&d).unwrap_or_default(), false)
+        }
+        Ok(None) => ("traffic exchange not found".into(), true),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_traffic_blob(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(hex) = input.get("hash_hex").and_then(|v| v.as_str()) else {
+        return ("missing hash_hex".into(), true);
+    };
+    let offset = input.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let limit = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(8192) as usize;
+    match ctx.storage.read_traffic_blob_slice(hex, offset, limit) {
+        Ok((chunk, total, has_more)) => (json!({"chunk": chunk, "total_bytes": total, "has_more": has_more}).to_string(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_bind_finding_traffic(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(fid) = input.get("finding_id").and_then(|v| v.as_i64()) else {
+        return ("missing finding_id".into(), true);
+    };
+    let Some(tid) = input.get("traffic_id").and_then(|v| v.as_i64()) else {
+        return ("missing traffic_id".into(), true);
+    };
+    match ctx.storage.pin_finding_traffic(fid, tid) {
+        Ok(()) => (json!({"pinned": true}).to_string(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_graph_overview(ctx: &ToolContext) -> (String, bool) {
+    match ctx.storage.graph_overview(ctx.task_id) {
+        Ok(ov) => (serde_json::to_string_pretty(&ov).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_list_goals(ctx: &ToolContext) -> (String, bool) {
+    match ctx.storage.list_goals(ctx.task_id) {
+        Ok(gs) => (serde_json::to_string(&gs).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_node_detail(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(nid) = input.get("id").and_then(|v| v.as_i64()) else {
+        return ("missing id".into(), true);
+    };
+    match ctx.storage.get_node_detail(ctx.task_id, nid) {
+        Ok(Some(n)) => (serde_json::to_string_pretty(&n).unwrap_or_default(), false),
+        Ok(None) => ("node not found".into(), true),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_expand_digest(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(did) = input.get("digest_id").and_then(|v| v.as_i64()) else {
+        return ("missing digest_id".into(), true);
+    };
+    match ctx.storage.expand_digest(ctx.task_id, did) {
+        Ok(items) => (serde_json::to_string(&items).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_list_findings(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let lim = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+    match ctx.storage.list_findings(Some(ctx.task_id), lim) {
+        Ok(items) => (serde_json::to_string(&items).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_list_untested(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let lim = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+    match ctx.storage.list_untested_assets_prioritized(ctx.task_id, lim) {
+        Ok(list) => (serde_json::to_string(&list).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_query_assets(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let kind = input
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .and_then(|s| AssetKind::parse_str(s).ok());
+    let query = input.get("query").and_then(|v| v.as_str()).map(str::to_string);
+    let limit = input.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
+
+    match ctx.storage.list_assets(&AssetFilter {
+        task_id: Some(ctx.task_id),
+        kind,
+        query,
+        limit,
+        ..Default::default()
+    }) {
+        Ok(list) => (serde_json::to_string(&list).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_list_companies(ctx: &ToolContext) -> (String, bool) {
+    match ctx.storage.list_companies() {
+        Ok(items) => (serde_json::to_string(&items).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_add_company_scope(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(cid) = input.get("company_id").and_then(|v| v.as_i64()) else {
+        return ("missing company_id".into(), true);
+    };
+    let Some(ks) = input.get("kind").and_then(|v| v.as_str()) else {
+        return ("missing kind".into(), true);
+    };
+    let Some(val) = input.get("value").and_then(|v| v.as_str()) else {
+        return ("missing value".into(), true);
+    };
+    let kind = match ScopeKind::parse_str(ks) {
+        Ok(k) => k,
+        Err(e) => return (e.to_string(), true),
+    };
+    match ctx.storage.add_company_scope(cid, kind, val) {
+        Ok(s) => {
+            let _ = ctx.storage.reattribute_assets();
+            (serde_json::to_string(&s).unwrap_or_default(), false)
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_add_task_scope(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(ks) = input.get("kind").and_then(|v| v.as_str()) else {
+        return ("missing kind".into(), true);
+    };
+    let Some(val) = input.get("value").and_then(|v| v.as_str()) else {
+        return ("missing value".into(), true);
+    };
+    match ctx.storage.add_task_scope(ctx.task_id, ks, val) {
+        Ok(()) => (json!({"added": true, "kind": ks, "value": val}).to_string(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_spawn_intent(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(summary) = input.get("summary").and_then(|v| v.as_str()) else {
+        return ("missing summary".into(), true);
+    };
+    if let Ok(Some(dup_id)) = ctx.storage.find_duplicate_open_intent(ctx.task_id, summary) {
+        return (
+            json!({"duplicate": true, "existing_intent_id": dup_id, "message": "identical open/running intent already exists"}).to_string(),
+            false,
+        );
+    }
+
+    let priority = input.get("priority").and_then(|v| v.as_i64()).unwrap_or(50) as i32;
+    let asset_ids: Vec<i64> = input
+        .get("asset_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default();
+    let mut parent_ids: Vec<i64> = input
+        .get("parent_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default();
+    if parent_ids.is_empty()
+        && let Ok(Some(bid)) = ctx.storage.begin_node_id(ctx.task_id)
+    {
+        parent_ids.push(bid);
+    }
+
+    match ctx.storage.add_exploration_node(
+        ctx.task_id,
+        NodeKind::Intent,
+        "open",
+        priority,
+        summary,
+        input,
+        &ctx.worker_name,
+        &parent_ids,
+        EdgeRel::Spawns,
+        &asset_ids,
+    ) {
+        Ok(node) => {
+            if let Ok(mut c) = ctx.counters.lock() {
+                c.intents_spawned += 1;
+            }
+            (
+                json!({"intent_id": node.id, "summary": node.summary, "status": "open"}).to_string(),
+                false,
+            )
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_prove_goal(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let reason = input
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("goal verified");
+    let goal_id = input.get("goal_id").and_then(|v| v.as_i64());
+    let evidence_ids: Vec<i64> = input
+        .get("evidence_node_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default();
+
+    match ctx
+        .storage
+        .prove_goal_by_id(ctx.task_id, goal_id, &evidence_ids, reason)
+    {
+        Ok(all_met) => {
+            if all_met {
+                if let Ok(mut c) = ctx.counters.lock() {
+                    c.goal_met = true;
+                    c.goal_met_reason = reason.to_string();
+                }
+                if let Some(bus) = &ctx.events {
+                    let _ = bus.send(ServerEvent::TaskStatus {
+                        task_id: ctx.task_id,
+                        status: "completed".into(),
+                        ts: Storage::now_ts(),
+                    });
+                }
+            }
+            (
+                json!({"all_goals_met": all_met, "goal_id": goal_id, "reason": reason}).to_string(),
+                false,
+            )
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_list_running_workers(ctx: &ToolContext) -> (String, bool) {
+    let items: Vec<Value> = ctx
+        .engine_ctrl
+        .as_ref()
+        .map(|ctrl| ctrl.list_running_workers(ctx.task_id))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(iid, summary)| json!({"intent_id": iid, "summary": summary}))
+        .collect();
+    (serde_json::to_string(&items).unwrap_or_default(), false)
+}
+
+fn exec_steer_worker(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(iid) = input.get("intent_id").and_then(|v| v.as_i64()) else {
+        return ("missing intent_id".into(), true);
+    };
+    let Some(msg) = input.get("message").and_then(|v| v.as_str()) else {
+        return ("missing message".into(), true);
+    };
+    let ok = ctx
+        .engine_ctrl
+        .as_ref()
+        .is_some_and(|c| c.steer_worker(iid, msg.to_string()));
+    (json!({"steered": ok}).to_string(), !ok)
+}
+
+fn exec_kill_worker(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(iid) = input.get("intent_id").and_then(|v| v.as_i64()) else {
+        return ("missing intent_id".into(), true);
+    };
+    let ok = ctx
+        .engine_ctrl
+        .as_ref()
+        .is_some_and(|c| c.kill_worker(iid));
+    (json!({"killed": ok}).to_string(), !ok)
+}
+
+fn exec_set_goals(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(arr) = input.get("goals").and_then(|v| v.as_array()) else {
+        return ("missing goals".into(), true);
+    };
+    let mut added = Vec::new();
+    for item in arr {
+        if let Some(s) = item.as_str()
+            && !s.trim().is_empty()
+            && let Ok(g) = ctx.storage.add_task_goal(ctx.task_id, s, "", true)
+        {
+            added.push(g.id);
+        }
+    }
+    if !added.is_empty() {
+        if let Some(ctrl) = &ctx.engine_ctrl {
+            ctrl.revive_task(ctx.task_id);
+        }
+        ctx.planner_wake.notify_one();
+    }
+    (json!({"added_goal_ids": added}).to_string(), false)
+}
+
+fn exec_set_constraints(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let kind = input.get("kind").and_then(|v| v.as_str()).unwrap_or("deny");
+    let Some(text) = input.get("text").and_then(|v| v.as_str()) else {
+        return ("missing text".into(), true);
+    };
+    match ctx.storage.add_task_constraint(ctx.task_id, kind, text) {
+        Ok(c) => (serde_json::to_string(&c).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_todo_read(ctx: &ToolContext) -> (String, bool) {
+    let list = ctx.todolist.lock().expect("todo lock").clone();
+    (serde_json::to_string(&list).unwrap_or_default(), false)
+}
+
+fn exec_todo_write(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(items_val) = input.get("items") else {
+        return ("missing items".into(), true);
+    };
+    match serde_json::from_value::<Vec<TodoItem>>(items_val.clone()) {
+        Ok(items) => {
+            let len = items.len();
+            *ctx.todolist.lock().expect("todo lock") = items;
+            (json!({"saved": len}).to_string(), false)
+        }
+        Err(e) => (format!("invalid todo items: {e}"), true),
+    }
+}
+
+fn exec_insert_assets(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(raw_arr) = input.get("assets") else {
+        return ("missing assets".into(), true);
+    };
+    let inputs: Vec<AssetInput> = match serde_json::from_value(raw_arr.clone()) {
+        Ok(v) => v,
+        Err(e) => return (format!("invalid assets payload: {e}"), true),
+    };
+    match ctx.storage.upsert_assets_batch(
+        &inputs,
+        &BatchUpsertOptions {
+            task_id: Some(ctx.task_id),
+            source_node_id: ctx.owner_node_id,
+            link_parents: true,
+            ..Default::default()
+        },
+    ) {
+        Ok(rep) => {
+            if let Ok(mut c) = ctx.counters.lock() {
+                c.assets_written += rep.inserted;
+            }
+            if !rep.asset_ids.is_empty()
+                && let Some(tx) = &ctx.enrich_tx
+            {
+                let _ = tx.try_send(rep.asset_ids.clone());
+            }
+            ctx.planner_wake.notify_one();
+            (serde_json::to_string(&rep).unwrap_or_default(), false)
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_record_fact(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(summary) = input.get("summary").and_then(|v| v.as_str()) else {
+        return ("missing summary".into(), true);
+    };
+    let asset_ids: Vec<i64> = input
+        .get("asset_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default();
+    let parents: Vec<i64> = ctx.owner_node_id.into_iter().collect();
+
+    match ctx.storage.add_exploration_node(
+        ctx.task_id,
+        NodeKind::Fact,
+        "confirmed",
+        0,
+        summary,
+        input,
+        &ctx.worker_name,
+        &parents,
+        EdgeRel::Yields,
+        &asset_ids,
+    ) {
+        Ok(node) => {
+            if let Ok(mut c) = ctx.counters.lock() {
+                c.facts_written += 1;
+            }
+            ctx.planner_wake.notify_one();
+            (json!({"fact_id": node.id, "summary": node.summary}).to_string(), false)
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_report_finding(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(title) = input.get("title").and_then(|v| v.as_str()) else {
+        return ("missing title".into(), true);
+    };
+    let sev = input
+        .get("severity")
+        .and_then(|v| v.as_str())
+        .map(Severity::parse_str)
+        .unwrap_or(Severity::Medium);
+    let vuln_type = input
+        .get("vuln_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let summary = input
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or(title)
+        .to_string();
+    let asset_id = input.get("asset_id").and_then(|v| v.as_i64());
+    let evidence = input.get("evidence").cloned().unwrap_or(Value::Null);
+
+    let parents: Vec<i64> = ctx.owner_node_id.into_iter().collect();
+    let anchors: Vec<i64> = asset_id.into_iter().collect();
+    let node_id = ctx
+        .storage
+        .add_exploration_node(
+            ctx.task_id,
+            NodeKind::Finding,
+            "confirmed",
+            100,
+            title,
+            input,
+            &ctx.worker_name,
+            &parents,
+            EdgeRel::Proves,
+            &anchors,
+        )
+        .ok()
+        .map(|n| n.id);
+
+    match ctx.storage.create_finding(&NewFinding {
+        task_id: Some(ctx.task_id),
+        node_id: node_id.or(ctx.owner_node_id),
+        asset_id,
+        title: title.to_string(),
+        severity: sev,
+        vuln_type,
+        summary,
+        evidence,
+    }) {
+        Ok(f) => {
+            if let Ok(mut c) = ctx.counters.lock() {
+                c.findings_written += 1;
+            }
+            if let Some(bus) = &ctx.events {
+                let _ = bus.send(ServerEvent::FindingCreated {
+                    finding_id: f.id,
+                    task_id: Some(ctx.task_id),
+                    severity: f.severity.as_str().to_string(),
+                    title: f.title.clone(),
+                    ts: Storage::now_ts(),
+                });
+            }
+            ctx.planner_wake.notify_one();
+            (json!({"finding_id": f.id, "finding_node_id": node_id, "severity": f.severity.as_str()}).to_string(), false)
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_search_traces(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(query) = input.get("query").and_then(|v| v.as_str()) else {
+        return ("missing query".into(), true);
+    };
+    let lim = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+    match ctx
+        .storage
+        .search_worker_traces(ctx.task_id, ctx.owner_node_id, query, lim)
+    {
+        Ok(rows) => (serde_json::to_string(&rows).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_get_trace(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(iid) = input.get("intent_id").and_then(|v| v.as_i64()) else {
+        return ("missing intent_id".into(), true);
+    };
+    match ctx.storage.get_worker_trace(ctx.task_id, iid) {
+        Ok(rows) => (serde_json::to_string(&rows).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_add_hint(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(text) = input.get("text").and_then(|v| v.as_str()) else {
+        return ("missing text".into(), true);
+    };
+    let parents: Vec<i64> = ctx
+        .storage
+        .begin_node_id(ctx.task_id)
+        .ok()
+        .flatten()
+        .into_iter()
+        .collect();
+    match ctx.storage.add_exploration_node(
+        ctx.task_id,
+        NodeKind::Hint,
+        "active",
+        100,
+        text,
+        &json!({"text": text}),
+        "mainagent",
+        &parents,
+        EdgeRel::Spawns,
+        &[],
+    ) {
+        Ok(n) => {
+            ctx.planner_wake.notify_one();
+            (json!({"hint_id": n.id, "text": n.summary}).to_string(), false)
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_read_skill(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(name) = input.get("name").and_then(|v| v.as_str()) else {
+        return ("missing name".into(), true);
+    };
+    match read_skill_body(&ctx.skill_dir, name) {
+        Ok(body) => (body, false),
+        Err(e) => {
+            let _ = ctx.storage.record_missing_skill(name);
+            (e.to_string(), true)
+        }
+    }
+}
+
+async fn exec_shodan_host_lookup(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(ip_raw) = input.get("ip").and_then(|v| v.as_str()) else {
+        return ("missing ip parameter".into(), true);
+    };
+    let parsed_ip: std::net::IpAddr = match ip_raw.trim().parse() {
+        Ok(ip) => ip,
+        Err(_) => return (format!("invalid IP address: '{}'", ip_raw.trim()), true),
+    };
+    let ip_str = parsed_ip.to_string();
+    {
+        let bl = ctx.storage.blacklist_index();
+        if let Some(hit) = bl.check_target(&ip_str, None) {
+            return (
+                format!("Blocked by Safeguard Asset Blacklist ({}): {}", hit.name, hit.reason),
+                true,
+            );
+        }
+    }
+    let key = ctx
+        .storage
+        .get_setting("shodan.key")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if key.trim().is_empty() {
+        return ("Shodan API key 未配置，请先在攻击面控制台或 CLI 配置".into(), true);
+    }
+    let base_raw = ctx
+        .storage
+        .get_setting("shodan.base_url")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let base = if base_raw.trim().is_empty() {
+        "https://api.shodan.io"
+    } else {
+        let trimmed = base_raw.trim().trim_end_matches('/');
+        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            return ("invalid shodan.base_url setting".into(), true);
+        }
+        trimmed
+    };
+    let url = format!("{base}/shodan/host/{ip_str}");
+    let resp = match ctx
+        .http_client
+        .get(&url)
+        .query(&[("key", key.trim())])
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return (format!("Shodan request failed reaching {url}"), true),
+    };
+    let status = resp.status();
+    let Ok(v) = resp.json::<Value>().await else {
+        return (format!("Shodan returned invalid JSON (HTTP {})", status.as_u16()), true);
+    };
+    if !status.is_success() {
+        let msg = v.get("error").and_then(|x| x.as_str()).unwrap_or("request failed");
+        return (format!("Shodan HTTP {}: {msg}", status.as_u16()), true);
+    }
+
+    let services: Vec<Value> = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .into_iter()
+        .flatten()
+        .take(20)
+        .map(|item| {
+            json!({
+                "port": item.get("port"),
+                "transport": item.get("transport"),
+                "product": item.get("product"),
+                "version": item.get("version"),
+                "http_title": item.get("http").and_then(|h| h.get("title")),
+                "http_status": item.get("http").and_then(|h| h.get("status")),
+            })
+        })
+        .collect();
+    let summary = json!({
+        "ip": ip_str,
+        "org": v.get("org"),
+        "isp": v.get("isp"),
+        "hostnames": v.get("hostnames"),
+        "ports": v.get("ports"),
+        "vulns": v.get("vulns"),
+        "services": services,
+    });
+    let out = serde_json::to_string_pretty(&summary).unwrap_or_default();
+    (truncate_utf8(&out, 8192).to_string(), false)
+}
+
+pub async fn run_custom_tool_dry(ctx: &ToolContext, key: &str, input: &Value) -> (String, bool) {
+    let tool_name = format!("custom__{key}");
+    let outcome = ctx
+        .guard
+        .check_tool_call(Some(ctx.task_id), &ctx.worker_name, &tool_name, input)
+        .await;
+    if let GuardOutcome::Deny { model_message, .. } = outcome {
+        return (model_message, true);
+    }
+    exec_custom_tool(ctx, key, input).await
+}
+
+async fn exec_custom_tool(ctx: &ToolContext, key: &str, input: &Value) -> (String, bool) {
+    let Ok(Some(tool)) = ctx.storage.get_custom_tool(key) else {
+        return (format!("custom tool '{key}' not found"), true);
+    };
+    if !tool.enabled {
+        return (format!("custom tool '{key}' is disabled"), true);
+    }
+    let mut cmd = tool.command_template.clone();
+    let mut envs = Vec::new();
+    if let Some(obj) = input.as_object() {
+        for (k, v) in obj {
+            let raw_val = match v {
+                Value::String(s) => s.clone(),
+                _ => v.to_string(),
+            };
+            let quoted = shell_quote_single(&raw_val);
+            cmd = cmd.replace(&format!("{{{{{k}}}}}"), &quoted);
+            let env_k: String = k
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+                .collect();
+            envs.push((format!("SG_ARG_{env_k}"), raw_val));
+        }
+    }
+    let bl = ctx.storage.blacklist_index();
+    if let Some(hit) = bl.scan_text(&cmd) {
+        return (
+            format!("Blocked by Safeguard Asset Blacklist ({}): {}", hit.name, hit.pattern),
+            true,
+        );
+    }
+    run_shell_cmd(ctx, &cmd, tool.timeout_seconds.max(1) as u64, &envs).await
+}
+
+fn shell_quote_single(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
+fn exec_submit_retest(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(rid) = ctx.retest_id else {
+        return ("not in a retest session".into(), true);
+    };
+    let verdict = input
+        .get("verdict")
+        .and_then(|v| v.as_str())
+        .unwrap_or("inconclusive");
+    let summary = input
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let evidence = input.get("evidence").cloned().unwrap_or(Value::Null);
+    match ctx
+        .storage
+        .complete_finding_retest(rid, "completed", verdict, summary, &evidence)
+    {
+        Ok(Some(r)) => (
+            json!({"retest_id": r.id, "verdict": r.verdict, "status": r.status}).to_string(),
+            false,
+        ),
+        Ok(None) => ("retest not found".into(), true),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+async fn exec_mcp_tool(ctx: &ToolContext, full_name: &str, input: &Value) -> (String, bool) {
+    let parts: Vec<&str> = full_name.splitn(3, "__").collect();
+    if parts.len() != 3 {
+        return (format!("invalid mcp tool name: {full_name}"), true);
+    }
+    let (srv_part, tool_part) = (parts[1], parts[2]);
+    let Ok(servers) = ctx.storage.list_mcp_servers() else {
+        return ("failed to list mcp servers".into(), true);
+    };
+    let Some(srv) = servers
+        .into_iter()
+        .find(|s| s.enabled && sanitize_mcp_part(&s.name) == srv_part)
+    else {
+        return (format!("mcp server '{srv_part}' not found or disabled"), true);
+    };
+
+    let real_tool = ctx
+        .storage
+        .list_mcp_tools(Some(srv.id))
+        .ok()
+        .and_then(|list| {
+            list.into_iter()
+                .find(|t| sanitize_mcp_part(&t.name) == tool_part)
+                .map(|t| t.name)
+        })
+        .unwrap_or_else(|| tool_part.to_string());
+
+    let client = McpClient::new(ctx.http_client.clone());
+    match client.call_tool(&srv, &real_tool, input).await {
+        Ok(txt) => (txt, false),
+        Err(e) => (e, true),
+    }
+}

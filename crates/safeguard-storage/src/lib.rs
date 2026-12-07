@@ -1,0 +1,579 @@
+pub mod archive;
+pub mod assets;
+pub mod blob;
+pub mod db;
+pub mod error;
+pub mod exploration;
+pub mod guard;
+pub mod llm;
+pub mod mcp;
+pub mod notify;
+pub mod orchestration_ext;
+pub mod platform_ext;
+pub mod traffic;
+pub mod workflow_ext;
+
+pub use db::{Storage, StorageStats};
+pub use error::{Result, StorageError};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use safeguard_core::asset::{AssetFilter, AssetInput, AssetKind, AssetProps, ScopeKind};
+    use safeguard_core::exploration::{EdgeRel, NodeKind, Severity};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("safeguard_test_{tag}_{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn bulk_asset_dedup_scope_and_compact_storage() {
+        let dir = temp_dir("assets");
+        let st = Storage::open(&dir, 32, 64).unwrap();
+
+        let company = st.create_company("Acme Corp").unwrap();
+        st.add_company_scope(company.id, ScopeKind::Domain, "acme.example")
+            .unwrap();
+        st.add_company_scope(company.id, ScopeKind::Cidr, "10.99.0.0/16")
+            .unwrap();
+
+        let mut inputs = Vec::with_capacity(5000);
+        for i in 0..5000 {
+            inputs.push(AssetInput {
+                kind: AssetKind::Service,
+                host: format!("svc-{}.acme.example", i % 2500),
+                ip: format!("10.99.{}.{}", (i / 250) % 255, i % 250),
+                port: 443,
+                proto_or_method: "https".into(),
+                path: "/".into(),
+                status_code: 200,
+                title: "Acme Portal".into(),
+                company_id: None,
+                props: AssetProps::default(),
+            });
+        }
+
+        let col = st.ensure_collection("fofa-acme", "fofa", "domain=acme.example").unwrap();
+        let report = st
+            .upsert_assets_batch(
+                &inputs,
+                &assets::BatchUpsertOptions {
+                    collection_id: Some(col.id),
+                    link_parents: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        assert_eq!(report.inserted, 2500);
+        assert_eq!(report.updated, 2500);
+
+        let counts = st.asset_counts(Some(company.id)).unwrap();
+        assert_eq!(counts.service, 2500);
+        assert_eq!(counts.root_domain, 1);
+
+        let page = st
+            .list_assets(&AssetFilter {
+                collection_id: Some(col.id),
+                limit: Some(10),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.len(), 10);
+
+        st.checkpoint_wal().unwrap();
+        let stats = st.stats().unwrap();
+        assert!(stats.db_bytes < 1_500_000, "unexpectedly large db: {}", stats.db_bytes);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blob_dedup_fts5_search_and_quota_eviction() {
+        let dir = temp_dir("traffic");
+        let st = Storage::open(&dir, 16, 1).unwrap();
+        assert!(st.fts_enabled(), "SQLite FTS5 should be enabled in bundled build");
+
+        let large_body = vec![b'A'; 32 * 1024];
+        let mut batch = Vec::new();
+        for i in 0..8 {
+            batch.push(traffic::CapturedTraffic {
+                ts: 1_700_000_000 + i,
+                host: "api.target.local".into(),
+                method: "POST".into(),
+                url: format!("http://api.target.local/v1/login/{i}"),
+                status: 200,
+                content_type: "application/json".into(),
+                req_head: "Content-Type: application/json\r\n".into(),
+                req_body: format!(r#"{{"token":"secret_marker_{i}"}}"#).into_bytes(),
+                resp_head: "HTTP/1.1 200 OK\r\n".into(),
+                resp_body: large_body.clone(),
+            });
+        }
+        let ids = st.insert_traffic_batch(&batch).unwrap();
+        assert_eq!(ids.len(), 8);
+
+        // Identical large_body across 8 exchanges must deduplicate to 1 physical blob object!
+        let stats = st.stats().unwrap();
+        assert_eq!(stats.blob_objects, 1);
+
+        let hits = st
+            .list_traffic(&traffic::TrafficFilter {
+                query: Some("secret_marker_5".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "http://api.target.local/v1/login/5");
+
+        let detail = st.get_traffic_detail(hits[0].id).unwrap().unwrap();
+        assert_eq!(detail.resp_body.len(), 32 * 1024);
+
+        // Force eviction down to 0 byte cap (override 1 byte)
+        let evicted = st.prune_traffic_to_quota(Some(1)).unwrap();
+        assert_eq!(evicted, 8);
+        assert_eq!(st.stats().unwrap().blob_objects, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dual_graph_atomic_claim_and_activity_blob_spill() {
+        let dir = temp_dir("graph");
+        let st = Storage::open(&dir, 16, 16).unwrap();
+
+        let task = st.create_task("Test", "Find SQLi", "Target scope", 2, &[]).unwrap();
+        let begin_id = st.begin_node_id(task.id).unwrap().unwrap();
+
+        let a_rep = st
+            .upsert_assets_batch(
+                &[AssetInput {
+                    kind: AssetKind::Service,
+                    host: "app.test.local".into(),
+                    ip: String::new(),
+                    port: 8080,
+                    proto_or_method: "http".into(),
+                    path: "/".into(),
+                    status_code: 200,
+                    title: "App".into(),
+                    company_id: None,
+                    props: AssetProps::default(),
+                }],
+                &assets::BatchUpsertOptions {
+                    task_id: Some(task.id),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let intent = st
+            .add_exploration_node(
+                task.id,
+                NodeKind::Intent,
+                "open",
+                50,
+                "Test login endpoint",
+                &serde_json::json!({"summary":"Test login endpoint"}),
+                "planner",
+                &[begin_id],
+                EdgeRel::Spawns,
+                &a_rep.asset_ids,
+            )
+            .unwrap();
+
+        let claimed = st.claim_next_intent(task.id, "worker-1").unwrap().unwrap();
+        assert_eq!(claimed.id, intent.id);
+        assert!(st.claim_next_intent(task.id, "worker-2").unwrap().is_none());
+
+        // Coverage should reflect the anchored asset
+        let cov = st.task_coverage(task.id).unwrap();
+        assert_eq!(cov.scoped_total, 1);
+        assert_eq!(cov.tested_total, 1);
+
+        // Activity larger than 2 KiB spills automatically into BlobStore
+        let big_detail = "X".repeat(8192);
+        let ev = st
+            .record_activity(&exploration::NewActivity {
+                task_id: task.id,
+                node_id: Some(intent.id),
+                worker: "worker-1".into(),
+                kind: "tool_result".into(),
+                tool: "Bash".into(),
+                is_error: false,
+                summary: "Ran sqlmap".into(),
+                detail: big_detail.clone(),
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_tokens: 20,
+            })
+            .unwrap();
+        assert_eq!(ev.detail, big_detail);
+
+        let traces = st
+            .search_worker_traces(task.id, None, "sqlmap", 10)
+            .unwrap();
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].detail.len(), 8192);
+
+        let f = st
+            .create_finding(&exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: Some(intent.id),
+                asset_id: Some(a_rep.asset_ids[0]),
+                title: "SQL Injection in /login".into(),
+                severity: Severity::Critical,
+                vuln_type: "sqli".into(),
+                summary: "Boolean blind SQLi".into(),
+                evidence: serde_json::json!({"param":"user"}),
+            })
+            .unwrap();
+        assert_eq!(f.severity, Severity::Critical);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pinned_traffic_immune_lineage_retest_cold_digest_and_archive() {
+        let dir = temp_dir("phase2");
+        let st = Storage::open(&dir, 16, 1).unwrap();
+
+        let task = st
+            .create_task("Phase2", "Audit Auth", "Desc", 2, &[])
+            .unwrap();
+        let begin_id = st.begin_node_id(task.id).unwrap().unwrap();
+        let intent = st
+            .add_exploration_node(
+                task.id,
+                NodeKind::Intent,
+                "open",
+                50,
+                "Check auth",
+                &serde_json::json!({}),
+                "planner",
+                &[begin_id],
+                EdgeRel::Spawns,
+                &[],
+            )
+            .unwrap();
+
+        // Create 6 completed fact/intent nodes to exercise cold compaction
+        for i in 0..6 {
+            let n = st
+                .add_exploration_node(
+                    task.id,
+                    NodeKind::Fact,
+                    "confirmed",
+                    0,
+                    &format!("Observed header #{i}"),
+                    &serde_json::json!({"i": i}),
+                    "worker-1",
+                    &[intent.id],
+                    EdgeRel::Yields,
+                    &[],
+                )
+                .unwrap();
+            let _ = n;
+        }
+        // Round 1 marks nodes with cold_since_round = 1 (stale_rounds=0 -> cutoff 1 so none compacted yet)
+        assert_eq!(st.compact_cold_nodes(task.id, 1, 3).unwrap(), 0);
+        // Round 4 is >= 1 + 3 (cutoff = 4 - 3 = 1 >= cold_since_round 1), so all 6 compact
+        assert_eq!(st.compact_cold_nodes(task.id, 4, 3).unwrap(), 6);
+        let ov = st.graph_overview(task.id).unwrap();
+        assert_eq!(ov.digests.len(), 1);
+
+        // Digest expansion
+        assert_eq!(st.expand_digest(task.id, ov.digests[0].id).unwrap().len(), 6);
+
+        // Large traffic (32 KiB each): exchange 1 is pinned to finding, exchange 2 is unpinned
+        let big = vec![b'P'; 32 * 1024];
+        let mut t2 = big.clone();
+        t2[0] = b'Q';
+        let tids = st
+            .insert_traffic_batch(&[
+                traffic::CapturedTraffic {
+                    ts: 100,
+                    host: "h1".into(),
+                    method: "GET".into(),
+                    url: "http://h1/1".into(),
+                    status: 200,
+                    content_type: "text/plain".into(),
+                    req_head: String::new(),
+                    req_body: vec![],
+                    resp_head: String::new(),
+                    resp_body: big,
+                },
+                traffic::CapturedTraffic {
+                    ts: 101,
+                    host: "h1".into(),
+                    method: "GET".into(),
+                    url: "http://h1/2".into(),
+                    status: 200,
+                    content_type: "text/plain".into(),
+                    req_head: String::new(),
+                    req_body: vec![],
+                    resp_head: String::new(),
+                    resp_body: t2,
+                },
+            ])
+            .unwrap();
+
+        let td = st.get_traffic_detail(tids[0]).unwrap().unwrap();
+        let hex = td.resp_blob_hex.unwrap();
+        let (chunk1, total, has_more) = st.read_traffic_blob_slice(&hex, 0, 8192).unwrap();
+        assert_eq!(total, 32 * 1024);
+        assert_eq!(chunk1.len(), 8192);
+        assert!(has_more);
+
+        let f = st
+            .create_finding(&exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: Some(intent.id),
+                asset_id: None,
+                title: "Auth Bypass".into(),
+                severity: Severity::High,
+                vuln_type: "auth".into(),
+                summary: "Admin accessible".into(),
+                evidence: serde_json::json!({"proof": true}),
+            })
+            .unwrap();
+        // Duplicate finding creation merges instead of duplicating rows
+        let f_dup = st
+            .create_finding(&exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: Some(intent.id),
+                asset_id: None,
+                title: "Auth Bypass".into(),
+                severity: Severity::High,
+                vuln_type: "auth".into(),
+                summary: "Admin accessible with extra details".into(),
+                evidence: serde_json::json!({"proof": true}),
+            })
+            .unwrap();
+        assert_eq!(f.id, f_dup.id);
+        assert_eq!(st.list_findings(Some(task.id), 10).unwrap().len(), 1);
+        st.pin_finding_traffic(f.id, tids[0]).unwrap();
+
+        // Force quota pruning: unpinned tids[1] evicted, pinned tids[0] preserved!
+        let evicted = st.prune_traffic_to_quota(Some(1)).unwrap();
+        assert_eq!(evicted, 1);
+        let lineage = st.finding_lineage(f.id).unwrap().unwrap();
+        assert_eq!(lineage.pinned_traffic.len(), 1);
+        assert_eq!(lineage.pinned_traffic[0].id, tids[0]);
+        assert!(lineage.nodes.len() >= 2);
+
+        // Retest -> verdict 'fixed' transitions finding status automatically
+        let rt = st.create_finding_retest(f.id, "Applied patch").unwrap();
+        let done = st
+            .complete_finding_retest(
+                rt.id,
+                "completed",
+                "fixed",
+                "Verified 403",
+                &serde_json::json!({"status": 403}),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.verdict, "fixed");
+        assert_eq!(st.get_finding(f.id).unwrap().unwrap().status, "fixed");
+
+        // Multi-goal proof & revival
+        let g2 = st.add_task_goal(task.id, "Check SSRF", "ssrf", true).unwrap();
+        let goals = st.list_goals(task.id).unwrap();
+        assert_eq!(goals.len(), 2);
+        assert!(!st.prove_goal_by_id(task.id, Some(goals[0].id), &[intent.id], "First done").unwrap());
+        assert!(st.prove_goal_by_id(task.id, Some(g2.id), &[intent.id], "All done").unwrap());
+        assert_eq!(st.get_task(task.id).unwrap().unwrap().status, safeguard_core::exploration::TaskStatus::Completed);
+        // Adding a goal to completed task revives it to running
+        st.add_task_goal(task.id, "Post-exploit check", "rce", true).unwrap();
+        assert_eq!(st.get_task(task.id).unwrap().unwrap().status, safeguard_core::exploration::TaskStatus::Running);
+
+        // Blocked intent rerun
+        st.update_node_state(intent.id, "blocked").unwrap();
+        assert_eq!(st.rerun_blocked_intents(task.id).unwrap(), 1);
+
+        // Zstd archive export & restore round-trip
+        let bundle = st.export_task_archive_zst(task.id).unwrap();
+        let restored = st.restore_task_archive_zst(&bundle).unwrap();
+        assert_ne!(restored.id, task.id);
+        assert_eq!(st.list_findings(Some(restored.id), 10).unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase4_blacklist_drift_records_workflows_conversations_and_orchestration() {
+        let dir = temp_dir("phase4");
+        let st = Storage::open(&dir, 8, 8).unwrap();
+
+        // 1. Asset Blacklist CRUD + ArcSwap index refresh
+        let rule = st
+            .create_asset_block_rule(&platform_ext::SaveAssetBlockRule {
+                name: "prod-cidr".into(),
+                enabled: true,
+                kind: "cidr".into(),
+                pattern: "172.16.0.0/16".into(),
+                reason: "production".into(),
+            })
+            .unwrap();
+        assert!(st.blacklist_index().check_target("172.16.1.10", None).is_some());
+        assert!(st.toggle_asset_block_rule(rule.id, false).unwrap());
+        assert!(st.blacklist_index().check_target("172.16.1.10", None).is_none());
+
+        // 2. Asset Drift SQL trigger fires when status/title changes cleanly
+        st.upsert_assets_batch(
+            &[AssetInput {
+                kind: AssetKind::Service,
+                host: "drift.example.com".into(),
+                ip: String::new(),
+                port: 443,
+                proto_or_method: "https".into(),
+                path: "/".into(),
+                status_code: 200,
+                title: "Old Title".into(),
+                company_id: None,
+                props: AssetProps::default(),
+            }],
+            &crate::assets::BatchUpsertOptions::default(),
+        )
+        .unwrap();
+        st.upsert_assets_batch(
+            &[AssetInput {
+                kind: AssetKind::Service,
+                host: "drift.example.com".into(),
+                ip: String::new(),
+                port: 443,
+                proto_or_method: "https".into(),
+                path: "/".into(),
+                status_code: 403,
+                title: "Blocked WAF".into(),
+                company_id: None,
+                props: AssetProps::default(),
+            }],
+            &crate::assets::BatchUpsertOptions::default(),
+        )
+        .unwrap();
+        let drifts = st.list_asset_drifts(10).unwrap();
+        assert_eq!(drifts.len(), 2);
+
+        // 3. Categories, Templates, Task Update, Managed Archives, Scheduled Jobs + Finding Diff
+        let cat = st.create_task_category("Production").unwrap();
+        let tpl = st
+            .create_task_template(&workflow_ext::SaveTaskTemplate {
+                name: "QuickAuth".into(),
+                title: "Auth Check".into(),
+                goal: "Check auth bypass".into(),
+                description: String::new(),
+                max_workers: 2,
+                timeout_seconds: 120,
+                token_budget: 50_000,
+            })
+            .unwrap();
+        assert_eq!(tpl.token_budget, 50_000);
+
+        let t1 = st.create_task("PrevScan", "Audit", "", 1, &[]).unwrap();
+        let t2 = st.create_task("CurScan", "Audit", "", 1, &[]).unwrap();
+        assert_eq!(st.set_tasks_category_batch(&[t1.id, t2.id], Some(cat.id)).unwrap(), 2);
+        assert!(st.update_task_metadata(t2.id, None, None, None, None, Some(300), Some(99_000), None).unwrap());
+        assert_eq!(st.get_task(t2.id).unwrap().unwrap().token_budget, 99_000);
+
+        st.create_finding(&exploration::NewFinding {
+            task_id: Some(t1.id),
+            node_id: None,
+            asset_id: None,
+            title: "Known Bug".into(),
+            severity: Severity::Low,
+            vuln_type: "info".into(),
+            summary: "Known".into(),
+            evidence: serde_json::json!({}),
+        })
+        .unwrap();
+        st.create_finding(&exploration::NewFinding {
+            task_id: Some(t2.id),
+            node_id: None,
+            asset_id: None,
+            title: "Known Bug".into(),
+            severity: Severity::Low,
+            vuln_type: "info".into(),
+            summary: "Known".into(),
+            evidence: serde_json::json!({}),
+        })
+        .unwrap();
+        st.create_finding(&exploration::NewFinding {
+            task_id: Some(t2.id),
+            node_id: None,
+            asset_id: None,
+            title: "Brand New RCE".into(),
+            severity: Severity::Critical,
+            vuln_type: "rce".into(),
+            summary: "New".into(),
+            evidence: serde_json::json!({}),
+        })
+        .unwrap();
+
+        let diff = st.compute_finding_diff(t2.id, Some(t1.id)).unwrap();
+        assert_eq!(diff.new_findings_count, 1);
+        assert!(diff.new_titles[0].contains("Brand New RCE"));
+
+        let groups = st.list_finding_groups(Some(t2.id)).unwrap();
+        assert_eq!(groups.len(), 2);
+
+        let arch = st.save_managed_archive(t2.id).unwrap();
+        let restored = st.restore_managed_archive(arch.id).unwrap();
+        assert_ne!(restored.id, t2.id);
+
+        // 4. LLM Call Records & Token Analytics
+        let rec_id = st
+            .insert_llm_call_record(&platform_ext::NewLlmCallRecord {
+                task_id: Some(t2.id),
+                session_id: "sess-1".into(),
+                profile_id: None,
+                profile_name: "default".into(),
+                model: "gpt-4o".into(),
+                input_tokens: 1200,
+                output_tokens: 300,
+                cache_read_tokens: 0,
+                latency_ms: 420,
+                status: "ok".into(),
+                error: String::new(),
+                req_json: r#"{"model":"gpt-4o"}"#.into(),
+                resp_json: r#"{"ok":true}"#.into(),
+            })
+            .unwrap();
+        assert_eq!(st.list_llm_call_records(Some(t2.id), 10).unwrap().len(), 1);
+        assert!(st.get_llm_call_record(rec_id).unwrap().unwrap().req_json.contains("gpt-4o"));
+        assert!(!st.token_stats_by_model(Some(t2.id)).unwrap().is_empty());
+        assert!(!st.daily_token_stats(7).unwrap().is_empty());
+
+        // 5. Conversations, Prompts, Custom Tools, Missing Skills
+        let conv = st.create_conversation("Sec Review", None, Some(t2.id)).unwrap();
+        st.append_conversation_message(conv.id, "user", "Check RCE").unwrap();
+        assert_eq!(st.list_conversation_messages(conv.id).unwrap().len(), 1);
+
+        st.save_agent_prompt("worker", "Custom worker prompt", "", "v1").unwrap();
+        assert_eq!(st.list_prompt_versions("worker", 10).unwrap().len(), 1);
+
+        st.save_custom_tool(&orchestration_ext::SaveCustomTool {
+            key: "echo_probe".into(),
+            name: "Echo Probe".into(),
+            description: "Echo target".into(),
+            command_template: "echo {{host}}".into(),
+            params_schema_json: r#"{"type":"object","properties":{"host":{"type":"string"}}}"#.into(),
+            enabled: true,
+            timeout_seconds: 10,
+        })
+        .unwrap();
+        assert_eq!(st.list_custom_tools().unwrap().len(), 1);
+
+        st.record_missing_skill("nonexistent-skill").unwrap();
+        assert_eq!(st.list_missing_skills().unwrap()[0].hit_count, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

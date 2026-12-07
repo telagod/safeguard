@@ -1,0 +1,511 @@
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+
+use safeguard_core::exploration::{ServerEvent, TaskStatus};
+use safeguard_core::text::{truncate_utf8, truncate_utf8_in_place};
+use safeguard_llm::{
+    ContentBlock, DynProvider, LlmError, LlmRequest, Message, Role, ToolDef, Usage,
+};
+use safeguard_storage::Storage;
+use safeguard_storage::exploration::NewActivity;
+use safeguard_storage::platform_ext::NewLlmCallRecord;
+use tokio::sync::{mpsc, watch};
+
+use crate::tools::{RunCounters, ToolContext, execute_tool};
+
+pub struct RunOptions {
+    pub max_turns: usize,
+    pub timeout: Duration,
+    pub context_window_chars: usize,
+    pub session_id: String,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            max_turns: 24,
+            timeout: Duration::from_secs(300),
+            context_window_chars: 180_000,
+            session_id: String::new(),
+        }
+    }
+}
+
+pub struct RunReport {
+    pub final_text: String,
+    pub usage: Usage,
+    pub counters: RunCounters,
+    pub aborted: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_agent_loop(
+    provider: DynProvider,
+    system: String,
+    initial_user_prompt: String,
+    tools: Vec<ToolDef>,
+    ctx: Arc<ToolContext>,
+    opts: RunOptions,
+    mut steer_rx: Option<mpsc::Receiver<String>>,
+    cancel_rx: watch::Receiver<bool>,
+) -> Result<RunReport, LlmError> {
+    let mut messages = vec![Message::user(initial_user_prompt)];
+    let mut total_usage = Usage::default();
+    let mut final_text = String::new();
+    let deadline = tokio::time::Instant::now() + opts.timeout;
+    let mut recent_calls: VecDeque<u64> = VecDeque::with_capacity(4);
+    let mut consecutive_waf_blocks = 0usize;
+    let mut loop_breaker_trips = 0usize;
+
+    for turn in 0..opts.max_turns {
+        if *cancel_rx.borrow() || tokio::time::Instant::now() >= deadline {
+            if !*cancel_rx.borrow() {
+                run_settlement_turns(
+                    &provider,
+                    &system,
+                    &mut messages,
+                    &tools,
+                    &ctx,
+                    &opts,
+                    &mut total_usage,
+                    &mut final_text,
+                )
+                .await;
+            }
+            return Ok(RunReport {
+                final_text,
+                usage: total_usage,
+                counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
+                aborted: *cancel_rx.borrow(),
+            });
+        }
+
+        if let Some(rx) = steer_rx.as_mut() {
+            while let Ok(steer) = rx.try_recv() {
+                if !steer.trim().is_empty() {
+                    messages.push(Message::user(format!("[指令修正] {steer}")));
+                }
+            }
+        }
+
+        compact_messages_if_needed(&mut messages, opts.context_window_chars);
+
+        if ctx.task_id > 0
+            && let Some(reason) = check_token_budget(&ctx)
+        {
+            emit_activity(
+                &ctx,
+                "error",
+                "",
+                true,
+                reason.clone(),
+                &reason,
+                0,
+                0,
+                0,
+            );
+            if let Ok(Some(t)) = ctx.storage.get_task(ctx.task_id)
+                && !t.status.is_terminal()
+            {
+                let _ = ctx.storage.update_task_status(ctx.task_id, TaskStatus::Settling);
+            }
+            if final_text.is_empty() {
+                final_text = reason;
+            }
+            break;
+        }
+
+        let req = LlmRequest {
+            system: system.clone(),
+            messages: messages.clone(),
+            tools: tools.clone(),
+            max_tokens: None,
+            session_id: (!opts.session_id.is_empty()).then(|| opts.session_id.clone()),
+        };
+
+        let call_t0 = std::time::Instant::now();
+        let req_preview = truncate_utf8(&format!("system_len={} msgs={}", system.len(), messages.len()), 2048).to_string();
+        let resp = match provider.complete(&req).await {
+            Ok(r) => {
+                let lat = call_t0.elapsed().as_millis() as i64;
+                let resp_preview = truncate_utf8(&r.message.text(), 8192).to_string();
+                let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
+                    task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+                    session_id: opts.session_id.clone(),
+                    profile_id: None,
+                    profile_name: String::new(),
+                    model: String::new(),
+                    input_tokens: r.usage.input_tokens,
+                    output_tokens: r.usage.output_tokens,
+                    cache_read_tokens: r.usage.cache_read_tokens,
+                    latency_ms: lat,
+                    status: "ok".into(),
+                    error: String::new(),
+                    req_json: req_preview.clone(),
+                    resp_json: resp_preview,
+                });
+                r
+            }
+            Err(e) => {
+                let lat = call_t0.elapsed().as_millis() as i64;
+                let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
+                    task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+                    session_id: opts.session_id.clone(),
+                    profile_id: None,
+                    profile_name: String::new(),
+                    model: String::new(),
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_read_tokens: 0,
+                    latency_ms: lat,
+                    status: "error".into(),
+                    error: e.to_string(),
+                    req_json: req_preview,
+                    resp_json: String::new(),
+                });
+                return Err(e);
+            }
+        };
+        total_usage.input_tokens += resp.usage.input_tokens;
+        total_usage.output_tokens += resp.usage.output_tokens;
+        total_usage.cache_read_tokens += resp.usage.cache_read_tokens;
+
+        let text = resp.message.text();
+        if !text.is_empty() {
+            final_text = text.clone();
+        }
+        emit_activity(
+            &ctx,
+            "assistant",
+            "",
+            false,
+            format!("turn {} {}", turn + 1, truncate(&text, 120)),
+            &text,
+            resp.usage.input_tokens,
+            resp.usage.output_tokens,
+            resp.usage.cache_read_tokens,
+        );
+
+        let calls: Vec<(String, String, serde_json::Value)> = resp
+            .message
+            .tool_uses()
+            .into_iter()
+            .map(|(id, name, input)| (id.to_string(), name.to_string(), input.clone()))
+            .collect();
+
+        messages.push(resp.message);
+
+        if calls.is_empty() {
+            break;
+        }
+
+        let mut result_blocks = Vec::with_capacity(calls.len());
+        let mut hard_loop_abort = false;
+        for (call_id, tool_name, input) in calls {
+            if *cancel_rx.borrow() {
+                break;
+            }
+            let call_sig = compute_call_sig(&tool_name, &input);
+            if recent_calls.len() >= 2 && recent_calls.iter().all(|&x| x == call_sig) {
+                loop_breaker_trips += 1;
+                let loop_msg = format!(
+                    "【死循环熔断】你已连续 3 次以完全相同的入参调用 {tool_name}，系统拒绝重复执行。\
+                     请更换思路、切换端点/参数或直接将当前发现写回探索图。"
+                );
+                emit_activity(
+                    &ctx,
+                    "tool_result",
+                    &tool_name,
+                    true,
+                    format!("{tool_name}: loop breaker triggered"),
+                    &loop_msg,
+                    0,
+                    0,
+                    0,
+                );
+                result_blocks.push(ContentBlock::ToolResult {
+                    tool_use_id: call_id,
+                    content: loop_msg,
+                    is_error: true,
+                });
+                if loop_breaker_trips >= 2 {
+                    hard_loop_abort = true;
+                }
+                continue;
+            }
+            loop_breaker_trips = 0;
+            if recent_calls.len() >= 3 {
+                recent_calls.pop_front();
+            }
+            recent_calls.push_back(call_sig);
+
+            emit_activity(
+                &ctx,
+                "tool_use",
+                &tool_name,
+                false,
+                format!("call {tool_name}"),
+                &input.to_string(),
+                0,
+                0,
+                0,
+            );
+
+            let (mut out, is_err) = execute_tool(&ctx, &tool_name, &input).await;
+
+            // Adaptive WAF / rate-limit pivot hint after consecutive target blocks
+            let lower = out.to_ascii_lowercase();
+            let looks_waf = ["403", "forbidden", "waf", "429", "captcha", "rate limit"]
+                .iter()
+                .any(|kw| lower.contains(kw))
+                && !out.contains("Safeguard 平台管控");
+            if looks_waf {
+                consecutive_waf_blocks += 1;
+                if consecutive_waf_blocks >= 3 {
+                    out.push_str(
+                        "\n\n【自适应提示】连续多次命中目标 WAF/限流(403/429)。建议调整策略：降低请求速率、检查编码/Header/换用已发现的非拦截接口，或记录事实后切换目标。",
+                    );
+                }
+            } else {
+                consecutive_waf_blocks = 0;
+            }
+
+            emit_activity(
+                &ctx,
+                "tool_result",
+                &tool_name,
+                is_err,
+                format!("{tool_name}: {}", truncate(&out, 140)),
+                &out,
+                0,
+                0,
+                0,
+            );
+
+            result_blocks.push(ContentBlock::ToolResult {
+                tool_use_id: call_id,
+                content: out,
+                is_error: is_err,
+            });
+        }
+
+        if !result_blocks.is_empty() {
+            messages.push(Message {
+                role: Role::User,
+                blocks: result_blocks,
+            });
+            if hard_loop_abort {
+                break;
+            }
+            if turn + 1 == opts.max_turns {
+                run_settlement_turns(
+                    &provider,
+                    &system,
+                    &mut messages,
+                    &tools,
+                    &ctx,
+                    &opts,
+                    &mut total_usage,
+                    &mut final_text,
+                )
+                .await;
+            }
+        }
+    }
+
+    Ok(RunReport {
+        final_text,
+        usage: total_usage,
+        counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
+        aborted: false,
+    })
+}
+
+fn check_token_budget(ctx: &ToolContext) -> Option<String> {
+    if let Ok(Some(task)) = ctx.storage.get_task(ctx.task_id)
+        && task.token_budget > 0
+        && let Ok(used) = ctx.storage.task_total_tokens(ctx.task_id)
+        && used >= task.token_budget
+    {
+        return Some(format!(
+            "单任务 Token 预算已达上限 ({used} / {})，任务停止继续消耗",
+            task.token_budget
+        ));
+    }
+    if let Ok(Some(raw)) = ctx.storage.get_setting("llm.daily_token_budget")
+        && let Ok(daily_cap) = raw.trim().parse::<i64>()
+        && daily_cap > 0
+        && let Ok(today_used) = ctx.storage.today_total_tokens()
+        && today_used >= daily_cap
+    {
+        return Some(format!(
+            "全局日 Token 预算已达上限 ({today_used} / {daily_cap})，暂停执行以控制成本"
+        ));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_settlement_turns(
+    provider: &DynProvider,
+    system: &str,
+    messages: &mut Vec<Message>,
+    all_tools: &[ToolDef],
+    ctx: &Arc<ToolContext>,
+    opts: &RunOptions,
+    total_usage: &mut Usage,
+    final_text: &mut String,
+) {
+    let writeback_tools: Vec<ToolDef> = all_tools
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.name.as_str(),
+                "record_fact" | "insert_assets" | "report_finding" | "prove_goal" | "spawn_intent"
+            )
+        })
+        .cloned()
+        .collect();
+    if writeback_tools.is_empty() {
+        return;
+    }
+
+    messages.push(Message::user(
+        "【预算收尾轮】你的轮次或时间预算即将结束。禁止再启动新探测命令，请立刻把已掌握的事实、资产或漏洞调用 record_fact / insert_assets / report_finding 写回探索图。",
+    ));
+
+    for _ in 0..2 {
+        let req = LlmRequest {
+            system: system.to_string(),
+            messages: messages.clone(),
+            tools: writeback_tools.clone(),
+            max_tokens: None,
+            session_id: (!opts.session_id.is_empty()).then(|| opts.session_id.clone()),
+        };
+        let Ok(resp) = tokio::time::timeout(Duration::from_secs(30), provider.complete(&req)).await
+        else {
+            break;
+        };
+        let Ok(resp) = resp else {
+            break;
+        };
+        total_usage.input_tokens += resp.usage.input_tokens;
+        total_usage.output_tokens += resp.usage.output_tokens;
+        let t = resp.message.text();
+        if !t.is_empty() {
+            *final_text = t;
+        }
+        let calls: Vec<(String, String, serde_json::Value)> = resp
+            .message
+            .tool_uses()
+            .into_iter()
+            .map(|(id, name, input)| (id.to_string(), name.to_string(), input.clone()))
+            .collect();
+        messages.push(resp.message);
+        if calls.is_empty() {
+            break;
+        }
+        let mut results = Vec::new();
+        for (cid, tname, inp) in calls {
+            let (out, is_err) = execute_tool(ctx, &tname, &inp).await;
+            results.push(ContentBlock::ToolResult {
+                tool_use_id: cid,
+                content: out,
+                is_error: is_err,
+            });
+        }
+        messages.push(Message {
+            role: Role::User,
+            blocks: results,
+        });
+    }
+}
+
+fn compact_messages_if_needed(messages: &mut [Message], max_chars: usize) {
+    let total: usize = messages
+        .iter()
+        .map(|m| {
+            m.blocks
+                .iter()
+                .map(|b| match b {
+                    ContentBlock::Text { text } => text.len(),
+                    ContentBlock::ToolUse { input, .. } => input.to_string().len(),
+                    ContentBlock::ToolResult { content, .. } => content.len(),
+                })
+                .sum::<usize>()
+        })
+        .sum();
+
+    if total <= max_chars || messages.len() <= 6 {
+        return;
+    }
+
+    // Preserve first user message and last 4 turns; trim older tool outputs first.
+    let keep_tail_start = messages.len().saturating_sub(4);
+    for msg in messages[1..keep_tail_start].iter_mut() {
+        for block in &mut msg.blocks {
+            if let ContentBlock::ToolResult { content, .. } = block
+                && content.len() > 400
+            {
+                truncate_utf8_in_place(content, 400);
+                content.push_str("...[compacted]");
+            }
+        }
+    }
+}
+
+fn compute_call_sig(tool_name: &str, input: &serde_json::Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    tool_name.hash(&mut h);
+    input.to_string().hash(&mut h);
+    h.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_activity(
+    ctx: &ToolContext,
+    kind: &str,
+    tool: &str,
+    is_error: bool,
+    summary: String,
+    detail: &str,
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read_tokens: i64,
+) {
+    let _ = ctx.storage.record_activity(&NewActivity {
+        task_id: ctx.task_id,
+        node_id: ctx.owner_node_id,
+        worker: ctx.worker_name.clone(),
+        kind: kind.to_string(),
+        tool: tool.to_string(),
+        is_error,
+        summary: summary.clone(),
+        detail: detail.to_string(),
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+    });
+    if let Some(bus) = &ctx.events {
+        let _ = bus.send(ServerEvent::Activity {
+            task_id: ctx.task_id,
+            node_id: ctx.owner_node_id,
+            worker: ctx.worker_name.clone(),
+            kind: kind.to_string(),
+            tool: tool.to_string(),
+            summary,
+            ts: Storage::now_ts(),
+        });
+    }
+}
+
+fn truncate(s: &str, max_chars: usize) -> String {
+    let clean: String = s
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .take(max_chars)
+        .collect();
+    clean
+}

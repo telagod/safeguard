@@ -1,0 +1,643 @@
+mod bench;
+mod migrate;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use safeguard_core::asset::{AssetFilter, AssetInput, AssetKind, AssetProps};
+use safeguard_core::config::AppConfig;
+use safeguard_guard::GuardOutcome;
+use safeguard_server::build_router;
+use safeguard_server::state::AppState;
+use safeguard_storage::assets::BatchUpsertOptions;
+use tracing::{info, warn};
+
+#[derive(Parser)]
+#[command(name = "safeguard", version, about = "Safeguard high-performance autonomous security platform")]
+struct Cli {
+    #[arg(long, global = true, help = "Path to safeguard.json config file")]
+    config: Option<PathBuf>,
+
+    #[arg(long, global = true, help = "Override data directory")]
+    data_dir: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Start HTTP API server and optional MITM recording proxy
+    Serve {
+        #[arg(long, help = "Override HTTP listen address")]
+        addr: Option<String>,
+        #[arg(long, help = "Override MITM proxy listen address")]
+        proxy: Option<String>,
+        #[arg(long, help = "Disable traffic recording proxy")]
+        no_proxy: bool,
+    },
+    /// Manage global asset graph
+    Asset {
+        #[command(subcommand)]
+        action: AssetCmd,
+    },
+    /// Sync assets from FOFA into a named collection
+    Fofa {
+        #[command(subcommand)]
+        action: FofaCmd,
+    },
+    /// Query and sync reconnaissance assets from Shodan
+    Shodan {
+        #[command(subcommand)]
+        action: ShodanCmd,
+    },
+    /// Manage exploration tasks
+    Task {
+        #[command(subcommand)]
+        action: TaskCmd,
+    },
+    /// Export findings security reports (SARIF 2.1.0, HTML, Markdown, JSON)
+    Report {
+        #[command(subcommand)]
+        action: ReportCmd,
+    },
+    /// Evaluate a tool call against compiled Guard rules
+    Guard {
+        #[command(subcommand)]
+        action: GuardCmd,
+    },
+    /// Run built-in storage, dedup, Zstd blob, and RegexSet benchmarks
+    Bench {
+        #[arg(long, default_value_t = 100_000)]
+        assets: usize,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Migrate core assets, tasks, findings and config from a PG JSON export bundle
+    MigratePgJson {
+        #[arg(long, help = "Path to exported PG JSON bundle")]
+        file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum AssetCmd {
+    Import {
+        #[arg(long, help = "Path to newline-delimited targets or JSONL")]
+        file: PathBuf,
+        #[arg(long, default_value = "service")]
+        kind: String,
+        #[arg(long)]
+        collection: Option<String>,
+        #[arg(long)]
+        company_id: Option<i64>,
+    },
+    List {
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    Enrich {
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+        #[arg(long, default_value_t = 64)]
+        concurrency: usize,
+    },
+    Stats,
+}
+
+#[derive(Subcommand)]
+enum FofaCmd {
+    Config {
+        #[arg(long)]
+        email: String,
+        #[arg(long)]
+        key: String,
+    },
+    Sync {
+        #[arg(long)]
+        query: String,
+        #[arg(long)]
+        collection: String,
+        #[arg(long, default_value_t = 500)]
+        limit: usize,
+        #[arg(long)]
+        company_id: Option<i64>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ShodanCmd {
+    Config {
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        base_url: Option<String>,
+    },
+    Info,
+    Count {
+        #[arg(long)]
+        query: String,
+    },
+    Sync {
+        #[arg(long)]
+        query: String,
+        #[arg(long)]
+        collection: String,
+        #[arg(long, default_value_t = 500)]
+        limit: usize,
+        #[arg(long)]
+        company_id: Option<i64>,
+    },
+    Host {
+        #[arg(long)]
+        ip: String,
+        #[arg(long)]
+        collection: Option<String>,
+        #[arg(long)]
+        company_id: Option<i64>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TaskCmd {
+    Create {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        goal: String,
+        #[arg(long)]
+        collection_id: Option<i64>,
+    },
+    List,
+    Control {
+        #[arg(long)]
+        id: i64,
+        #[arg(long)]
+        action: String,
+    },
+    Archive {
+        #[arg(long)]
+        id: i64,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    Restore {
+        #[arg(long)]
+        file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReportCmd {
+    Export {
+        #[arg(long, default_value = "sarif")]
+        format: String,
+        #[arg(long)]
+        task_id: Option<i64>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum GuardCmd {
+    Test {
+        #[arg(long, default_value = "Bash")]
+        tool: String,
+        #[arg(long)]
+        command: String,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    if let Commands::Bench { assets, dir } = cli.command {
+        return bench::run_benchmarks(assets, dir);
+    }
+
+    let mut cfg = AppConfig::load(cli.config.as_deref())?;
+    if let Some(d) = cli.data_dir {
+        cfg.data_dir = d;
+    }
+
+    match cli.command {
+        Commands::Serve {
+            addr,
+            proxy,
+            no_proxy,
+        } => {
+            if let Some(a) = addr {
+                cfg.addr = a;
+            }
+            if no_proxy {
+                cfg.proxy_addr = None;
+            } else if let Some(p) = proxy {
+                cfg.proxy_addr = Some(p);
+            }
+            serve(cfg).await
+        }
+        Commands::Asset { action } => handle_asset(cfg, action).await,
+        Commands::Fofa { action } => handle_fofa(cfg, action).await,
+        Commands::Shodan { action } => handle_shodan(cfg, action).await,
+        Commands::Task { action } => handle_task(cfg, action).await,
+        Commands::Report { action } => handle_report(cfg, action),
+        Commands::Guard { action } => handle_guard(cfg, action),
+        Commands::MigratePgJson { file } => {
+            let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+            let rep = migrate::run_pg_json_migration(&state.storage, &file)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+            Ok(())
+        }
+        Commands::Bench { .. } => unreachable!(),
+    }
+}
+
+async fn serve(cfg: AppConfig) -> Result<()> {
+    let listen_addr = cfg.addr.clone();
+    let proxy_addr = cfg.proxy_addr.clone();
+    let ca_dir = cfg.ca_dir();
+
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+
+    let proxy_handle = if let Some(p_addr) = proxy_addr {
+        match safeguard_traffic::start_proxy(&p_addr, ca_dir, state.storage.clone()).await {
+            Ok(h) => {
+                info!(addr = %h.listen_addr, "traffic recording proxy listening");
+                state
+                    .engine
+                    .set_proxy(Some(h.listen_addr.to_string()), Some(h.ca_pem_path.clone()));
+                Some(h)
+            }
+            Err(e) => {
+                warn!(error = %e, "failed to start traffic recording proxy, continuing without proxy");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    // Start background notification dispatcher & recurring task scheduler
+    let notify_stop = state.notify.clone().spawn();
+    let sched_stop = safeguard_server::scheduler::spawn_scheduler(state.clone());
+
+    // Resume any previously running tasks cleanly
+    if let Ok(tasks) = state.storage.list_tasks() {
+        for t in tasks {
+            if !t.status.is_terminal() {
+                let _ = state.engine.start_task(t.id).await;
+            }
+        }
+    }
+
+    let app = build_router(state.clone());
+    let listener = tokio::net::TcpListener::bind(&listen_addr)
+        .await
+        .with_context(|| format!("bind HTTP server on {listen_addr}"))?;
+    info!(addr = %listener.local_addr()?, "safeguard HTTP API & Console listening");
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+
+    let _ = sched_stop.send(true);
+    let _ = notify_stop.send(true);
+    if let Some(h) = proxy_handle {
+        h.shutdown();
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        let _ = state.storage.checkpoint_wal();
+    })
+    .await;
+    info!("safeguard shutdown complete");
+    Ok(())
+}
+
+async fn handle_asset(cfg: AppConfig, action: AssetCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        AssetCmd::Import {
+            file,
+            kind,
+            collection,
+            company_id,
+        } => {
+            let parsed_kind = AssetKind::parse_str(&kind)?;
+            let content = std::fs::read_to_string(&file)?;
+            let mut inputs = Vec::new();
+            for line in content.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    continue;
+                }
+                if t.starts_with('{') {
+                    if let Ok(item) = serde_json::from_str::<AssetInput>(t) {
+                        inputs.push(item);
+                    }
+                } else {
+                    inputs.push(AssetInput {
+                        kind: parsed_kind,
+                        host: t.to_string(),
+                        ip: String::new(),
+                        port: 0,
+                        proto_or_method: String::new(),
+                        path: String::new(),
+                        status_code: 0,
+                        title: String::new(),
+                        company_id,
+                        props: AssetProps::default(),
+                    });
+                }
+            }
+            let col_id = if let Some(name) = collection.as_deref() {
+                Some(state.storage.ensure_collection(name, "cli", "")?.id)
+            } else {
+                None
+            };
+            let rep = state.storage.upsert_assets_batch(
+                &inputs,
+                &BatchUpsertOptions {
+                    collection_id: col_id,
+                    link_parents: true,
+                    ..Default::default()
+                },
+            )?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        AssetCmd::List { kind, query, limit } => {
+            let k = kind.as_deref().and_then(|s| AssetKind::parse_str(s).ok());
+            let items = state.storage.list_assets(&AssetFilter {
+                kind: k,
+                query,
+                limit: Some(limit),
+                ..Default::default()
+            })?;
+            println!("{}", serde_json::to_string_pretty(&items)?);
+        }
+        AssetCmd::Enrich { limit, concurrency } => {
+            let rep = safeguard_agent::enrich::enrich_assets(
+                state.storage.clone(),
+                state.http_client.clone(),
+                None,
+                limit,
+                concurrency,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        AssetCmd::Stats => {
+            let counts = state.storage.asset_counts(None)?;
+            let storage = state.storage.stats()?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "counts": counts,
+                    "storage": storage
+                }))?
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn handle_fofa(cfg: AppConfig, action: FofaCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        FofaCmd::Config { email, key } => {
+            state.storage.set_setting("fofa.email", email.trim())?;
+            state.storage.set_setting("fofa.key", key.trim())?;
+            println!("FOFA credentials saved.");
+        }
+        FofaCmd::Sync {
+            query,
+            collection,
+            limit,
+            company_id,
+        } => {
+            let (col, rep) = state
+                .sync_fofa_to_collection(&query, &collection, limit, company_id)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "collection": col,
+                    "report": rep
+                }))?
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn handle_shodan(cfg: AppConfig, action: ShodanCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        ShodanCmd::Config { key, base_url } => {
+            if let Some(b) = base_url {
+                let norm =
+                    safeguard_server::shodan::normalize_base_url(&b).map_err(|e| anyhow::anyhow!(e))?;
+                state.storage.set_setting("shodan.base_url", &norm)?;
+            }
+            state.storage.set_setting("shodan.key", key.trim())?;
+            println!("Shodan credentials saved.");
+        }
+        ShodanCmd::Info => {
+            let (base_url, key) = state.read_shodan_creds();
+            let info = safeguard_server::shodan::probe_shodan(&state.http_client, &base_url, &key)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("{}", serde_json::to_string_pretty(&info)?);
+        }
+        ShodanCmd::Count { query } => {
+            let (base_url, key) = state.read_shodan_creds();
+            let res = safeguard_server::shodan::count_shodan(
+                &state.http_client,
+                &base_url,
+                &key,
+                &query,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        ShodanCmd::Sync {
+            query,
+            collection,
+            limit,
+            company_id,
+        } => {
+            let (col, rep, total) = state
+                .sync_shodan_to_collection(&query, &collection, limit, company_id)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "collection": col,
+                    "report": rep,
+                    "total": total,
+                }))?
+            );
+        }
+        ShodanCmd::Host {
+            ip,
+            collection,
+            company_id,
+        } => {
+            if let Some(col_name) = collection {
+                let (col, rep, items) = state
+                    .sync_shodan_host_to_collection(&ip, &col_name, company_id)
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "collection": col,
+                        "report": rep,
+                        "items": items,
+                    }))?
+                );
+            } else {
+                let (base_url, key) = state.read_shodan_creds();
+                let items = safeguard_server::shodan::fetch_shodan_host(
+                    &state.http_client,
+                    &base_url,
+                    &key,
+                    &ip,
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_task(cfg: AppConfig, action: TaskCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        TaskCmd::Create {
+            title,
+            goal,
+            collection_id,
+        } => {
+            let cols: Vec<i64> = collection_id.into_iter().collect();
+            let t = state.storage.create_task(&title, &goal, "", 3, &cols)?;
+            println!("{}", serde_json::to_string_pretty(&t)?);
+        }
+        TaskCmd::List => {
+            let list = state.storage.list_tasks()?;
+            println!("{}", serde_json::to_string_pretty(&list)?);
+        }
+        TaskCmd::Control { id, action } => {
+            match action.as_str() {
+                "pause" => state.engine.pause_task(id).await?,
+                "resume" => state.engine.resume_task(id).await?,
+                "stop" => state.engine.stop_task(id).await?,
+                other => anyhow::bail!("unknown action: {other}"),
+            }
+            println!("ok");
+        }
+        TaskCmd::Archive { id, output } => {
+            let bytes = state.storage.export_task_archive_zst(id)?;
+            std::fs::write(&output, &bytes)?;
+            println!("exported {} bytes to {}", bytes.len(), output.display());
+        }
+        TaskCmd::Restore { file } => {
+            let bytes = std::fs::read(&file)?;
+            let task = state.storage.restore_task_archive_zst(&bytes)?;
+            println!("{}", serde_json::to_string_pretty(&task)?);
+        }
+    }
+    Ok(())
+}
+
+fn handle_report(cfg: AppConfig, action: ReportCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        ReportCmd::Export {
+            format,
+            task_id,
+            output,
+        } => {
+            let (_ct, body) = safeguard_agent::report::export_findings_report(
+                &state.storage,
+                task_id,
+                &format,
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
+            if let Some(p) = output {
+                std::fs::write(&p, &body)?;
+                println!("wrote {} bytes to {}", body.len(), p.display());
+            } else {
+                println!("{body}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_guard(cfg: AppConfig, action: GuardCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        GuardCmd::Test { tool, command } => {
+            let outcome = state
+                .guard
+                .evaluate_dry_run(&tool, &serde_json::json!({ "command": command }));
+            match outcome {
+                GuardOutcome::Allow => println!("{{\"decision\":\"allow\"}}"),
+                GuardOutcome::Deny { reason, .. } => {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&serde_json::json!({
+                            "decision": "deny",
+                            "reason": reason
+                        }))?
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+}

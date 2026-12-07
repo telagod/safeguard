@@ -1,0 +1,1500 @@
+pub mod auth;
+pub mod fofa;
+pub mod logs;
+pub mod routes;
+pub mod scheduler;
+pub mod scopesentry;
+pub mod shodan;
+pub mod state;
+
+use axum::Router;
+use axum::middleware;
+use axum::routing::{delete, get, patch, post, put};
+use tower_http::cors::CorsLayer;
+
+use crate::auth::require_auth;
+use crate::state::AppState;
+
+pub fn build_router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/health", get(routes::system::health))
+        .route("/metrics", get(routes::system::metrics))
+        .route("/skills", get(routes::system::skills).post(routes::phase4::create_skill))
+        .route("/skills/missing", get(routes::phase4::list_missing_skills))
+        .route("/skills/{name}", delete(routes::phase4::delete_skill))
+        .route("/skills/{name}/files", get(routes::phase4::list_skill_files))
+        .route(
+            "/skills/{name}/files/{*file}",
+            get(routes::phase4::get_skill_file).put(routes::phase4::put_skill_file),
+        )
+        // Auth
+        .route("/auth/status", get(routes::auth::status))
+        .route("/auth/init", post(routes::auth::init))
+        .route("/auth/login", post(routes::auth::login))
+        .route("/auth/change-password", post(routes::auth::change_password))
+        // Assets, Companies & Collections
+        .route("/assets", get(routes::assets::list_assets).delete(routes::assets::delete_assets))
+        .route("/assets/counts", get(routes::assets::counts))
+        .route("/assets/batch", post(routes::assets::batch_upsert))
+        .route("/assets/enrich", post(routes::assets::enrich))
+        .route("/assets/drifts", get(routes::phase4::list_asset_drifts))
+        .route("/companies", get(routes::assets::list_companies).post(routes::assets::create_company))
+        .route("/companies/{id}/scope", post(routes::assets::add_company_scope))
+        .route("/companies/reattribute", post(routes::assets::reattribute))
+        .route("/collections", get(routes::assets::list_collections))
+        .route("/collections/{id}", delete(routes::phase4::delete_collection))
+        // FOFA, ScopeSentry & Shodan Sync
+        .route("/sync/fofa/status", get(routes::fofa::status))
+        .route("/sync/fofa/creds", post(routes::fofa::save_creds))
+        .route("/sync/fofa/preview", post(routes::fofa::preview))
+        .route("/sync/fofa/sync", post(routes::fofa::sync))
+        .route("/sync/scopesentry/status", get(routes::phase4::scopesentry_status))
+        .route("/sync/scopesentry/creds", post(routes::phase4::scopesentry_save_creds))
+        .route("/sync/scopesentry/projects", get(routes::phase4::scopesentry_projects))
+        .route("/sync/scopesentry/sync", post(routes::phase4::scopesentry_sync))
+        .route("/sync/shodan/status", get(routes::shodan::status))
+        .route("/sync/shodan/creds", post(routes::shodan::save_creds))
+        .route("/sync/shodan/count", post(routes::shodan::count))
+        .route("/sync/shodan/preview", post(routes::shodan::preview))
+        .route("/sync/shodan/sync", post(routes::shodan::sync))
+        .route("/sync/shodan/host", post(routes::shodan::host))
+        // Tasks & Exploration
+        .route("/tasks", get(routes::tasks::list_tasks).post(routes::tasks::create_task))
+        .route("/tasks/category/batch", post(routes::phase4::batch_set_category))
+        .route("/tasks/control/batch", post(routes::phase4::batch_control_tasks))
+        .route(
+            "/tasks/{id}",
+            get(routes::tasks::get_task)
+                .patch(routes::phase4::patch_task)
+                .delete(routes::tasks::delete_task),
+        )
+        .route("/tasks/{id}/llm", put(routes::phase4::set_task_llm))
+        .route("/tasks/{id}/control", post(routes::tasks::control_task))
+        .route("/tasks/{id}/graph", get(routes::tasks::graph))
+        .route("/tasks/{id}/coverage", get(routes::tasks::coverage))
+        .route("/tasks/{id}/activity", get(routes::tasks::activity))
+        .route(
+            "/tasks/{id}/constraints",
+            get(routes::phase4::list_constraints).post(routes::tasks::add_constraint),
+        )
+        .route(
+            "/tasks/{id}/constraints/{cid}",
+            patch(routes::phase4::patch_constraint).delete(routes::phase4::delete_constraint),
+        )
+        .route("/tasks/{id}/goals", get(routes::tasks::list_goals).post(routes::tasks::add_goal))
+        .route(
+            "/tasks/{id}/goals/{gid}",
+            patch(routes::phase4::patch_goal).delete(routes::tasks::delete_goal),
+        )
+        .route(
+            "/tasks/{id}/scope",
+            get(routes::phase4::list_task_scope).post(routes::phase4::add_task_scope),
+        )
+        .route("/tasks/{id}/scope/{sid}", delete(routes::phase4::delete_task_scope))
+        .route(
+            "/tasks/{id}/assets",
+            get(routes::phase4::list_task_assets).post(routes::phase4::attach_task_assets),
+        )
+        .route("/tasks/{id}/assets/{aid}", delete(routes::phase4::detach_task_asset))
+        .route("/tasks/{id}/ask", post(routes::tasks::ask))
+        .route("/tasks/{id}/intents/{iid}/steer", post(routes::tasks::steer_intent))
+        .route("/tasks/{id}/intents/{iid}/rerun", post(routes::tasks::rerun_intent))
+        .route("/tasks/{id}/intents/rerun-blocked", post(routes::tasks::rerun_blocked))
+        .route("/tasks/{id}/intents/{iid}", delete(routes::tasks::delete_intent))
+        .route("/tasks/{id}/workspace", get(routes::tasks::workspace_get).post(routes::tasks::workspace_write))
+        .route("/tasks/{id}/chat", post(routes::tasks::chat))
+        .route("/tasks/{id}/archive", post(routes::tasks::export_archive))
+        .route("/tasks/{id}/archive-save", post(routes::phase4::save_managed_archive))
+        .route("/tasks/restore", post(routes::tasks::restore_archive))
+        .route("/tasks/{id}/guard/rules", get(routes::guard::list_task_rules).post(routes::guard::create_task_rule))
+        .route("/tasks/{id}/guard/rules/{rid}", delete(routes::guard::delete_task_rule))
+        .route("/events/stream", get(routes::tasks::stream_events))
+        // Task Categories, Templates, Managed Archives & Schedules
+        .route(
+            "/task-categories",
+            get(routes::phase4::list_categories).post(routes::phase4::create_category),
+        )
+        .route(
+            "/task-categories/{id}",
+            patch(routes::phase4::update_category).delete(routes::phase4::delete_category),
+        )
+        .route(
+            "/task-templates",
+            get(routes::phase4::list_templates).post(routes::phase4::create_template),
+        )
+        .route(
+            "/task-templates/{id}",
+            patch(routes::phase4::update_template).delete(routes::phase4::delete_template),
+        )
+        .route("/task-archives", get(routes::phase4::list_managed_archives))
+        .route("/task-archives/{id}", delete(routes::phase4::delete_managed_archive))
+        .route("/task-archives/{id}/restore", post(routes::phase4::restore_managed_archive))
+        .route(
+            "/schedules",
+            get(routes::phase4::list_schedules).post(routes::phase4::create_schedule),
+        )
+        .route(
+            "/schedules/{id}",
+            patch(routes::phase4::update_schedule).delete(routes::phase4::delete_schedule),
+        )
+        .route("/schedules/{id}/run", post(routes::phase4::run_schedule_now))
+        .route("/schedules/{id}/diff", get(routes::phase4::schedule_diff))
+        // Findings
+        .route("/findings", get(routes::findings::list))
+        .route("/findings/export", get(routes::findings::export))
+        .route("/findings/groups", get(routes::phase4::finding_groups))
+        .route("/findings/asset-tree", get(routes::phase4::finding_asset_tree))
+        .route("/findings/{id}", patch(routes::findings::patch))
+        .route("/findings/{id}/lineage", get(routes::findings::lineage))
+        .route("/findings/{id}/poc", get(routes::phase4::finding_poc))
+        .route("/findings/{id}/traffic", get(routes::findings::list_traffic).post(routes::findings::pin_traffic))
+        .route(
+            "/findings/{id}/traffic/{tid}",
+            patch(routes::phase4::patch_finding_traffic).delete(routes::phase4::unpin_finding_traffic),
+        )
+        .route("/findings/{id}/retests", get(routes::findings::list_retests).post(routes::findings::start_retest))
+        .route("/findings/{id}/deepen", post(routes::findings::deepen))
+        .route("/findings/{id}/report", post(routes::findings::report))
+        // LLM Pool, Connectivity, Analytics & Error Policy
+        .route("/llm/profiles", get(routes::llm::list_profiles).post(routes::llm::save_profile))
+        .route("/llm/profiles/{id}", delete(routes::llm::delete_profile))
+        .route("/llm/profiles/{id}/activate", post(routes::llm::activate_profile))
+        .route("/llm/test", post(routes::phase4::test_llm))
+        .route("/llm/models", post(routes::phase4::list_remote_models))
+        .route(
+            "/llm/records",
+            get(routes::phase4::list_llm_records).delete(routes::phase4::delete_llm_records),
+        )
+        .route("/llm/records/{id}", get(routes::phase4::get_llm_record))
+        .route("/llm/error-rules", post(routes::llm::save_global_error_rules))
+        .route("/llm/health/reset", post(routes::llm::reset_health))
+        .route("/tokens/daily", get(routes::phase4::daily_tokens))
+        .route("/tokens/by-model", get(routes::phase4::tokens_by_model))
+        .route(
+            "/tokens/budget",
+            get(routes::phase4::get_token_budget).post(routes::phase4::set_token_budget),
+        )
+        // Guard, Intercept & Global Asset Blacklist
+        .route("/guard/rules", get(routes::guard::list_rules).post(routes::guard::create_rule))
+        .route("/guard/rules/{id}", delete(routes::guard::delete_rule))
+        .route("/guard/rules/{id}/toggle", post(routes::guard::toggle_rule))
+        .route("/guard/test", post(routes::guard::dry_run))
+        .route("/guard/approvals", get(routes::guard::list_approvals))
+        .route("/guard/approvals/{id}/decide", post(routes::guard::decide_approval))
+        .route("/guard/judge", get(routes::guard::get_judge).post(routes::guard::set_judge))
+        .route(
+            "/asset-blacklist",
+            get(routes::phase4::list_blacklist).post(routes::phase4::create_blacklist),
+        )
+        .route("/asset-blacklist/test", post(routes::phase4::test_blacklist))
+        .route("/asset-blacklist/{id}/toggle", post(routes::phase4::toggle_blacklist))
+        .route("/asset-blacklist/{id}", delete(routes::phase4::delete_blacklist))
+        // Cross-Task Command Audit & Server Logs
+        .route("/commands", get(routes::phase4::list_commands))
+        .route("/commands/stats", get(routes::phase4::tool_stats))
+        .route("/logs", get(routes::phase4::list_logs))
+        .route("/logs/stream", get(routes::phase4::stream_logs))
+        // Persistent Conversations, Agents & Custom Tools
+        .route(
+            "/conversations",
+            get(routes::phase4::list_conversations).post(routes::phase4::create_conversation),
+        )
+        .route(
+            "/conversations/{id}",
+            patch(routes::phase4::update_conversation).delete(routes::phase4::delete_conversation),
+        )
+        .route(
+            "/conversations/{id}/messages",
+            get(routes::phase4::list_conversation_messages)
+                .post(routes::phase4::send_conversation_message),
+        )
+        .route("/chat/mentions", get(routes::phase4::chat_mentions))
+        .route("/chat/upload", post(routes::phase4::chat_upload))
+        .route("/agents", get(routes::phase4::list_agents))
+        .route("/agents/{key}/prompt", put(routes::phase4::save_agent_prompt))
+        .route("/agents/{key}/prompt/reset", post(routes::phase4::reset_agent_prompt))
+        .route("/agents/{key}/versions", get(routes::phase4::list_agent_versions))
+        .route(
+            "/tools/custom",
+            get(routes::phase4::list_custom_tools).post(routes::phase4::save_custom_tool),
+        )
+        .route("/tools/custom/test", post(routes::phase4::test_custom_tool))
+        .route("/tools/custom/{key}", delete(routes::phase4::delete_custom_tool))
+        // MCP Servers
+        .route("/mcp/servers", get(routes::mcp::list_servers).post(routes::mcp::save_server))
+        .route("/mcp/servers/{id}", delete(routes::mcp::delete_server))
+        .route("/mcp/servers/{id}/discover", post(routes::mcp::discover))
+        .route("/mcp/tools", get(routes::mcp::list_tools))
+        // Notifications
+        .route("/notify/channels", get(routes::notify::list_channels).post(routes::notify::create_channel))
+        .route("/notify/channels/{id}", axum::routing::put(routes::notify::update_channel).delete(routes::notify::delete_channel))
+        .route("/notify/channels/{id}/test", post(routes::notify::test_channel))
+        .route("/notify/deliveries", get(routes::notify::list_deliveries))
+        .route("/notify/deliveries/{id}/retry", post(routes::notify::retry_delivery))
+        // Traffic
+        .route("/traffic", get(routes::traffic::list))
+        .route("/traffic/{id}", get(routes::traffic::detail))
+        .route("/traffic/blob/{hash}", get(routes::traffic::blob))
+        .route("/traffic/prune", post(routes::traffic::prune));
+
+    Router::new()
+        .route("/", get(routes::system::console))
+        .route("/api/health", get(routes::system::health))
+        .nest("/api/v1", api)
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        .layer(build_cors_layer())
+        .with_state(state)
+}
+
+fn build_cors_layer() -> CorsLayer {
+    use http::{HeaderName, HeaderValue, Method, header};
+    use tower_http::cors::AllowOrigin;
+
+    let raw = std::env::var("SAFEGUARD_CORS_ORIGINS").unwrap_or_default();
+    let origins: Vec<HeaderValue> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| HeaderValue::from_str(s).ok())
+        .collect();
+    if origins.is_empty() {
+        return CorsLayer::new();
+    }
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            HeaderName::from_static("x-requested-with"),
+        ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use safeguard_core::config::AppConfig;
+    use serde_json::{Value, json};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tower::ServiceExt;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("safeguard_srv_{tag}_{nanos}"))
+    }
+
+    async fn json_req(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(t) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        let req = if let Some(b) = body {
+            builder
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b.to_string()))
+                .unwrap()
+        } else {
+            builder.body(Body::empty()).unwrap()
+        };
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, v)
+    }
+
+    #[tokio::test]
+    async fn api_v1_end_to_end_auth_assets_llm_guard_tasks() {
+        let dir = temp_dir("api");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let state_seed = state.clone();
+        let app = build_router(state);
+
+        // 1. Health open without token
+        let (st, health) = json_req(&app, "GET", "/api/v1/health", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(health["service"], "safeguard");
+
+        // 2. Protected route rejects unauthenticated
+        let (st, _) = json_req(&app, "GET", "/api/v1/metrics", None, None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 3. Init admin password & login
+        let (st, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "SuperSecurePassword123" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let token = init_res["token"].as_str().unwrap().to_string();
+
+        // 4. Create company + scope + batch upsert assets
+        let (st, comp) = json_req(
+            &app,
+            "POST",
+            "/api/v1/companies",
+            Some(&token),
+            Some(json!({ "name": "Example Corp" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let cid = comp["id"].as_i64().unwrap();
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/companies/{cid}/scope"),
+            Some(&token),
+            Some(json!({ "kind": "domain", "value": "example.org" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+
+        let (st, rep) = json_req(
+            &app,
+            "POST",
+            "/api/v1/assets/batch",
+            Some(&token),
+            Some(json!({
+                "assets": [
+                    { "kind": "service", "host": "https://api.example.org:443/v1", "status_code": 200 },
+                    { "kind": "service", "host": "api.example.org", "port": 443, "proto_or_method": "https", "path": "/v1" }
+                ]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(rep["inserted"], 1);
+        assert_eq!(rep["updated"], 1);
+
+        // 5. LLM global error rules rejects non-reject for 413
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/llm/error-rules",
+            Some(&token),
+            Some(json!({
+                "rules": [{ "status": "413", "action": "failover", "hard_failure": false }]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 6. Guard dry-run catches destructive delete path
+        let (st, dry) = json_req(
+            &app,
+            "POST",
+            "/api/v1/guard/test",
+            Some(&token),
+            Some(json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": "curl http://target/api/user/delete?id=1" }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(dry["decision"], "deny");
+
+        // 7. Create & stop task
+        let (st, task) = json_req(
+            &app,
+            "POST",
+            "/api/v1/tasks",
+            Some(&token),
+            Some(json!({
+                "title": "Demo",
+                "goal": "Audit API",
+                "auto_start": false
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert!(task["id"].as_i64().is_some());
+
+        // 8. Change password requires valid token + old password, then new login works
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/change-password",
+            None,
+            Some(json!({
+                "old_password": "SuperSecurePassword123",
+                "new_password": "UpdatedPassword456"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/change-password",
+            Some(&token),
+            Some(json!({
+                "old_password": "SuperSecurePassword123",
+                "new_password": "UpdatedPassword456"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, login_ok) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(json!({
+                "username": "SAFEGUARD",
+                "password": "UpdatedPassword456"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(login_ok["token"].as_str().is_some());
+
+        // 9. Console HTML open without auth, SARIF export, Archive round-trip, Notify target-change guard
+        let console_resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(console_resp.status(), StatusCode::OK);
+
+        let tid = task["id"].as_i64().unwrap();
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{tid}/guard/rules"),
+            Some(&token),
+            Some(json!({
+                "name": "task-block-nmap",
+                "match_target": "tool_input",
+                "match_type": "string",
+                "pattern": "nmap -p-",
+                "action": "deny",
+                "message": "task forbids full port scan"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+
+        let arch_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/tasks/{tid}/archive"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(arch_resp.status(), StatusCode::OK);
+        let arch_bytes = axum::body::to_bytes(arch_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+
+        let restore_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/tasks/restore")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::from(arch_bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(restore_resp.status(), StatusCode::CREATED);
+
+        let sarif_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/findings/export?format=sarif")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sarif_resp.status(), StatusCode::OK);
+
+        // Notify channel create + target-change secret guard
+        let (st, ch) = json_req(
+            &app,
+            "POST",
+            "/api/v1/notify/channels",
+            Some(&token),
+            Some(json!({
+                "name": "ops-hook",
+                "kind": "webhook",
+                "config_json": "{\"webhook_url\":\"https://hooks.a.example/x\",\"secret\":\"s123456\"}"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let ch_id = ch["id"].as_i64().unwrap();
+
+        let (st, _) = json_req(
+            &app,
+            "PUT",
+            &format!("/api/v1/notify/channels/{ch_id}"),
+            Some(&token),
+            Some(json!({
+                "name": "ops-hook",
+                "kind": "webhook",
+                "config_json": "{\"webhook_url\":\"https://hooks.evil.example/y\",\"secret\":\"****3456\"}"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 10. Phase 3 endpoints: timeout task, goals CRUD, side-question validation, rerun-blocked,
+        // workspace jail, finding deepen + report, traffic blob slice
+        let (st, t3) = json_req(
+            &app,
+            "POST",
+            "/api/v1/tasks",
+            Some(&token),
+            Some(json!({
+                "title": "Phase3API",
+                "goal": "Audit API endpoints",
+                "timeout_seconds": 120,
+                "auto_start": false
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(t3["timeout_seconds"], 120);
+        let t3_id = t3["id"].as_i64().unwrap();
+
+        let (st, g_added) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{t3_id}/goals"),
+            Some(&token),
+            Some(json!({ "summary": "Verify admin RBAC", "vulnclass": "auth-bypass" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let gid = g_added["id"].as_i64().unwrap();
+
+        let (st, g_list) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/tasks/{t3_id}/goals"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!g_list["items"].as_array().unwrap().is_empty());
+
+        let (st, _) = json_req(
+            &app,
+            "DELETE",
+            &format!("/api/v1/tasks/{t3_id}/goals/{gid}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Side-question validation (empty question + missing provider -> 400)
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{t3_id}/ask"),
+            Some(&token),
+            Some(json!({ "question": "" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{t3_id}/ask"),
+            Some(&token),
+            Some(json!({ "question": "What happened?" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Rerun blocked intents
+        let (st, rb) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{t3_id}/intents/rerun-blocked"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(rb["rerun_count"], 0);
+
+        // Workspace sandbox write / read / list / traversal reject
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{t3_id}/workspace"),
+            Some(&token),
+            Some(json!({ "path": "poc/check.txt", "content": "ok-ws-body" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let (st, ws_file) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/tasks/{t3_id}/workspace?path=poc/check.txt"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ws_file["kind"], "file");
+        assert_eq!(ws_file["content"], "ok-ws-body");
+        let (st, ws_dir) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/tasks/{t3_id}/workspace?path=poc"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ws_dir["kind"], "dir");
+        let (st, _) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/tasks/{t3_id}/workspace?path=../secret.txt"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Finding deepen + report
+        let f = state_seed
+            .storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: Some(t3_id),
+                node_id: None,
+                asset_id: None,
+                title: "IDOR on Invoice API".into(),
+                severity: safeguard_core::exploration::Severity::High,
+                vuln_type: "idor".into(),
+                summary: "Any user can download invoices".into(),
+                evidence: json!({ "endpoint": "/api/invoice/1" }),
+            })
+            .unwrap();
+        let (st, deep_node) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/findings/{}/deepen", f.id),
+            Some(&token),
+            Some(json!({ "note": "Check write IDOR" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(deep_node["priority"], 95);
+
+        let (st, frep) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/findings/{}/report", f.id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(frep["report_md"].as_str().unwrap().contains("IDOR on Invoice API"));
+
+        // Traffic blob slice endpoint + invalid hex 400
+        let big_resp = format!("resp-payload-456-{}", "X".repeat(5000));
+        let tr_ids = state_seed
+            .storage
+            .insert_traffic_batch(&[safeguard_storage::traffic::CapturedTraffic {
+                ts: 1_700_000_000,
+                host: "example.org".into(),
+                method: "POST".into(),
+                url: "https://example.org/api/blobtest".into(),
+                status: 200,
+                content_type: "text/plain".into(),
+                req_head: "POST /api/blobtest HTTP/1.1\r\n".into(),
+                req_body: b"req-payload-123".to_vec(),
+                resp_head: "HTTP/1.1 200 OK\r\n".into(),
+                resp_body: big_resp.into_bytes(),
+            }])
+            .unwrap();
+        let (st, detail) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/traffic/{}", tr_ids[0]),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let resp_hex = detail["resp_blob_hex"].as_str().unwrap();
+        assert!(!resp_hex.is_empty());
+        let (st, blob_ok) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/traffic/blob/{resp_hex}?offset=0&limit=32"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(blob_ok["content"].as_str().unwrap().starts_with("resp-payload-456-"));
+        assert_eq!(blob_ok["truncated"], true);
+
+        let (st, _) = json_req(
+            &app,
+            "GET",
+            "/api/v1/traffic/blob/not-valid-hex",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn phase4_api_end_to_end() {
+        let dir = temp_dir("phase4_api");
+        let skill_dir = dir.join("skills");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            skill_dir,
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let state_seed = state.clone();
+        let app = build_router(state);
+
+        let (st, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "Phase4SecurePassword!" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let token = init_res["token"].as_str().unwrap().to_string();
+
+        // 1. Asset Blacklist CRUD + Test + Guard enforcement
+        let (st, bl_rule) = json_req(
+            &app,
+            "POST",
+            "/api/v1/asset-blacklist",
+            Some(&token),
+            Some(json!({
+                "name": "block-prod-core",
+                "kind": "domain",
+                "pattern": "core.internal",
+                "reason": "production crown jewel"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let bl_id = bl_rule["id"].as_i64().unwrap();
+
+        let (st, bl_test) = json_req(
+            &app,
+            "POST",
+            "/api/v1/asset-blacklist/test",
+            Some(&token),
+            Some(json!({ "host": "db.core.internal" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(bl_test["blocked"], true);
+
+        let (st, gdry) = json_req(
+            &app,
+            "POST",
+            "/api/v1/guard/test",
+            Some(&token),
+            Some(json!({ "tool_name": "Bash", "tool_input": { "command": "curl https://db.core.internal/api" } })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(gdry["decision"], "deny");
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/asset-blacklist/{bl_id}/toggle"),
+            Some(&token),
+            Some(json!({ "enabled": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, bl_test2) = json_req(
+            &app,
+            "POST",
+            "/api/v1/asset-blacklist/test",
+            Some(&token),
+            Some(json!({ "host": "db.core.internal" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(bl_test2["blocked"], false);
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/asset-blacklist/{bl_id}/toggle"),
+            Some(&token),
+            Some(json!({ "enabled": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 2. Token Budget & LLM Call Records
+        let (st, b_set) = json_req(
+            &app,
+            "POST",
+            "/api/v1/tokens/budget",
+            Some(&token),
+            Some(json!({ "daily_token_budget": 100000 })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(b_set["daily_token_budget"], 100000);
+        let (st, b_get) = json_req(&app, "GET", "/api/v1/tokens/budget", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(b_get["daily_token_budget"], 100000);
+
+        state_seed
+            .storage
+            .insert_llm_call_record(&safeguard_storage::platform_ext::NewLlmCallRecord {
+                task_id: None,
+                session_id: "test-sess".into(),
+                profile_id: None,
+                profile_name: "p1".into(),
+                model: "gpt-test".into(),
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_tokens: 10,
+                latency_ms: 42,
+                status: "ok".into(),
+                error: String::new(),
+                req_json: r#"{"prompt":"hi"}"#.into(),
+                resp_json: r#"{"reply":"hello"}"#.into(),
+            })
+            .unwrap();
+        let (st, recs) = json_req(&app, "GET", "/api/v1/llm/records", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let rec_id = recs["items"][0]["id"].as_i64().unwrap();
+        let (st, rec_det) = json_req(&app, "GET", &format!("/api/v1/llm/records/{rec_id}"), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(rec_det["req_json"].as_str().unwrap().contains("hi"));
+        let (st, _) = json_req(&app, "GET", "/api/v1/tokens/daily", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, mod_st) = json_req(&app, "GET", "/api/v1/tokens/by-model", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(mod_st["items"][0]["model"], "gpt-test");
+
+        // 3. Categories, Templates, Task Editing, Goals/Constraints/Scope/Assets & Managed Archives
+        let (st, cat) = json_req(
+            &app,
+            "POST",
+            "/api/v1/task-categories",
+            Some(&token),
+            Some(json!({ "name": "Prod Audit" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let cat_id = cat["id"].as_i64().unwrap();
+
+        let (st, tpl) = json_req(
+            &app,
+            "POST",
+            "/api/v1/task-templates",
+            Some(&token),
+            Some(json!({ "name": "API Baseline", "title": "API", "goal": "Test auth & IDOR", "max_workers": 2 })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert!(tpl["id"].as_i64().is_some());
+
+        let (st, task) = json_req(
+            &app,
+            "POST",
+            "/api/v1/tasks",
+            Some(&token),
+            Some(json!({ "title": "P4Task", "goal": "Initial Goal", "auto_start": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let tid = task["id"].as_i64().unwrap();
+
+        let (st, patched) = json_req(
+            &app,
+            "PATCH",
+            &format!("/api/v1/tasks/{tid}"),
+            Some(&token),
+            Some(json!({ "title": "P4TaskRenamed", "token_budget": 50000, "category_id": cat_id })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(patched["title"], "P4TaskRenamed");
+        assert_eq!(patched["token_budget"], 50000);
+        assert_eq!(patched["category_id"], cat_id);
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{tid}/constraints"),
+            Some(&token),
+            Some(json!({ "kind": "deny", "text": "No DoS" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let (st, clist) = json_req(&app, "GET", &format!("/api/v1/tasks/{tid}/constraints"), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let con_id = clist["items"][0]["id"].as_i64().unwrap();
+        let (st, c_upd) = json_req(
+            &app,
+            "PATCH",
+            &format!("/api/v1/tasks/{tid}/constraints/{con_id}"),
+            Some(&token),
+            Some(json!({ "kind": "deny", "text": "No DoS or brute force" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(c_upd["text"], "No DoS or brute force");
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{tid}/scope"),
+            Some(&token),
+            Some(json!({ "kind": "domain", "value": "p4.example.org" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let (st, slist) = json_req(&app, "GET", &format!("/api/v1/tasks/{tid}/scope"), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let sid = slist["items"][0]["id"].as_i64().unwrap();
+        let (st, _) = json_req(&app, "DELETE", &format!("/api/v1/tasks/{tid}/scope/{sid}"), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, march) = json_req(&app, "POST", &format!("/api/v1/tasks/{tid}/archive-save"), Some(&token), None).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let arch_id = march["id"].as_i64().unwrap();
+        let (st, rest_t) = json_req(&app, "POST", &format!("/api/v1/task-archives/{arch_id}/restore"), Some(&token), None).await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert!(rest_t["title"].as_str().unwrap().starts_with("P4TaskRenamed"));
+        let (st, _) = json_req(&app, "DELETE", &format!("/api/v1/task-archives/{arch_id}"), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 4. Schedules + manual run + diff
+        let (st, sched) = json_req(
+            &app,
+            "POST",
+            "/api/v1/schedules",
+            Some(&token),
+            Some(json!({ "name": "Nightly", "interval_minutes": 1440, "title": "Nightly Audit", "goal": "Check exposure" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let sched_id = sched["id"].as_i64().unwrap();
+        let (st, srun) = json_req(&app, "POST", &format!("/api/v1/schedules/{sched_id}/run"), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(srun["task"]["id"].as_i64().is_some());
+
+        // 5. Finding Groups, Asset Tree, PoC + Traffic Unpin
+        let (st, batch_a) = json_req(
+            &app,
+            "POST",
+            "/api/v1/assets/batch",
+            Some(&token),
+            Some(json!({ "task_id": tid, "assets": [{ "kind": "service", "host": "app.p4.example.org", "port": 443, "proto_or_method": "https", "status_code": 200, "title": "Old Title" }] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let aid = batch_a["asset_ids"][0].as_i64().unwrap();
+        // Trigger asset drift via status/title change
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/assets/batch",
+            Some(&token),
+            Some(json!({ "assets": [{ "kind": "service", "host": "app.p4.example.org", "port": 443, "proto_or_method": "https", "status_code": 403, "title": "WAF Block" }] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, drifts) = json_req(&app, "GET", "/api/v1/assets/drifts", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!drifts["items"].as_array().unwrap().is_empty());
+
+        let f = state_seed
+            .storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: Some(tid),
+                node_id: None,
+                asset_id: Some(aid),
+                title: "Header Secret Test".into(),
+                severity: safeguard_core::exploration::Severity::High,
+                vuln_type: "auth-bypass".into(),
+                summary: "Test PoC".into(),
+                evidence: json!({}),
+            })
+            .unwrap();
+        let tr_ids = state_seed
+            .storage
+            .insert_traffic_batch(&[safeguard_storage::traffic::CapturedTraffic {
+                ts: 1_700_000_001,
+                host: "app.p4.example.org".into(),
+                method: "GET".into(),
+                url: "https://app.p4.example.org/admin".into(),
+                status: 200,
+                content_type: "text/plain".into(),
+                req_head: "GET /admin HTTP/1.1\r\nAuthorization: Bearer super_secret_tok\r\n".into(),
+                req_body: vec![],
+                resp_head: "HTTP/1.1 200 OK\r\n".into(),
+                resp_body: b"admin".to_vec(),
+            }])
+            .unwrap();
+        let (st, _) = json_req(&app, "POST", &format!("/api/v1/findings/{}/traffic", f.id), Some(&token), Some(json!({ "traffic_id": tr_ids[0] }))).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, fgrp) = json_req(&app, "GET", "/api/v1/findings/groups", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!fgrp["items"].as_array().unwrap().is_empty());
+        let (st, ftree) = json_req(&app, "GET", "/api/v1/findings/asset-tree", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!ftree["items"].as_array().unwrap().is_empty());
+        let (st, poc) = json_req(&app, "GET", &format!("/api/v1/findings/{}/poc?lang=curl", f.id), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!poc["script"].as_str().unwrap().contains("super_secret_tok"));
+        let (st, _) = json_req(
+            &app,
+            "PATCH",
+            &format!("/api/v1/findings/{}/traffic/{}", f.id, tr_ids[0]),
+            Some(&token),
+            Some(json!({ "note": "Primary exploit trace" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = json_req(&app, "DELETE", &format!("/api/v1/findings/{}/traffic/{}", f.id, tr_ids[0]), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 6. Collections Delete, ScopeSentry Status/Creds, Commands & Logs
+        let col = state_seed.storage.ensure_collection("tmp-col", "manual", "").unwrap();
+        let (st, _) = json_req(&app, "DELETE", &format!("/api/v1/collections/{}", col.id), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, ss_st) = json_req(&app, "GET", "/api/v1/sync/scopesentry/status", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ss_st["configured"], false);
+
+        let (st, _) = json_req(&app, "GET", "/api/v1/commands", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = json_req(&app, "GET", "/api/v1/commands/stats", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, logs) = json_req(&app, "GET", "/api/v1/logs", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!logs["items"].as_array().unwrap().is_empty());
+
+        // 7. Conversations, Mentions & Upload
+        let (st, conv) = json_req(&app, "POST", "/api/v1/conversations", Some(&token), Some(json!({ "title": "Pentest Session", "task_id": tid }))).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let conv_id = conv["id"].as_i64().unwrap();
+        let (st, ments) = json_req(&app, "GET", "/api/v1/chat/mentions?q=P4Task", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!ments["items"].as_array().unwrap().is_empty());
+        let (st, up_ok) = json_req(
+            &app,
+            "POST",
+            "/api/v1/chat/upload",
+            Some(&token),
+            Some(json!({ "task_id": tid, "filename": "targets.txt", "content": "app.p4.example.org" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(up_ok["path"], "uploads/targets.txt");
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/chat/upload",
+            Some(&token),
+            Some(json!({ "task_id": tid, "filename": "../escape.txt", "content": "bad" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = json_req(&app, "DELETE", &format!("/api/v1/conversations/{conv_id}"), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 8. Agents Prompts, Custom Tools & Skill Editor
+        let (st, _) = json_req(
+            &app,
+            "PUT",
+            "/api/v1/agents/worker/prompt",
+            Some(&token),
+            Some(json!({ "system_prompt": "Always verify HTTP status", "note": "v1" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, vers) = json_req(&app, "GET", "/api/v1/agents/worker/versions", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(vers["items"].as_array().unwrap().len(), 1);
+        let (st, _) = json_req(&app, "POST", "/api/v1/agents/worker/prompt/reset", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/tools/custom",
+            Some(&token),
+            Some(json!({ "key": "safe_probe", "name": "Safe Probe", "command_template": "echo PROBE={{target}}" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, ct_ok) = json_req(
+            &app,
+            "POST",
+            "/api/v1/tools/custom/test",
+            Some(&token),
+            Some(json!({ "key": "safe_probe", "args": { "target": "ok;id" } })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ct_ok["ok"], true);
+        assert!(ct_ok["output"].as_str().unwrap().contains("PROBE=ok;id"));
+        let (st, ct_blk) = json_req(
+            &app,
+            "POST",
+            "/api/v1/tools/custom/test",
+            Some(&token),
+            Some(json!({ "key": "safe_probe", "args": { "target": "db.core.internal" } })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ct_blk["is_error"], true);
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/skills",
+            Some(&token),
+            Some(json!({ "name": "api-audit-p4", "content": "---\nname: api-audit-p4\ndescription: P4 test skill\n---\nBody" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let (st, sfiles) = json_req(&app, "GET", "/api/v1/skills/api-audit-p4/files", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(sfiles["files"].as_array().unwrap().iter().any(|x| x == "SKILL.md"));
+        let (st, _) = json_req(
+            &app,
+            "PUT",
+            "/api/v1/skills/api-audit-p4/files/refs/checklist.md",
+            Some(&token),
+            Some(json!({ "content": "- Check IDOR" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, sget) = json_req(&app, "GET", "/api/v1/skills/api-audit-p4/files/refs/checklist.md", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(sget["content"], "- Check IDOR");
+        let (st, _) = json_req(&app, "GET", "/api/v1/skills/api-audit-p4/files/..%2F..%2Fetc%2Fpasswd", Some(&token), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = json_req(&app, "DELETE", "/api/v1/skills/api-audit-p4", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = json_req(&app, "GET", "/api/v1/skills/missing", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shodan_sync_and_host_lookup_end_to_end() {
+        use axum::Json;
+        use axum::extract::{Path, Query};
+        use axum::response::IntoResponse;
+        use std::collections::HashMap;
+
+        let mock_shodan = Router::new()
+            .route(
+                "/api-info",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    if q.get("key").map(String::as_str) != Some("shodan_test_secret_9999") {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Invalid API key" }))).into_response();
+                    }
+                    Json(json!({ "plan": "dev", "query_credits": 88, "scan_credits": 12 })).into_response()
+                }),
+            )
+            .route(
+                "/shodan/host/count",
+                get(|| async move { Json(json!({ "total": 42, "facets": { "port": [{ "value": 443, "count": 42 }] } })) }),
+            )
+            .route(
+                "/shodan/host/search",
+                get(|| async move {
+                    Json(json!({
+                        "total": 42,
+                        "matches": [{
+                            "ip_str": "203.0.113.44",
+                            "port": 443,
+                            "transport": "tcp",
+                            "hostnames": ["edge.shodan-test.example"],
+                            "domains": ["shodan-test.example"],
+                            "org": "Example Edge LLC",
+                            "isp": "Cloud Edge",
+                            "asn": "AS64500",
+                            "product": "nginx",
+                            "version": "1.24.0",
+                            "location": { "country_name": "United States" },
+                            "ssl": { "cert": {} },
+                            "http": {
+                                "title": "Shodan Edge Portal",
+                                "status": 200,
+                                "server": "nginx",
+                                "favicon": { "hash": -123456789 },
+                                "components": { "Nginx": {}, "React": {} }
+                            },
+                            "vulns": { "CVE-2024-0001": {} },
+                            "cpe23": ["cpe:2.3:a:f5:nginx:1.24.0:*:*:*:*:*:*:*"],
+                            "tags": ["cloud"]
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/shodan/host/{ip}",
+                get(|Path(ip): Path<String>| async move {
+                    Json(json!({
+                        "ip_str": ip,
+                        "org": "Example Edge LLC",
+                        "data": [{
+                            "ip_str": ip,
+                            "port": 8443,
+                            "transport": "tcp",
+                            "hostnames": ["admin.shodan-test.example"],
+                            "ssl": {},
+                            "http": { "title": "Admin TLS", "status": 403, "server": "Envoy" },
+                            "vulns": ["CVE-2024-9999"]
+                        }]
+                    }))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_shodan).await;
+        });
+
+        let dir = temp_dir("shodan_api");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let storage_chk = state.storage.clone();
+        let app = build_router(state);
+
+        let (st, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "ShodanTestPassword!" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let token = init_res["token"].as_str().unwrap().to_string();
+
+        // 1. Save creds -> reachable, key never leaked in response
+        let (st, creds_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/shodan/creds",
+            Some(&token),
+            Some(json!({
+                "base_url": format!("http://{mock_addr}"),
+                "api_key": "shodan_test_secret_9999"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(creds_res["reachable"], true);
+        assert!(!creds_res.to_string().contains("shodan_test_secret_9999"));
+
+        // 2. Status reflects credits and masked hint only
+        let (st, st_res) = json_req(&app, "GET", "/api/v1/sync/shodan/status", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(st_res["configured"], true);
+        assert_eq!(st_res["reachable"], true);
+        assert_eq!(st_res["query_credits"], 88);
+        assert!(!st_res.to_string().contains("shodan_test_secret_9999"));
+
+        // 3. Zero-credit count
+        let (st, cnt_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/shodan/count",
+            Some(&token),
+            Some(json!({ "query": "hostname:shodan-test.example" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cnt_res["total"], 42);
+
+        // 4. Preview
+        let (st, prev_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/shodan/preview",
+            Some(&token),
+            Some(json!({ "query": "hostname:shodan-test.example", "limit": 10 })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(prev_res["items"][0]["favicon_mmh3"], "-123456789");
+        assert_eq!(prev_res["items"][0]["vulns"][0], "CVE-2024-0001");
+
+        // 5. Sync into collection preserves favicon_mmh3 & vulns
+        let (st, sync_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/shodan/sync",
+            Some(&token),
+            Some(json!({
+                "query": "hostname:shodan-test.example",
+                "collection_name": "shodan-edge",
+                "max_results": 20
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(sync_res["collection"]["source"], "shodan");
+        assert_eq!(sync_res["report"]["inserted"], 1);
+        let aid = sync_res["report"]["asset_ids"][0].as_i64().unwrap();
+        let asset = storage_chk.get_asset(aid).unwrap().unwrap();
+        assert_eq!(asset.host, "edge.shodan-test.example");
+        assert_eq!(asset.props.favicon_mmh3, "-123456789");
+        assert_eq!(asset.props.extra.get("vulns").unwrap()[0], "CVE-2024-0001");
+
+        // 6. Host lookup (save=false, save=true, and invalid IP -> 400)
+        let (st, h_ro) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/shodan/host",
+            Some(&token),
+            Some(json!({ "ip": "203.0.113.44", "save": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(h_ro["saved"], false);
+        assert_eq!(h_ro["items"][0]["port"], 8443);
+
+        let (st, h_sv) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/shodan/host",
+            Some(&token),
+            Some(json!({ "ip": "203.0.113.44", "save": true, "collection_name": "shodan-ip-44" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(h_sv["saved"], true);
+        assert_eq!(h_sv["report"]["inserted"], 1);
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/shodan/host",
+            Some(&token),
+            Some(json!({ "ip": "../etc/passwd" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn auth_rate_limit_and_health_alias() {
+        let dir = temp_dir("auth_rl");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let app = build_router(state);
+
+        // Unauthenticated /api/health compat alias returns 200 OK
+        let (st, h) = json_req(&app, "GET", "/api/health", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(h["service"], "safeguard");
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "RateLimitPassword123" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 10 bad login attempts -> 401; 11th -> 429 TOO_MANY_REQUESTS
+        for i in 0..10 {
+            let (st, _) = json_req(
+                &app,
+                "POST",
+                "/api/v1/auth/login",
+                None,
+                Some(json!({ "password": "WrongPassword" })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "attempt {i} should be 401");
+        }
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "password": "RateLimitPassword123" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

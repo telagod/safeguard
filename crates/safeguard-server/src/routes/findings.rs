@@ -1,0 +1,241 @@
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use safeguard_agent::report::export_findings_report;
+use safeguard_agent::retester::run_finding_retest;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::state::AppState;
+
+#[derive(Deserialize)]
+pub struct FindingsQuery {
+    pub task_id: Option<i64>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct ExportQuery {
+    pub task_id: Option<i64>,
+    #[serde(default = "default_fmt")]
+    pub format: String,
+}
+
+fn default_fmt() -> String {
+    "json".into()
+}
+
+#[derive(Deserialize)]
+pub struct PatchFindingReq {
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+pub struct PinTrafficReq {
+    pub traffic_id: i64,
+}
+
+#[derive(Deserialize)]
+pub struct RetestReq {
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Deserialize, Default)]
+pub struct DeepenReq {
+    #[serde(default)]
+    pub note: String,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    Query(q): Query<FindingsQuery>,
+) -> impl IntoResponse {
+    match state.storage.list_findings(q.task_id, q.limit.unwrap_or(100)) {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn patch(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<PatchFindingReq>,
+) -> impl IntoResponse {
+    match state.storage.update_finding_status(id, &req.status) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "finding not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn lineage(State(state): State<AppState>, Path(id): Path<i64>) -> impl IntoResponse {
+    match state.storage.finding_lineage(id) {
+        Ok(Some(lin)) => Json(lin).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "finding not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn list_traffic(State(state): State<AppState>, Path(id): Path<i64>) -> impl IntoResponse {
+    match state.storage.list_finding_traffic(id) {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn pin_traffic(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<PinTrafficReq>,
+) -> impl IntoResponse {
+    match state.storage.pin_finding_traffic(id, req.traffic_id) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn list_retests(State(state): State<AppState>, Path(id): Path<i64>) -> impl IntoResponse {
+    match state.storage.list_finding_retests(id) {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn start_retest(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<RetestReq>,
+) -> impl IntoResponse {
+    let finding = match state.storage.get_finding(id) {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "finding not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let Some(prov) = state.engine.provider() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "no LLM provider configured for retest" })),
+        )
+            .into_response();
+    };
+    let (proxy_addr, ca_pem) = state.engine.proxy_settings();
+    match run_finding_retest(
+        state.storage.clone(),
+        state.guard.clone(),
+        state.http_client.clone(),
+        prov,
+        finding,
+        req.note,
+        proxy_addr,
+        ca_pem,
+        state.engine.skill_dir().clone(),
+    )
+    .await
+    {
+        Ok(rt) => Json(rt).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn export(
+    State(state): State<AppState>,
+    Query(q): Query<ExportQuery>,
+) -> impl IntoResponse {
+    match export_findings_report(&state.storage, q.task_id, &q.format) {
+        Ok((ct, body)) => ([(header::CONTENT_TYPE, ct)], body).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn deepen(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    body: Option<Json<DeepenReq>>,
+) -> impl IntoResponse {
+    let note = body.map(|b| b.0.note).unwrap_or_default();
+    match safeguard_agent::reporter::deepen_finding(&state.storage, id, &note) {
+        Ok(node) => {
+            let _ = state.engine.start_task(node.task_id).await;
+            (StatusCode::CREATED, Json(node)).into_response()
+        }
+        Err(e) => {
+            let code = if e.to_ascii_lowercase().contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, Json(json!({ "error": e }))).into_response()
+        }
+    }
+}
+
+pub async fn report(State(state): State<AppState>, Path(id): Path<i64>) -> impl IntoResponse {
+    let prov = state.engine.provider();
+    match safeguard_agent::reporter::generate_finding_report(&state.storage, prov.as_ref(), id)
+        .await
+    {
+        Ok(md) => Json(json!({ "finding_id": id, "report_md": md })).into_response(),
+        Err(e) => {
+            let code = if e.to_ascii_lowercase().contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (code, Json(json!({ "error": e }))).into_response()
+        }
+    }
+}
