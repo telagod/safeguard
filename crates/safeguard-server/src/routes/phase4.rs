@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::{Component, Path as StdPath, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -10,18 +10,17 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::Stream;
-use safeguard_agent::prompts::main_agent_system_prompt_for;
 use safeguard_agent::reporter::generate_finding_poc;
 use safeguard_agent::tools::{RunCounters, ToolContext, run_custom_tool_dry};
 use safeguard_agent::workspace::{task_workspace_root, write_file as ws_write_file};
 use safeguard_core::asset::{AssetFilter, AssetInput};
 use safeguard_core::skills::load_skills;
 use safeguard_llm::{
-    LlmRequest, Message, ProfileConfig, fetch_remote_models, test_profile_connection,
+    ProfileConfig, fetch_remote_models, test_profile_connection,
 };
 use safeguard_storage::assets::BatchUpsertOptions;
 use safeguard_storage::orchestration_ext::SaveCustomTool;
-use safeguard_storage::platform_ext::{NewLlmCallRecord, SaveAssetBlockRule};
+use safeguard_storage::platform_ext::SaveAssetBlockRule;
 use safeguard_storage::workflow_ext::{SaveScheduledJob, SaveTaskTemplate};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1158,12 +1157,19 @@ pub struct CreateConversationReq {
     pub title: String,
     pub profile_id: Option<i64>,
     pub task_id: Option<i64>,
+    pub agent_key: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 pub struct UpdateConversationReq {
     pub title: Option<String>,
     pub profile_id: Option<Option<i64>>,
+    pub agent_key: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ListConversationsQuery {
+    pub agent_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1185,8 +1191,14 @@ pub struct UploadReq {
     pub content: String,
 }
 
-pub async fn list_conversations(State(state): State<AppState>) -> impl IntoResponse {
-    match state.storage.list_conversations() {
+pub async fn list_conversations(
+    State(state): State<AppState>,
+    Query(q): Query<ListConversationsQuery>,
+) -> impl IntoResponse {
+    match state
+        .storage
+        .list_conversations_filtered(q.agent_key.as_deref())
+    {
         Ok(items) => Json(json!({ "items": items })).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -1196,9 +1208,15 @@ pub async fn create_conversation(
     State(state): State<AppState>,
     Json(req): Json<CreateConversationReq>,
 ) -> impl IntoResponse {
+    let agent_key = req
+        .agent_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("dispatcher");
     match state
         .storage
-        .create_conversation(&req.title, req.profile_id, req.task_id)
+        .create_conversation_for_agent(&req.title, req.profile_id, req.task_id, agent_key)
     {
         Ok(conv) => (StatusCode::CREATED, Json(conv)).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -1210,10 +1228,12 @@ pub async fn update_conversation(
     Path(id): Path<i64>,
     Json(req): Json<UpdateConversationReq>,
 ) -> impl IntoResponse {
-    match state
-        .storage
-        .update_conversation(id, req.title.as_deref(), req.profile_id)
-    {
+    match state.storage.update_conversation_full(
+        id,
+        req.title.as_deref(),
+        req.profile_id,
+        req.agent_key.as_deref(),
+    ) {
         Ok(true) => Json(json!({ "ok": true })).into_response(),
         Ok(false) => err_resp(StatusCode::NOT_FOUND, "conversation not found"),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -1259,9 +1279,9 @@ pub async fn send_conversation_message(
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, "conversation not found"),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    let Some(prov) = state.engine.provider_for_profile(conv.profile_id) else {
+    if state.engine.provider_for_profile(conv.profile_id).is_none() {
         return err_resp(StatusCode::BAD_REQUEST, "未配置可用的 LLM 模型配置");
-    };
+    }
 
     let user_msg = match state.storage.append_conversation_message(id, "user", content) {
         Ok(m) => m,
@@ -1272,85 +1292,33 @@ pub async fn send_conversation_message(
         .storage
         .list_conversation_messages(id)
         .unwrap_or_default();
-    let tail_start = history.len().saturating_sub(30);
-    let msgs: Vec<Message> = history[tail_start..]
-        .iter()
-        .map(|m| {
-            if m.role == "assistant" {
-                Message::assistant_text(&m.content)
-            } else {
-                Message::user(&m.content)
-            }
-        })
-        .collect();
-
-    let system = if let Some(tid) = conv.task_id
-        && let Ok(ov) = state.storage.graph_overview(tid)
-    {
-        main_agent_system_prompt_for(&state.storage, &ov)
+    let agent_key = if conv.agent_key.trim().is_empty() {
+        "dispatcher"
     } else {
-        let base = "你是 Safeguard 自主渗透测试与安全运营平台的 AI 安全助手。请基于专业安全工程实践，准确回答用户的安全分析、漏洞验证与修复问题。";
-        match state.storage.get_agent_config("mainagent") {
-            Ok(Some(cfg)) if !cfg.system_prompt.trim().is_empty() => {
-                format!("{}\n\n{base}", cfg.system_prompt.trim())
-            }
-            _ => base.to_string(),
-        }
+        conv.agent_key.trim()
     };
 
-    let llm_req = LlmRequest {
-        system,
-        messages: msgs,
-        tools: Vec::new(),
-        max_tokens: None,
-        session_id: Some(format!("conv-{id}")),
+    let (reply, traces) = match state
+        .engine
+        .chat_with_agent(agent_key, id, conv.profile_id, conv.task_id, &history)
+        .await
+    {
+        Ok(res) => res,
+        Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e),
     };
-    let t0 = Instant::now();
-    let resp = match prov.complete(&llm_req).await {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = state.storage.insert_llm_call_record(&NewLlmCallRecord {
-                task_id: conv.task_id,
-                session_id: format!("conv-{id}"),
-                profile_id: conv.profile_id,
-                profile_name: String::new(),
-                model: String::new(),
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-                latency_ms: t0.elapsed().as_millis() as i64,
-                status: "error".into(),
-                error: e.to_string(),
-                req_json: json!({ "content": content }).to_string(),
-                resp_json: String::new(),
-            });
-            return err_resp(StatusCode::BAD_GATEWAY, e);
-        }
-    };
-    let reply = resp.message.text();
-    let _ = state.storage.insert_llm_call_record(&NewLlmCallRecord {
-        task_id: conv.task_id,
-        session_id: format!("conv-{id}"),
-        profile_id: conv.profile_id,
-        profile_name: String::new(),
-        model: String::new(),
-        input_tokens: resp.usage.input_tokens,
-        output_tokens: resp.usage.output_tokens,
-        cache_read_tokens: resp.usage.cache_read_tokens,
-        latency_ms: t0.elapsed().as_millis() as i64,
-        status: "ok".into(),
-        error: String::new(),
-        req_json: json!({ "content": content }).to_string(),
-        resp_json: json!({ "reply": &reply }).to_string(),
-    });
+    let tc_vals: Vec<Value> = traces
+        .into_iter()
+        .filter_map(|t| serde_json::to_value(t).ok())
+        .collect();
 
     match state
         .storage
-        .append_conversation_message(id, "assistant", &reply)
+        .append_conversation_message_with_tools(id, "assistant", &reply, &tc_vals)
     {
         Ok(assistant_msg) => Json(json!({
             "user_message": user_msg,
             "assistant_message": assistant_msg,
+            "tool_calls": tc_vals,
         }))
         .into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -1519,7 +1487,9 @@ pub async fn save_agent_prompt(
     Json(req): Json<SaveAgentPromptReq>,
 ) -> impl IntoResponse {
     let k = key.trim();
-    if !BUILTIN_AGENTS.iter().any(|(bk, _, _)| *bk == k) {
+    let known = BUILTIN_AGENTS.iter().any(|(bk, _, _)| *bk == k)
+        || state.storage.get_agent(k).ok().flatten().is_some();
+    if !known {
         return err_resp(StatusCode::BAD_REQUEST, format!("unknown agent key: {k}"));
     }
     match state
@@ -1536,7 +1506,9 @@ pub async fn reset_agent_prompt(
     Path(key): Path<String>,
 ) -> impl IntoResponse {
     let k = key.trim();
-    if !BUILTIN_AGENTS.iter().any(|(bk, _, _)| *bk == k) {
+    let known = BUILTIN_AGENTS.iter().any(|(bk, _, _)| *bk == k)
+        || state.storage.get_agent(k).ok().flatten().is_some();
+    if !known {
         return err_resp(StatusCode::BAD_REQUEST, format!("unknown agent key: {k}"));
     }
     match state.storage.reset_agent_prompt(k) {

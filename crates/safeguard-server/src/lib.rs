@@ -35,9 +35,16 @@ pub fn build_router(state: AppState) -> Router {
         // Assets, Companies & Collections
         .route("/assets", get(routes::assets::list_assets).delete(routes::assets::delete_assets))
         .route("/assets/counts", get(routes::assets::counts))
+        .route("/assets/taxonomy", get(routes::assets::taxonomy))
+        .route("/assets/triage", patch(routes::assets::batch_triage))
+        .route("/assets/reclassify", post(routes::assets::reclassify))
+        .route("/assets/dispatch", post(routes::assets::dispatch_assets))
         .route("/assets/batch", post(routes::assets::batch_upsert))
         .route("/assets/enrich", post(routes::assets::enrich))
         .route("/assets/drifts", get(routes::phase4::list_asset_drifts))
+        // Dashboard & Master Dispatch
+        .route("/dashboard/summary", get(routes::agents_hub::dashboard_summary))
+        .route("/dispatch", post(routes::agents_hub::dispatch_mission))
         .route("/companies", get(routes::assets::list_companies).post(routes::assets::create_company))
         .route("/companies/{id}/scope", post(routes::assets::add_company_scope))
         .route("/companies/reattribute", post(routes::assets::reattribute))
@@ -210,10 +217,31 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/chat/mentions", get(routes::phase4::chat_mentions))
         .route("/chat/upload", post(routes::phase4::chat_upload))
-        .route("/agents", get(routes::phase4::list_agents))
+        .route("/agents", get(routes::agents_hub::list_agents_full).post(routes::agents_hub::create_agent))
+        .route("/agents/capabilities", get(routes::agents_hub::agent_capabilities))
+        .route("/agents/builder/chat", post(routes::agents_hub::builder_chat))
+        .route(
+            "/agents/{key}",
+            get(routes::agents_hub::get_agent_detail)
+                .put(routes::agents_hub::update_agent)
+                .delete(routes::agents_hub::delete_agent),
+        )
         .route("/agents/{key}/prompt", put(routes::phase4::save_agent_prompt))
         .route("/agents/{key}/prompt/reset", post(routes::phase4::reset_agent_prompt))
         .route("/agents/{key}/versions", get(routes::phase4::list_agent_versions))
+        // Action Reports & Self-Evolution
+        .route("/reports", get(routes::agents_hub::list_reports))
+        .route("/reports/generate", post(routes::agents_hub::generate_report))
+        .route(
+            "/reports/{id}",
+            get(routes::agents_hub::get_report)
+                .patch(routes::agents_hub::patch_report)
+                .delete(routes::agents_hub::delete_report),
+        )
+        .route("/evolution/proposals", get(routes::agents_hub::list_evolution_proposals))
+        .route("/evolution/analyze", post(routes::agents_hub::trigger_evolution_analyze))
+        .route("/evolution/proposals/{id}/apply", post(routes::agents_hub::apply_evolution))
+        .route("/evolution/proposals/{id}/reject", post(routes::agents_hub::reject_evolution))
         .route(
             "/tools/custom",
             get(routes::phase4::list_custom_tools).post(routes::phase4::save_custom_tool),
@@ -233,6 +261,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/notify/deliveries/{id}/retry", post(routes::notify::retry_delivery))
         // Runtime Settings & Proxy Controls
         .route("/settings", get(routes::settings::get_settings).put(routes::settings::put_settings))
+        .route("/settings/schema", get(routes::settings::get_settings_schema))
         .route("/settings/detect-python", post(routes::settings::detect_python))
         .route("/settings/proxy-test", post(routes::settings::test_proxy))
         .route("/proxy/ca.pem", get(routes::settings::download_ca_pem))
@@ -1779,6 +1808,167 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
         assert!(login_res2["token"].as_str().is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn overhaul_hub_agents_taxonomy_reports_settings_end_to_end() {
+        let dir = temp_dir("overhaul_api");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let app = build_router(state);
+
+        let (st, auth_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "username": "ops", "password": "StrongPassword123!" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let token = auth_res["token"].as_str().unwrap().to_string();
+
+        // 1. Ingest asset & verify 8-category taxonomy classification
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/assets/batch",
+            Some(&token),
+            Some(json!({
+                "assets": [{
+                    "kind": "service",
+                    "host": "api.example.org",
+                    "port": 443,
+                    "proto_or_method": "https",
+                    "path": "/api/v1/info",
+                    "status_code": 200,
+                    "title": "Swagger UI"
+                }]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, tax) = json_req(&app, "GET", "/api/v1/assets/taxonomy", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(tax["categories"].as_array().unwrap().len(), 8);
+        assert_eq!(
+            tax["categories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["category"] == "api_service")
+                .unwrap()["total"],
+            1
+        );
+
+        // 2. Settings schema (required/advanced) & ext.* custom keys
+        let (st, schema) = json_req(&app, "GET", "/api/v1/settings/schema", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(schema["tiers"][0]["key"], "required");
+        assert_eq!(schema["tiers"][1]["key"], "advanced");
+
+        let (st, set_res) = json_req(
+            &app,
+            "PUT",
+            "/api/v1/settings",
+            Some(&token),
+            Some(json!({
+                "auto_plain_report": true,
+                "auto_evolve": false,
+                "ext": { "team_tag": "redteam-alpha" }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(set_res["auto_evolve"], false);
+        assert_eq!(set_res["ext"]["team_tag"], "redteam-alpha");
+
+        // 3. Agent Builder Chat + Create + Capabilities + Dispatch
+        let (st, caps) = json_req(&app, "GET", "/api/v1/agents/capabilities", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!caps["groups"].as_array().unwrap().is_empty());
+
+        let (st, built) = json_req(
+            &app,
+            "POST",
+            "/api/v1/agents/builder/chat",
+            Some(&token),
+            Some(json!({
+                "messages": [{ "role": "user", "content": "创建一个专门测 Swagger API 越权和接口泄露的 Agent" }]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(built["ready"], true);
+
+        let mut draft = built["draft"].clone();
+        draft["key"] = json!("api_swagger_bot");
+        let (st, created_agent) = json_req(&app, "POST", "/api/v1/agents", Some(&token), Some(draft)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(created_agent["key"], "api_swagger_bot");
+
+        let (st, disp) = json_req(
+            &app,
+            "POST",
+            "/api/v1/dispatch",
+            Some(&token),
+            Some(json!({
+                "goal": "排查 API 接口未授权访问",
+                "agent_key": "api_swagger_bot",
+                "category": "api_service"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(disp["task"]["agent_key"], "api_swagger_bot");
+        assert_eq!(disp["attached_assets"], 1);
+        let disp_tid = disp["task"]["id"].as_i64().unwrap();
+
+        // 4. Plain-language Report Generate & Read
+        let (st, rpt) = json_req(
+            &app,
+            "POST",
+            "/api/v1/reports/generate",
+            Some(&token),
+            Some(json!({ "task_id": disp_tid, "title": "API 排查人话简报" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert!(rpt["markdown"].as_str().unwrap().contains("## 这是什么"));
+        let rid = rpt["id"].as_i64().unwrap();
+        let (st, rpt_upd) = json_req(
+            &app,
+            "PATCH",
+            &format!("/api/v1/reports/{rid}"),
+            Some(&token),
+            Some(json!({ "status": "read" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(rpt_upd["status"], "read");
+
+        // 5. Dashboard summary + Evolution analyze
+        let (st, summary) = json_req(&app, "GET", "/api/v1/dashboard/summary", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(summary["agents"].as_array().unwrap().len() >= 6);
+        assert_eq!(summary["assets"]["total"], 2);
+
+        let (st, evo) = json_req(
+            &app,
+            "POST",
+            "/api/v1/evolution/analyze",
+            Some(&token),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(evo["created"].is_array());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -229,6 +229,7 @@ pub async fn fetch_project_assets(
                 service_name,
                 ..Default::default()
             },
+            ..Default::default()
         });
     }
     Ok(out)

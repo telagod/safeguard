@@ -151,6 +151,7 @@ impl AppState {
             cfg.skill_dir.clone(),
             Some(events.clone()),
         ));
+        engine.bind_weak();
 
         let http_client = Client::builder()
             .timeout(std::time::Duration::from_secs(30))
@@ -521,5 +522,6 @@ fn fofa_row_to_asset(r: crate::fofa::FofaRow, company_id: Option<i64>) -> Option
         title: r.title,
         company_id,
         props,
+        ..Default::default()
     })
 }

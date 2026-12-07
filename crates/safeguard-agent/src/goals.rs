@@ -179,6 +179,7 @@ pub fn seed_minimal_scope_from_text(storage: &Storage, task_id: i64, text: &str)
                     title: String::new(),
                     company_id: None,
                     props: AssetProps::default(),
+                    ..Default::default()
                 });
             }
         } else if let Ok(ip) = tok.parse::<IpAddr>() {
@@ -195,6 +196,7 @@ pub fn seed_minimal_scope_from_text(storage: &Storage, task_id: i64, text: &str)
                 title: String::new(),
                 company_id: None,
                 props: AssetProps::default(),
+                ..Default::default()
             });
         }
     }

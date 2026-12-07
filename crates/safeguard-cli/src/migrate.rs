@@ -701,6 +701,7 @@ fn pg_asset_to_input(a: &PgAsset, company_map: &HashMap<i64, i64>) -> Option<Ass
             service_name: a.service_name.trim().to_string(),
             extra,
         },
+        ..Default::default()
     })
 }
 

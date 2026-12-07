@@ -79,6 +79,7 @@ pub async fn tcp_probe_host(
                     service_name: r.protocol.clone(),
                     ..Default::default()
                 },
+                ..Default::default()
             })
             .collect();
         let _ = storage.upsert_assets_batch(

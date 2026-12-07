@@ -1,7 +1,10 @@
+pub mod capabilities;
 pub mod engine;
 pub mod enrich;
+pub mod evolution;
 pub mod goals;
 pub mod mcp;
+pub mod plain_report;
 pub mod probe;
 pub mod process;
 pub mod prompts;
@@ -202,6 +205,7 @@ mod tests {
                     title: "Target".into(),
                     company_id: None,
                     props: AssetProps::default(),
+                    ..Default::default()
                 }],
                 &BatchUpsertOptions::default(),
             )
@@ -357,6 +361,7 @@ mod tests {
                     title: String::new(),
                     company_id: None,
                     props: AssetProps::default(),
+                    ..Default::default()
                 }],
                 &BatchUpsertOptions::default(),
             )
@@ -664,6 +669,7 @@ mod tests {
             params_schema_json: r#"{"type":"object","properties":{"target":{"type":"string"}}}"#.into(),
             enabled: true,
             timeout_seconds: 10,
+            ..Default::default()
         })
         .unwrap();
         st.create_asset_block_rule(&safeguard_storage::platform_ext::SaveAssetBlockRule {
@@ -1133,6 +1139,121 @@ mod tests {
         assert!(deleted);
         assert!(td.elapsed() < Duration::from_secs(3));
         assert!(!ws_root.exists(), "task workspace must be removed on delete_task");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn capabilities_script_body_plain_report_and_evolution() {
+        let dir = temp_dir("overhaul_agent");
+        let skill_dir = dir.join("skills");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+
+        // 1. Pluggable capability resolution
+        let agent = st
+            .save_agent(&safeguard_storage::orchestration_ext::SaveAgentInput {
+                key: "custom_probe".into(),
+                name: "专项脚本探测手".into(),
+                role: "specialist".into(),
+                tool_groups: vec!["web".into(), "scripts".into()],
+                scripts: vec!["http_fingerprint".into()],
+                skills: vec!["*".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        let resolved = capabilities::resolve_tools_for_agent(&st, &agent);
+        assert!(resolved.iter().any(|t| t.name == "web_fetch"));
+        assert!(resolved.iter().any(|t| t.name == "list_scripts"));
+        assert!(resolved.iter().any(|t| t.name == "custom__http_fingerprint"));
+        assert!(!resolved.iter().any(|t| t.name == "Bash"));
+
+        // 2. script_body execution + stats tracking
+        st.save_custom_tool(&safeguard_storage::orchestration_ext::SaveCustomTool {
+            key: "body_echo".into(),
+            name: "Body Echo".into(),
+            description: "Executes script body".into(),
+            command_template: "{{script}}".into(),
+            params_schema_json: r#"{"type":"object","properties":{"msg":{"type":"string"}}}"#.into(),
+            enabled: true,
+            timeout_seconds: 10,
+            language: "bash".into(),
+            script_body: "echo \"BODY_OUT:$SG_ARG_MSG\"".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_c_tx, c_rx) = tokio::sync::watch::channel(false);
+        let ctx = Arc::new(tools::ToolContext {
+            storage: st.clone(),
+            guard,
+            shells: Arc::new(shell::ShellManager::new()),
+            processes: Arc::new(process::ProcessSupervisor::new_fallback()),
+            http_client: reqwest::Client::new(),
+            task_id: 0,
+            owner_node_id: None,
+            worker_name: "dispatcher".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: skill_dir.clone(),
+            todolist: Arc::new(std::sync::Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: std::sync::Mutex::new(tools::RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: None,
+            cancel_rx: c_rx,
+        });
+        let (out, err) =
+            tools::execute_tool(&ctx, "custom__body_echo", &json!({"msg": "hello_script"})).await;
+        assert!(!err, "script body execution failed: {out}");
+        assert!(out.contains("BODY_OUT:hello_script"));
+        let sc_after = st.get_custom_tool("body_echo").unwrap().unwrap();
+        assert_eq!(sc_after.use_count, 1);
+        assert_eq!(sc_after.success_count, 1);
+
+        // 3. Plain-language report fallback
+        let arep = st
+            .upsert_assets_batch(
+                &[AssetInput {
+                    kind: AssetKind::Service,
+                    host: "10.1.2.3".into(),
+                    port: 6379,
+                    proto_or_method: "redis".into(),
+                    ..Default::default()
+                }],
+                &BatchUpsertOptions::default(),
+            )
+            .unwrap();
+        let rpt = plain_report::generate_plain_report(
+            &st,
+            None,
+            None,
+            Some(&arep.asset_ids),
+            Some("Redis 测试简报"),
+        )
+        .await
+        .unwrap();
+        assert!(rpt.markdown.contains("## 这是什么"));
+        assert!(rpt.markdown.contains("## 能做什么"));
+        assert!(rpt.markdown.contains("## 怎么用"));
+        assert!(rpt.how_to_use.contains("redis-cli"));
+
+        // 4. Evolution analyze + apply (missing skill -> creates SKILL.md)
+        st.record_missing_skill("graphql-audit").unwrap();
+        let created_props = evolution::analyze_and_propose(&st, &skill_dir, None, None)
+            .await
+            .unwrap();
+        assert!(!created_props.is_empty());
+        let skill_prop = created_props
+            .iter()
+            .find(|p| p.kind == "skill_create" && p.target_key == "graphql-audit")
+            .unwrap();
+        let applied = evolution::apply_evolution_proposal(&st, &skill_dir, skill_prop.id).unwrap();
+        assert_eq!(applied.status, "applied");
+        assert!(skill_dir.join("graphql-audit/SKILL.md").is_file());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

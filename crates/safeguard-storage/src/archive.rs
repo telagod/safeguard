@@ -96,8 +96,8 @@ impl Storage {
         self.with_writer(|conn| {
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO tasks(title, goal, description, status, round_no, max_workers, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                "INSERT INTO tasks(title, goal, description, status, round_no, max_workers, agent_key, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
                 params![
                     format!("{} (Restored)", p.task.title),
                     p.task.goal,
@@ -105,6 +105,7 @@ impl Storage {
                     TaskStatus::Stopped.as_str(),
                     p.task.round_no,
                     p.task.max_workers as i64,
+                    if p.task.agent_key.trim().is_empty() { "worker" } else { p.task.agent_key.trim() },
                     now
                 ],
             )?;
@@ -189,11 +190,12 @@ impl Storage {
             }
 
             let task = tx.query_row(
-                "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, created_at, updated_at
+                "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, agent_key, created_at, updated_at
                  FROM tasks WHERE id = ?1",
                 [new_task_id],
                 |r| {
                     let st: String = r.get(4)?;
+                    let ak: String = r.get(12)?;
                     Ok(Task {
                         id: r.get(0)?,
                         title: r.get(1)?,
@@ -207,8 +209,13 @@ impl Storage {
                         category_id: r.get(9)?,
                         llm_profile_id: r.get(10)?,
                         token_budget: r.get(11)?,
-                        created_at: r.get(12)?,
-                        updated_at: r.get(13)?,
+                        agent_key: if ak.trim().is_empty() {
+                            "worker".to_string()
+                        } else {
+                            ak
+                        },
+                        created_at: r.get(13)?,
+                        updated_at: r.get(14)?,
                     })
                 },
             )?;

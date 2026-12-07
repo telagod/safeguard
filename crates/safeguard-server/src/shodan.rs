@@ -475,5 +475,6 @@ pub fn shodan_row_to_asset(r: &ShodanRow, company_id: Option<i64>) -> Option<Ass
         title: r.title.clone(),
         company_id,
         props,
+        ..Default::default()
     })
 }

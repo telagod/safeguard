@@ -10,18 +10,21 @@ use reqwest::Client;
 use safeguard_core::exploration::{ServerEvent, TaskStatus};
 use safeguard_core::skills::load_skills;
 use safeguard_guard::GuardEngine;
-use safeguard_llm::DynProvider;
+use safeguard_llm::{DynProvider, Message};
 use safeguard_storage::Storage;
+use safeguard_storage::orchestration_ext::ConversationMessage;
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+use crate::capabilities::{resolve_skills_for_agent, resolve_tools_for_agent};
 use crate::goals::decompose_task_goals;
 use crate::process::{ProcessSupervisor, SandboxStats};
 use crate::prompts::{
-    main_agent_system_prompt_for, planner_system_prompt_for, worker_system_prompt_for,
+    agent_system_prompt_for, main_agent_system_prompt_for, planner_system_prompt_for,
+    worker_system_prompt_for,
 };
-use crate::runner::{RunOptions, run_agent_loop};
+use crate::runner::{RunOptions, ToolTraceEntry, run_agent_loop, run_agent_loop_with_messages};
 use crate::shell::ShellManager;
 use crate::tools::{
     EngineControl, RunCounters, TodoItem, ToolContext, main_agent_tool_defs,
@@ -176,13 +179,21 @@ impl ExplorationEngine {
     }
 
     pub fn provider_for_task(&self, task_id: i64) -> Option<DynProvider> {
-        let pid = self
-            .storage
-            .get_task(task_id)
-            .ok()
-            .flatten()
-            .and_then(|t| t.llm_profile_id);
+        let task = self.storage.get_task(task_id).ok().flatten();
+        let pid = task.as_ref().and_then(|t| t.llm_profile_id).or_else(|| {
+            task.and_then(|t| {
+                self.storage
+                    .get_agent(&t.agent_key)
+                    .ok()
+                    .flatten()
+                    .and_then(|a| a.llm_profile_id)
+            })
+        });
         self.provider_for_profile(pid)
+    }
+
+    pub fn bind_weak(self: &Arc<Self>) {
+        *self.self_weak.lock().expect("weak lock") = Some(Arc::downgrade(self));
     }
 
     pub fn shells(&self) -> Arc<ShellManager> {
@@ -618,6 +629,120 @@ impl ExplorationEngine {
         }
     }
 
+    pub async fn chat_with_agent(
+        self: &Arc<Self>,
+        agent_key: &str,
+        conv_id: i64,
+        profile_id: Option<i64>,
+        task_id: Option<i64>,
+        history: &[ConversationMessage],
+    ) -> Result<(String, Vec<ToolTraceEntry>), String> {
+        self.bind_weak();
+        let agent = self
+            .storage
+            .get_agent(agent_key)
+            .map_err(|e| e.to_string())?
+            .or_else(|| self.storage.get_agent("dispatcher").ok().flatten())
+            .ok_or_else(|| format!("agent '{agent_key}' not found"))?;
+        let eff_pid = profile_id.or(agent.llm_profile_id);
+        let Some(prov) = self.provider_for_profile(eff_pid) else {
+            return Err("未配置可用的 LLM 模型配置".into());
+        };
+
+        let tools = resolve_tools_for_agent(&self.storage, &agent);
+        let skills = resolve_skills_for_agent(&self.skill_dir, &agent);
+        let scripts = self.storage.list_custom_tools().unwrap_or_default();
+
+        let counts = self.storage.asset_counts(None).ok();
+        let tasks = self.storage.list_tasks().unwrap_or_default();
+        let active_tasks = tasks
+            .iter()
+            .filter(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Paused))
+            .count();
+        let rpt_counts = self.storage.action_report_counts().ok();
+        let mut ctx_summary = if let Some(tid) = task_id
+            && let Ok(ov) = self.storage.graph_overview(tid)
+        {
+            format!(
+                "绑定任务 #{}「{}」(status={:?}, 覆盖={:.1}%, 漏洞={})",
+                ov.task.id,
+                ov.task.title,
+                ov.task.status,
+                ov.coverage.coverage_pct,
+                ov.findings.len()
+            )
+        } else {
+            format!(
+                "全局资产：{}（待处理 {}），任务总数：{}（活跃 {}），未读简报：{}",
+                counts.as_ref().map(|c| c.total).unwrap_or(0),
+                counts
+                    .as_ref()
+                    .and_then(|c| c.by_triage.get("unprocessed").copied())
+                    .unwrap_or(0),
+                tasks.len(),
+                active_tasks,
+                rpt_counts.map(|r| r.unread).unwrap_or(0)
+            )
+        };
+        if let Ok(tax) = self.storage.asset_taxonomy_summary(None) {
+            let cat_str: Vec<String> = tax
+                .into_iter()
+                .filter(|t| t.total > 0)
+                .map(|t| format!("{}={}(待处理{})", t.label, t.total, t.unprocessed))
+                .collect();
+            if !cat_str.is_empty() {
+                ctx_summary.push_str(&format!("\n分类分布：{}", cat_str.join(" | ")));
+            }
+        }
+
+        let system = agent_system_prompt_for(&agent, &ctx_summary, &skills, &scripts);
+        let tail_start = history.len().saturating_sub(24);
+        let msgs: Vec<Message> = history[tail_start..]
+            .iter()
+            .map(|m| {
+                if m.role == "assistant" {
+                    Message::assistant_text(&m.content)
+                } else {
+                    Message::user(&m.content)
+                }
+            })
+            .collect();
+
+        let eff_tid = task_id.unwrap_or(0);
+        let wake = task_id
+            .and_then(|tid| self.runtimes.get(&tid).map(|r| r.planner_wake.clone()))
+            .unwrap_or_else(|| Arc::new(Notify::new()));
+        let (_c_tx, c_rx) = watch::channel(false);
+        let ctx = self.build_tool_ctx(
+            eff_tid,
+            None,
+            &agent.key,
+            wake,
+            Arc::new(Mutex::new(Vec::new())),
+            c_rx.clone(),
+        );
+
+        let report = run_agent_loop_with_messages(
+            prov,
+            system,
+            msgs,
+            tools,
+            ctx,
+            RunOptions {
+                max_turns: agent.max_turns.clamp(2, 32) as usize,
+                timeout: Duration::from_secs(agent.timeout_seconds.clamp(30, 600) as u64),
+                session_id: format!("conv-{conv_id}-{}", agent.key),
+                ..Default::default()
+            },
+            None,
+            c_rx,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+        Ok((report.final_text, report.tool_traces))
+    }
+
     pub async fn chat_main_agent(
         self: &Arc<Self>,
         task_id: i64,
@@ -761,6 +886,7 @@ impl ExplorationEngine {
                     Ok(rep) => {
                         if rep.counters.goal_met {
                             info!(task_id, reason = %rep.counters.goal_met_reason, "task completed by planner");
+                            let _ = self.storage.mark_task_assets_done(task_id);
                             if let Some((_, rt)) = self.runtimes.remove(&task_id) {
                                 let _ = rt.cancel_tx.send(true);
                                 rt.planner_wake.notify_waiters();
@@ -772,6 +898,57 @@ impl ExplorationEngine {
                                 tokio::time::sleep(Duration::from_millis(250)).await;
                                 eng_cleanup.processes.reap_task(task_id).await;
                                 eng_cleanup.processes.remove_task_cgroup(task_id);
+
+                                let auto_rpt = eng_cleanup
+                                    .storage
+                                    .get_setting("auto_plain_report")
+                                    .ok()
+                                    .flatten()
+                                    .as_deref()
+                                    != Some("0");
+                                let prov_opt = eng_cleanup.provider_for_task(task_id);
+                                if auto_rpt
+                                    && let Ok(rpt) = crate::plain_report::generate_plain_report(
+                                        &eng_cleanup.storage,
+                                        prov_opt.as_ref(),
+                                        Some(task_id),
+                                        None,
+                                        None,
+                                    )
+                                    .await
+                                    && let Some(bus) = &eng_cleanup.events
+                                {
+                                    let _ = bus.send(ServerEvent::ReportGenerated {
+                                        report_id: rpt.id,
+                                        task_id: Some(task_id),
+                                        title: rpt.title,
+                                        ts: safeguard_storage::Storage::now_ts(),
+                                    });
+                                }
+
+                                let auto_evo = eng_cleanup
+                                    .storage
+                                    .get_setting("auto_evolve")
+                                    .ok()
+                                    .flatten()
+                                    .as_deref()
+                                    != Some("0");
+                                if auto_evo
+                                    && let Ok(props) = crate::evolution::analyze_and_propose(
+                                        &eng_cleanup.storage,
+                                        &eng_cleanup.skill_dir,
+                                        prov_opt.as_ref(),
+                                        Some(task_id),
+                                    )
+                                    .await
+                                    && !props.is_empty()
+                                    && let Some(bus) = &eng_cleanup.events
+                                {
+                                    let _ = bus.send(ServerEvent::EvolutionProposed {
+                                        count: props.len(),
+                                        ts: safeguard_storage::Storage::now_ts(),
+                                    });
+                                }
                             });
                             self.promote_queued().await;
                             break;
@@ -849,8 +1026,45 @@ impl ExplorationEngine {
             };
 
             let constraints = self.storage.list_task_constraints(task_id).unwrap_or_default();
-            let skills = load_skills(&self.skill_dir);
-            let sys = worker_system_prompt_for(&self.storage, &task.goal, &constraints, &skills);
+            let agent_opt = self.storage.get_agent(&task.agent_key).ok().flatten();
+            let (sys, tools, agent_max_turns, agent_timeout_secs) = if let Some(ref ag) = agent_opt
+                && ag.key != "worker"
+            {
+                let skills = resolve_skills_for_agent(&self.skill_dir, ag);
+                let scripts = self.storage.list_custom_tools().unwrap_or_default();
+                let mut ctx_str = format!("总目标：{}\n", task.goal);
+                if !constraints.is_empty() {
+                    ctx_str.push_str("操作约束：\n");
+                    for c in &constraints {
+                        ctx_str.push_str(&format!("- [{}] {}\n", c.kind, c.text));
+                    }
+                }
+                (
+                    agent_system_prompt_for(ag, &ctx_str, &skills, &scripts),
+                    resolve_tools_for_agent(&self.storage, ag),
+                    ag.max_turns.clamp(4, 64) as usize,
+                    ag.timeout_seconds.clamp(30, 1800) as u64,
+                )
+            } else {
+                let skills = agent_opt
+                    .as_ref()
+                    .map(|ag| resolve_skills_for_agent(&self.skill_dir, ag))
+                    .unwrap_or_else(|| load_skills(&self.skill_dir));
+                let sys_p = worker_system_prompt_for(&self.storage, &task.goal, &constraints, &skills);
+                let tools_p = agent_opt
+                    .as_ref()
+                    .map(|ag| resolve_tools_for_agent(&self.storage, ag))
+                    .unwrap_or_else(|| worker_tool_defs_with_mcp(&self.storage));
+                let mt = agent_opt
+                    .as_ref()
+                    .map(|ag| ag.max_turns.clamp(4, 64) as usize)
+                    .unwrap_or(20);
+                let to = agent_opt
+                    .as_ref()
+                    .map(|ag| ag.timeout_seconds.clamp(30, 1800) as u64)
+                    .unwrap_or(300);
+                (sys_p, tools_p, mt, to)
+            };
             let anchors = self.storage.list_intent_anchor_ids(intent.id).unwrap_or_default();
             let anchor_assets = self.storage.get_assets_by_ids(&anchors).unwrap_or_default();
             let active_hints = self
@@ -920,7 +1134,6 @@ impl ExplorationEngine {
                 }
             });
 
-            let tools = worker_tool_defs_with_mcp(&self.storage);
             let mut steer_opt = Some(steer_rx);
             let mut last_res = None;
             for attempt in 0..3u64 {
@@ -939,8 +1152,8 @@ impl ExplorationEngine {
                     tools.clone(),
                     ctx,
                     RunOptions {
-                        max_turns: 20,
-                        timeout: Duration::from_secs(300),
+                        max_turns: agent_max_turns,
+                        timeout: Duration::from_secs(agent_timeout_secs),
                         session_id: format!("task-{task_id}-intent-{}", intent.id),
                         ..Default::default()
                     },
@@ -1073,5 +1286,66 @@ impl EngineControl for ExplorationEngine {
                 let _ = eng.start_task(task_id).await;
             });
         }
+    }
+
+    fn dispatch_task(
+        &self,
+        title: String,
+        goal: String,
+        agent_key: String,
+        asset_ids: Vec<i64>,
+        collection_ids: Vec<i64>,
+        max_workers: usize,
+    ) -> Result<i64, String> {
+        let task = self
+            .storage
+            .create_task_full(
+                &title,
+                &goal,
+                "",
+                max_workers,
+                &collection_ids,
+                &asset_ids,
+                0,
+                &agent_key,
+            )
+            .map_err(|e| e.to_string())?;
+        if let Some(weak) = self.self_weak.lock().expect("weak lock").clone()
+            && let Some(eng) = weak.upgrade()
+        {
+            let tid = task.id;
+            tokio::spawn(async move {
+                let _ = eng.start_task(tid).await;
+            });
+        }
+        Ok(task.id)
+    }
+
+    fn control_task_sync(&self, task_id: i64, action: String) -> Result<(), String> {
+        let Some(weak) = self.self_weak.lock().expect("weak lock").clone() else {
+            return Err("engine runtime unavailable".into());
+        };
+        let Some(eng) = weak.upgrade() else {
+            return Err("engine dropped".into());
+        };
+        let act = action.trim().to_ascii_lowercase();
+        if !matches!(act.as_str(), "pause" | "resume" | "start" | "stop") {
+            return Err(format!("unknown control action: {act}"));
+        }
+        tokio::spawn(async move {
+            match act.as_str() {
+                "pause" => {
+                    let _ = eng.pause_task(task_id).await;
+                }
+                "resume" | "start" => {
+                    let _ = eng.resume_task(task_id).await;
+                }
+                "stop" => {
+                    let _ = eng.stop_task(task_id).await;
+                }
+                _ => {}
+            }
+        });
+        Ok(())
     }
 }

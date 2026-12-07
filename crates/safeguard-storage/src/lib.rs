@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod notify;
 pub mod orchestration_ext;
 pub mod platform_ext;
+pub mod reports_evolution;
 pub mod traffic;
 pub mod workflow_ext;
 
@@ -57,6 +58,7 @@ mod tests {
                 title: "Acme Portal".into(),
                 company_id: None,
                 props: AssetProps::default(),
+                ..Default::default()
             });
         }
 
@@ -165,6 +167,7 @@ mod tests {
                     title: "App".into(),
                     company_id: None,
                     props: AssetProps::default(),
+                    ..Default::default()
                 }],
                 &assets::BatchUpsertOptions {
                     task_id: Some(task.id),
@@ -439,6 +442,7 @@ mod tests {
                 title: "Old Title".into(),
                 company_id: None,
                 props: AssetProps::default(),
+                ..Default::default()
             }],
             &crate::assets::BatchUpsertOptions::default(),
         )
@@ -455,6 +459,7 @@ mod tests {
                 title: "Blocked WAF".into(),
                 company_id: None,
                 props: AssetProps::default(),
+                ..Default::default()
             }],
             &crate::assets::BatchUpsertOptions::default(),
         )
@@ -567,12 +572,185 @@ mod tests {
             params_schema_json: r#"{"type":"object","properties":{"host":{"type":"string"}}}"#.into(),
             enabled: true,
             timeout_seconds: 10,
+            ..Default::default()
         })
         .unwrap();
-        assert_eq!(st.list_custom_tools().unwrap().len(), 1);
+        assert_eq!(st.list_custom_tools().unwrap().len(), 5);
 
         st.record_missing_skill("nonexistent-skill").unwrap();
         assert_eq!(st.list_missing_skills().unwrap()[0].hit_count, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overhaul_agents_taxonomy_reports_and_evolution() {
+        let dir = temp_dir("overhaul_storage");
+        let st = Storage::open(&dir, 8, 8).unwrap();
+
+        // 1. 5 builtin agents seeded without spurious prompt versions
+        let agents = st.list_agents().unwrap();
+        assert_eq!(agents.len(), 5);
+        assert!(agents.iter().any(|a| a.key == "dispatcher" && a.is_builtin));
+        assert!(st.list_prompt_versions("worker", 10).unwrap().is_empty());
+        assert!(st.delete_agent("worker").is_err());
+
+        let custom = st
+            .save_agent(&orchestration_ext::SaveAgentInput {
+                key: "api_hunter".into(),
+                name: "API 专项猎手".into(),
+                role: "specialist".into(),
+                description: "专注 Swagger/GraphQL/API 越权排查".into(),
+                tool_groups: vec!["web".into(), "scripts".into()],
+                scripts: vec!["api_spec_probe".into()],
+                skills: vec!["api-recon".into()],
+                note: "init".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(custom.key, "api_hunter");
+        assert!(!custom.is_builtin);
+        assert!(st.delete_agent("api_hunter").unwrap());
+
+        // 2. 8-category asset classification, triage & locked reclassification
+        let rep = st
+            .upsert_assets_batch(
+                &[
+                    AssetInput {
+                        kind: AssetKind::Service,
+                        host: "portal.corp.example".into(),
+                        port: 443,
+                        proto_or_method: "https".into(),
+                        title: "Portal".into(),
+                        ..Default::default()
+                    },
+                    AssetInput {
+                        kind: AssetKind::Service,
+                        host: "10.0.0.10".into(),
+                        port: 6379,
+                        proto_or_method: "redis".into(),
+                        ..Default::default()
+                    },
+                ],
+                &assets::BatchUpsertOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(rep.asset_ids.len(), 2);
+        let summary = st.asset_taxonomy_summary(None).unwrap();
+        assert_eq!(summary.len(), 8);
+        assert_eq!(
+            summary
+                .iter()
+                .find(|s| s.category == "database_cache")
+                .unwrap()
+                .total,
+            1
+        );
+
+        let updated = st
+            .batch_update_assets_triage(
+                &[rep.asset_ids[0]],
+                Some(safeguard_core::asset::AssetCategory::ApiService),
+                Some("done"),
+                Some(&["vip".into()]),
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+        let a0 = st.get_asset(rep.asset_ids[0]).unwrap().unwrap();
+        assert_eq!(a0.category, safeguard_core::asset::AssetCategory::ApiService);
+        assert!(a0.category_locked);
+        assert_eq!(a0.triage_status, "done");
+        assert_eq!(a0.tags, vec!["vip"]);
+
+        let _ = st.reclassify_unlocked_assets().unwrap();
+        assert_eq!(
+            st.get_asset(rep.asset_ids[0]).unwrap().unwrap().category,
+            safeguard_core::asset::AssetCategory::ApiService
+        );
+
+        // 3. Action reports & evolution proposals
+        let rpt = st
+            .create_action_report(&reports_evolution::NewActionReport {
+                task_id: None,
+                title: "Redis 未授权暴露简报".into(),
+                risk_level: "high".into(),
+                asset_count: 1,
+                finding_count: 1,
+                asset_ids: vec![rep.asset_ids[1]],
+                what_is_it: "10.0.0.10 的 6379 端口直接裸露 Redis，没有密码。".into(),
+                what_can_it_do: "可直接连上去读写缓存数据甚至写 SSH 公钥。".into(),
+                how_to_use: "redis-cli -h 10.0.0.10 -p 6379 INFO".into(),
+                next_steps: "绑定内网网卡并配置密码。".into(),
+                markdown: "# Redis 未授权".into(),
+                generated_by: "reporter".into(),
+            })
+            .unwrap();
+        assert_eq!(rpt.status, "unread");
+        assert_eq!(st.action_report_counts().unwrap().unread, 1);
+        st.update_action_report_status(rpt.id, "read").unwrap();
+        assert_eq!(st.action_report_counts().unwrap().read, 1);
+
+        let prop = st
+            .create_evolution_proposal(&reports_evolution::NewEvolutionProposal {
+                kind: "script_create".into(),
+                target_key: "redis_check".into(),
+                title: "沉淀 Redis 未授权检测脚本".into(),
+                rationale: "多次手动运行 redis-cli".into(),
+                evidence: serde_json::json!({"hits": 3}),
+                before_text: String::new(),
+                after_text: "redis-cli -h $SG_ARG_HOST ping".into(),
+                payload: serde_json::json!({"key": "redis_check"}),
+                source_task_id: None,
+            })
+            .unwrap();
+        assert_eq!(prop.status, "pending");
+        st.mark_evolution_proposal_status(prop.id, "applied").unwrap();
+        assert_eq!(st.list_evolution_proposals(Some("applied"), 10).unwrap().len(), 1);
+
+        st.record_script_run("http_fingerprint", true, 120).unwrap();
+        let sc = st.get_custom_tool("http_fingerprint").unwrap().unwrap();
+        assert_eq!(sc.use_count, 1);
+        assert_eq!(sc.success_count, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_legacy_pre_overhaul_database_and_backfills_categories() {
+        let dir = temp_dir("legacy_mig");
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let db_path = dir.join("safeguard.db");
+            let raw = rusqlite::Connection::open(&db_path).unwrap();
+            raw.execute_batch(
+                "CREATE TABLE assets (
+                    id INTEGER PRIMARY KEY,
+                    kind INTEGER NOT NULL,
+                    dedup_hash BLOB NOT NULL,
+                    company_id INTEGER,
+                    company_src INTEGER NOT NULL DEFAULT 0,
+                    parent_id INTEGER,
+                    host TEXT NOT NULL DEFAULT '',
+                    ip_bytes BLOB,
+                    port INTEGER NOT NULL DEFAULT 0,
+                    proto_or_method TEXT NOT NULL DEFAULT '',
+                    path TEXT NOT NULL DEFAULT '',
+                    status_code INTEGER NOT NULL DEFAULT 0,
+                    title TEXT NOT NULL DEFAULT '',
+                    props_zstd BLOB,
+                    first_seen INTEGER NOT NULL,
+                    last_seen INTEGER NOT NULL
+                );
+                INSERT INTO assets(kind, dedup_hash, host, port, proto_or_method, path, status_code, title, first_seen, last_seen)
+                VALUES (4, X'0102030405060708090a0b0c0d0e0f10', 'api.legacy.example', 443, 'https', '/api/v1/info', 200, 'Swagger UI', 1700000000, 1700000000);",
+            )
+            .unwrap();
+        }
+        let st = Storage::open(&dir, 8, 8).unwrap();
+        let all = st.list_assets(&AssetFilter::default()).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].category, safeguard_core::asset::AssetCategory::ApiService);
+        assert_eq!(all[0].triage_status, "unprocessed");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

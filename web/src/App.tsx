@@ -1,0 +1,264 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppShell } from "./components/AppShell";
+import { AuthGate } from "./components/AuthGate";
+import { ToastItem, ToastList } from "./components/Toast";
+import { api, getToken, setToken, setUnauthorizedHandler, subscribeEvents } from "./lib/api";
+import { AgentsPage, AgentsTab } from "./pages/AgentsPage";
+import { AssetsPage } from "./pages/AssetsPage";
+import { HomePage } from "./pages/HomePage";
+import { ReportsPage } from "./pages/ReportsPage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { DashboardSummary, PageId } from "./types";
+
+const THEME_KEY = "safeguard_theme";
+
+function parseHashPage(): PageId {
+  const h = (window.location.hash || "").replace(/^#/, "").trim();
+  if (h === "agents" || h === "assets" || h === "reports" || h === "settings" || h === "home") {
+    return h;
+  }
+  return "home";
+}
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [initialized, setInitialized] = useState(true);
+  const [authed, setAuthed] = useState<boolean>(() => Boolean(getToken()));
+
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try {
+      return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  });
+
+  const [page, setPage] = useState<PageId>(parseHashPage);
+  const [agentsTab, setAgentsTab] = useState<AgentsTab>("roster");
+  const [assetInitialCategory, setAssetInitialCategory] = useState<string | null>(null);
+
+  const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [refreshSignal, setRefreshSignal] = useState(0);
+  const [sseOnline, setSseOnline] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastSeq = useRef(1);
+
+  const notify = useCallback((kind: "success" | "error" | "info", message: string) => {
+    const id = toastSeq.current++;
+    setToasts((prev) => [...prev.slice(-4), { id, kind, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Theme class sync
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  // Register global 401 handler
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthed(false);
+      setSummary(null);
+      setSseOnline(false);
+    });
+  }, []);
+
+  // Hash navigation sync
+  useEffect(() => {
+    const onHash = () => setPage(parseHashPage());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  const navigate = useCallback((next: PageId) => {
+    setPage(next);
+    if (window.location.hash !== `#${next}`) {
+      window.location.hash = `#${next}`;
+    }
+  }, []);
+
+  const checkAuthStatus = useCallback(async () => {
+    try {
+      const st = await api.get<{ initialized: boolean }>("/auth/status");
+      setInitialized(Boolean(st.initialized));
+      if (!st.initialized) {
+        setToken(null);
+        setAuthed(false);
+      } else {
+        setAuthed(Boolean(getToken()));
+      }
+    } catch {
+      // keep existing token state if probe transiently fails
+    } finally {
+      setAuthReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    checkAuthStatus();
+  }, [checkAuthStatus]);
+
+  const loadSummary = useCallback(async () => {
+    if (!authed) return;
+    try {
+      const data = await api.get<DashboardSummary>("/dashboard/summary");
+      setSummary(data);
+      setSseOnline(true);
+    } catch {
+      setSseOnline(false);
+    }
+  }, [authed]);
+
+  const triggerRefresh = useCallback(() => {
+    setRefreshSignal((n) => n + 1);
+    loadSummary();
+  }, [loadSummary]);
+
+  useEffect(() => {
+    if (!authed) return;
+    loadSummary();
+    const timer = setInterval(loadSummary, 15000);
+    return () => clearInterval(timer);
+  }, [authed, loadSummary]);
+
+  // Real-time SSE events subscription
+  useEffect(() => {
+    if (!authed) {
+      setSseOnline(false);
+      return;
+    }
+    setSseOnline(true);
+    const unsub = subscribeEvents((ev) => {
+      const t = String(ev.type || "");
+      if (t === "report_generated") {
+        notify("info", `新的人话简报已生成：${String(ev.title || "")}`);
+      } else if (t === "evolution_proposed") {
+        notify("info", `系统新增一条自进化改进建议：${String(ev.title || "")}`);
+      }
+      if (
+        t === "report_generated" ||
+        t === "evolution_proposed" ||
+        t === "task_status" ||
+        t === "finding_added" ||
+        t === "assets_updated"
+      ) {
+        triggerRefresh();
+      }
+    });
+    return () => {
+      unsub();
+    };
+  }, [authed, notify, triggerRefresh]);
+
+  const handleLogout = useCallback(() => {
+    setToken(null);
+    setAuthed(false);
+    setSummary(null);
+    setSseOnline(false);
+    notify("info", "已安全退出登录");
+  }, [notify]);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#090d16] text-slate-400 text-sm">
+        正在初始化 Safeguard 控制台...
+      </div>
+    );
+  }
+
+  if (!authed) {
+    return (
+      <>
+        <AuthGate
+          initialized={initialized}
+          onSuccess={() => {
+            setInitialized(true);
+            setAuthed(true);
+            notify("success", "登录成功，欢迎进入 Safeguard 指挥台");
+            triggerRefresh();
+          }}
+        />
+        <ToastList items={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <AppShell
+        page={page}
+        onNavigate={navigate}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        onRefresh={triggerRefresh}
+        onLogout={handleLogout}
+        unreadReports={summary?.reports?.unread ?? 0}
+        pendingEvolution={summary?.evolution?.pending_count ?? 0}
+        runningTasks={summary?.tasks?.running ?? 0}
+        sseOnline={sseOnline}
+      >
+        {page === "home" && (
+          <HomePage
+            summary={summary}
+            refreshSignal={refreshSignal}
+            onRefresh={triggerRefresh}
+            onNavigate={navigate}
+            onJumpCategory={(cat) => {
+              setAssetInitialCategory(cat);
+              navigate("assets");
+            }}
+            onOpenAgentBuilder={() => {
+              setAgentsTab("builder");
+              navigate("agents");
+            }}
+            notify={notify}
+          />
+        )}
+
+        {page === "agents" && (
+          <AgentsPage
+            initialTab={agentsTab}
+            onTabChange={setAgentsTab}
+            onRefreshGlobal={triggerRefresh}
+            notify={notify}
+          />
+        )}
+
+        {page === "assets" && (
+          <AssetsPage
+            initialCategory={assetInitialCategory}
+            onClearInitialCategory={() => setAssetInitialCategory(null)}
+            onNavigate={navigate}
+            onRefreshGlobal={triggerRefresh}
+            notify={notify}
+          />
+        )}
+
+        {page === "reports" && (
+          <ReportsPage onRefreshGlobal={triggerRefresh} notify={notify} />
+        )}
+
+        {page === "settings" && (
+          <SettingsPage
+            onRefreshGlobal={triggerRefresh}
+            onLogout={handleLogout}
+            notify={notify}
+          />
+        )}
+      </AppShell>
+
+      <ToastList items={toasts} onDismiss={dismissToast} />
+    </>
+  );
+}

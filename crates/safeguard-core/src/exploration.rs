@@ -161,8 +161,14 @@ pub struct Task {
     pub llm_profile_id: Option<i64>,
     #[serde(default)]
     pub token_budget: i64,
+    #[serde(default = "default_agent_key")]
+    pub agent_key: String,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+fn default_agent_key() -> String {
+    "worker".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -269,6 +275,16 @@ pub enum ServerEvent {
         task_id: Option<i64>,
         severity: String,
         title: String,
+        ts: i64,
+    },
+    ReportGenerated {
+        report_id: i64,
+        task_id: Option<i64>,
+        title: String,
+        ts: i64,
+    },
+    EvolutionProposed {
+        count: usize,
         ts: i64,
     },
 }

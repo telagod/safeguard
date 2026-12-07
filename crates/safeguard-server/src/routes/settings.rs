@@ -54,6 +54,11 @@ pub struct PutSettingsReq {
     pub notify_enabled: Option<bool>,
     pub notify_public_base_url: Option<String>,
     pub notify_digest_interval_min: Option<usize>,
+    pub auto_plain_report: Option<bool>,
+    pub auto_evolve: Option<bool>,
+    pub default_agent_key: Option<String>,
+    pub sandbox_cmd_timeout_secs: Option<usize>,
+    pub ext: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -108,6 +113,24 @@ fn settings_payload(state: &AppState) -> Value {
     let workers = read_usize(state, "workers", state.cfg.max_workers.max(1));
     let conc_limit = read_usize(state, "task_concurrency_limit", 5);
     let digest_min = read_usize(state, "notify_digest_interval_min", 15);
+    let cmd_timeout = read_usize(state, "sandbox_cmd_timeout_secs", 120);
+    let default_agent = {
+        let s = read_str(state, "default_agent_key", "dispatcher");
+        if s.trim().is_empty() {
+            "dispatcher".to_string()
+        } else {
+            s.trim().to_string()
+        }
+    };
+    let mut ext = serde_json::Map::new();
+    if let Ok(pairs) = state.storage.list_settings_prefix("ext.") {
+        for (k, v) in pairs {
+            if let Some(sub) = k.strip_prefix("ext.") {
+                let val = serde_json::from_str::<Value>(&v).unwrap_or(Value::String(v));
+                ext.insert(sub.to_string(), val);
+            }
+        }
+    }
     let ca_available = ca_path
         .as_ref()
         .is_some_and(|p| p.exists())
@@ -136,7 +159,111 @@ fn settings_payload(state: &AppState) -> Value {
         "notify_enabled": state.get_bool_setting("notify_enabled", true),
         "notify_public_base_url": read_str(state, "notify_public_base_url", "").trim(),
         "notify_digest_interval_min": digest_min,
+        "auto_plain_report": state.get_bool_setting("auto_plain_report", true),
+        "auto_evolve": state.get_bool_setting("auto_evolve", true),
+        "default_agent_key": default_agent,
+        "sandbox_cmd_timeout_secs": cmd_timeout,
+        "ext": ext,
     })
+}
+
+pub async fn get_settings_schema() -> impl IntoResponse {
+    Json(json!({
+        "tiers": [
+            {
+                "key": "required",
+                "label": "必须配置",
+                "description": "保证系统可连通大模型、安全出网并保护控制台的最小核心配置。",
+                "groups": [
+                    {
+                        "key": "llm_core",
+                        "label": "大模型 (LLM) 配置池",
+                        "panel": "llm_profiles",
+                        "description": "至少配置并激活一个可用的 OpenAI / Anthropic / Responses 模型接口。",
+                        "fields": [
+                            { "key": "llm_pool_enabled", "label": "启用多模型故障转移池", "type": "boolean", "default": true }
+                        ]
+                    },
+                    {
+                        "key": "proxy_core",
+                        "label": "网络出口与代理",
+                        "panel": "proxy_test",
+                        "description": "配置扫描与探测流量出口代理（支持 HTTP / HTTPS / SOCKS5 / SOCKS5H）。",
+                        "fields": [
+                            { "key": "global_proxy", "label": "全局出口代理 URL", "type": "string", "placeholder": "http://user:pass@host:port 或留空直连" },
+                            { "key": "default_agent_key", "label": "首页默认主控 Agent", "type": "string", "default": "dispatcher" }
+                        ]
+                    },
+                    {
+                        "key": "account_core",
+                        "label": "管理员账号与安全",
+                        "panel": "account_security",
+                        "description": "管理控制台单层登录用户名与密码凭据。",
+                        "fields": []
+                    }
+                ]
+            },
+            {
+                "key": "advanced",
+                "label": "高级配置",
+                "description": "引擎并发、自我进化开关、安全护栏、流量代理、外部情报源、MCP 与自定义扩展。",
+                "groups": [
+                    {
+                        "key": "engine_auto",
+                        "label": "执行引擎与自我进化",
+                        "fields": [
+                            { "key": "workers", "label": "单任务默认并发 Worker 数", "type": "number", "min": 1, "max": 64, "default": 3 },
+                            { "key": "task_concurrency_enabled", "label": "限制同时运行任务上限", "type": "boolean", "default": false },
+                            { "key": "task_concurrency_limit", "label": "最大并行任务数", "type": "number", "min": 1, "max": 64, "default": 5 },
+                            { "key": "sandbox_cmd_timeout_secs", "label": "单命令默认超时 (秒)", "type": "number", "min": 5, "max": 600, "default": 120 },
+                            { "key": "auto_plain_report", "label": "任务完成后自动生成人话简报", "type": "boolean", "default": true },
+                            { "key": "auto_evolve", "label": "任务完成后自动复盘并提出进化建议", "type": "boolean", "default": true },
+                            { "key": "constraints_inject_planner", "label": "向 Planner 注入任务约束", "type": "boolean", "default": true },
+                            { "key": "constraints_inject_worker", "label": "向 Worker 注入任务约束", "type": "boolean", "default": true },
+                            { "key": "llm_pool_bind_fallback", "label": "任务绑定模型异常时自动回退池", "type": "boolean", "default": false },
+                            { "key": "llm_record", "label": "录制完整 LLM 调用日志", "type": "boolean", "default": false },
+                            { "key": "python_interpreter", "label": "Python 解释器路径", "type": "python_path", "placeholder": "python3" }
+                        ]
+                    },
+                    {
+                        "key": "traffic_mitm",
+                        "label": "MITM 流量录制与证书",
+                        "panel": "mitm_ca",
+                        "fields": [
+                            { "key": "traffic_capture", "label": "开启 MITM 代理流量录制", "type": "boolean", "default": true },
+                            { "key": "agent_traffic_binding", "label": "自动绑定代理流量到发现记录", "type": "boolean", "default": false }
+                        ]
+                    },
+                    {
+                        "key": "web_search",
+                        "label": "在线搜索与外部情报凭证",
+                        "panel": "intel_creds",
+                        "fields": [
+                            { "key": "web_search_enabled", "label": "启用在线搜索工具", "type": "boolean", "default": false },
+                            { "key": "web_search_backend", "label": "搜索引擎后端", "type": "select", "options": ["ddgs", "brave", "tavily"], "default": "ddgs" },
+                            { "key": "web_search_proxy", "label": "搜索专用代理 URL", "type": "string", "placeholder": "留空则直连" },
+                            { "key": "brave_search_api_key", "label": "Brave Search API Key", "type": "secret" },
+                            { "key": "tavily_search_api_key", "label": "Tavily API Key", "type": "secret" }
+                        ]
+                    },
+                    {
+                        "key": "notify_cfg",
+                        "label": "通知推送与摘要频率",
+                        "panel": "notify_channels",
+                        "fields": [
+                            { "key": "notify_enabled", "label": "开启告警与结果推送", "type": "boolean", "default": true },
+                            { "key": "notify_public_base_url", "label": "回调/外链公网基址", "type": "string", "placeholder": "https://sec.example.com" },
+                            { "key": "notify_digest_interval_min", "label": "汇总推送间隔 (分钟)", "type": "number", "min": 1, "max": 1440, "default": 15 }
+                        ]
+                    },
+                    { "key": "guard_panel", "label": "安全护栏与资产黑名单", "panel": "guard_blacklist", "fields": [] },
+                    { "key": "mcp_panel", "label": "MCP 服务接入", "panel": "mcp_servers", "fields": [] },
+                    { "key": "ops_panel", "label": "定时巡检、日志与沙箱运行态", "panel": "ops_monitor", "fields": [] },
+                    { "key": "ext_kv", "label": "可扩展自定义参数 (ext.*)", "panel": "ext_kv", "fields": [] }
+                ]
+            }
+        ]
+    }))
 }
 
 fn bad_req(msg: impl Into<String>) -> axum::response::Response {
@@ -256,11 +383,60 @@ pub async fn put_settings(
         ("constraints_inject_worker", req.constraints_inject_worker),
         ("web_search_enabled", req.web_search_enabled),
         ("notify_enabled", req.notify_enabled),
+        ("auto_plain_report", req.auto_plain_report),
+        ("auto_evolve", req.auto_evolve),
     ] {
         if let Some(v) = val_opt
             && let Err(e) = state.set_bool_setting(key, v)
         {
             return bad_req(e);
+        }
+    }
+
+    if let Some(secs) = req.sandbox_cmd_timeout_secs {
+        if !(5..=600).contains(&secs) {
+            return bad_req("sandbox_cmd_timeout_secs 需在 5 到 600 秒之间");
+        }
+        if let Err(e) = state
+            .storage
+            .set_setting("sandbox_cmd_timeout_secs", &secs.to_string())
+        {
+            return bad_req(e.to_string());
+        }
+    }
+    if let Some(ref ak) = req.default_agent_key {
+        let clean = ak.trim();
+        if !clean.is_empty()
+            && let Err(e) = state.storage.set_setting("default_agent_key", clean)
+        {
+            return bad_req(e.to_string());
+        }
+    }
+    if let Some(ref ext_map) = req.ext {
+        for (sub_key, val) in ext_map {
+            let clean = sub_key.trim();
+            if clean.is_empty()
+                || clean.len() > 64
+                || !clean
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            {
+                return bad_req(format!("非法的扩展配置键: {clean}"));
+            }
+            let full_key = format!("ext.{clean}");
+            if val.is_null() {
+                if let Err(e) = state.storage.delete_setting(&full_key) {
+                    return bad_req(e.to_string());
+                }
+            } else {
+                let s = match val {
+                    Value::String(st) => st.clone(),
+                    other => other.to_string(),
+                };
+                if let Err(e) = state.storage.set_setting(&full_key, &s) {
+                    return bad_req(e.to_string());
+                }
+            }
         }
     }
 
@@ -347,17 +523,29 @@ pub async fn test_proxy(
             "latency_ms": t0.elapsed().as_millis() as u64,
         }))
         .into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "ok": false,
-                "proxy_url": clean_proxy.unwrap_or_default(),
-                "target_url": target,
-                "latency_ms": t0.elapsed().as_millis() as u64,
-                "error": e.to_string(),
-            })),
-        )
-            .into_response(),
+        Err(e) => {
+            let mut chain = vec![e.to_string()];
+            let mut cur: Option<&(dyn std::error::Error + 'static)> =
+                std::error::Error::source(&e);
+            while let Some(src) = cur {
+                let msg = src.to_string();
+                if !chain.iter().any(|x| x == &msg) {
+                    chain.push(msg);
+                }
+                cur = src.source();
+            }
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "ok": false,
+                    "proxy_url": clean_proxy.unwrap_or_default(),
+                    "target_url": target,
+                    "latency_ms": t0.elapsed().as_millis() as u64,
+                    "error": chain.join(" -> "),
+                })),
+            )
+                .into_response()
+        }
     }
 }
 

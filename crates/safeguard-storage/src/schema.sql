@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS assets (
     status_code     INTEGER NOT NULL DEFAULT 0,
     title           TEXT NOT NULL DEFAULT '',
     props_zstd      BLOB,
+    category        TEXT NOT NULL DEFAULT '',
+    category_locked INTEGER NOT NULL DEFAULT 0,
+    triage_status   TEXT NOT NULL DEFAULT 'unprocessed',
+    tags_json       TEXT NOT NULL DEFAULT '[]',
     first_seen      INTEGER NOT NULL,
     last_seen       INTEGER NOT NULL
 );
@@ -76,6 +80,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     category_id     INTEGER,
     llm_profile_id  INTEGER,
     token_budget    INTEGER NOT NULL DEFAULT 0,
+    agent_key       TEXT NOT NULL DEFAULT 'worker',
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL
 );
@@ -445,6 +450,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     title      TEXT NOT NULL DEFAULT '新对话',
     profile_id INTEGER,
     task_id    INTEGER,
+    agent_key  TEXT NOT NULL DEFAULT 'dispatcher',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -454,9 +460,72 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
     conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     role            TEXT NOT NULL CHECK (role IN ('user','assistant','system')),
     content         TEXT NOT NULL DEFAULT '',
+    tool_calls_json TEXT NOT NULL DEFAULT '[]',
     created_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_conv_msgs_cid ON conversation_messages(conversation_id, id ASC);
+
+CREATE TABLE IF NOT EXISTS agents (
+    key              TEXT PRIMARY KEY,
+    name             TEXT NOT NULL,
+    role             TEXT NOT NULL DEFAULT 'specialist',
+    description      TEXT NOT NULL DEFAULT '',
+    avatar           TEXT NOT NULL DEFAULT 'bot',
+    color            TEXT NOT NULL DEFAULT 'cyan',
+    is_builtin       INTEGER NOT NULL DEFAULT 0,
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    system_prompt    TEXT NOT NULL DEFAULT '',
+    wrapup_prompt    TEXT NOT NULL DEFAULT '',
+    tool_groups_json TEXT NOT NULL DEFAULT '[]',
+    tools_json       TEXT NOT NULL DEFAULT '[]',
+    scripts_json     TEXT NOT NULL DEFAULT '[]',
+    skills_json      TEXT NOT NULL DEFAULT '[]',
+    mcp_servers_json TEXT NOT NULL DEFAULT '[]',
+    llm_profile_id   INTEGER,
+    max_turns        INTEGER NOT NULL DEFAULT 20,
+    timeout_seconds  INTEGER NOT NULL DEFAULT 300,
+    config_json      TEXT NOT NULL DEFAULT '{}',
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS action_reports (
+    id             INTEGER PRIMARY KEY,
+    task_id        INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+    title          TEXT NOT NULL,
+    risk_level     TEXT NOT NULL DEFAULT 'info' CHECK (risk_level IN ('critical','high','medium','low','info')),
+    status         TEXT NOT NULL DEFAULT 'unread' CHECK (status IN ('unread','read','archived')),
+    asset_count    INTEGER NOT NULL DEFAULT 0,
+    finding_count  INTEGER NOT NULL DEFAULT 0,
+    asset_ids_json TEXT NOT NULL DEFAULT '[]',
+    what_is_it     TEXT NOT NULL DEFAULT '',
+    what_can_it_do TEXT NOT NULL DEFAULT '',
+    how_to_use     TEXT NOT NULL DEFAULT '',
+    next_steps     TEXT NOT NULL DEFAULT '',
+    markdown       TEXT NOT NULL DEFAULT '',
+    generated_by   TEXT NOT NULL DEFAULT 'reporter',
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_action_reports_ts ON action_reports(id DESC);
+CREATE INDEX IF NOT EXISTS idx_action_reports_task ON action_reports(task_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS evolution_proposals (
+    id             INTEGER PRIMARY KEY,
+    kind           TEXT NOT NULL CHECK (kind IN ('prompt_improve','script_create','script_improve','skill_create','skill_improve','workflow_tune')),
+    target_key     TEXT NOT NULL DEFAULT '',
+    title          TEXT NOT NULL,
+    rationale      TEXT NOT NULL DEFAULT '',
+    evidence_json  TEXT NOT NULL DEFAULT '{}',
+    before_text    TEXT NOT NULL DEFAULT '',
+    after_text     TEXT NOT NULL DEFAULT '',
+    payload_json   TEXT NOT NULL DEFAULT '{}',
+    status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','applied','rejected')),
+    source_task_id INTEGER,
+    created_at     INTEGER NOT NULL,
+    applied_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_evolution_status ON evolution_proposals(status, id DESC);
 
 CREATE TABLE IF NOT EXISTS agent_configs (
     agent_key     TEXT PRIMARY KEY,
@@ -483,6 +552,15 @@ CREATE TABLE IF NOT EXISTS custom_tools (
     params_schema_json TEXT NOT NULL DEFAULT '{}',
     enabled            INTEGER NOT NULL DEFAULT 1,
     timeout_seconds    INTEGER NOT NULL DEFAULT 30,
+    category           TEXT NOT NULL DEFAULT 'general',
+    language           TEXT NOT NULL DEFAULT 'bash',
+    script_body        TEXT NOT NULL DEFAULT '',
+    tags_json          TEXT NOT NULL DEFAULT '[]',
+    use_count          INTEGER NOT NULL DEFAULT 0,
+    success_count      INTEGER NOT NULL DEFAULT 0,
+    avg_duration_ms    INTEGER NOT NULL DEFAULT 0,
+    last_used_at       INTEGER NOT NULL DEFAULT 0,
+    source             TEXT NOT NULL DEFAULT 'manual',
     updated_at         INTEGER NOT NULL
 );
 

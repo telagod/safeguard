@@ -390,6 +390,7 @@ async fn handle_asset(cfg: AppConfig, action: AssetCmd) -> Result<()> {
                         title: String::new(),
                         company_id,
                         props: AssetProps::default(),
+                        ..Default::default()
                     });
                 }
             }

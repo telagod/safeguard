@@ -39,6 +39,7 @@ pub fn run_benchmarks(asset_count: usize, keep_dir: Option<PathBuf>) -> Result<(
             title: format!("Service #{uniq}"),
             company_id: None,
             props: AssetProps::default(),
+            ..Default::default()
         });
     }
 

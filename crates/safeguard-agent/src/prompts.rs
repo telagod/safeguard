@@ -1,6 +1,7 @@
 use safeguard_core::skills::SkillMeta;
 use safeguard_storage::Storage;
 use safeguard_storage::exploration::GraphOverview;
+use safeguard_storage::orchestration_ext::{AgentRecord, CustomTool};
 
 pub fn planner_system_prompt_for(
     storage: &Storage,
@@ -96,7 +97,8 @@ pub fn worker_system_prompt(
          进程与执行纪律：\n\
          - 严禁使用 nohup / setsid / disown / screen / tmux 或末尾 `&` 启动脱离托管的后台长驻进程（命令结束时残留子进程会被强制回收）。\n\
          - 严禁拉起宿主机容器（docker/podman）、虚拟机/模拟器（qemu/emulator）或系统计划任务（crontab/at）。\n\
-         - 长耗时探测请拆分为有明确超时上限的前台短命令；确需交互式长连接时使用 shell_open，并在完成后及时调用 shell_close 关闭。\n\n",
+         - 长耗时探测请拆分为有明确超时上限的前台短命令；确需交互式长连接时使用 shell_open，并在完成后及时调用 shell_close 关闭。\n\
+         - 优先调用 list_scripts 复用脚本库中的现成脚本（custom__*）；若摸索出通用高价值探测脚本，及时调用 save_reusable_script 沉淀进脚本库。\n\n",
     );
     out.push_str(&format!("## 总目标上下文\n{task_goal}\n"));
     if !constraints.is_empty() {
@@ -127,4 +129,80 @@ pub fn main_agent_system_prompt(overview: &GraphOverview) -> String {
         overview.coverage.scoped_total,
         overview.coverage.coverage_pct
     )
+}
+
+pub fn agent_system_prompt_for(
+    agent: &AgentRecord,
+    context_summary: &str,
+    skills: &[SkillMeta],
+    scripts: &[CustomTool],
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "你是 Safeguard 平台的「{}」（key=`{}`，角色=`{}`）。\n{}\n\n",
+        agent.name, agent.key, agent.role, agent.description
+    ));
+
+    if !agent.system_prompt.trim().is_empty() {
+        out.push_str("## 专属指令\n");
+        out.push_str(agent.system_prompt.trim());
+        out.push_str("\n\n");
+    }
+
+    match agent.role.as_str() {
+        "dispatcher" => out.push_str(
+            "## 调度与进化原则\n\
+             - 你可以在对话中直接查询 8 大专业分类资产、查看任务/漏洞/简报，并调用 dispatch_task 指派合适 Agent 处理资产。\n\
+             - 优先复用脚本库，发现流程缺口或高效方法时主动调用 save_reusable_script / save_skill / propose_evolution 让系统持续进化。\n\
+             - 给用户汇报成果时坚持大白话，只讲「是什么、能做什么、怎么用」。\n\n",
+        ),
+        "reporter" => out.push_str(
+            "## 人话简报规范\n\
+             - 生成任何报告必须简明扼要、说人话，绝不堆砌冗长套话或套用空洞术语。\n\
+             - 结构聚焦三件事：这是什么（本质）、能做什么（实际价值/影响）、怎么用（可复制的命令或 URL）。\n\n",
+        ),
+        "worker" | "specialist" => out.push_str(
+            "## 执行纪律\n\
+             - 严格禁止捏造未验证的结果；发现漏洞调用 report_finding，新资产调用 insert_assets，关键观察调用 record_fact。\n\
+             - 禁止使用 nohup / setsid / disown / screen / tmux 或后台 `&` 脱管进程，长任务拆分为短超时命令。\n\
+             - 优先复用脚本库中的 custom__* 工具；沉淀通用新脚本请调用 save_reusable_script。\n\n",
+        ),
+        _ => {}
+    }
+
+    if !context_summary.trim().is_empty() {
+        out.push_str("## 当前实时态势\n");
+        out.push_str(context_summary.trim());
+        out.push_str("\n\n");
+    }
+
+    if !scripts.is_empty() {
+        out.push_str("## 可复用脚本库 (优先调用 custom__*)\n");
+        for s in scripts.iter().take(24) {
+            if !s.enabled {
+                continue;
+            }
+            out.push_str(&format!(
+                "- `custom__{}` [{} | 用过{}次]: {}\n",
+                s.key, s.category, s.use_count, s.description
+            ));
+        }
+        out.push('\n');
+    }
+
+    if !skills.is_empty() {
+        out.push_str("## 可用技能 (read_skill)\n");
+        for s in skills {
+            out.push_str(&format!("- `{}`: {}\n", s.name, s.description));
+        }
+        out.push('\n');
+    }
+
+    if !agent.wrapup_prompt.trim().is_empty() {
+        out.push_str("## 收尾指导\n");
+        out.push_str(agent.wrapup_prompt.trim());
+        out.push('\n');
+    }
+
+    out
 }

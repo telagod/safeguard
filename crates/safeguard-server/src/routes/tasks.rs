@@ -25,6 +25,9 @@ pub struct CreateTaskReq {
     pub auto_start: bool,
     #[serde(default)]
     pub timeout_seconds: i64,
+    pub agent_key: Option<String>,
+    #[serde(default)]
+    pub asset_ids: Vec<i64>,
 }
 
 fn default_workers() -> usize {
@@ -108,13 +111,21 @@ pub async fn create_task(
     State(state): State<AppState>,
     Json(req): Json<CreateTaskReq>,
 ) -> impl IntoResponse {
-    match state.storage.create_task_with_timeout(
+    let agent_key = req
+        .agent_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("worker");
+    match state.storage.create_task_full(
         &req.title,
         &req.goal,
         &req.description,
         req.max_workers,
         &req.collection_ids,
+        &req.asset_ids,
         req.timeout_seconds,
+        agent_key,
     ) {
         Ok(task) => {
             if req.auto_start {

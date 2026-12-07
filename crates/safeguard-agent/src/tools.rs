@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::Client;
-use safeguard_core::asset::{AssetFilter, AssetInput, AssetKind, ScopeKind};
+use safeguard_core::asset::{
+    AssetCategory, AssetFilter, AssetInput, AssetKind, AssetTriageStatus, ScopeKind,
+};
 use safeguard_core::exploration::{EdgeRel, NodeKind, ServerEvent, Severity};
 use safeguard_core::skills::read_skill_body;
 use safeguard_core::text::truncate_utf8;
@@ -14,6 +16,8 @@ use safeguard_llm::ToolDef;
 use safeguard_storage::Storage;
 use safeguard_storage::assets::BatchUpsertOptions;
 use safeguard_storage::exploration::NewFinding;
+use safeguard_storage::orchestration_ext::SaveCustomTool;
+use safeguard_storage::reports_evolution::{NewActionReport, NewEvolutionProposal};
 use safeguard_storage::traffic::TrafficFilter;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -52,6 +56,16 @@ pub trait EngineControl: Send + Sync {
     fn steer_worker(&self, intent_id: i64, msg: String) -> bool;
     fn kill_worker(&self, intent_id: i64) -> bool;
     fn revive_task(&self, task_id: i64);
+    fn dispatch_task(
+        &self,
+        title: String,
+        goal: String,
+        agent_key: String,
+        asset_ids: Vec<i64>,
+        collection_ids: Vec<i64>,
+        max_workers: usize,
+    ) -> Result<i64, String>;
+    fn control_task_sync(&self, task_id: i64, action: String) -> Result<(), String>;
 }
 
 pub struct ToolContext {
@@ -266,6 +280,18 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
         "read_skill" => exec_read_skill(ctx, input),
         "shodan_host_lookup" => exec_shodan_host_lookup(ctx, input).await,
         "submit_retest_verdict" => exec_submit_retest(ctx, input),
+        "list_tasks" => exec_list_tasks(ctx, input),
+        "dispatch_task" => exec_dispatch_task(ctx, input),
+        "control_task" => exec_control_task(ctx, input),
+        "list_agents" => exec_list_agents(ctx),
+        "list_scripts" => exec_list_scripts(ctx, input),
+        "save_reusable_script" => exec_save_reusable_script(ctx, input),
+        "save_skill" => exec_save_skill(ctx, input),
+        "update_asset_triage" => exec_update_asset_triage(ctx, input),
+        "list_reports" => exec_list_reports(ctx, input),
+        "generate_action_report" => exec_generate_action_report(ctx, input),
+        "analyze_evolution" => exec_analyze_evolution(ctx, input).await,
+        "propose_evolution" => exec_propose_evolution(ctx, input),
         other if other.starts_with("mcp__") => exec_mcp_tool(ctx, other, input).await,
         other if other.starts_with("custom__") => exec_custom_tool(ctx, &other["custom__".len()..], input).await,
         other => (format!("unknown tool: {other}"), true),
@@ -771,7 +797,8 @@ fn exec_expand_digest(ctx: &ToolContext, input: &Value) -> (String, bool) {
 
 fn exec_list_findings(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let lim = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-    match ctx.storage.list_findings(Some(ctx.task_id), lim) {
+    let tid = (ctx.task_id > 0).then_some(ctx.task_id);
+    match ctx.storage.list_findings(tid, lim) {
         Ok(items) => (serde_json::to_string(&items).unwrap_or_default(), false),
         Err(e) => (e.to_string(), true),
     }
@@ -790,12 +817,23 @@ fn exec_query_assets(ctx: &ToolContext, input: &Value) -> (String, bool) {
         .get("kind")
         .and_then(|v| v.as_str())
         .and_then(|s| AssetKind::parse_str(s).ok());
+    let category = input
+        .get("category")
+        .and_then(|v| v.as_str())
+        .and_then(|s| AssetCategory::parse_str(s).ok());
+    let triage_status = input
+        .get("triage_status")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let global = input.get("global").and_then(|v| v.as_bool()).unwrap_or(false);
     let query = input.get("query").and_then(|v| v.as_str()).map(str::to_string);
     let limit = input.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
 
     match ctx.storage.list_assets(&AssetFilter {
-        task_id: Some(ctx.task_id),
+        task_id: (ctx.task_id > 0 && !global).then_some(ctx.task_id),
         kind,
+        category,
+        triage_status,
         query,
         limit,
         ..Default::default()
@@ -1346,31 +1384,562 @@ async fn exec_custom_tool(ctx: &ToolContext, key: &str, input: &Value) -> (Strin
     if !tool.enabled {
         return (format!("custom tool '{key}' is disabled"), true);
     }
-    let mut cmd = tool.command_template.clone();
+    let mut cmd = if tool.command_template.trim().is_empty() {
+        "{{script}}".to_string()
+    } else {
+        tool.command_template.clone()
+    };
     let mut envs = Vec::new();
+    let bl = ctx.storage.blacklist_index();
     if let Some(obj) = input.as_object() {
         for (k, v) in obj {
             let raw_val = match v {
                 Value::String(s) => s.clone(),
                 _ => v.to_string(),
             };
+            if let Some(hit) = bl.scan_text(&raw_val) {
+                return (
+                    format!(
+                        "Blocked by Safeguard Asset Blacklist ({}): {}",
+                        hit.name, hit.pattern
+                    ),
+                    true,
+                );
+            }
             let quoted = shell_quote_single(&raw_val);
             cmd = cmd.replace(&format!("{{{{{k}}}}}"), &quoted);
             let env_k: String = k
                 .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_uppercase()
+                    } else {
+                        '_'
+                    }
+                })
                 .collect();
             envs.push((format!("SG_ARG_{env_k}"), raw_val));
         }
     }
-    let bl = ctx.storage.blacklist_index();
+
+    if !tool.script_body.trim().is_empty() {
+        let ws = task_workspace_root(&ctx.data_dir, ctx.task_id);
+        let ext = if tool.language.eq_ignore_ascii_case("python") {
+            "py"
+        } else {
+            "sh"
+        };
+        let rel = format!(".scripts/{key}.{ext}");
+        if let Err(e) = ws_write(&ws, &rel, &tool.script_body) {
+            return (format!("failed to stage script body: {e}"), true);
+        }
+        let abs = ws.join(&rel);
+        let py_bin = ctx
+            .storage
+            .get_setting("python_interpreter")
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "python3".to_string());
+        let runner = match tool.language.trim().to_ascii_lowercase().as_str() {
+            "python" | "py" => py_bin,
+            "sh" => "sh".to_string(),
+            _ => "bash".to_string(),
+        };
+        let run_expr = format!("{} {}", runner, shell_quote_single(&abs.display().to_string()));
+        if cmd.contains("{{script}}") {
+            cmd = cmd.replace("{{script}}", &run_expr);
+        } else {
+            cmd = format!("{run_expr} && {cmd}");
+        }
+    }
+
     if let Some(hit) = bl.scan_text(&cmd) {
         return (
-            format!("Blocked by Safeguard Asset Blacklist ({}): {}", hit.name, hit.pattern),
+            format!(
+                "Blocked by Safeguard Asset Blacklist ({}): {}",
+                hit.name, hit.pattern
+            ),
             true,
         );
     }
-    run_shell_cmd(ctx, &cmd, tool.timeout_seconds.max(1) as u64, &envs).await
+    let t0 = std::time::Instant::now();
+    let (out, is_err) = run_shell_cmd(ctx, &cmd, tool.timeout_seconds.max(1) as u64, &envs).await;
+    let elapsed_ms = t0.elapsed().as_millis() as i64;
+    let _ = ctx.storage.record_script_run(key, !is_err, elapsed_ms);
+    (out, is_err)
+}
+
+fn exec_list_tasks(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let lim = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+    match ctx.storage.list_tasks() {
+        Ok(list) => {
+            let slice: Vec<_> = list.into_iter().take(lim.clamp(1, 100)).collect();
+            (serde_json::to_string(&slice).unwrap_or_default(), false)
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_dispatch_task(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(ctrl) = &ctx.engine_ctrl else {
+        return ("engine control unavailable".into(), true);
+    };
+    let Some(goal) = input
+        .get("goal")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return ("missing goal".into(), true);
+    };
+    let title = input
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| truncate_utf8(goal, 48).to_string());
+    let agent_key = input
+        .get("agent_key")
+        .and_then(|v| v.as_str())
+        .unwrap_or("worker")
+        .to_string();
+    let mut asset_ids: Vec<i64> = input
+        .get("asset_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default();
+    if asset_ids.is_empty()
+        && let Some(cat_raw) = input.get("category").and_then(|v| v.as_str())
+        && let Ok(cat) = AssetCategory::parse_str(cat_raw)
+    {
+        let only_unproc = input
+            .get("only_unprocessed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        asset_ids = ctx
+            .storage
+            .list_asset_ids_by_category(cat, only_unproc, 200)
+            .unwrap_or_default();
+    }
+    let collection_ids: Vec<i64> = input
+        .get("collection_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default();
+    let max_workers = input
+        .get("max_workers")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(3)
+        .clamp(1, 16) as usize;
+
+    match ctrl.dispatch_task(
+        title,
+        goal.to_string(),
+        agent_key.clone(),
+        asset_ids.clone(),
+        collection_ids,
+        max_workers,
+    ) {
+        Ok(tid) => (
+            json!({
+                "task_id": tid,
+                "agent_key": agent_key,
+                "attached_assets": asset_ids.len(),
+                "status": "running"
+            })
+            .to_string(),
+            false,
+        ),
+        Err(e) => (e, true),
+    }
+}
+
+fn exec_control_task(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(ctrl) = &ctx.engine_ctrl else {
+        return ("engine control unavailable".into(), true);
+    };
+    let Some(tid) = input.get("task_id").and_then(|v| v.as_i64()) else {
+        return ("missing task_id".into(), true);
+    };
+    let Some(action) = input.get("action").and_then(|v| v.as_str()) else {
+        return ("missing action".into(), true);
+    };
+    match ctrl.control_task_sync(tid, action.to_string()) {
+        Ok(()) => (json!({"ok": true, "task_id": tid, "action": action}).to_string(), false),
+        Err(e) => (e, true),
+    }
+}
+
+fn exec_list_agents(ctx: &ToolContext) -> (String, bool) {
+    match ctx.storage.list_agents() {
+        Ok(list) => {
+            let brief: Vec<Value> = list
+                .into_iter()
+                .map(|a| {
+                    json!({
+                        "key": a.key,
+                        "name": a.name,
+                        "role": a.role,
+                        "enabled": a.enabled,
+                        "description": a.description,
+                        "tool_groups": a.tool_groups,
+                        "scripts_count": a.scripts.len(),
+                        "skills_count": a.skills.len(),
+                    })
+                })
+                .collect();
+            (serde_json::to_string(&brief).unwrap_or_default(), false)
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_list_scripts(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let cat_filter = input
+        .get("category")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let q_filter = input
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    match ctx.storage.list_custom_tools() {
+        Ok(list) => {
+            let filtered: Vec<_> = list
+                .into_iter()
+                .filter(|s| {
+                    if let Some(ref c) = cat_filter
+                        && s.category.to_ascii_lowercase() != *c
+                    {
+                        return false;
+                    }
+                    if let Some(ref q) = q_filter {
+                        let hay = format!(
+                            "{} {} {} {}",
+                            s.key,
+                            s.name,
+                            s.description,
+                            s.tags.join(" ")
+                        )
+                        .to_ascii_lowercase();
+                        if !hay.contains(q) {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .collect();
+            (serde_json::to_string(&filtered).unwrap_or_default(), false)
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_save_reusable_script(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(key) = input.get("key").and_then(|v| v.as_str()) else {
+        return ("missing key".into(), true);
+    };
+    let Some(name) = input.get("name").and_then(|v| v.as_str()) else {
+        return ("missing name".into(), true);
+    };
+    let script_body = input
+        .get("script_body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let command_template = input
+        .get("command_template")
+        .and_then(|v| v.as_str())
+        .unwrap_or("{{script}}")
+        .to_string();
+    let tags: Vec<String> = input
+        .get("tags")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let req = SaveCustomTool {
+        key: key.to_string(),
+        name: name.to_string(),
+        description: input
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        command_template,
+        params_schema_json: input
+            .get("params_schema_json")
+            .and_then(|v| v.as_str())
+            .unwrap_or(r#"{"type":"object","properties":{"target":{"type":"string"}}}"#)
+            .to_string(),
+        enabled: true,
+        timeout_seconds: input
+            .get("timeout_seconds")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(45) as i32,
+        category: input
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("general")
+            .to_string(),
+        language: input
+            .get("language")
+            .and_then(|v| v.as_str())
+            .unwrap_or("bash")
+            .to_string(),
+        script_body,
+        tags,
+        source: "agent".into(),
+    };
+    match ctx.storage.save_custom_tool(&req) {
+        Ok(saved) => (
+            json!({ "saved": true, "key": saved.key, "tool_name": format!("custom__{}", saved.key) }).to_string(),
+            false,
+        ),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_save_skill(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(name_raw) = input.get("name").and_then(|v| v.as_str()) else {
+        return ("missing name".into(), true);
+    };
+    let name = name_raw.trim();
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return (
+            "skill name must be 1..=64 chars of [a-zA-Z0-9_-]".into(),
+            true,
+        );
+    }
+    let Some(content) = input.get("content").and_then(|v| v.as_str()) else {
+        return ("missing content".into(), true);
+    };
+    let dir = ctx.skill_dir.join(name);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return (format!("create skill dir: {e}"), true);
+    }
+    let body = if content.trim_start().starts_with("---") {
+        content.to_string()
+    } else {
+        format!("---\nname: {name}\ndescription: {name}\n---\n\n{content}")
+    };
+    match std::fs::write(dir.join("SKILL.md"), body) {
+        Ok(()) => (json!({ "saved": true, "name": name }).to_string(), false),
+        Err(e) => (format!("write SKILL.md: {e}"), true),
+    }
+}
+
+fn exec_update_asset_triage(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let ids: Vec<i64> = input
+        .get("asset_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return ("missing asset_ids".into(), true);
+    }
+    let cat = match input.get("category").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => match AssetCategory::parse_str(raw) {
+            Ok(c) => Some(c),
+            Err(e) => return (e.to_string(), true),
+        },
+        _ => None,
+    };
+    let triage = match input.get("triage_status").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => match AssetTriageStatus::parse_str(raw) {
+            Ok(ts) => Some(ts.as_str().to_string()),
+            Err(e) => return (e.to_string(), true),
+        },
+        _ => None,
+    };
+    let tags: Option<Vec<String>> = input
+        .get("tags")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        });
+    match ctx
+        .storage
+        .batch_update_assets_triage(&ids, cat, triage.as_deref(), tags.as_deref())
+    {
+        Ok(n) => (json!({ "updated": n }).to_string(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_list_reports(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let status = input.get("status").and_then(|v| v.as_str());
+    let limit = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+    match ctx.storage.list_action_reports(status, None, None, limit) {
+        Ok(items) => (serde_json::to_string(&items).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_generate_action_report(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let task_id = input
+        .get("task_id")
+        .and_then(|v| v.as_i64())
+        .or((ctx.task_id > 0).then_some(ctx.task_id));
+    let asset_ids: Vec<i64> = input
+        .get("asset_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default();
+    let title = input
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("行动分析简报")
+        .to_string();
+    let risk_level = input
+        .get("risk_level")
+        .and_then(|v| v.as_str())
+        .unwrap_or("info")
+        .to_string();
+    let what_is_it = input
+        .get("what_is_it")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let what_can_it_do = input
+        .get("what_can_it_do")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let how_to_use = input
+        .get("how_to_use")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let next_steps = input
+        .get("next_steps")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if what_is_it.trim().is_empty() && how_to_use.trim().is_empty() {
+        return (
+            "please provide plain-language what_is_it and how_to_use".into(),
+            true,
+        );
+    }
+    let markdown = crate::plain_report::render_plain_markdown(
+        &title,
+        &risk_level,
+        &what_is_it,
+        &what_can_it_do,
+        &how_to_use,
+        &next_steps,
+    );
+    let finding_count = task_id
+        .and_then(|tid| ctx.storage.list_findings(Some(tid), 200).ok())
+        .map(|f| f.len() as i64)
+        .unwrap_or(0);
+    match ctx.storage.create_action_report(&NewActionReport {
+        task_id,
+        title,
+        risk_level,
+        asset_count: asset_ids.len() as i64,
+        finding_count,
+        asset_ids,
+        what_is_it,
+        what_can_it_do,
+        how_to_use,
+        next_steps,
+        markdown,
+        generated_by: ctx.worker_name.clone(),
+    }) {
+        Ok(r) => {
+            if let Some(bus) = &ctx.events {
+                let _ = bus.send(ServerEvent::ReportGenerated {
+                    report_id: r.id,
+                    task_id: r.task_id,
+                    title: r.title.clone(),
+                    ts: Storage::now_ts(),
+                });
+            }
+            (serde_json::to_string(&r).unwrap_or_default(), false)
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+async fn exec_analyze_evolution(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let tid = input
+        .get("task_id")
+        .and_then(|v| v.as_i64())
+        .or((ctx.task_id > 0).then_some(ctx.task_id));
+    match crate::evolution::analyze_and_propose(&ctx.storage, &ctx.skill_dir, None, tid).await {
+        Ok(created) => {
+            let pending = ctx
+                .storage
+                .list_evolution_proposals(Some("pending"), 20)
+                .unwrap_or_default();
+            (
+                json!({
+                    "newly_proposed": created.len(),
+                    "pending_total": pending.len(),
+                    "proposals": pending
+                })
+                .to_string(),
+                false,
+            )
+        }
+        Err(e) => (e, true),
+    }
+}
+
+fn exec_propose_evolution(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(kind) = input.get("kind").and_then(|v| v.as_str()) else {
+        return ("missing kind".into(), true);
+    };
+    let Some(target_key) = input.get("target_key").and_then(|v| v.as_str()) else {
+        return ("missing target_key".into(), true);
+    };
+    let Some(title) = input.get("title").and_then(|v| v.as_str()) else {
+        return ("missing title".into(), true);
+    };
+    match ctx.storage.create_evolution_proposal(&NewEvolutionProposal {
+        kind: kind.to_string(),
+        target_key: target_key.to_string(),
+        title: title.to_string(),
+        rationale: input
+            .get("rationale")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        evidence: json!({ "by": ctx.worker_name }),
+        before_text: input
+            .get("before_text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        after_text: input
+            .get("after_text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        payload: input.get("payload").cloned().unwrap_or_else(|| json!({})),
+        source_task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+    }) {
+        Ok(p) => (serde_json::to_string(&p).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
 }
 
 fn shell_quote_single(s: &str) -> String {

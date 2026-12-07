@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use safeguard_core::asset::{Asset, AssetFilter, AttackSurfaceScore, score_asset_priority};
+use safeguard_core::asset::{
+    Asset, AssetCategory, AssetFilter, AttackSurfaceScore, classify_asset, score_asset_priority,
+};
 use safeguard_core::exploration::{
     ActivityEvent, EdgeRel, ExplorationEdge, ExplorationNode, Finding, NodeKind, Severity, Task,
     TaskConstraint, TaskCoverage, TaskStatus,
@@ -106,15 +108,44 @@ impl Storage {
         collection_ids: &[i64],
         timeout_seconds: i64,
     ) -> Result<Task> {
+        self.create_task_full(
+            title,
+            goal,
+            description,
+            max_workers,
+            collection_ids,
+            &[],
+            timeout_seconds,
+            "worker",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_task_full(
+        &self,
+        title: &str,
+        goal: &str,
+        description: &str,
+        max_workers: usize,
+        collection_ids: &[i64],
+        asset_ids: &[i64],
+        timeout_seconds: i64,
+        agent_key: &str,
+    ) -> Result<Task> {
         let now = Self::now_ts();
         let workers = max_workers.clamp(1, 32) as i64;
         let timeout_sec = timeout_seconds.max(0);
+        let clean_agent = if agent_key.trim().is_empty() {
+            "worker"
+        } else {
+            agent_key.trim()
+        };
         self.with_writer(|conn| {
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO tasks(title, goal, description, status, round_no, max_workers, timeout_seconds, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, 'running', 0, ?4, ?5, ?6, ?6)",
-                params![title.trim(), goal.trim(), description.trim(), workers, timeout_sec, now],
+                "INSERT INTO tasks(title, goal, description, status, round_no, max_workers, timeout_seconds, agent_key, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'running', 0, ?4, ?5, ?6, ?7, ?7)",
+                params![title.trim(), goal.trim(), description.trim(), workers, timeout_sec, clean_agent, now],
             )?;
             let task_id = tx.last_insert_rowid();
 
@@ -155,6 +186,21 @@ impl Storage {
                 }
             }
 
+            if !asset_ids.is_empty() {
+                let mut asset_stmt = tx.prepare_cached(
+                    "INSERT INTO task_assets(task_id, asset_id, source_node_id)
+                     VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+                )?;
+                let mut mark_stmt = tx.prepare_cached(
+                    "UPDATE assets SET triage_status = 'processing'
+                     WHERE id = ?1 AND triage_status = 'unprocessed'",
+                )?;
+                for &aid in asset_ids {
+                    asset_stmt.execute(params![task_id, aid, begin_id])?;
+                    let _ = mark_stmt.execute([aid]);
+                }
+            }
+
             let task = scan_task_tx(&tx, task_id)?;
             tx.commit()?;
             Ok(task)
@@ -164,7 +210,7 @@ impl Storage {
     pub fn get_task(&self, task_id: i64) -> Result<Option<Task>> {
         self.with_reader(|conn| {
             conn.query_row(
-                "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, created_at, updated_at
+                "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, agent_key, created_at, updated_at
                  FROM tasks WHERE id = ?1",
                 [task_id],
                 scan_task_row,
@@ -177,12 +223,24 @@ impl Storage {
     pub fn list_tasks(&self) -> Result<Vec<Task>> {
         self.with_reader(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, created_at, updated_at
+                "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, agent_key, created_at, updated_at
                  FROM tasks ORDER BY id DESC",
             )?;
             let rows = stmt.query_map([], scan_task_row)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
+        })
+    }
+
+    pub fn mark_task_assets_done(&self, task_id: i64) -> Result<usize> {
+        self.with_writer(|conn| {
+            let n = conn.execute(
+                "UPDATE assets SET triage_status = 'done'
+                 WHERE id IN (SELECT asset_id FROM task_assets WHERE task_id = ?1)
+                   AND triage_status IN ('unprocessed', 'processing')",
+                [task_id],
+            )?;
+            Ok(n)
         })
     }
 
@@ -763,7 +821,8 @@ impl Storage {
             let mut stmt = conn.prepare_cached(
                 "SELECT a.id, a.kind, a.company_id, a.company_src, a.parent_id, a.host,
                         a.ip_bytes, a.port, a.proto_or_method, a.path, a.status_code,
-                        a.title, a.props_zstd, a.first_seen, a.last_seen
+                        a.title, a.props_zstd, a.category, a.category_locked, a.triage_status,
+                        a.tags_json, a.first_seen, a.last_seen
                  FROM task_assets ta
                  INNER JOIN assets a ON a.id = ta.asset_id
                  WHERE ta.task_id = ?1
@@ -787,6 +846,23 @@ impl Storage {
                     .and_then(|b| decompress_inline(b).ok())
                     .and_then(|raw| serde_json::from_slice(&raw).ok())
                     .unwrap_or_default();
+                let host: String = r.get(5)?;
+                let port = r.get::<_, i64>(7)?.clamp(0, 65535) as u16;
+                let proto_or_method: String = r.get(8)?;
+                let path: String = r.get(9)?;
+                let title: String = r.get(11)?;
+                let cat_s: String = r.get(13)?;
+                let category = if cat_s.trim().is_empty() {
+                    classify_asset(kind, &host, port, &proto_or_method, &path, &title, &props)
+                } else {
+                    AssetCategory::parse_str(&cat_s).unwrap_or_else(|_| {
+                        classify_asset(kind, &host, port, &proto_or_method, &path, &title, &props)
+                    })
+                };
+                let category_locked = r.get::<_, i64>(14)? != 0;
+                let triage_status: String = r.get(15)?;
+                let tags_json: String = r.get(16)?;
+                let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
                 Ok(Asset {
                     id: r.get(0)?,
                     kind,
@@ -797,18 +873,26 @@ impl Storage {
                         "scope".into()
                     },
                     parent_id: r.get(4)?,
-                    host: r.get(5)?,
+                    host,
                     ip: ip_bytes
                         .as_deref()
                         .and_then(safeguard_core::asset::format_ip_bytes),
-                    port: r.get::<_, i64>(7)?.clamp(0, 65535) as u16,
-                    proto_or_method: r.get(8)?,
-                    path: r.get(9)?,
+                    port,
+                    proto_or_method,
+                    path,
                     status_code: r.get::<_, i64>(10)?.clamp(0, 65535) as u16,
-                    title: r.get(11)?,
+                    title,
                     props,
-                    first_seen: r.get(13)?,
-                    last_seen: r.get(14)?,
+                    category,
+                    category_locked,
+                    triage_status: if triage_status.trim().is_empty() {
+                        "unprocessed".into()
+                    } else {
+                        triage_status
+                    },
+                    tags,
+                    first_seen: r.get(17)?,
+                    last_seen: r.get(18)?,
                 })
             })?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -1575,7 +1659,7 @@ impl Storage {
 
 fn scan_task_tx(conn: &Connection, id: i64) -> Result<Task> {
     conn.query_row(
-        "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, created_at, updated_at
+        "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, agent_key, created_at, updated_at
          FROM tasks WHERE id = ?1",
         [id],
         scan_task_row,
@@ -1585,6 +1669,7 @@ fn scan_task_tx(conn: &Connection, id: i64) -> Result<Task> {
 
 fn scan_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     let st: String = r.get(4)?;
+    let ak: String = r.get(12)?;
     Ok(Task {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -1598,8 +1683,13 @@ fn scan_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         category_id: r.get(9)?,
         llm_profile_id: r.get(10)?,
         token_budget: r.get(11)?,
-        created_at: r.get(12)?,
-        updated_at: r.get(13)?,
+        agent_key: if ak.trim().is_empty() {
+            "worker".to_string()
+        } else {
+            ak
+        },
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
     })
 }
 

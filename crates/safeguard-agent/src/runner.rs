@@ -10,6 +10,7 @@ use safeguard_llm::{
 use safeguard_storage::Storage;
 use safeguard_storage::exploration::NewActivity;
 use safeguard_storage::platform_ext::NewLlmCallRecord;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::process::wait_cancelled;
@@ -33,11 +34,21 @@ impl Default for RunOptions {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolTraceEntry {
+    pub tool: String,
+    pub input_preview: String,
+    pub output_preview: String,
+    pub is_error: bool,
+    pub duration_ms: u64,
+}
+
 pub struct RunReport {
     pub final_text: String,
     pub usage: Usage,
     pub counters: RunCounters,
     pub aborted: bool,
+    pub tool_traces: Vec<ToolTraceEntry>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -48,12 +59,41 @@ pub async fn run_agent_loop(
     tools: Vec<ToolDef>,
     ctx: Arc<ToolContext>,
     opts: RunOptions,
+    steer_rx: Option<mpsc::Receiver<String>>,
+    cancel_rx: watch::Receiver<bool>,
+) -> Result<RunReport, LlmError> {
+    run_agent_loop_with_messages(
+        provider,
+        system,
+        vec![Message::user(initial_user_prompt)],
+        tools,
+        ctx,
+        opts,
+        steer_rx,
+        cancel_rx,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_agent_loop_with_messages(
+    provider: DynProvider,
+    system: String,
+    initial_messages: Vec<Message>,
+    tools: Vec<ToolDef>,
+    ctx: Arc<ToolContext>,
+    opts: RunOptions,
     mut steer_rx: Option<mpsc::Receiver<String>>,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<RunReport, LlmError> {
-    let mut messages = vec![Message::user(initial_user_prompt)];
+    let mut messages = if initial_messages.is_empty() {
+        vec![Message::user("请开始执行任务。")]
+    } else {
+        initial_messages
+    };
     let mut total_usage = Usage::default();
     let mut final_text = String::new();
+    let mut tool_traces: Vec<ToolTraceEntry> = Vec::new();
     let deadline = tokio::time::Instant::now() + opts.timeout;
     let mut recent_calls: VecDeque<u64> = VecDeque::with_capacity(4);
     let mut consecutive_waf_blocks = 0usize;
@@ -79,6 +119,7 @@ pub async fn run_agent_loop(
                 usage: total_usage,
                 counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
                 aborted: *cancel_rx.borrow(),
+                tool_traces,
             });
         }
 
@@ -136,6 +177,7 @@ pub async fn run_agent_loop(
                     usage: total_usage,
                     counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
                     aborted: true,
+                    tool_traces,
                 });
             }
         };
@@ -266,6 +308,7 @@ pub async fn run_agent_loop(
             );
 
             let mut tool_c_rx = cancel_rx.clone();
+            let tool_t0 = std::time::Instant::now();
             let tool_res = tokio::select! {
                 res = execute_tool(&ctx, &tool_name, &input) => Some(res),
                 _ = wait_cancelled(&mut tool_c_rx) => None,
@@ -276,8 +319,17 @@ pub async fn run_agent_loop(
                     usage: total_usage,
                     counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
                     aborted: true,
+                    tool_traces,
                 });
             };
+            let tool_ms = tool_t0.elapsed().as_millis() as u64;
+            tool_traces.push(ToolTraceEntry {
+                tool: tool_name.clone(),
+                input_preview: truncate(&input.to_string(), 320),
+                output_preview: truncate(&out, 512),
+                is_error: is_err,
+                duration_ms: tool_ms,
+            });
 
             // Adaptive WAF / rate-limit pivot hint after consecutive target blocks
             let lower = out.to_ascii_lowercase();
@@ -344,6 +396,7 @@ pub async fn run_agent_loop(
         usage: total_usage,
         counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
         aborted: false,
+        tool_traces,
     })
 }
 
@@ -500,19 +553,21 @@ fn emit_activity(
     output_tokens: i64,
     cache_read_tokens: i64,
 ) {
-    let _ = ctx.storage.record_activity(&NewActivity {
-        task_id: ctx.task_id,
-        node_id: ctx.owner_node_id,
-        worker: ctx.worker_name.clone(),
-        kind: kind.to_string(),
-        tool: tool.to_string(),
-        is_error,
-        summary: summary.clone(),
-        detail: detail.to_string(),
-        input_tokens,
-        output_tokens,
-        cache_read_tokens,
-    });
+    if ctx.task_id > 0 {
+        let _ = ctx.storage.record_activity(&NewActivity {
+            task_id: ctx.task_id,
+            node_id: ctx.owner_node_id,
+            worker: ctx.worker_name.clone(),
+            kind: kind.to_string(),
+            tool: tool.to_string(),
+            is_error,
+            summary: summary.clone(),
+            detail: detail.to_string(),
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+        });
+    }
     if let Some(bus) = &ctx.events {
         let _ = bus.send(ServerEvent::Activity {
             task_id: ctx.task_id,

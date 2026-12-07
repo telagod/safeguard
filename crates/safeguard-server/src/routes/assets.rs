@@ -2,7 +2,8 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use safeguard_core::asset::{AssetFilter, AssetInput, AssetKind, ScopeKind};
+use safeguard_core::asset::{AssetCategory, AssetFilter, AssetInput, AssetKind, ScopeKind};
+use safeguard_core::text::truncate_utf8;
 use safeguard_storage::assets::BatchUpsertOptions;
 use serde::Deserialize;
 use serde_json::json;
@@ -12,6 +13,9 @@ use crate::state::AppState;
 #[derive(Deserialize)]
 pub struct AssetQuery {
     pub kind: Option<String>,
+    pub category: Option<String>,
+    pub triage_status: Option<String>,
+    pub tag: Option<String>,
     pub company_id: Option<i64>,
     pub task_id: Option<i64>,
     pub collection_id: Option<i64>,
@@ -55,8 +59,15 @@ pub async fn list_assets(
     Query(q): Query<AssetQuery>,
 ) -> impl IntoResponse {
     let kind = q.kind.as_deref().and_then(|s| AssetKind::parse_str(s).ok());
+    let category = q
+        .category
+        .as_deref()
+        .and_then(|s| AssetCategory::parse_str(s).ok());
     let filter = AssetFilter {
         kind,
+        category,
+        triage_status: q.triage_status,
+        tag: q.tag,
         company_id: q.company_id,
         task_id: q.task_id,
         collection_id: q.collection_id,
@@ -229,6 +240,146 @@ pub async fn list_collections(State(state): State<AppState>) -> impl IntoRespons
         Ok(items) => Json(json!({ "items": items })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn taxonomy(
+    State(state): State<AppState>,
+    Query(q): Query<AssetQuery>,
+) -> impl IntoResponse {
+    match state.storage.asset_taxonomy_summary(q.company_id) {
+        Ok(categories) => Json(json!({
+            "categories": categories,
+            "meta": AssetCategory::all_meta(),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BatchTriageReq {
+    pub asset_ids: Vec<i64>,
+    pub category: Option<String>,
+    pub triage_status: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
+pub async fn batch_triage(
+    State(state): State<AppState>,
+    Json(req): Json<BatchTriageReq>,
+) -> impl IntoResponse {
+    let cat = match req.category.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => match AssetCategory::parse_str(raw) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        },
+        _ => None,
+    };
+    match state.storage.batch_update_assets_triage(
+        &req.asset_ids,
+        cat,
+        req.triage_status.as_deref(),
+        req.tags.as_deref(),
+    ) {
+        Ok(updated) => Json(json!({ "updated": updated })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn reclassify(State(state): State<AppState>) -> impl IntoResponse {
+    match state.storage.reclassify_unlocked_assets() {
+        Ok(updated) => Json(json!({ "reclassified": updated })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AssetsDispatchReq {
+    pub asset_ids: Vec<i64>,
+    #[serde(default)]
+    pub title: String,
+    pub goal: String,
+    pub agent_key: Option<String>,
+    #[serde(default = "default_dispatch_workers")]
+    pub max_workers: usize,
+}
+
+fn default_dispatch_workers() -> usize {
+    3
+}
+
+pub async fn dispatch_assets(
+    State(state): State<AppState>,
+    Json(req): Json<AssetsDispatchReq>,
+) -> impl IntoResponse {
+    if req.asset_ids.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "请先选择至少一个资产" })),
+        )
+            .into_response();
+    }
+    let goal = req.goal.trim();
+    if goal.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "任务目标不能为空" })),
+        )
+            .into_response();
+    }
+    let title = if req.title.trim().is_empty() {
+        truncate_utf8(goal, 48).to_string()
+    } else {
+        req.title.trim().to_string()
+    };
+    let agent_key = req
+        .agent_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("worker");
+    match state.storage.create_task_full(
+        &title,
+        goal,
+        "",
+        req.max_workers,
+        &[],
+        &req.asset_ids,
+        0,
+        agent_key,
+    ) {
+        Ok(task) => {
+            let _ = state.engine.start_task(task.id).await;
+            (
+                StatusCode::CREATED,
+                Json(json!({ "task": task, "attached_assets": req.asset_ids.len() })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),

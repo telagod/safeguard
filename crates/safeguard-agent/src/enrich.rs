@@ -237,6 +237,7 @@ async fn probe_one(
                 title,
                 company_id: asset.company_id,
                 props,
+                ..Default::default()
             },
             false,
             false,
@@ -255,6 +256,7 @@ async fn probe_one(
             title,
             company_id: asset.company_id,
             props,
+            ..Default::default()
         },
         dns_ok,
         http_ok,

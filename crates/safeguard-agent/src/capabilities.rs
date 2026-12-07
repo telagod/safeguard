@@ -1,0 +1,429 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use safeguard_core::skills::{SkillMeta, load_skills};
+use safeguard_llm::ToolDef;
+use safeguard_storage::Storage;
+use safeguard_storage::orchestration_ext::AgentRecord;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::retester::retest_tool_defs;
+use crate::tools::{main_agent_tool_defs, planner_tool_defs, worker_tool_defs};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CapabilityGroupMeta {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub tools: &'static [&'static str],
+}
+
+pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
+    CapabilityGroupMeta {
+        key: "shell",
+        label: "受控沙箱命令行",
+        description: "在 cgroup v2 沙箱与任务工作区中执行短命令、长连接交互 Shell 与读写工作区文件。",
+        tools: &[
+            "Bash",
+            "shell_open",
+            "shell_send",
+            "shell_read",
+            "shell_close",
+            "workspace_list",
+            "workspace_read",
+            "workspace_write",
+        ],
+    },
+    CapabilityGroupMeta {
+        key: "web",
+        label: "HTTP 与端口探测",
+        description: "发起 HTTP/HTTPS 请求、纯 Rust 并发端口探测与 Shodan 被动测绘查询。",
+        tools: &["web_fetch", "tcp_probe", "shodan_host_lookup"],
+    },
+    CapabilityGroupMeta {
+        key: "assets",
+        label: "资产管理与分类归属",
+        description: "按 8 大专业分类检索资产、写入新资产、标注处置状态与管理企业归属范围。",
+        tools: &[
+            "query_assets",
+            "insert_assets",
+            "update_asset_triage",
+            "list_companies",
+            "add_company_scope",
+            "add_task_scope",
+            "list_untested_assets",
+        ],
+    },
+    CapabilityGroupMeta {
+        key: "explore_plan",
+        label: "自主规划与调度图",
+        description: "读取探索态势、维护共享 Todo、派发去重意图、纠偏/终止 Worker 并证明目标。",
+        tools: &[
+            "graph_overview",
+            "list_goals",
+            "node_detail",
+            "expand_digest",
+            "spawn_intent",
+            "prove_goal",
+            "list_running_workers",
+            "steer_worker",
+            "kill_worker",
+            "todo_read",
+            "todo_write",
+            "set_goals",
+            "set_constraints",
+            "add_hint",
+        ],
+    },
+    CapabilityGroupMeta {
+        key: "explore_work",
+        label: "发现上报与轨迹协作",
+        description: "沉淀经工具验证的事实、上报高可信漏洞并检索同类 Worker 执行轨迹。",
+        tools: &[
+            "record_fact",
+            "report_finding",
+            "search_worker_traces",
+            "get_worker_trace",
+        ],
+    },
+    CapabilityGroupMeta {
+        key: "traffic",
+        label: "代理流量检视与留痕",
+        description: "检索 MITM 代理录制流量、分段读取大正文并将关键请求钉选到漏洞。",
+        tools: &[
+            "traffic_search",
+            "traffic_get",
+            "traffic_blob",
+            "bind_finding_traffic",
+        ],
+    },
+    CapabilityGroupMeta {
+        key: "dispatch",
+        label: "任务调度与协同",
+        description: "查看任务列表、指派指定 Agent 处理资产/目标，并支持暂停/恢复/停止任务。",
+        tools: &["list_tasks", "dispatch_task", "control_task", "list_agents"],
+    },
+    CapabilityGroupMeta {
+        key: "scripts",
+        label: "脚本库复用与沉淀",
+        description: "检索复用脚本库并把跑通的高效脚本自动沉淀为可复用的标准工具。",
+        tools: &["list_scripts", "save_reusable_script"],
+    },
+    CapabilityGroupMeta {
+        key: "skills",
+        label: "Skill 手册读写",
+        description: "读取安全测试 Skill 指南，或在发现能力缺口时自动创建/完善 Skill 文档。",
+        tools: &["read_skill", "save_skill"],
+    },
+    CapabilityGroupMeta {
+        key: "report",
+        label: "人话简报与漏洞汇总",
+        description: "查看已确认漏洞与资产，并生成「是什么、能做什么、怎么用」大白话简报。",
+        tools: &["list_reports", "generate_action_report", "list_findings"],
+    },
+    CapabilityGroupMeta {
+        key: "evolution",
+        label: "系统自我进化",
+        description: "复盘工具失败率、高频命令与缺失 Skill，提交提示词、脚本或流程进化提案。",
+        tools: &["analyze_evolution", "propose_evolution"],
+    },
+    CapabilityGroupMeta {
+        key: "retest",
+        label: "漏洞复测裁决",
+        description: "独立复现验证漏洞修复状况并提交 reproducible / fixed / inconclusive 结论。",
+        tools: &["submit_retest_verdict"],
+    },
+];
+
+fn tool_def(name: &str, description: &str, parameters: Value) -> ToolDef {
+    ToolDef {
+        name: name.to_string(),
+        description: description.to_string(),
+        parameters,
+    }
+}
+
+pub fn extra_platform_tool_defs() -> Vec<ToolDef> {
+    vec![
+        tool_def(
+            "list_tasks",
+            "列出近期扫描与分析任务及其状态、轮次和绑定 Agent。",
+            json!({"type":"object","properties":{"limit":{"type":"integer"}}}),
+        ),
+        tool_def(
+            "dispatch_task",
+            "新建并启动任务，指派给特定 Agent 处理指定资产 ID、专业分类或目标描述。",
+            json!({
+                "type":"object",
+                "required":["goal"],
+                "properties":{
+                    "title":{"type":"string"},
+                    "goal":{"type":"string"},
+                    "agent_key":{"type":"string"},
+                    "asset_ids":{"type":"array","items":{"type":"integer"}},
+                    "category":{"type":"string"},
+                    "only_unprocessed":{"type":"boolean"},
+                    "collection_ids":{"type":"array","items":{"type":"integer"}},
+                    "max_workers":{"type":"integer"}
+                }
+            }),
+        ),
+        tool_def(
+            "control_task",
+            "控制指定任务的运行状态（pause / resume / stop）。",
+            json!({
+                "type":"object",
+                "required":["task_id","action"],
+                "properties":{
+                    "task_id":{"type":"integer"},
+                    "action":{"type":"string","enum":["pause","resume","stop"]}
+                }
+            }),
+        ),
+        tool_def(
+            "list_agents",
+            "列出系统内所有已注册 Agent 及其角色、启用状态与能力组合。",
+            json!({"type":"object","properties":{}}),
+        ),
+        tool_def(
+            "list_scripts",
+            "检索可复用脚本库，优先查找现有脚本复用而非每次手写新命令。",
+            json!({"type":"object","properties":{"category":{"type":"string"},"query":{"type":"string"}}}),
+        ),
+        tool_def(
+            "save_reusable_script",
+            "将已验证有效的脚本沉淀进复用脚本库，供后续任务与所有 Agent 直接调用。",
+            json!({
+                "type":"object",
+                "required":["key","name","script_body"],
+                "properties":{
+                    "key":{"type":"string"},
+                    "name":{"type":"string"},
+                    "description":{"type":"string"},
+                    "category":{"type":"string"},
+                    "language":{"type":"string","enum":["bash","python","sh"]},
+                    "script_body":{"type":"string"},
+                    "command_template":{"type":"string"},
+                    "params_schema_json":{"type":"string"},
+                    "timeout_seconds":{"type":"integer"},
+                    "tags":{"type":"array","items":{"type":"string"}}
+                }
+            }),
+        ),
+        tool_def(
+            "save_skill",
+            "创建或更新内置 Skill 指导手册（SKILL.md），沉淀方法论与排查流程。",
+            json!({
+                "type":"object",
+                "required":["name","content"],
+                "properties":{
+                    "name":{"type":"string"},
+                    "content":{"type":"string"}
+                }
+            }),
+        ),
+        tool_def(
+            "update_asset_triage",
+            "批量更新资产的专业分类、处置状态（unprocessed/processing/done/ignored）或标签。",
+            json!({
+                "type":"object",
+                "required":["asset_ids"],
+                "properties":{
+                    "asset_ids":{"type":"array","items":{"type":"integer"}},
+                    "category":{"type":"string"},
+                    "triage_status":{"type":"string","enum":["unprocessed","processing","done","ignored"]},
+                    "tags":{"type":"array","items":{"type":"string"}}
+                }
+            }),
+        ),
+        tool_def(
+            "list_reports",
+            "列出近期生成的「人话行动简报」，支持按状态（unread/read/archived）筛选。",
+            json!({"type":"object","properties":{"status":{"type":"string"},"limit":{"type":"integer"}}}),
+        ),
+        tool_def(
+            "generate_action_report",
+            "为指定任务或一组资产生成大白话行动简报（只讲清楚：是什么、能做什么、怎么用）。",
+            json!({
+                "type":"object",
+                "properties":{
+                    "task_id":{"type":"integer"},
+                    "asset_ids":{"type":"array","items":{"type":"integer"}},
+                    "title":{"type":"string"},
+                    "risk_level":{"type":"string","enum":["critical","high","medium","low","info"]},
+                    "what_is_it":{"type":"string"},
+                    "what_can_it_do":{"type":"string"},
+                    "how_to_use":{"type":"string"},
+                    "next_steps":{"type":"string"}
+                }
+            }),
+        ),
+        tool_def(
+            "analyze_evolution",
+            "检查工具错误热点、高频命令与缺失 Skill 统计，识别自我优化机会。",
+            json!({"type":"object","properties":{"task_id":{"type":"integer"}}}),
+        ),
+        tool_def(
+            "propose_evolution",
+            "向自我进化队列提交一条提示词优化、脚本沉淀或 Skill 补充提案。",
+            json!({
+                "type":"object",
+                "required":["kind","target_key","title","rationale"],
+                "properties":{
+                    "kind":{"type":"string","enum":["prompt_improve","script_create","script_improve","skill_create","skill_improve","workflow_tune"]},
+                    "target_key":{"type":"string"},
+                    "title":{"type":"string"},
+                    "rationale":{"type":"string"},
+                    "before_text":{"type":"string"},
+                    "after_text":{"type":"string"},
+                    "payload":{"type":"object"}
+                }
+            }),
+        ),
+    ]
+}
+
+pub fn all_builtin_tool_defs() -> Vec<ToolDef> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for def in worker_tool_defs()
+        .into_iter()
+        .chain(planner_tool_defs())
+        .chain(main_agent_tool_defs())
+        .chain(retest_tool_defs())
+        .chain(extra_platform_tool_defs())
+    {
+        if seen.insert(def.name.clone()) {
+            out.push(def);
+        }
+    }
+    out
+}
+
+pub fn capability_groups_catalog() -> Value {
+    let all_defs: HashMap<String, ToolDef> = all_builtin_tool_defs()
+        .into_iter()
+        .map(|d| (d.name.clone(), d))
+        .collect();
+    let groups: Vec<Value> = CAPABILITY_GROUPS
+        .iter()
+        .map(|g| {
+            let tool_details: Vec<Value> = g
+                .tools
+                .iter()
+                .map(|t| {
+                    let desc = all_defs
+                        .get(*t)
+                        .map(|d| d.description.as_str())
+                        .unwrap_or("");
+                    json!({ "name": t, "description": desc })
+                })
+                .collect();
+            json!({
+                "key": g.key,
+                "label": g.label,
+                "description": g.description,
+                "tools": g.tools,
+                "tool_details": tool_details,
+            })
+        })
+        .collect();
+    Value::Array(groups)
+}
+
+pub fn sanitize_tool_part(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn resolve_tools_for_agent(storage: &Storage, agent: &AgentRecord) -> Vec<ToolDef> {
+    let mut allowed: HashSet<String> = HashSet::new();
+    for gk in &agent.tool_groups {
+        if let Some(grp) = CAPABILITY_GROUPS.iter().find(|g| g.key == gk) {
+            for &t in grp.tools {
+                allowed.insert(t.to_string());
+            }
+        }
+    }
+    for t in &agent.tools {
+        if !t.trim().is_empty() {
+            allowed.insert(t.trim().to_string());
+        }
+    }
+
+    let mut defs: Vec<ToolDef> = all_builtin_tool_defs()
+        .into_iter()
+        .filter(|d| allowed.contains(&d.name))
+        .collect();
+
+    // Pluggable reusable scripts
+    let all_scripts = agent.scripts.iter().any(|s| s == "*");
+    let script_set: HashSet<&str> = agent.scripts.iter().map(|s| s.as_str()).collect();
+    if (all_scripts || !script_set.is_empty())
+        && let Ok(tools) = storage.list_custom_tools()
+    {
+        for t in tools {
+            if !t.enabled {
+                continue;
+            }
+            if !all_scripts && !script_set.contains(t.key.as_str()) {
+                continue;
+            }
+            let schema = serde_json::from_str(&t.params_schema_json)
+                .unwrap_or_else(|_| json!({"type":"object","properties":{}}));
+            defs.push(ToolDef {
+                name: format!("custom__{}", sanitize_tool_part(&t.key)),
+                description: format!("[复用脚本:{}] {}", t.name, t.description),
+                parameters: schema,
+            });
+        }
+    }
+
+    // Pluggable MCP servers
+    let all_mcp = agent.mcp_servers.iter().any(|s| s == "*");
+    let mcp_set: HashSet<&str> = agent.mcp_servers.iter().map(|s| s.as_str()).collect();
+    if (all_mcp || !mcp_set.is_empty())
+        && let Ok(tools) = storage.list_mcp_tools(None)
+    {
+        for t in tools {
+            if !all_mcp && !mcp_set.contains(t.server_name.as_str()) {
+                continue;
+            }
+            let schema = serde_json::from_str(&t.schema_json)
+                .unwrap_or_else(|_| json!({"type":"object","properties":{}}));
+            defs.push(ToolDef {
+                name: format!(
+                    "mcp__{}__{}",
+                    sanitize_tool_part(&t.server_name),
+                    sanitize_tool_part(&t.name)
+                ),
+                description: format!("[MCP:{}] {}", t.server_name, t.description),
+                parameters: schema,
+            });
+        }
+    }
+
+    defs
+}
+
+pub fn resolve_skills_for_agent(skill_dir: &Path, agent: &AgentRecord) -> Vec<SkillMeta> {
+    let all = load_skills(skill_dir);
+    if agent.skills.iter().any(|s| s == "*") {
+        return all;
+    }
+    if agent.skills.is_empty() {
+        return Vec::new();
+    }
+    let set: HashSet<&str> = agent.skills.iter().map(|s| s.as_str()).collect();
+    all.into_iter()
+        .filter(|m| set.contains(m.name.as_str()))
+        .collect()
+}

@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, ToSql, params};
 use safeguard_core::asset::{
-    Asset, AssetCounts, AssetFilter, AssetInput, AssetKind, AssetProps, Collection, Company,
-    CompanyScope, ScopeKind, canonical_asset_key, extract_root_domain, normalize_company_nkey,
-    parse_ip_bytes, format_ip_bytes,
+    Asset, AssetCategory, AssetCounts, AssetFilter, AssetInput, AssetKind, AssetProps,
+    AssetTriageStatus, Collection, Company, CompanyScope, ScopeKind, canonical_asset_key,
+    classify_asset, extract_root_domain, format_ip_bytes, normalize_company_nkey, parse_ip_bytes,
 };
 use safeguard_core::scope::ScopeIndex;
 
@@ -26,6 +26,18 @@ pub struct BatchUpsertReport {
     pub inserted: usize,
     pub updated: usize,
     pub asset_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AssetCategorySummary {
+    pub category: String,
+    pub label: String,
+    pub description: String,
+    pub total: u64,
+    pub unprocessed: u64,
+    pub processing: u64,
+    pub done: u64,
+    pub ignored: u64,
 }
 
 impl Storage {
@@ -308,6 +320,12 @@ impl Storage {
             company_id: Option<i64>,
             company_src: i64,
             props_zstd: Option<Vec<u8>>,
+            category: String,
+            category_locked: i64,
+            triage_status: String,
+            triage_explicit: i64,
+            tags_json: String,
+            tags_explicit: i64,
         }
 
         let mut prepared = Vec::with_capacity(inputs.len());
@@ -334,6 +352,36 @@ impl Storage {
                 let raw = serde_json::to_vec(&item.props)?;
                 Some(compress_inline(&raw)?)
             };
+            let (category, category_locked) = if let Some(c) = item.category {
+                (c.as_str().to_string(), 1)
+            } else {
+                let cat = classify_asset(
+                    item.kind,
+                    &host,
+                    port,
+                    &proto_or_method,
+                    &path,
+                    &item.title,
+                    &item.props,
+                );
+                (cat.as_str().to_string(), 0)
+            };
+            let (triage_status, triage_explicit) = if let Some(ref ts) = item.triage_status {
+                let parsed = AssetTriageStatus::parse_str(ts)
+                    .map(|s| s.as_str().to_string())
+                    .unwrap_or_else(|_| "unprocessed".to_string());
+                (parsed, 1)
+            } else {
+                ("unprocessed".to_string(), 0)
+            };
+            let clean_tags: Vec<String> = item
+                .tags
+                .iter()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let tags_explicit = i64::from(!clean_tags.is_empty());
+            let tags_json = serde_json::to_string(&clean_tags).unwrap_or_else(|_| "[]".into());
             prepared.push(PreparedRow {
                 input: item,
                 kind_i64: item.kind.as_u8() as i64,
@@ -348,6 +396,12 @@ impl Storage {
                 company_id,
                 company_src,
                 props_zstd,
+                category,
+                category_locked,
+                triage_status,
+                triage_explicit,
+                tags_json,
+                tags_explicit,
             });
         }
 
@@ -365,24 +419,29 @@ impl Storage {
                 "INSERT INTO assets (
                     kind, dedup_hash, company_id, company_src, parent_id,
                     host, ip_bytes, port, proto_or_method, path, status_code, title,
-                    props_zstd, first_seen, last_seen
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)
+                    props_zstd, category, category_locked, triage_status, tags_json,
+                    first_seen, last_seen
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)
                  ON CONFLICT(kind, dedup_hash) DO UPDATE SET
-                    last_seen   = excluded.last_seen,
-                    company_id  = COALESCE(CASE WHEN assets.company_src = 1 THEN assets.company_id ELSE excluded.company_id END, assets.company_id),
-                    company_src = MAX(assets.company_src, excluded.company_src),
-                    parent_id   = COALESCE(excluded.parent_id, assets.parent_id),
-                    ip_bytes    = COALESCE(excluded.ip_bytes, assets.ip_bytes),
-                    status_code = CASE WHEN excluded.status_code != 0 THEN excluded.status_code ELSE assets.status_code END,
-                    title       = CASE WHEN excluded.title != '' THEN excluded.title ELSE assets.title END,
-                    props_zstd  = COALESCE(excluded.props_zstd, assets.props_zstd)
+                    last_seen       = excluded.last_seen,
+                    company_id      = COALESCE(CASE WHEN assets.company_src = 1 THEN assets.company_id ELSE excluded.company_id END, assets.company_id),
+                    company_src     = MAX(assets.company_src, excluded.company_src),
+                    parent_id       = COALESCE(excluded.parent_id, assets.parent_id),
+                    ip_bytes        = COALESCE(excluded.ip_bytes, assets.ip_bytes),
+                    status_code     = CASE WHEN excluded.status_code != 0 THEN excluded.status_code ELSE assets.status_code END,
+                    title           = CASE WHEN excluded.title != '' THEN excluded.title ELSE assets.title END,
+                    props_zstd      = COALESCE(excluded.props_zstd, assets.props_zstd),
+                    category        = CASE WHEN excluded.category_locked = 1 OR assets.category_locked = 0 THEN excluded.category ELSE assets.category END,
+                    category_locked = MAX(assets.category_locked, excluded.category_locked),
+                    triage_status   = CASE WHEN ?19 = 1 THEN excluded.triage_status ELSE assets.triage_status END,
+                    tags_json       = CASE WHEN ?20 = 1 THEN excluded.tags_json ELSE assets.tags_json END
                  RETURNING id",
             )?;
 
             let mut stmt_root = tx.prepare_cached(
                 "INSERT INTO assets (
-                    kind, dedup_hash, company_id, company_src, host, first_seen, last_seen
-                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?5)
+                    kind, dedup_hash, company_id, company_src, host, category, first_seen, last_seen
+                 ) VALUES (1, ?1, ?2, ?3, ?4, 'network_infra', ?5, ?5)
                  ON CONFLICT(kind, dedup_hash) DO UPDATE SET last_seen = excluded.last_seen
                  RETURNING id",
             )?;
@@ -453,7 +512,13 @@ impl Storage {
                         row.status_code,
                         row.title,
                         row.props_zstd.as_deref(),
-                        now
+                        row.category,
+                        row.category_locked,
+                        row.triage_status,
+                        row.tags_json,
+                        now,
+                        row.triage_explicit,
+                        row.tags_explicit
                     ],
                     |r| r.get(0),
                 )?;
@@ -509,6 +574,23 @@ impl Storage {
             binds.push(Box::new(kind.as_u8() as i64));
             conds.push(format!("a.kind = ?{}", binds.len()));
         }
+        if let Some(cat) = filter.category {
+            binds.push(Box::new(cat.as_str().to_string()));
+            conds.push(format!("a.category = ?{}", binds.len()));
+        }
+        if let Some(ts) = filter
+            .triage_status
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            binds.push(Box::new(ts.to_ascii_lowercase()));
+            conds.push(format!("a.triage_status = ?{}", binds.len()));
+        }
+        if let Some(tag) = filter.tag.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            binds.push(Box::new(format!("%\"{tag}\"%")));
+            conds.push(format!("a.tags_json LIKE ?{}", binds.len()));
+        }
         if let Some(cid) = filter.company_id {
             binds.push(Box::new(cid));
             conds.push(format!("a.company_id = ?{}", binds.len()));
@@ -517,9 +599,13 @@ impl Storage {
             let pat = format!("%{q}%");
             binds.push(Box::new(pat.clone()));
             let p1 = binds.len();
-            binds.push(Box::new(pat));
+            binds.push(Box::new(pat.clone()));
             let p2 = binds.len();
-            conds.push(format!("(a.host LIKE ?{p1} OR a.title LIKE ?{p2})"));
+            binds.push(Box::new(pat));
+            let p3 = binds.len();
+            conds.push(format!(
+                "(a.host LIKE ?{p1} OR a.title LIKE ?{p2} OR a.path LIKE ?{p3})"
+            ));
         }
         if let Some(cursor) = filter.cursor_id {
             binds.push(Box::new(cursor));
@@ -538,7 +624,8 @@ impl Storage {
             format!(
                 "SELECT a.id, a.kind, a.company_id, a.company_src, a.parent_id, a.host,
                         a.ip_bytes, a.port, a.proto_or_method, a.path, a.status_code,
-                        a.title, a.props_zstd, a.first_seen, a.last_seen
+                        a.title, a.props_zstd, a.category, a.category_locked, a.triage_status,
+                        a.tags_json, a.first_seen, a.last_seen
                  FROM assets a{joins}{where_clause}
                  ORDER BY a.id DESC LIMIT ?{lim_idx}"
             )
@@ -548,7 +635,8 @@ impl Storage {
             format!(
                 "SELECT a.id, a.kind, a.company_id, a.company_src, a.parent_id, a.host,
                         a.ip_bytes, a.port, a.proto_or_method, a.path, a.status_code,
-                        a.title, a.props_zstd, a.first_seen, a.last_seen
+                        a.title, a.props_zstd, a.category, a.category_locked, a.triage_status,
+                        a.tags_json, a.first_seen, a.last_seen
                  FROM assets a{joins}{where_clause}
                  ORDER BY a.id DESC LIMIT ?{lim_idx} OFFSET ?{off_idx}"
             )
@@ -592,7 +680,228 @@ impl Storage {
                     Err(_) => {}
                 }
             }
+
+            let mut stmt_cat = if company_id.is_some() {
+                conn.prepare(
+                    "SELECT CASE WHEN category = '' THEN 'network_infra' ELSE category END AS c, COUNT(*)
+                     FROM assets WHERE company_id = ?1 GROUP BY c",
+                )?
+            } else {
+                conn.prepare(
+                    "SELECT CASE WHEN category = '' THEN 'network_infra' ELSE category END AS c, COUNT(*)
+                     FROM assets GROUP BY c",
+                )?
+            };
+            let mut cat_rows = if let Some(cid) = company_id {
+                stmt_cat.query([cid])?
+            } else {
+                stmt_cat.query([])?
+            };
+            while let Some(r) = cat_rows.next()? {
+                let cat: String = r.get(0)?;
+                let cnt = r.get::<_, i64>(1)?.max(0) as u64;
+                counts.by_category.insert(cat, cnt);
+            }
+
+            let mut stmt_tr = if company_id.is_some() {
+                conn.prepare(
+                    "SELECT triage_status, COUNT(*) FROM assets WHERE company_id = ?1 GROUP BY triage_status",
+                )?
+            } else {
+                conn.prepare("SELECT triage_status, COUNT(*) FROM assets GROUP BY triage_status")?
+            };
+            let mut tr_rows = if let Some(cid) = company_id {
+                stmt_tr.query([cid])?
+            } else {
+                stmt_tr.query([])?
+            };
+            while let Some(r) = tr_rows.next()? {
+                let ts: String = r.get(0)?;
+                let cnt = r.get::<_, i64>(1)?.max(0) as u64;
+                counts.by_triage.insert(ts, cnt);
+            }
             Ok(counts)
+        })
+    }
+
+    pub fn asset_taxonomy_summary(
+        &self,
+        company_id: Option<i64>,
+    ) -> Result<Vec<AssetCategorySummary>> {
+        self.with_reader(|conn| {
+            let mut map: HashMap<String, (u64, u64, u64, u64, u64)> = HashMap::new();
+            let mut stmt = if company_id.is_some() {
+                conn.prepare(
+                    "SELECT CASE WHEN category = '' THEN 'network_infra' ELSE category END AS cat,
+                            triage_status, COUNT(*)
+                     FROM assets WHERE company_id = ?1 GROUP BY cat, triage_status",
+                )?
+            } else {
+                conn.prepare(
+                    "SELECT CASE WHEN category = '' THEN 'network_infra' ELSE category END AS cat,
+                            triage_status, COUNT(*)
+                     FROM assets GROUP BY cat, triage_status",
+                )?
+            };
+            let mut rows = if let Some(cid) = company_id {
+                stmt.query([cid])?
+            } else {
+                stmt.query([])?
+            };
+            while let Some(r) = rows.next()? {
+                let cat: String = r.get(0)?;
+                let ts: String = r.get(1)?;
+                let cnt = r.get::<_, i64>(2)?.max(0) as u64;
+                let entry = map.entry(cat).or_insert((0, 0, 0, 0, 0));
+                entry.0 += cnt;
+                match ts.as_str() {
+                    "processing" => entry.2 += cnt,
+                    "done" => entry.3 += cnt,
+                    "ignored" => entry.4 += cnt,
+                    _ => entry.1 += cnt,
+                }
+            }
+            Ok(AssetCategory::ALL
+                .iter()
+                .map(|c| {
+                    let key = c.as_str();
+                    let (total, unprocessed, processing, done, ignored) =
+                        map.get(key).copied().unwrap_or((0, 0, 0, 0, 0));
+                    AssetCategorySummary {
+                        category: key.to_string(),
+                        label: c.label_zh().to_string(),
+                        description: c.description_zh().to_string(),
+                        total,
+                        unprocessed,
+                        processing,
+                        done,
+                        ignored,
+                    }
+                })
+                .collect())
+        })
+    }
+
+    pub fn batch_update_assets_triage(
+        &self,
+        ids: &[i64],
+        category: Option<AssetCategory>,
+        triage_status: Option<&str>,
+        tags: Option<&[String]>,
+    ) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let clean_ts = match triage_status {
+            Some(raw) => Some(AssetTriageStatus::parse_str(raw)?.as_str().to_string()),
+            None => None,
+        };
+        let clean_tags_json = tags.map(|list| {
+            let clean: Vec<String> = list
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            serde_json::to_string(&clean).unwrap_or_else(|_| "[]".into())
+        });
+        let cat_str = category.map(|c| c.as_str().to_string());
+
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            let mut updated = 0usize;
+            for &id in ids {
+                let mut changed = 0usize;
+                if let Some(ref c) = cat_str {
+                    changed += tx.execute(
+                        "UPDATE assets SET category = ?2, category_locked = 1 WHERE id = ?1",
+                        params![id, c],
+                    )?;
+                }
+                if let Some(ref ts) = clean_ts {
+                    changed += tx.execute(
+                        "UPDATE assets SET triage_status = ?2 WHERE id = ?1",
+                        params![id, ts],
+                    )?;
+                }
+                if let Some(ref tj) = clean_tags_json {
+                    changed += tx.execute(
+                        "UPDATE assets SET tags_json = ?2 WHERE id = ?1",
+                        params![id, tj],
+                    )?;
+                }
+                if changed > 0 {
+                    updated += 1;
+                }
+            }
+            tx.commit()?;
+            Ok(updated)
+        })
+    }
+
+    pub fn backfill_asset_categories(&self) -> Result<usize> {
+        self.reclassify_assets_where("category = ''")
+    }
+
+    pub fn reclassify_unlocked_assets(&self) -> Result<usize> {
+        self.reclassify_assets_where("category_locked = 0")
+    }
+
+    fn reclassify_assets_where(&self, cond: &str) -> Result<usize> {
+        self.with_writer(|conn| {
+            let mut rows_to_upd: Vec<(i64, String)> = Vec::new();
+            {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT id, kind, host, port, proto_or_method, path, title, props_zstd
+                     FROM assets WHERE {cond}"
+                ))?;
+                let mut rows = stmt.query([])?;
+                while let Some(r) = rows.next()? {
+                    let id: i64 = r.get(0)?;
+                    let kind_i64: i64 = r.get(1)?;
+                    let kind = AssetKind::try_from(kind_i64).unwrap_or(AssetKind::Service);
+                    let host: String = r.get(2)?;
+                    let port = r.get::<_, i64>(3)?.clamp(0, 65535) as u16;
+                    let proto: String = r.get(4)?;
+                    let path: String = r.get(5)?;
+                    let title: String = r.get(6)?;
+                    let props_z: Option<Vec<u8>> = r.get(7)?;
+                    let props = decode_props_opt(props_z.as_deref()).unwrap_or_default();
+                    let cat = classify_asset(kind, &host, port, &proto, &path, &title, &props);
+                    rows_to_upd.push((id, cat.as_str().to_string()));
+                }
+            }
+            if rows_to_upd.is_empty() {
+                return Ok(0);
+            }
+            let tx = conn.transaction()?;
+            {
+                let mut upd = tx.prepare_cached("UPDATE assets SET category = ?2 WHERE id = ?1")?;
+                for (id, cat) in &rows_to_upd {
+                    upd.execute(params![id, cat])?;
+                }
+            }
+            tx.commit()?;
+            Ok(rows_to_upd.len())
+        })
+    }
+
+    pub fn list_asset_ids_by_category(
+        &self,
+        category: AssetCategory,
+        only_unprocessed: bool,
+        limit: usize,
+    ) -> Result<Vec<i64>> {
+        let cap = limit.clamp(1, 2000) as i64;
+        self.with_reader(|conn| {
+            let sql = if only_unprocessed {
+                "SELECT id FROM assets WHERE category = ?1 AND triage_status = 'unprocessed' ORDER BY id DESC LIMIT ?2"
+            } else {
+                "SELECT id FROM assets WHERE category = ?1 ORDER BY id DESC LIMIT ?2"
+            };
+            let mut stmt = conn.prepare_cached(sql)?;
+            let rows = stmt.query_map(params![category.as_str(), cap], |r| r.get(0))?;
+            rows.collect::<std::result::Result<Vec<i64>, _>>()
+                .map_err(Into::into)
         })
     }
 
@@ -619,7 +928,8 @@ impl Storage {
             conn.query_row(
                 "SELECT id, kind, company_id, company_src, parent_id, host,
                         ip_bytes, port, proto_or_method, path, status_code,
-                        title, props_zstd, first_seen, last_seen
+                        title, props_zstd, category, category_locked, triage_status,
+                        tags_json, first_seen, last_seen
                  FROM assets WHERE id = ?1",
                 [id],
                 scan_asset_row,
@@ -638,7 +948,8 @@ impl Storage {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, kind, company_id, company_src, parent_id, host,
                         ip_bytes, port, proto_or_method, path, status_code,
-                        title, props_zstd, first_seen, last_seen
+                        title, props_zstd, category, category_locked, triage_status,
+                        tags_json, first_seen, last_seen
                  FROM assets WHERE id = ?1",
             )?;
             for &id in ids {
@@ -714,6 +1025,23 @@ fn scan_asset_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Asset> {
     let ip_bytes: Option<Vec<u8>> = r.get(6)?;
     let props_zstd: Option<Vec<u8>> = r.get(12)?;
     let props = decode_props_opt(props_zstd.as_deref()).unwrap_or_default();
+    let host: String = r.get(5)?;
+    let port = r.get::<_, i64>(7)?.clamp(0, 65535) as u16;
+    let proto_or_method: String = r.get(8)?;
+    let path: String = r.get(9)?;
+    let title: String = r.get(11)?;
+    let cat_str: String = r.get(13)?;
+    let category = if cat_str.trim().is_empty() {
+        classify_asset(kind, &host, port, &proto_or_method, &path, &title, &props)
+    } else {
+        AssetCategory::parse_str(&cat_str).unwrap_or_else(|_| {
+            classify_asset(kind, &host, port, &proto_or_method, &path, &title, &props)
+        })
+    };
+    let category_locked = r.get::<_, i64>(14)? != 0;
+    let triage_status: String = r.get(15)?;
+    let tags_json: String = r.get(16)?;
+    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
 
     Ok(Asset {
         id: r.get(0)?,
@@ -725,15 +1053,23 @@ fn scan_asset_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Asset> {
             "scope".to_string()
         },
         parent_id: r.get(4)?,
-        host: r.get(5)?,
+        host,
         ip: ip_bytes.as_deref().and_then(format_ip_bytes),
-        port: r.get::<_, i64>(7)?.clamp(0, 65535) as u16,
-        proto_or_method: r.get(8)?,
-        path: r.get(9)?,
+        port,
+        proto_or_method,
+        path,
         status_code: r.get::<_, i64>(10)?.clamp(0, 65535) as u16,
-        title: r.get(11)?,
+        title,
         props,
-        first_seen: r.get(13)?,
-        last_seen: r.get(14)?,
+        category,
+        category_locked,
+        triage_status: if triage_status.trim().is_empty() {
+            "unprocessed".to_string()
+        } else {
+            triage_status
+        },
+        tags,
+        first_seen: r.get(17)?,
+        last_seen: r.get(18)?,
     })
 }

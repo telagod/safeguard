@@ -6,12 +6,13 @@ use crate::error::{CoreError, Result};
 
 /// Compact 1-byte asset type discriminator stored as an integer in SQLite.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetKind {
     RootDomain = 1,
     Subdomain = 2,
     Ip = 3,
+    #[default]
     Service = 4,
     Endpoint = 5,
     App = 6,
@@ -101,6 +102,144 @@ impl ScopeKind {
     }
 }
 
+/// Professional security domain classification for assets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetCategory {
+    WebApp,
+    ApiService,
+    #[default]
+    NetworkInfra,
+    DatabaseCache,
+    RemoteAdmin,
+    IdentityAuth,
+    IotMobileClient,
+    CloudSupply,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AssetCategoryMeta {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+impl AssetCategory {
+    pub const ALL: [Self; 8] = [
+        Self::WebApp,
+        Self::ApiService,
+        Self::NetworkInfra,
+        Self::DatabaseCache,
+        Self::RemoteAdmin,
+        Self::IdentityAuth,
+        Self::IotMobileClient,
+        Self::CloudSupply,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WebApp => "web_app",
+            Self::ApiService => "api_service",
+            Self::NetworkInfra => "network_infra",
+            Self::DatabaseCache => "database_cache",
+            Self::RemoteAdmin => "remote_admin",
+            Self::IdentityAuth => "identity_auth",
+            Self::IotMobileClient => "iot_mobile_client",
+            Self::CloudSupply => "cloud_supply",
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::WebApp => "Web 应用与门户",
+            Self::ApiService => "API 与微服务",
+            Self::NetworkInfra => "网络与边界设施",
+            Self::DatabaseCache => "数据与存储服务",
+            Self::RemoteAdmin => "远程管理与运维面",
+            Self::IdentityAuth => "认证与身份系统",
+            Self::IotMobileClient => "终端、移动与 IoT",
+            Self::CloudSupply => "云资源与供应链",
+        }
+    }
+
+    pub fn description_zh(self) -> &'static str {
+        match self {
+            Self::WebApp => "Web 站点、CMS、后台门户与业务前台界面",
+            Self::ApiService => "REST/GraphQL/Swagger/gRPC 接口与微服务网关",
+            Self::NetworkInfra => "主域名、子域名、公网 IP、DNS、CDN/WAF/VPN 网关",
+            Self::DatabaseCache => "MySQL/PG/Redis/Mongo/ES/Kafka/MinIO/FTP/SMB 等数据存储",
+            Self::RemoteAdmin => "SSH/RDP/VNC/K8s/Docker/Jenkins/Grafana/堡垒机等运维面",
+            Self::IdentityAuth => "SSO/OAuth/OIDC/LDAP/Keycloak/IAM 与邮件身份系统",
+            Self::IotMobileClient => "移动 App、小程序、MQTT/RTSP/Modbus/工控与物联网设备",
+            Self::CloudSupply => "对象存储桶、Harbor/Nexus 制品库、CI/CD 与云原生供应链",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "web_app" | "webapp" | "web" => Ok(Self::WebApp),
+            "api_service" | "api" => Ok(Self::ApiService),
+            "network_infra" | "network" | "infra" => Ok(Self::NetworkInfra),
+            "database_cache" | "database" | "db" | "storage" => Ok(Self::DatabaseCache),
+            "remote_admin" | "admin" | "ops" => Ok(Self::RemoteAdmin),
+            "identity_auth" | "identity" | "auth" => Ok(Self::IdentityAuth),
+            "iot_mobile_client" | "iot" | "mobile" | "client" => Ok(Self::IotMobileClient),
+            "cloud_supply" | "cloud" | "supply" => Ok(Self::CloudSupply),
+            other => Err(CoreError::InvalidInput(format!(
+                "unknown asset category: {other}"
+            ))),
+        }
+    }
+
+    pub fn parse_lossy(s: &str) -> Option<Self> {
+        Self::parse_str(s).ok()
+    }
+
+    pub fn all_meta() -> Vec<AssetCategoryMeta> {
+        Self::ALL
+            .iter()
+            .map(|c| AssetCategoryMeta {
+                key: c.as_str(),
+                label: c.label_zh(),
+                description: c.description_zh(),
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetTriageStatus {
+    #[default]
+    Unprocessed,
+    Processing,
+    Done,
+    Ignored,
+}
+
+impl AssetTriageStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unprocessed => "unprocessed",
+            Self::Processing => "processing",
+            Self::Done => "done",
+            Self::Ignored => "ignored",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "unprocessed" | "pending" | "new" => Ok(Self::Unprocessed),
+            "processing" | "running" | "in_progress" => Ok(Self::Processing),
+            "done" | "completed" | "processed" => Ok(Self::Done),
+            "ignored" | "skipped" => Ok(Self::Ignored),
+            other => Err(CoreError::InvalidInput(format!(
+                "unknown triage status: {other}"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AssetProps {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -143,7 +282,7 @@ impl AssetProps {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AssetInput {
     pub kind: AssetKind,
     #[serde(default)]
@@ -164,6 +303,12 @@ pub struct AssetInput {
     pub company_id: Option<i64>,
     #[serde(default)]
     pub props: AssetProps,
+    #[serde(default)]
+    pub category: Option<AssetCategory>,
+    #[serde(default)]
+    pub triage_status: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,13 +326,28 @@ pub struct Asset {
     pub status_code: u16,
     pub title: String,
     pub props: AssetProps,
+    #[serde(default)]
+    pub category: AssetCategory,
+    #[serde(default)]
+    pub category_locked: bool,
+    #[serde(default = "default_triage_str")]
+    pub triage_status: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub first_seen: i64,
     pub last_seen: i64,
+}
+
+fn default_triage_str() -> String {
+    "unprocessed".to_string()
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AssetFilter {
     pub kind: Option<AssetKind>,
+    pub category: Option<AssetCategory>,
+    pub triage_status: Option<String>,
+    pub tag: Option<String>,
     pub company_id: Option<i64>,
     pub task_id: Option<i64>,
     pub collection_id: Option<i64>,
@@ -206,6 +366,10 @@ pub struct AssetCounts {
     pub service: u64,
     pub endpoint: u64,
     pub app: u64,
+    #[serde(default)]
+    pub by_category: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub by_triage: std::collections::BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -590,6 +754,288 @@ pub fn score_asset_priority(asset: &Asset) -> AttackSurfaceScore {
     AttackSurfaceScore { score, reasons }
 }
 
+/// Deterministic, fast classifier mapping any asset into one of 8 professional security categories.
+pub fn classify_asset(
+    kind: AssetKind,
+    host: &str,
+    port: u16,
+    proto_or_method: &str,
+    path: &str,
+    title: &str,
+    props: &AssetProps,
+) -> AssetCategory {
+    let host_l = host.trim().to_ascii_lowercase();
+    let path_l = path.trim().to_ascii_lowercase();
+    let title_l = title.trim().to_ascii_lowercase();
+    let proto_l = proto_or_method.trim().to_ascii_lowercase();
+    let svc_l = props.service_name.trim().to_ascii_lowercase();
+    let tech_l = props.technologies.join(" ").to_ascii_lowercase();
+    let extra_l = {
+        let mut parts = Vec::new();
+        for key in ["product", "tags", "vulns", "banner"] {
+            if let Some(v) = props.extra.get(key) {
+                parts.push(v.to_string().to_ascii_lowercase());
+            }
+        }
+        parts.join(" ")
+    };
+    let hay = format!("{host_l} {path_l} {title_l} {proto_l} {svc_l} {tech_l} {extra_l}");
+
+    let has_any = |kws: &[&str]| kws.iter().any(|k| hay.contains(k));
+
+    // 1. IoT, mobile, client apps & industrial protocols
+    if kind == AssetKind::App
+        || !props.bundle_id.trim().is_empty()
+        || !props.app_name.trim().is_empty()
+        || matches!(port, 1883 | 8883 | 554 | 502 | 102 | 47808 | 20000 | 37777)
+        || matches!(
+            proto_l.as_str(),
+            "mqtt" | "mqtts" | "rtsp" | "modbus" | "coap" | "bacnet" | "s7" | "dnp3"
+        )
+        || has_any(&[
+            "mqtt",
+            "rtsp",
+            "modbus",
+            "hikvision",
+            "dahua",
+            "onvif",
+            "scada",
+            "bacnet",
+            "iot",
+            "miniapp",
+            "satcom",
+            "android",
+            "ios",
+            "firmware",
+            "webcam",
+            "ipcam",
+        ])
+    {
+        return AssetCategory::IotMobileClient;
+    }
+
+    // 2. Databases, caches, queues & file storage services
+    if matches!(
+        port,
+        21 | 139
+            | 445
+            | 873
+            | 1433
+            | 1521
+            | 2049
+            | 2181
+            | 2379
+            | 3306
+            | 5432
+            | 5672
+            | 6379
+            | 7000
+            | 7474
+            | 7687
+            | 8500
+            | 9042
+            | 9092
+            | 9200
+            | 9300
+            | 11211
+            | 15672
+            | 27017
+            | 27018
+    ) || matches!(
+        proto_l.as_str(),
+        "mysql"
+            | "postgres"
+            | "postgresql"
+            | "redis"
+            | "mongodb"
+            | "elasticsearch"
+            | "kafka"
+            | "amqp"
+            | "ftp"
+            | "smb"
+            | "cifs"
+            | "nfs"
+            | "rsync"
+            | "mssql"
+            | "oracle"
+            | "memcached"
+            | "clickhouse"
+    ) || has_any(&[
+        "mysql",
+        "postgres",
+        "redis",
+        "mongodb",
+        "elasticsearch",
+        "rabbitmq",
+        "kafka",
+        "memcached",
+        "clickhouse",
+        "tidb",
+        "sqlserver",
+        "mssql",
+        "influxdb",
+        "cassandra",
+        "neo4j",
+        "etcd",
+        "zookeeper",
+        "consul",
+        "minio",
+        "phpmyadmin",
+        "adminer",
+    ]) {
+        return AssetCategory::DatabaseCache;
+    }
+
+    // 3. Identity, SSO, directory & corporate mail services
+    if matches!(port, 25 | 88 | 110 | 143 | 389 | 465 | 587 | 636 | 993 | 995)
+        || matches!(
+            proto_l.as_str(),
+            "ldap" | "ldaps" | "kerberos" | "smtp" | "smtps" | "imap" | "imaps" | "pop3" | "pop3s"
+        )
+        || has_any(&[
+            "sso",
+            "oauth",
+            "oidc",
+            "saml",
+            "keycloak",
+            "authing",
+            "ldap",
+            "active directory",
+            "adfs",
+            "okta",
+            "auth0",
+            "webmail",
+            "zimbra",
+            "roundcube",
+            "coremail",
+            "openid-configuration",
+        ])
+        || host_l.starts_with("sso.")
+        || host_l.starts_with("auth.")
+        || host_l.starts_with("oauth.")
+        || host_l.starts_with("iam.")
+        || host_l.starts_with("passport.")
+        || host_l.starts_with("mail.")
+    {
+        return AssetCategory::IdentityAuth;
+    }
+
+    // 4. Remote management, DevOps consoles & control planes
+    if matches!(
+        port,
+        22 | 23 | 2375 | 2376 | 3389 | 5900 | 5901 | 6443 | 10250
+    ) || matches!(proto_l.as_str(), "ssh" | "telnet" | "rdp" | "vnc" | "winrm")
+        || has_any(&[
+            "jenkins",
+            "gitlab",
+            "grafana",
+            "prometheus",
+            "kibana",
+            "portainer",
+            "rancher",
+            "kubernetes",
+            "k8s",
+            "argocd",
+            "nacos",
+            "xxl-job",
+            "jumpserver",
+            "bastion",
+            "baota",
+            "宝塔",
+            "webmin",
+            "cockpit",
+            "vcenter",
+            "esxi",
+            "idrac",
+            "ipmi",
+            "openssh",
+            "remote desktop",
+        ])
+        || host_l.starts_with("ops.")
+        || host_l.starts_with("bastion.")
+        || host_l.starts_with("jenkins.")
+        || host_l.starts_with("grafana.")
+    {
+        return AssetCategory::RemoteAdmin;
+    }
+
+    // 5. Cloud storage buckets, artifact registries & CI/CD supply chain
+    if has_any(&[
+        ".s3.",
+        "s3.amazonaws.com",
+        "aliyuncs.com",
+        "myqcloud.com",
+        "obs.cn-",
+        "blob.core.windows.net",
+        "storage.googleapis.com",
+        "harbor",
+        "nexus",
+        "artifactory",
+        "jfrog",
+        "docker-registry",
+        "quay.io",
+        "gcr.io",
+        "sonarqube",
+        "terraform",
+        "vault",
+        "teamcity",
+    ]) || host_l.starts_with("s3.")
+        || host_l.starts_with("oss-")
+        || host_l.starts_with("cos.")
+        || host_l.starts_with("registry.")
+        || host_l.starts_with("harbor.")
+        || host_l.starts_with("nexus.")
+    {
+        return AssetCategory::CloudSupply;
+    }
+
+    // 6. APIs & microservices
+    if matches!(
+        proto_l.as_str(),
+        "grpc" | "graphql" | "post" | "put" | "delete" | "patch"
+    ) || host_l.starts_with("api.")
+        || host_l.starts_with("apis.")
+        || host_l.starts_with("gw.")
+        || host_l.starts_with("gateway.")
+        || host_l.starts_with("grpc.")
+        || path_l.starts_with("/api")
+        || path_l.starts_with("/v1/")
+        || path_l.starts_with("/v2/")
+        || path_l.starts_with("/v3/")
+        || path_l.contains("/graphql")
+        || path_l.contains("swagger")
+        || path_l.contains("openapi")
+        || path_l.contains("api-docs")
+        || path_l.contains("webhook")
+        || has_any(&["swagger", "openapi", "graphql", "springdoc", "grpc"])
+        || (kind == AssetKind::Endpoint
+            && !path_l.ends_with(".html")
+            && !path_l.ends_with(".htm")
+            && !path_l.ends_with(".php")
+            && !path_l.ends_with(".jsp")
+            && !path_l.ends_with(".asp"))
+    {
+        return AssetCategory::ApiService;
+    }
+
+    // 7. Web applications & portals
+    let is_http_proto = matches!(proto_l.as_str(), "http" | "https" | "get" | "head");
+    let is_web_port = matches!(
+        port,
+        80 | 443 | 8000 | 8008 | 8080 | 8081 | 8088 | 8443 | 8880 | 8888 | 3000 | 5000 | 7001 | 9000
+    );
+    if kind == AssetKind::Endpoint
+        || (kind == AssetKind::Service && (is_http_proto || is_web_port || !title_l.is_empty()))
+        || (kind == AssetKind::Subdomain
+            && (!title_l.is_empty() || !props.technologies.is_empty()))
+    {
+        return AssetCategory::WebApp;
+    }
+
+    // 8. Network & perimeter infrastructure (domains, subdomains, raw IPs, VPN, DNS, routers)
+    AssetCategory::NetworkInfra
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,6 +1053,7 @@ mod tests {
             title: String::new(),
             company_id: None,
             props: AssetProps::default(),
+            ..Default::default()
         };
         let b = AssetInput {
             kind: AssetKind::Service,
@@ -619,6 +1066,7 @@ mod tests {
             title: String::new(),
             company_id: None,
             props: AssetProps::default(),
+            ..Default::default()
         };
         let (ka, ha, pa, pra, paa) = canonical_asset_key(&a).unwrap();
         let (kb, hb, pb, prb, pab) = canonical_asset_key(&b).unwrap();
@@ -641,5 +1089,42 @@ mod tests {
 
         let v6 = parse_ip_bytes("2001:db8:abcd:1234::1").unwrap();
         assert_eq!(c_segment_of_ip(&v6).as_deref(), Some("2001:db8:abcd::/48"));
+    }
+
+    #[test]
+    fn classifies_all_eight_asset_categories() {
+        let p = AssetProps::default();
+        assert_eq!(
+            classify_asset(AssetKind::Service, "portal.example.com", 443, "https", "/", "企业门户登录", &p),
+            AssetCategory::WebApp
+        );
+        assert_eq!(
+            classify_asset(AssetKind::Endpoint, "app.example.com", 443, "POST", "/api/v1/users", "", &p),
+            AssetCategory::ApiService
+        );
+        assert_eq!(
+            classify_asset(AssetKind::RootDomain, "example.com", 0, "", "", "", &p),
+            AssetCategory::NetworkInfra
+        );
+        assert_eq!(
+            classify_asset(AssetKind::Service, "10.0.0.5", 6379, "redis", "", "", &p),
+            AssetCategory::DatabaseCache
+        );
+        assert_eq!(
+            classify_asset(AssetKind::Service, "10.0.0.8", 22, "ssh", "", "OpenSSH 9.6", &p),
+            AssetCategory::RemoteAdmin
+        );
+        assert_eq!(
+            classify_asset(AssetKind::Service, "sso.example.com", 443, "https", "/", "Keycloak", &p),
+            AssetCategory::IdentityAuth
+        );
+        assert_eq!(
+            classify_asset(AssetKind::Service, "iot.example.com", 1883, "mqtt", "", "", &p),
+            AssetCategory::IotMobileClient
+        );
+        assert_eq!(
+            classify_asset(AssetKind::Service, "harbor.example.com", 443, "https", "/", "Harbor Registry", &p),
+            AssetCategory::CloudSupply
+        );
     }
 }

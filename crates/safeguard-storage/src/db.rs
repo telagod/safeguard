@@ -70,6 +70,9 @@ impl Storage {
         storage.reload_scope_index()?;
         storage.reload_blacklist_index()?;
         storage.seed_builtin_intercept_rules()?;
+        storage.seed_builtin_agents()?;
+        storage.seed_builtin_scripts()?;
+        storage.backfill_asset_categories()?;
         Ok(storage)
     }
 
@@ -146,6 +149,24 @@ impl Storage {
                 rusqlite::params![key, value, now],
             )?;
             Ok(changed > 0)
+        })
+    }
+
+    pub fn list_settings_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let pat = format!("{prefix}%");
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT key, value FROM settings WHERE key LIKE ?1 ORDER BY key ASC",
+            )?;
+            let rows = stmt.query_map([pat], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn delete_setting(&self, key: &str) -> Result<bool> {
+        self.with_writer(|conn| {
+            Ok(conn.execute("DELETE FROM settings WHERE key = ?1", [key])? > 0)
         })
     }
 
@@ -246,6 +267,26 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("tasks", "token_budget", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_col("finding_traffic_links", "note", "TEXT NOT NULL DEFAULT ''")?;
     ensure_col("finding_traffic_links", "sort_order", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("assets", "category", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("assets", "category_locked", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("assets", "triage_status", "TEXT NOT NULL DEFAULT 'unprocessed'")?;
+    ensure_col("assets", "tags_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_assets_category ON assets(category, id DESC);
+         CREATE INDEX IF NOT EXISTS idx_assets_triage ON assets(triage_status, id DESC);",
+    )?;
+    ensure_col("custom_tools", "category", "TEXT NOT NULL DEFAULT 'general'")?;
+    ensure_col("custom_tools", "language", "TEXT NOT NULL DEFAULT 'bash'")?;
+    ensure_col("custom_tools", "script_body", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("custom_tools", "tags_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    ensure_col("custom_tools", "use_count", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("custom_tools", "success_count", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("custom_tools", "avg_duration_ms", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("custom_tools", "last_used_at", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("custom_tools", "source", "TEXT NOT NULL DEFAULT 'manual'")?;
+    ensure_col("conversations", "agent_key", "TEXT NOT NULL DEFAULT 'dispatcher'")?;
+    ensure_col("conversation_messages", "tool_calls_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    ensure_col("tasks", "agent_key", "TEXT NOT NULL DEFAULT 'worker'")?;
     migrate_match_target_check(
         conn,
         "intercept_rules",

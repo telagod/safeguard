@@ -1,3 +1,4 @@
+pub mod agents_hub;
 pub mod assets;
 pub mod auth;
 pub mod findings;
