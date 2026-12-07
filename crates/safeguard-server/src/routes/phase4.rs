@@ -144,6 +144,15 @@ pub struct LlmProbeReq {
     pub proxy: Option<String>,
     pub model: Option<String>,
     pub api_key: Option<String>,
+    pub max_tokens: Option<i32>,
+    pub max_tokens_field: Option<String>,
+    pub session_header_key: Option<String>,
+    pub timeout_secs: Option<i32>,
+    pub temperature: Option<f64>,
+    pub reasoning_effort: Option<String>,
+    pub prompt_cache_mode: Option<String>,
+    pub extra_headers_json: Option<String>,
+    pub extra_body_json: Option<String>,
 }
 
 fn resolve_llm_cfg(state: &AppState, req: &LlmProbeReq) -> Result<ProfileConfig, (StatusCode, String)> {
@@ -174,6 +183,12 @@ fn resolve_llm_cfg(state: &AppState, req: &LlmProbeReq) -> Result<ProfileConfig,
             is_default: false,
             streaming: false,
             error_rules_json: "[]".into(),
+            timeout_secs: 60,
+            temperature: None,
+            reasoning_effort: String::new(),
+            prompt_cache_mode: "auto".into(),
+            extra_headers_json: "{}".into(),
+            extra_body_json: "{}".into(),
             updated_at: 0,
         }
     };
@@ -188,9 +203,19 @@ fn resolve_llm_cfg(state: &AppState, req: &LlmProbeReq) -> Result<ProfileConfig,
     };
     let format = pick(&req.format, base_prof.format);
     let model = pick(&req.model, base_prof.model);
-    if model.is_empty() && req.profile_id.is_none() {
-        // model can be empty for fetch_remote_models, but keep base_url/format valid
-    }
+    let hdr_raw = req
+        .extra_headers_json
+        .as_deref()
+        .unwrap_or(&base_prof.extra_headers_json);
+    let body_raw = req
+        .extra_body_json
+        .as_deref()
+        .unwrap_or(&base_prof.extra_body_json);
+    let extra_headers = safeguard_llm::parse_extra_headers(hdr_raw)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let extra_body = safeguard_llm::parse_extra_body(body_raw)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
     Ok(ProfileConfig {
         id: base_prof.id,
         name: base_prof.name,
@@ -200,10 +225,35 @@ fn resolve_llm_cfg(state: &AppState, req: &LlmProbeReq) -> Result<ProfileConfig,
         model,
         api_key,
         rate_per_second: base_prof.rate_per_second,
-        max_tokens: base_prof.max_tokens,
-        max_tokens_field: base_prof.max_tokens_field,
-        session_header_key: base_prof.session_header_key,
+        rate_per_minute: base_prof.rate_per_minute,
+        context_window_k: base_prof.context_window_k,
+        max_tokens: req.max_tokens.unwrap_or(base_prof.max_tokens),
+        max_tokens_field: req
+            .max_tokens_field
+            .as_deref()
+            .map(|s| s.trim().to_string())
+            .unwrap_or(base_prof.max_tokens_field),
+        session_header_key: req
+            .session_header_key
+            .as_deref()
+            .map(|s| s.trim().to_string())
+            .unwrap_or(base_prof.session_header_key),
         streaming: false,
+        timeout_secs: req.timeout_secs.unwrap_or(base_prof.timeout_secs),
+        temperature: req.temperature.or(base_prof.temperature),
+        reasoning_effort: req
+            .reasoning_effort
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or(base_prof.reasoning_effort),
+        prompt_cache_mode: req
+            .prompt_cache_mode
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(base_prof.prompt_cache_mode),
+        extra_headers,
+        extra_body,
     })
 }
 
@@ -219,11 +269,16 @@ pub async fn test_llm(
         return err_resp(StatusCode::BAD_REQUEST, "model is required for connectivity test");
     }
     match test_profile_connection(&cfg).await {
-        Ok((latency_ms, reply)) => Json(json!({
+        Ok((latency_ms, reply, usage)) => Json(json!({
             "ok": true,
             "latency_ms": latency_ms,
             "reply": reply,
             "model": cfg.model,
+            "usage": {
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+                "cache_read_tokens": usage.cache_read_tokens,
+            }
         }))
         .into_response(),
         Err(e) => (

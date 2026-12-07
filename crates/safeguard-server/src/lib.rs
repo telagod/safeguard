@@ -1970,6 +1970,77 @@ mod tests {
         assert_eq!(summary["token_efficiency"]["prompt_cache_enabled"], true);
         assert!(summary["token_efficiency"]["cache_hit_pct"].is_number());
 
+        // 6. Extended LLM profile fields, validation & breaker policy
+        let (st, bad_llm) = json_req(
+            &app,
+            "POST",
+            "/api/v1/llm/profiles",
+            Some(&token),
+            Some(json!({
+                "name": "bad-hdr-prof",
+                "format": "openai",
+                "model": "gpt-4o",
+                "extra_headers_json": "{\"X-Num\": 123}"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(bad_llm["error"].is_string());
+
+        let (st, prof_saved) = json_req(
+            &app,
+            "POST",
+            "/api/v1/llm/profiles",
+            Some(&token),
+            Some(json!({
+                "name": "pro-claude",
+                "format": "anthropic",
+                "base_url": "https://api.anthropic.com",
+                "model": "claude-sonnet-4-20250514",
+                "api_key": "sk-ant-demo-key",
+                "rate_per_second": 2.0,
+                "rate_per_minute": 30.0,
+                "context_window_k": 200,
+                "max_tokens": 8192,
+                "max_tokens_field": "max_tokens",
+                "session_header_key": "X-Session-Id",
+                "priority": 50,
+                "timeout_secs": 240,
+                "temperature": 0.2,
+                "reasoning_effort": "high",
+                "prompt_cache_mode": "on",
+                "extra_headers_json": "{\"X-Team\":\"red\"}",
+                "extra_body_json": "{\"top_k\":32}"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(prof_saved["timeout_secs"], 240);
+        assert_eq!(prof_saved["reasoning_effort"], "high");
+        assert_eq!(prof_saved["prompt_cache_mode"], "on");
+
+        let (st, set_br) = json_req(
+            &app,
+            "PUT",
+            "/api/v1/settings",
+            Some(&token),
+            Some(json!({
+                "llm_breaker_soft_trip_after": 5,
+                "llm_breaker_cooldown_secs": 45
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(set_br["llm_breaker_soft_trip_after"], 5);
+        assert_eq!(set_br["llm_breaker_cooldown_secs"], 45);
+
+        let (st, list_res) = json_req(&app, "GET", "/api/v1/llm/profiles", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(list_res["breaker_policy"]["soft_trip_after"], 5);
+        assert_eq!(list_res["breaker_policy"]["cooldown_secs"], 45);
+        assert!(list_res["bound_agents"].is_object());
+        assert_eq!(list_res["items"][0]["extra_headers_json"], "{\"X-Team\":\"red\"}");
+
         let (st, evo) = json_req(
             &app,
             "POST",

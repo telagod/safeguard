@@ -289,6 +289,12 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("conversations", "agent_key", "TEXT NOT NULL DEFAULT 'dispatcher'")?;
     ensure_col("conversation_messages", "tool_calls_json", "TEXT NOT NULL DEFAULT '[]'")?;
     ensure_col("tasks", "agent_key", "TEXT NOT NULL DEFAULT 'worker'")?;
+    ensure_col("llm_profiles", "timeout_secs", "INTEGER NOT NULL DEFAULT 180")?;
+    ensure_col("llm_profiles", "temperature", "REAL")?;
+    ensure_col("llm_profiles", "reasoning_effort", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("llm_profiles", "prompt_cache_mode", "TEXT NOT NULL DEFAULT 'auto'")?;
+    ensure_col("llm_profiles", "extra_headers_json", "TEXT NOT NULL DEFAULT '{}'")?;
+    ensure_col("llm_profiles", "extra_body_json", "TEXT NOT NULL DEFAULT '{}'")?;
     migrate_match_target_check(
         conn,
         "intercept_rules",

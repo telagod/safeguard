@@ -5,8 +5,9 @@ pub mod pool;
 pub mod types;
 
 pub use client::{
-    DynProvider, HttpLlmProvider, LlmProvider, ProfileConfig, fetch_remote_models,
-    is_prompt_cache_enabled, set_prompt_cache_enabled, test_profile_connection,
+    DynProvider, HttpLlmProvider, LlmProvider, ProfileConfig, ProviderCallMeta,
+    fetch_remote_models, is_prompt_cache_enabled, parse_extra_body, parse_extra_headers,
+    set_prompt_cache_enabled, test_profile_connection,
 };
 pub use health::{BreakerPolicy, BreakerState, HealthRegistry};
 pub use policy::{ErrorAction, ErrorRule, normalize_rules, resolve_rules};

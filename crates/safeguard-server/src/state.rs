@@ -10,7 +10,7 @@ use safeguard_guard::GuardEngine;
 use safeguard_llm::client::ProfileConfig;
 use safeguard_llm::{
     BreakerState, DynProvider, ErrorRule, FailoverPool, HealthRegistry, HttpLlmProvider,
-    PoolMember, normalize_rules,
+    PoolMember, normalize_rules, parse_extra_body, parse_extra_headers,
 };
 use safeguard_storage::Storage;
 use safeguard_storage::assets::{BatchUpsertOptions, BatchUpsertReport};
@@ -258,6 +258,27 @@ impl AppState {
             .token_opt()
             .apply(planner_skip, distill, dedup, fold_chars);
 
+        let soft_trip = self
+            .storage
+            .get_setting("llm_breaker_soft_trip_after")
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(3)
+            .clamp(1, 20);
+        let cooldown_secs = self
+            .storage
+            .get_setting("llm_breaker_cooldown_secs")
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            .min(3600);
+        self.health.set_policy(
+            soft_trip,
+            (cooldown_secs > 0).then(|| std::time::Duration::from_secs(cooldown_secs)),
+        );
+
         if tokio::runtime::Handle::try_current().is_ok() {
             let eng = self.engine.clone();
             tokio::spawn(async move {
@@ -302,8 +323,9 @@ impl AppState {
             return;
         };
         let pool_enabled = self.get_bool_setting("llm_pool_enabled", true);
-        let mut members = Vec::new();
-        let mut per_profile: Vec<(i64, DynProvider)> = Vec::new();
+        let bind_fallback = self.get_bool_setting("llm_pool_bind_fallback", false);
+        let global_rules = self.global_error_rules();
+        let mut built: Vec<(i64, bool, PoolMember)> = Vec::new();
         for p in profiles {
             let excluded = if pool_enabled {
                 p.pool_exclude && !p.is_default
@@ -314,6 +336,8 @@ impl AppState {
                 .ok()
                 .and_then(|r| normalize_rules(&r).ok())
                 .unwrap_or_default();
+            let extra_headers = parse_extra_headers(&p.extra_headers_json).unwrap_or_default();
+            let extra_body = parse_extra_body(&p.extra_body_json).unwrap_or_default();
             let cfg = ProfileConfig {
                 id: p.id,
                 name: p.name.clone(),
@@ -323,32 +347,60 @@ impl AppState {
                 model: p.model,
                 api_key: p.api_key,
                 rate_per_second: p.rate_per_second,
+                rate_per_minute: p.rate_per_minute,
+                context_window_k: p.context_window_k,
                 max_tokens: p.max_tokens,
                 max_tokens_field: p.max_tokens_field,
                 session_header_key: p.session_header_key,
                 streaming: p.streaming,
+                timeout_secs: p.timeout_secs,
+                temperature: p.temperature,
+                reasoning_effort: p.reasoning_effort,
+                prompt_cache_mode: p.prompt_cache_mode,
+                extra_headers,
+                extra_body,
             };
-            if let Ok(prov) = HttpLlmProvider::new(cfg, Some(self.http_client.clone())) {
-                let prov_arc: DynProvider = Arc::new(prov);
-                per_profile.push((p.id, prov_arc.clone()));
-                if !excluded {
-                    members.push(PoolMember {
-                        profile_id: p.id,
-                        name: p.name,
-                        provider: prov_arc,
-                        rules,
-                    });
-                }
+            if let Ok(prov) = HttpLlmProvider::new(cfg, None) {
+                let member = PoolMember {
+                    profile_id: p.id,
+                    name: p.name,
+                    provider: Arc::new(prov),
+                    rules,
+                };
+                built.push((p.id, excluded, member));
             }
         }
+        let pool_members: Vec<PoolMember> = built
+            .iter()
+            .filter(|(_, excluded, _)| !*excluded)
+            .map(|(_, _, m)| m.clone())
+            .collect();
+
+        let mut per_profile: Vec<(i64, DynProvider)> = Vec::with_capacity(built.len());
+        for (pid, _, member) in &built {
+            let mut sub = vec![member.clone()];
+            if bind_fallback {
+                for pm in &pool_members {
+                    if pm.profile_id != *pid {
+                        sub.push(pm.clone());
+                    }
+                }
+            }
+            let wrapped: DynProvider = Arc::new(FailoverPool::new(
+                sub,
+                self.health.clone(),
+                global_rules.clone(),
+            ));
+            per_profile.push((*pid, wrapped));
+        }
         self.engine.set_profile_providers(per_profile);
-        if members.is_empty() {
+        if pool_members.is_empty() {
             self.engine.set_provider(None);
         } else {
             let pool: DynProvider = Arc::new(FailoverPool::new(
-                members,
+                pool_members,
                 self.health.clone(),
-                self.global_error_rules(),
+                global_rules,
             ));
             self.engine.set_provider(Some(pool));
         }

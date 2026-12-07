@@ -203,6 +203,12 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     is_default         INTEGER NOT NULL DEFAULT 0,
     streaming          INTEGER NOT NULL DEFAULT 1,
     error_rules_json   TEXT NOT NULL DEFAULT '[]',
+    timeout_secs       INTEGER NOT NULL DEFAULT 180,
+    temperature        REAL,
+    reasoning_effort   TEXT NOT NULL DEFAULT '',
+    prompt_cache_mode  TEXT NOT NULL DEFAULT 'auto',
+    extra_headers_json TEXT NOT NULL DEFAULT '{}',
+    extra_body_json    TEXT NOT NULL DEFAULT '{}',
     updated_at         INTEGER NOT NULL
 );
 

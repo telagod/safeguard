@@ -106,6 +106,20 @@ pub async fn run_agent_loop_with_messages(
     let mut consecutive_waf_blocks = 0usize;
     let mut loop_breaker_trips = 0usize;
 
+    let model_char_cap = (provider.context_window_k().max(4) as usize).saturating_mul(1800);
+    let effective_fold_chars = opts.context_window_chars.min(model_char_cap).max(8_000);
+    let record_full = ctx
+        .storage
+        .get_setting("llm_record")
+        .ok()
+        .flatten()
+        .is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
+
     for turn in 0..opts.max_turns {
         if *cancel_rx.borrow() || tokio::time::Instant::now() >= deadline {
             if !*cancel_rx.borrow() {
@@ -140,7 +154,7 @@ pub async fn run_agent_loop_with_messages(
 
         compact_messages_if_needed(
             &mut messages,
-            opts.context_window_chars,
+            effective_fold_chars,
             opts.stats.as_deref(),
         );
 
@@ -178,10 +192,24 @@ pub async fn run_agent_loop_with_messages(
         };
 
         let call_t0 = std::time::Instant::now();
-        let req_preview = truncate_utf8(&format!("system_len={} msgs={}", system.len(), messages.len()), 2048).to_string();
+        let req_preview = if record_full {
+            let full_req = serde_json::json!({
+                "system_len": system.len(),
+                "system_preview": truncate_utf8(&system, 4096),
+                "tools": tools.len(),
+                "messages": &messages,
+            });
+            truncate_utf8(&full_req.to_string(), 32_768).to_string()
+        } else {
+            truncate_utf8(
+                &format!("system_len={} msgs={}", system.len(), messages.len()),
+                2048,
+            )
+            .to_string()
+        };
         let mut llm_c_rx = cancel_rx.clone();
         let llm_res = tokio::select! {
-            res = provider.complete(&req) => res,
+            res = provider.complete_traced(&req) => res,
             _ = wait_cancelled(&mut llm_c_rx) => {
                 return Ok(RunReport {
                     final_text,
@@ -193,15 +221,21 @@ pub async fn run_agent_loop_with_messages(
             }
         };
         let resp = match llm_res {
-            Ok(r) => {
+            Ok((r, meta)) => {
                 let lat = call_t0.elapsed().as_millis() as i64;
-                let resp_preview = truncate_utf8(&r.message.text(), 8192).to_string();
+                let resp_preview = if record_full {
+                    serde_json::to_string(&r.message)
+                        .map(|s| truncate_utf8(&s, 32_768).to_string())
+                        .unwrap_or_else(|_| truncate_utf8(&r.message.text(), 8192).to_string())
+                } else {
+                    truncate_utf8(&r.message.text(), 8192).to_string()
+                };
                 let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
                     task_id: (ctx.task_id > 0).then_some(ctx.task_id),
                     session_id: opts.session_id.clone(),
-                    profile_id: None,
-                    profile_name: String::new(),
-                    model: String::new(),
+                    profile_id: meta.profile_id,
+                    profile_name: meta.profile_name,
+                    model: meta.model,
                     input_tokens: r.usage.input_tokens,
                     output_tokens: r.usage.output_tokens,
                     cache_read_tokens: r.usage.cache_read_tokens,

@@ -1,8 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
-  Activity,
+  ArrowRight,
   Bell,
-  Check,
   CheckCircle2,
   Clock,
   Cpu,
@@ -24,13 +23,14 @@ import {
   Trash2,
   Wrench,
 } from "lucide-react";
-import { Modal } from "../components/Modal";
 import { api, getToken } from "../lib/api";
-import { formatBytes, formatDateTime, formatNumber } from "../lib/format";
+import { formatBytes, formatDateTime } from "../lib/format";
 import {
   AgentRecord,
   LlmProfile,
+  LlmProfilesResponse,
   McpServer,
+  PageId,
   SandboxStats,
   SchemaField,
   SchemaGroup,
@@ -117,28 +117,13 @@ interface MetricsData {
   rss_bytes?: number | null;
 }
 
-const DEFAULT_LLM_FORM = {
-  id: undefined as number | undefined,
-  name: "",
-  format: "openai" as "openai" | "anthropic" | "openai-responses",
-  base_url: "https://api.openai.com/v1",
-  proxy: "",
-  model: "",
-  api_key: "",
-  context_window_k: 128,
-  max_tokens: 4096,
-  priority: 10,
-  rate_per_second: 0,
-  pool_exclude: false,
-  is_default: false,
-  streaming: true,
-};
-
 export function SettingsPage({
+  onNavigate,
   onRefreshGlobal,
   onLogout,
   notify,
 }: {
+  onNavigate?: (p: PageId) => void;
   onRefreshGlobal: () => void;
   onLogout: () => void;
   notify: (kind: "success" | "error" | "info", msg: string) => void;
@@ -163,16 +148,9 @@ export function SettingsPage({
     error?: string;
   } | null>(null);
 
-  // LLM Pool & Budget
+  // LLM Pool overview
   const [profiles, setProfiles] = useState<LlmProfile[]>([]);
-  const [llmModalOpen, setLlmModalOpen] = useState(false);
-  const [llmForm, setLlmForm] = useState({ ...DEFAULT_LLM_FORM });
-  const [remoteModels, setRemoteModels] = useState<string[]>([]);
-  const [fetchingModels, setFetchingModels] = useState(false);
-  const [testingProfileId, setTestingProfileId] = useState<number | "form" | null>(null);
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [budgetInfo, setBudgetInfo] = useState({ daily_token_budget: 0, today_total: 0 });
-  const [budgetInput, setBudgetInput] = useState("0");
+  const [openBreakers, setOpenBreakers] = useState(0);
 
   // Admin account security
   const [oldPassword, setOldPassword] = useState("");
@@ -254,20 +232,21 @@ export function SettingsPage({
 
   const loadCore = useCallback(async () => {
     try {
-      const [sRes, schRes, pRes, aRes, bRes] = await Promise.all([
+      const [sRes, schRes, pRes, aRes] = await Promise.all([
         api.get<SettingsData>("/settings"),
         api.get<SettingsSchema>("/settings/schema"),
-        api.get<{ items: LlmProfile[] }>("/llm/profiles"),
+        api.get<LlmProfilesResponse>("/llm/profiles"),
         api.get<{ items: AgentRecord[] }>("/agents"),
-        api.get<{ daily_token_budget: number; today_total: number }>("/tokens/budget"),
       ]);
       setSettings(sRes);
       setDraft({ ...(sRes as unknown as Record<string, unknown>) });
       setSchema(schRes);
       setProfiles(pRes.items || []);
+      const nowSecs = Math.floor(Date.now() / 1000);
+      setOpenBreakers(
+        (pRes.health || []).filter(([, st]) => st && st.open_until > nowSecs).length
+      );
       setAgents(aRes.items || []);
-      setBudgetInfo(bRes);
-      setBudgetInput(String(bRes.daily_token_budget || 0));
 
       const extMap: Record<string, string> = {};
       for (const [k, v] of Object.entries(sRes.ext || {})) {
@@ -446,135 +425,6 @@ export function SettingsPage({
       notify("success", "已下载 MITM CA 证书");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "证书下载失败");
-    }
-  };
-
-  // LLM Pool handlers
-  const openNewProfile = () => {
-    setLlmForm({ ...DEFAULT_LLM_FORM, is_default: profiles.length === 0 });
-    setRemoteModels([]);
-    setLlmModalOpen(true);
-  };
-
-  const openEditProfile = (p: LlmProfile) => {
-    setLlmForm({
-      id: p.id,
-      name: p.name,
-      format: p.format,
-      base_url: p.base_url,
-      proxy: p.proxy,
-      model: p.model,
-      api_key: "",
-      context_window_k: p.context_window_k,
-      max_tokens: p.max_tokens,
-      priority: p.priority,
-      rate_per_second: p.rate_per_second,
-      pool_exclude: p.pool_exclude,
-      is_default: p.is_default,
-      streaming: p.streaming,
-    });
-    setRemoteModels([]);
-    setLlmModalOpen(true);
-  };
-
-  const handleFetchModels = async () => {
-    setFetchingModels(true);
-    try {
-      const res = await api.post<{ models: string[] }>("/llm/models", {
-        profile_id: llmForm.id,
-        format: llmForm.format,
-        base_url: llmForm.base_url,
-        proxy: llmForm.proxy,
-        model: llmForm.model,
-        api_key: llmForm.api_key || undefined,
-      });
-      setRemoteModels(res.models || []);
-      notify("success", `拉取到 ${(res.models || []).length} 个模型`);
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "拉取模型失败");
-    } finally {
-      setFetchingModels(false);
-    }
-  };
-
-  const handleTestLlmProfile = async (profileId?: number) => {
-    setTestingProfileId(profileId ?? "form");
-    try {
-      const payload = profileId
-        ? { profile_id: profileId }
-        : {
-            profile_id: llmForm.id,
-            format: llmForm.format,
-            base_url: llmForm.base_url,
-            proxy: llmForm.proxy,
-            model: llmForm.model,
-            api_key: llmForm.api_key || undefined,
-          };
-      const res = await api.post<{ ok: boolean; latency_ms: number; reply?: string; error?: string }>(
-        "/llm/test",
-        payload
-      );
-      if (res.ok) {
-        notify("success", `模型连通成功 (${res.latency_ms}ms): ${res.reply || "OK"}`);
-      } else {
-        notify("error", res.error || "连接失败");
-      }
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "测试请求失败");
-    } finally {
-      setTestingProfileId(null);
-    }
-  };
-
-  const handleSaveProfile = async (e: FormEvent) => {
-    e.preventDefault();
-    setSavingProfile(true);
-    try {
-      await api.post("/llm/profiles", llmForm);
-      notify("success", `已保存模型配置「${llmForm.name}」`);
-      setLlmModalOpen(false);
-      await loadCore();
-      onRefreshGlobal();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "保存模型配置失败");
-    } finally {
-      setSavingProfile(false);
-    }
-  };
-
-  const handleActivateProfile = async (id: number) => {
-    try {
-      await api.post(`/llm/profiles/${id}/activate`, {});
-      notify("success", "已切换默认 LLM 模型");
-      await loadCore();
-      onRefreshGlobal();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "切换失败");
-    }
-  };
-
-  const handleDeleteProfile = async (id: number) => {
-    try {
-      await api.del(`/llm/profiles/${id}`);
-      notify("success", "已删除模型配置");
-      await loadCore();
-      onRefreshGlobal();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "删除失败");
-    }
-  };
-
-  const handleSaveBudget = async () => {
-    try {
-      const val = Math.max(0, Number(budgetInput) || 0);
-      const res = await api.post<{ daily_token_budget: number; today_total: number }>(
-        "/tokens/budget",
-        { daily_token_budget: val }
-      );
-      setBudgetInfo(res);
-      notify("success", "每日 Token 预算已更新");
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "保存预算失败");
     }
   };
 
@@ -931,19 +781,19 @@ export function SettingsPage({
             )}
           </div>
 
-          {/* LLM Model Pool Card */}
-          <div className="sg-card p-4 sm:p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div>
+          {/* LLM Model Pool Summary Card -> Links to dedicated #models control plane */}
+          <div className="sg-card p-4 sm:p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="min-w-0">
                 <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                   <Cpu className="w-4 h-4 text-slate-700 dark:text-slate-200" />
                   <span>大模型配置与负载均衡池 ({profiles.length})</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  支持 OpenAI / Anthropic / Responses 格式；多模型自动按优先级轮询与熔断故障转移。
+                  全参数模型接入、限流（RPS/RPM）、思维深度、熔断策略、每日预算与调用审计已升级至独立工作台。
                 </p>
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
                 <button
                   type="button"
                   onClick={async () => {
@@ -960,119 +810,37 @@ export function SettingsPage({
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>重置熔断</span>
                 </button>
-                <button type="button" onClick={openNewProfile} className="sg-btn-primary text-xs">
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>新增模型配置</span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.("models")}
+                  className="sg-btn-primary text-xs"
+                >
+                  <span>进入专业模型配置页</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            {profiles.length === 0 ? (
-              <div className="py-10 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-400">
-                暂无模型配置，点击“新增模型配置”接入 OpenAI / DeepSeek / Claude / 本地兼容接口
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {profiles.map((p) => (
-                  <div
+            {profiles.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800/80 text-xs">
+                <span className="text-slate-500 dark:text-slate-400">
+                  已配置 {profiles.length} 个模型 · 故障转移池{" "}
+                  {settings?.llm_pool_enabled ? "已开启" : "已关闭"} · 熔断节点 {openBreakers}
+                </span>
+                {profiles.slice(0, 4).map((p) => (
+                  <span
                     key={p.id}
-                    className={`p-3.5 rounded-xl border transition-colors ${
+                    className={`px-2 py-0.5 rounded-md border font-mono text-[11px] ${
                       p.is_default
-                        ? "border-[#1A1917]/75 bg-[#EEEAE0] dark:border-[#E8E2D6]/60 dark:bg-[#24221F]"
-                        : "border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-[#151412]"
+                        ? "border-[#1A1917] bg-[#EEEAE0] text-[#1A1917] dark:border-[#E8E2D6]/60 dark:bg-[#24221F] dark:text-[#F3EFE6]"
+                        : "border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
-                            {p.name}
-                          </span>
-                          {p.is_default && (
-                            <span className="px-1.5 py-0.5 text-[11px] rounded bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]">
-                              默认主模型
-                            </span>
-                          )}
-                          <span className="px-1.5 py-0.5 text-[11px] rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono">
-                            {p.format}
-                          </span>
-                        </div>
-                        <div className="text-xs font-mono text-slate-600 dark:text-slate-300 mt-1 truncate">
-                          {p.model}
-                        </div>
-                        <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                          {p.base_url || "官方默认地址"} · 密钥 {p.api_key_hint || "已设置"} · 优先级{" "}
-                          {p.priority}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 mt-3 flex-wrap">
-                      {!p.is_default && (
-                        <button
-                          type="button"
-                          onClick={() => handleActivateProfile(p.id)}
-                          className="sg-btn-secondary text-xs px-2.5 py-1"
-                        >
-                          <Check className="w-3 h-3" />
-                          <span>设为默认</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={testingProfileId === p.id}
-                        onClick={() => handleTestLlmProfile(p.id)}
-                        className="sg-btn-secondary text-xs px-2.5 py-1"
-                      >
-                        <Activity className="w-3 h-3" />
-                        <span>{testingProfileId === p.id ? "测试中..." : "测试连通"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditProfile(p)}
-                        className="sg-btn-secondary text-xs px-2.5 py-1"
-                      >
-                        编辑
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteProfile(p.id)}
-                        className="sg-btn-danger text-xs px-2.5 py-1"
-                      >
-                        删除
-                      </button>
-                    </div>
-                  </div>
+                    {p.name}: {p.model}
+                  </span>
                 ))}
               </div>
             )}
-
-            {/* Daily token budget bar */}
-            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
-              <div className="text-slate-500 dark:text-slate-400">
-                今日已消耗 Token：
-                <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 ml-1">
-                  {formatNumber(budgetInfo.today_total)}
-                </span>
-                <span className="ml-2">(设为 0 表示不限制每日预算)</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={0}
-                  className="sg-input py-1 px-2 text-xs w-32 font-mono"
-                  value={budgetInput}
-                  onChange={(e) => setBudgetInput(e.target.value)}
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveBudget}
-                  className="sg-btn-secondary text-xs px-2.5 py-1"
-                >
-                  更新每日预算
-                </button>
-              </div>
-            </div>
           </div>
 
           {/* Schema-driven Required Field Groups (Network Proxy & Default Agent) */}
@@ -2139,205 +1907,6 @@ export function SettingsPage({
           </div>
         </div>
       )}
-
-      {/* LLM Profile Modal */}
-      <Modal
-        open={llmModalOpen}
-        onClose={() => setLlmModalOpen(false)}
-        title={llmForm.id ? `编辑模型配置 · ${llmForm.name}` : "新增大模型配置"}
-        subtitle="支持 OpenAI Chat / OpenAI Responses / Anthropic Claude 接口协议"
-      >
-        <form onSubmit={handleSaveProfile} className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                配置名称 *
-              </label>
-              <input
-                className="sg-input"
-                placeholder="例: deepseek-v3 或 claude-sonnet"
-                value={llmForm.name}
-                onChange={(e) => setLlmForm({ ...llmForm, name: e.target.value })}
-                required
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                协议格式
-              </label>
-              <select
-                className="sg-input"
-                value={llmForm.format}
-                onChange={(e) =>
-                  setLlmForm({
-                    ...llmForm,
-                    format: e.target.value as "openai" | "anthropic" | "openai-responses",
-                  })
-                }
-              >
-                <option value="openai">OpenAI Chat Completions</option>
-                <option value="anthropic">Anthropic Messages</option>
-                <option value="openai-responses">OpenAI Responses API</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                API Base URL
-              </label>
-              <input
-                className="sg-input font-mono text-xs"
-                placeholder="https://api.openai.com/v1"
-                value={llmForm.base_url}
-                onChange={(e) => setLlmForm({ ...llmForm, base_url: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                API Key {llmForm.id ? "(留空则保留原密钥)" : ""}
-              </label>
-              <input
-                type="password"
-                className="sg-input font-mono text-xs"
-                placeholder="sk-..."
-                value={llmForm.api_key}
-                onChange={(e) => setLlmForm({ ...llmForm, api_key: e.target.value })}
-              />
-            </div>
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                模型标识 (Model ID) *
-              </label>
-              <button
-                type="button"
-                disabled={fetchingModels}
-                onClick={handleFetchModels}
-                className="text-xs text-slate-700 dark:text-slate-300 hover:underline"
-              >
-                {fetchingModels ? "拉取中..." : "从上游拉取可用模型列表"}
-              </button>
-            </div>
-            <input
-              className="sg-input font-mono text-xs"
-              placeholder="gpt-4o / claude-sonnet-4-20250514 / deepseek-chat"
-              value={llmForm.model}
-              onChange={(e) => setLlmForm({ ...llmForm, model: e.target.value })}
-              required
-            />
-            {remoteModels.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mt-2 max-h-24 overflow-y-auto">
-                {remoteModels.slice(0, 30).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setLlmForm({ ...llmForm, model: m })}
-                    className="px-2 py-0.5 text-[11px] font-mono rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200"
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">上下文 (K)</label>
-              <input
-                type="number"
-                className="sg-input text-xs"
-                value={llmForm.context_window_k}
-                onChange={(e) =>
-                  setLlmForm({ ...llmForm, context_window_k: Number(e.target.value) })
-                }
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">最大输出 Token</label>
-              <input
-                type="number"
-                className="sg-input text-xs"
-                value={llmForm.max_tokens}
-                onChange={(e) => setLlmForm({ ...llmForm, max_tokens: Number(e.target.value) })}
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">优先级</label>
-              <input
-                type="number"
-                className="sg-input text-xs"
-                value={llmForm.priority}
-                onChange={(e) => setLlmForm({ ...llmForm, priority: Number(e.target.value) })}
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">独立代理 (可选)</label>
-              <input
-                className="sg-input text-xs font-mono"
-                placeholder="直连留空"
-                value={llmForm.proxy}
-                onChange={(e) => setLlmForm({ ...llmForm, proxy: e.target.value })}
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center gap-4 flex-wrap text-xs pt-1">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={llmForm.is_default}
-                onChange={(e) => setLlmForm({ ...llmForm, is_default: e.target.checked })}
-              />
-              <span>设为默认模型</span>
-            </label>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={llmForm.streaming}
-                onChange={(e) => setLlmForm({ ...llmForm, streaming: e.target.checked })}
-              />
-              <span>启用流式响应</span>
-            </label>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={llmForm.pool_exclude}
-                onChange={(e) => setLlmForm({ ...llmForm, pool_exclude: e.target.checked })}
-              />
-              <span>不参与负载均衡自动调度</span>
-            </label>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <button
-              type="button"
-              disabled={testingProfileId === "form"}
-              onClick={() => handleTestLlmProfile(undefined)}
-              className="sg-btn-secondary text-xs"
-            >
-              <Activity className="w-3.5 h-3.5" />
-              <span>{testingProfileId === "form" ? "测试中..." : "测试对话连通"}</span>
-            </button>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setLlmModalOpen(false)}
-                className="sg-btn-secondary text-xs"
-              >
-                取消
-              </button>
-              <button type="submit" disabled={savingProfile} className="sg-btn-primary text-xs">
-                {savingProfile ? "保存中..." : "保存配置"}
-              </button>
-            </div>
-          </div>
-        </form>
-      </Modal>
     </div>
   );
 }

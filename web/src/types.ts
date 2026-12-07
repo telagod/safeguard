@@ -1,4 +1,4 @@
-export type PageId = "home" | "agents" | "assets" | "reports" | "settings";
+export type PageId = "home" | "models" | "agents" | "assets" | "reports" | "settings";
 
 export interface AgentRecord {
   key: string;
@@ -84,6 +84,69 @@ export interface LlmProfileBrief {
   is_default: boolean;
 }
 
+export interface LlmErrorRule {
+  status: string;
+  action: "retry_same" | "failover" | "reject";
+  hard_failure: boolean;
+}
+
+export interface LlmHealthState {
+  fails: number;
+  trips: number;
+  open_until: number;
+  last_error: string;
+  last_at: number;
+}
+
+export interface LlmProfilesResponse {
+  items: LlmProfile[];
+  global_error_rules: LlmErrorRule[];
+  health: Array<[number, LlmHealthState]>;
+  bound_agents?: Record<string, Array<{ key: string; name: string }>>;
+  breaker_policy?: {
+    soft_trip_after: number;
+    cooldown_secs: number;
+  };
+}
+
+export interface LlmCallRecord {
+  id: number;
+  task_id: number | null;
+  session_id: string;
+  profile_id: number | null;
+  profile_name: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  latency_ms: number;
+  status: string;
+  error: string;
+  created_at: number;
+}
+
+export interface LlmCallRecordDetail {
+  record: LlmCallRecord;
+  req_json: string;
+  resp_json: string;
+}
+
+export interface DailyTokenStat {
+  day: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+}
+
+export interface ModelTokenStat {
+  model: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+}
+
 export interface LlmProfile extends LlmProfileBrief {
   format: "openai" | "anthropic" | "openai-responses";
   base_url: string;
@@ -101,6 +164,12 @@ export interface LlmProfile extends LlmProfileBrief {
   pool_exclude: boolean;
   streaming: boolean;
   error_rules_json: string;
+  timeout_secs: number;
+  temperature: number | null;
+  reasoning_effort: string;
+  prompt_cache_mode: "auto" | "on" | "off" | string;
+  extra_headers_json: string;
+  extra_body_json: string;
   updated_at: number;
 }
 
@@ -320,6 +389,8 @@ export interface SettingsData {
   llm_pool_enabled: boolean;
   llm_pool_bind_fallback: boolean;
   llm_record: boolean;
+  llm_breaker_soft_trip_after?: number;
+  llm_breaker_cooldown_secs?: number;
   constraints_inject_planner: boolean;
   constraints_inject_worker: boolean;
   python_interpreter: string;

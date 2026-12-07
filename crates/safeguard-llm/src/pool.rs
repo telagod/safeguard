@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::client::{BoxFuture, DynProvider, LlmProvider};
+use crate::client::{BoxFuture, DynProvider, LlmProvider, ProviderCallMeta};
 use crate::health::HealthRegistry;
 use crate::policy::{ErrorAction, ErrorRule, decide, resolve_rules};
 use crate::types::{LlmError, LlmRequest, LlmResponse};
@@ -42,6 +42,13 @@ impl FailoverPool {
 
 impl LlmProvider for FailoverPool {
     fn complete<'a>(&'a self, req: &'a LlmRequest) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+        Box::pin(async move { self.complete_traced(req).await.map(|(resp, _)| resp) })
+    }
+
+    fn complete_traced<'a>(
+        &'a self,
+        req: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<(LlmResponse, ProviderCallMeta), LlmError>> {
         Box::pin(async move {
             if self.members.is_empty() {
                 return Err(LlmError::transport("no LLM profiles configured"));
@@ -63,10 +70,16 @@ impl LlmProvider for FailoverPool {
                 let effective = resolve_rules(&member.rules, &self.global_rules);
                 let mut attempts = 0usize;
                 loop {
-                    match member.provider.complete(req).await {
-                        Ok(resp) => {
+                    match member.provider.complete_traced(req).await {
+                        Ok((resp, mut meta)) => {
                             self.health.pass(member.profile_id);
-                            return Ok(resp);
+                            if meta.profile_id.is_none() {
+                                meta.profile_id = Some(member.profile_id);
+                            }
+                            if meta.profile_name.is_empty() {
+                                meta.profile_name = member.name.clone();
+                            }
+                            return Ok((resp, meta));
                         }
                         Err(err) => {
                             let d = decide(&effective, err.status, &err.message);
@@ -105,6 +118,15 @@ impl LlmProvider for FailoverPool {
 
             Err(last_err.unwrap_or_else(|| LlmError::transport("all LLM pool members failed")))
         })
+    }
+
+    fn context_window_k(&self) -> i32 {
+        self.members
+            .iter()
+            .find(|m| !self.health.is_open(m.profile_id))
+            .or_else(|| self.members.first())
+            .map(|m| m.provider.context_window_k())
+            .unwrap_or(128)
     }
 }
 

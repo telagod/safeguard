@@ -795,6 +795,104 @@ mod tests {
         let snap2 = st2.planner_state_snapshot(t_done.id).unwrap();
         assert_ne!(snap1.fingerprint, snap2.fingerprint);
 
+        // 6. Extended LlmProfile fields validation & persistence
+        let prof = st2
+            .save_llm_profile(&llm::SaveLlmProfile {
+                id: None,
+                name: "ext-model".into(),
+                format: "anthropic".into(),
+                base_url: "https://api.anthropic.com".into(),
+                proxy: String::new(),
+                model: "claude-sonnet-4-20250514".into(),
+                api_key: "sk-ant-test-key".into(),
+                rate_per_second: 2.0,
+                rate_per_minute: 30.0,
+                context_window_k: 200,
+                max_tokens: 8192,
+                max_tokens_field: "max_tokens".into(),
+                session_header_key: "X-Session-Id".into(),
+                priority: 20,
+                pool_exclude: false,
+                is_default: true,
+                streaming: true,
+                error_rules_json: r#"[{"status":"429","action":"retry_same","hard_failure":false}]"#.into(),
+                timeout_secs: 240,
+                temperature: Some(0.25),
+                reasoning_effort: "medium".into(),
+                prompt_cache_mode: "on".into(),
+                extra_headers_json: r#"{"X-Tenant":"sec-lab"}"#.into(),
+                extra_body_json: r#"{"top_p":0.9}"#.into(),
+            })
+            .unwrap();
+        let fetched = st2.get_llm_profile(prof.id).unwrap().unwrap();
+        assert_eq!(fetched.timeout_secs, 240);
+        assert_eq!(fetched.temperature, Some(0.25));
+        assert_eq!(fetched.reasoning_effort, "medium");
+        assert_eq!(fetched.prompt_cache_mode, "on");
+        assert_eq!(fetched.rate_per_minute, 30.0);
+        assert_eq!(fetched.session_header_key, "X-Session-Id");
+        assert!(fetched.extra_headers_json.contains("X-Tenant"));
+        assert!(fetched.extra_body_json.contains("top_p"));
+
+        assert!(
+            st2.save_llm_profile(&llm::SaveLlmProfile {
+                id: None,
+                name: "bad-hdr".into(),
+                format: "openai".into(),
+                base_url: String::new(),
+                proxy: String::new(),
+                model: "gpt-4o".into(),
+                api_key: String::new(),
+                rate_per_second: 0.0,
+                rate_per_minute: 0.0,
+                context_window_k: 128,
+                max_tokens: 0,
+                max_tokens_field: String::new(),
+                session_header_key: String::new(),
+                priority: 0,
+                pool_exclude: false,
+                is_default: false,
+                streaming: true,
+                error_rules_json: "[]".into(),
+                timeout_secs: 180,
+                temperature: None,
+                reasoning_effort: String::new(),
+                prompt_cache_mode: "auto".into(),
+                extra_headers_json: r#"{"X-Bad":123}"#.into(),
+                extra_body_json: "{}".into(),
+            })
+            .is_err()
+        );
+        assert!(
+            st2.save_llm_profile(&llm::SaveLlmProfile {
+                id: None,
+                name: "bad-temp".into(),
+                format: "openai".into(),
+                base_url: String::new(),
+                proxy: String::new(),
+                model: "gpt-4o".into(),
+                api_key: String::new(),
+                rate_per_second: 0.0,
+                rate_per_minute: 0.0,
+                context_window_k: 128,
+                max_tokens: 0,
+                max_tokens_field: String::new(),
+                session_header_key: String::new(),
+                priority: 0,
+                pool_exclude: false,
+                is_default: false,
+                streaming: true,
+                error_rules_json: "[]".into(),
+                timeout_secs: 180,
+                temperature: Some(3.5),
+                reasoning_effort: String::new(),
+                prompt_cache_mode: "auto".into(),
+                extra_headers_json: "{}".into(),
+                extra_body_json: "{}".into(),
+            })
+            .is_err()
+        );
+
         drop(st2);
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);

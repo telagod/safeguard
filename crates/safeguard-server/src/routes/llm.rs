@@ -1,11 +1,13 @@
+use std::collections::HashMap;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use safeguard_llm::{ErrorRule, normalize_rules};
+use safeguard_llm::{ErrorRule, normalize_rules, parse_extra_body, parse_extra_headers};
 use safeguard_storage::llm::SaveLlmProfile;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::state::{AppState, SETTING_GLOBAL_RETRY_RULES};
 
@@ -16,12 +18,46 @@ pub struct SaveErrorRulesReq {
 
 pub async fn list_profiles(State(state): State<AppState>) -> impl IntoResponse {
     match state.storage.list_llm_profiles(false) {
-        Ok(items) => Json(json!({
-            "items": items,
-            "global_error_rules": state.global_error_rules(),
-            "health": state.health.snapshot()
-        }))
-        .into_response(),
+        Ok(items) => {
+            let mut bound_agents: HashMap<String, Vec<Value>> = HashMap::new();
+            if let Ok(agents) = state.storage.list_agents() {
+                for a in agents {
+                    if let Some(pid) = a.llm_profile_id {
+                        bound_agents
+                            .entry(pid.to_string())
+                            .or_default()
+                            .push(json!({ "key": a.key, "name": a.name }));
+                    }
+                }
+            }
+            let soft_trip_after = state
+                .storage
+                .get_setting("llm_breaker_soft_trip_after")
+                .ok()
+                .flatten()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(3)
+                .clamp(1, 20);
+            let cooldown_secs = state
+                .storage
+                .get_setting("llm_breaker_cooldown_secs")
+                .ok()
+                .flatten()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+                .min(3600);
+            Json(json!({
+                "items": items,
+                "global_error_rules": state.global_error_rules(),
+                "health": state.health.snapshot(),
+                "bound_agents": bound_agents,
+                "breaker_policy": {
+                    "soft_trip_after": soft_trip_after,
+                    "cooldown_secs": cooldown_secs,
+                }
+            }))
+            .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -56,6 +92,12 @@ pub async fn save_profile(
             }
         };
         req.error_rules_json = serde_json::to_string(&norm).unwrap_or_else(|_| "[]".into());
+    }
+    if let Err(e) = parse_extra_headers(&req.extra_headers_json) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+    }
+    if let Err(e) = parse_extra_body(&req.extra_body_json) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
     }
 
     match state.storage.save_llm_profile(&req) {

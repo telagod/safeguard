@@ -43,6 +43,8 @@ pub struct PutSettingsReq {
     pub llm_pool_enabled: Option<bool>,
     pub llm_pool_bind_fallback: Option<bool>,
     pub llm_record: Option<bool>,
+    pub llm_breaker_soft_trip_after: Option<usize>,
+    pub llm_breaker_cooldown_secs: Option<usize>,
     pub constraints_inject_planner: Option<bool>,
     pub constraints_inject_worker: Option<bool>,
     pub python_interpreter: Option<String>,
@@ -120,6 +122,15 @@ fn settings_payload(state: &AppState) -> Value {
     let digest_min = read_usize(state, "notify_digest_interval_min", 15);
     let cmd_timeout = read_usize(state, "sandbox_cmd_timeout_secs", 120);
     let fold_chars = read_usize(state, "context_fold_chars", 48_000).clamp(12_000, 256_000);
+    let soft_trip_after = read_usize(state, "llm_breaker_soft_trip_after", 3).clamp(1, 20);
+    let cooldown_secs = state
+        .storage
+        .get_setting("llm_breaker_cooldown_secs")
+        .ok()
+        .flatten()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(3600);
     let default_agent = {
         let s = read_str(state, "default_agent_key", "dispatcher");
         if s.trim().is_empty() {
@@ -154,6 +165,8 @@ fn settings_payload(state: &AppState) -> Value {
         "llm_pool_enabled": state.get_bool_setting("llm_pool_enabled", true),
         "llm_pool_bind_fallback": state.get_bool_setting("llm_pool_bind_fallback", false),
         "llm_record": state.get_bool_setting("llm_record", false),
+        "llm_breaker_soft_trip_after": soft_trip_after,
+        "llm_breaker_cooldown_secs": cooldown_secs,
         "constraints_inject_planner": state.get_bool_setting("constraints_inject_planner", true),
         "constraints_inject_worker": state.get_bool_setting("constraints_inject_worker", true),
         "python_interpreter": read_str(state, "python_interpreter", "").trim(),
@@ -238,6 +251,8 @@ pub async fn get_settings_schema() -> impl IntoResponse {
                             { "key": "constraints_inject_worker", "label": "向 Worker 注入任务约束", "type": "boolean", "default": true },
                             { "key": "llm_pool_bind_fallback", "label": "任务绑定模型异常时自动回退池", "type": "boolean", "default": false },
                             { "key": "llm_record", "label": "录制完整 LLM 调用日志", "type": "boolean", "default": false },
+                            { "key": "llm_breaker_soft_trip_after", "label": "软失败熔断阈值 (连续失败次数)", "type": "number", "min": 1, "max": 20, "default": 3 },
+                            { "key": "llm_breaker_cooldown_secs", "label": "固定熔断冷却时间 (秒，0=阶梯退避 60s/5m/30m)", "type": "number", "min": 0, "max": 3600, "default": 0 },
                             { "key": "python_interpreter", "label": "Python 解释器路径", "type": "python_path", "placeholder": "python3" }
                         ]
                     },
@@ -432,6 +447,28 @@ pub async fn put_settings(
         if let Err(e) = state
             .storage
             .set_setting("sandbox_cmd_timeout_secs", &secs.to_string())
+        {
+            return bad_req(e.to_string());
+        }
+    }
+    if let Some(n) = req.llm_breaker_soft_trip_after {
+        if !(1..=20).contains(&n) {
+            return bad_req("llm_breaker_soft_trip_after 需在 1 到 20 之间");
+        }
+        if let Err(e) = state
+            .storage
+            .set_setting("llm_breaker_soft_trip_after", &n.to_string())
+        {
+            return bad_req(e.to_string());
+        }
+    }
+    if let Some(secs) = req.llm_breaker_cooldown_secs {
+        if secs > 3600 {
+            return bad_req("llm_breaker_cooldown_secs 需在 0 到 3600 秒之间");
+        }
+        if let Err(e) = state
+            .storage
+            .set_setting("llm_breaker_cooldown_secs", &secs.to_string())
         {
             return bad_req(e.to_string());
         }

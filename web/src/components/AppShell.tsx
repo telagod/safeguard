@@ -2,6 +2,7 @@ import { ReactNode, useState } from "react";
 import {
   Bot,
   Compass,
+  Cpu,
   Database,
   FileText,
   LogOut,
@@ -23,6 +24,7 @@ const NAV_ITEMS: Array<{
   icon: typeof Compass;
 }> = [
   { id: "home", label: "首页指挥台", desc: "数据屏 · 总调度 · 对话", icon: Compass },
+  { id: "models", label: "模型配置", desc: "模型池 · 限流熔断 · 用量审计", icon: Cpu },
   { id: "agents", label: "Agent 与进化", desc: "能力编排 · 脚本 · 自进化", icon: Bot },
   { id: "assets", label: "资产中心", desc: "8大专业分类 · 批量调度", icon: Database },
   { id: "reports", label: "人话简报区", desc: "是什么 · 能干嘛 · 怎么用", icon: FileText },

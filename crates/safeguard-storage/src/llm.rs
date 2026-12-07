@@ -27,6 +27,18 @@ pub struct LlmProfile {
     pub is_default: bool,
     pub streaming: bool,
     pub error_rules_json: String,
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: i32,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub reasoning_effort: String,
+    #[serde(default = "default_prompt_cache_mode")]
+    pub prompt_cache_mode: String,
+    #[serde(default = "default_empty_obj_json")]
+    pub extra_headers_json: String,
+    #[serde(default = "default_empty_obj_json")]
+    pub extra_body_json: String,
     pub updated_at: i64,
 }
 
@@ -64,6 +76,18 @@ pub struct SaveLlmProfile {
     pub streaming: bool,
     #[serde(default = "default_rules_json")]
     pub error_rules_json: String,
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: i32,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub reasoning_effort: String,
+    #[serde(default = "default_prompt_cache_mode")]
+    pub prompt_cache_mode: String,
+    #[serde(default = "default_empty_obj_json")]
+    pub extra_headers_json: String,
+    #[serde(default = "default_empty_obj_json")]
+    pub extra_body_json: String,
 }
 
 fn default_ctx_k() -> i32 {
@@ -74,6 +98,15 @@ fn default_true() -> bool {
 }
 fn default_rules_json() -> String {
     "[]".to_string()
+}
+fn default_timeout_secs() -> i32 {
+    180
+}
+fn default_prompt_cache_mode() -> String {
+    "auto".to_string()
+}
+fn default_empty_obj_json() -> String {
+    "{}".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +134,70 @@ impl Storage {
                 safeguard_core::CoreError::InvalidInput("name and model are required".into()),
             ));
         }
+        let timeout_secs = if p.timeout_secs <= 0 {
+            180
+        } else {
+            p.timeout_secs.clamp(10, 900)
+        };
+        if let Some(t) = p.temperature
+            && (!t.is_finite() || !(0.0..=2.0).contains(&t))
+        {
+            return Err(StorageError::Core(
+                safeguard_core::CoreError::InvalidInput(
+                    "temperature must be between 0.0 and 2.0".into(),
+                ),
+            ));
+        }
+        let reasoning_effort = p.reasoning_effort.trim().to_ascii_lowercase();
+        if !matches!(reasoning_effort.as_str(), "" | "low" | "medium" | "high") {
+            return Err(StorageError::Core(
+                safeguard_core::CoreError::InvalidInput(format!(
+                    "invalid reasoning_effort: {}",
+                    p.reasoning_effort
+                )),
+            ));
+        }
+        let mut prompt_cache_mode = p.prompt_cache_mode.trim().to_ascii_lowercase();
+        if prompt_cache_mode.is_empty() {
+            prompt_cache_mode = "auto".to_string();
+        }
+        if !matches!(prompt_cache_mode.as_str(), "auto" | "on" | "off") {
+            return Err(StorageError::Core(
+                safeguard_core::CoreError::InvalidInput(format!(
+                    "invalid prompt_cache_mode: {}",
+                    p.prompt_cache_mode
+                )),
+            ));
+        }
+        let extra_headers_json = if p.extra_headers_json.trim().is_empty() {
+            "{}".to_string()
+        } else {
+            let map: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&p.extra_headers_json).map_err(|e| {
+                    StorageError::Core(safeguard_core::CoreError::InvalidInput(format!(
+                        "extra_headers_json invalid: {e}"
+                    )))
+                })?;
+            if let Some((k, _)) = map.iter().find(|(k, v)| k.trim().is_empty() || !v.is_string()) {
+                return Err(StorageError::Core(
+                    safeguard_core::CoreError::InvalidInput(format!(
+                        "extra_headers_json header '{k}' must be non-empty with string value"
+                    )),
+                ));
+            }
+            serde_json::to_string(&map).unwrap_or_else(|_| "{}".into())
+        };
+        let extra_body_json = if p.extra_body_json.trim().is_empty() {
+            "{}".to_string()
+        } else {
+            let map: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&p.extra_body_json).map_err(|e| {
+                    StorageError::Core(safeguard_core::CoreError::InvalidInput(format!(
+                        "extra_body_json invalid: {e}"
+                    )))
+                })?;
+            serde_json::to_string(&map).unwrap_or_else(|_| "{}".into())
+        };
         let now = Self::now_ts();
         self.with_writer(|conn| {
             let tx = conn.transaction()?;
@@ -116,14 +213,18 @@ impl Storage {
                             rate_per_second = ?7, rate_per_minute = ?8, context_window_k = ?9,
                             max_tokens = ?10, max_tokens_field = ?11, session_header_key = ?12,
                             priority = ?13, pool_exclude = ?14, is_default = ?15, streaming = ?16,
-                            error_rules_json = ?17, updated_at = ?18
+                            error_rules_json = ?17, timeout_secs = ?18, temperature = ?19,
+                            reasoning_effort = ?20, prompt_cache_mode = ?21,
+                            extra_headers_json = ?22, extra_body_json = ?23, updated_at = ?24
                          WHERE id = ?1",
                         params![
                             id, name, fmt, p.base_url.trim(), p.proxy.trim(), model,
                             p.rate_per_second, p.rate_per_minute, p.context_window_k,
                             p.max_tokens, p.max_tokens_field.trim(), p.session_header_key.trim(),
                             p.priority, if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
-                            if p.streaming { 1 } else { 0 }, p.error_rules_json, now
+                            if p.streaming { 1 } else { 0 }, p.error_rules_json,
+                            timeout_secs, p.temperature, reasoning_effort, prompt_cache_mode,
+                            extra_headers_json, extra_body_json, now
                         ],
                     )?;
                 } else {
@@ -133,14 +234,18 @@ impl Storage {
                             api_key = ?7, rate_per_second = ?8, rate_per_minute = ?9, context_window_k = ?10,
                             max_tokens = ?11, max_tokens_field = ?12, session_header_key = ?13,
                             priority = ?14, pool_exclude = ?15, is_default = ?16, streaming = ?17,
-                            error_rules_json = ?18, updated_at = ?19
+                            error_rules_json = ?18, timeout_secs = ?19, temperature = ?20,
+                            reasoning_effort = ?21, prompt_cache_mode = ?22,
+                            extra_headers_json = ?23, extra_body_json = ?24, updated_at = ?25
                          WHERE id = ?1",
                         params![
                             id, name, fmt, p.base_url.trim(), p.proxy.trim(), model,
                             p.api_key.trim(), p.rate_per_second, p.rate_per_minute, p.context_window_k,
                             p.max_tokens, p.max_tokens_field.trim(), p.session_header_key.trim(),
                             p.priority, if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
-                            if p.streaming { 1 } else { 0 }, p.error_rules_json, now
+                            if p.streaming { 1 } else { 0 }, p.error_rules_json,
+                            timeout_secs, p.temperature, reasoning_effort, prompt_cache_mode,
+                            extra_headers_json, extra_body_json, now
                         ],
                     )?;
                 }
@@ -150,8 +255,10 @@ impl Storage {
                         name, format, base_url, proxy, model, api_key,
                         rate_per_second, rate_per_minute, context_window_k, max_tokens,
                         max_tokens_field, session_header_key, priority, pool_exclude,
-                        is_default, streaming, error_rules_json, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                        is_default, streaming, error_rules_json, timeout_secs, temperature,
+                        reasoning_effort, prompt_cache_mode, extra_headers_json, extra_body_json,
+                        updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
                     ON CONFLICT(name) DO UPDATE SET
                         format = excluded.format, base_url = excluded.base_url, proxy = excluded.proxy,
                         model = excluded.model,
@@ -161,13 +268,18 @@ impl Storage {
                         max_tokens_field = excluded.max_tokens_field, session_header_key = excluded.session_header_key,
                         priority = excluded.priority, pool_exclude = excluded.pool_exclude,
                         is_default = excluded.is_default, streaming = excluded.streaming,
-                        error_rules_json = excluded.error_rules_json, updated_at = excluded.updated_at",
+                        error_rules_json = excluded.error_rules_json, timeout_secs = excluded.timeout_secs,
+                        temperature = excluded.temperature, reasoning_effort = excluded.reasoning_effort,
+                        prompt_cache_mode = excluded.prompt_cache_mode, extra_headers_json = excluded.extra_headers_json,
+                        extra_body_json = excluded.extra_body_json, updated_at = excluded.updated_at",
                     params![
                         name, fmt, p.base_url.trim(), p.proxy.trim(), model, p.api_key.trim(),
                         p.rate_per_second, p.rate_per_minute, p.context_window_k, p.max_tokens,
                         p.max_tokens_field.trim(), p.session_header_key.trim(), p.priority,
                         if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
-                        if p.streaming { 1 } else { 0 }, p.error_rules_json, now
+                        if p.streaming { 1 } else { 0 }, p.error_rules_json,
+                        timeout_secs, p.temperature, reasoning_effort, prompt_cache_mode,
+                        extra_headers_json, extra_body_json, now
                     ],
                 )?;
             }
@@ -176,7 +288,8 @@ impl Storage {
                 "SELECT id, name, format, base_url, proxy, model, api_key, rate_per_second,
                         rate_per_minute, context_window_k, max_tokens, max_tokens_field,
                         session_header_key, priority, pool_exclude, is_default, streaming,
-                        error_rules_json, updated_at
+                        error_rules_json, timeout_secs, temperature, reasoning_effort,
+                        prompt_cache_mode, extra_headers_json, extra_body_json, updated_at
                  FROM llm_profiles WHERE name = ?1",
                 [name],
                 scan_llm_profile,
@@ -192,7 +305,8 @@ impl Storage {
                 "SELECT id, name, format, base_url, proxy, model, api_key, rate_per_second,
                         rate_per_minute, context_window_k, max_tokens, max_tokens_field,
                         session_header_key, priority, pool_exclude, is_default, streaming,
-                        error_rules_json, updated_at
+                        error_rules_json, timeout_secs, temperature, reasoning_effort,
+                        prompt_cache_mode, extra_headers_json, extra_body_json, updated_at
                  FROM llm_profiles
                  ORDER BY is_default DESC, priority DESC, id ASC",
             )?;
@@ -274,7 +388,8 @@ impl Storage {
                 "SELECT id, name, format, base_url, proxy, model, api_key, rate_per_second,
                         rate_per_minute, context_window_k, max_tokens, max_tokens_field,
                         session_header_key, priority, pool_exclude, is_default, streaming,
-                        error_rules_json, updated_at
+                        error_rules_json, timeout_secs, temperature, reasoning_effort,
+                        prompt_cache_mode, extra_headers_json, extra_body_json, updated_at
                  FROM llm_profiles WHERE id = ?1",
                 [id],
                 scan_llm_profile,
@@ -322,6 +437,12 @@ fn scan_llm_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<LlmProfile> {
         is_default: r.get::<_, i64>(15)? != 0,
         streaming: r.get::<_, i64>(16)? != 0,
         error_rules_json: r.get(17)?,
-        updated_at: r.get(18)?,
+        timeout_secs: r.get(18)?,
+        temperature: r.get(19)?,
+        reasoning_effort: r.get(20)?,
+        prompt_cache_mode: r.get(21)?,
+        extra_headers_json: r.get(22)?,
+        extra_body_json: r.get(23)?,
+        updated_at: r.get(24)?,
     })
 }

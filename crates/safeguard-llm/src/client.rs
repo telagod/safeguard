@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -42,8 +43,26 @@ fn extract_openai_cached_tokens(u: Option<&Value>) -> i64 {
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+#[derive(Debug, Clone, Default)]
+pub struct ProviderCallMeta {
+    pub profile_id: Option<i64>,
+    pub profile_name: String,
+    pub model: String,
+}
+
 pub trait LlmProvider: Send + Sync {
     fn complete<'a>(&'a self, req: &'a LlmRequest) -> BoxFuture<'a, Result<LlmResponse, LlmError>>;
+
+    fn complete_traced<'a>(
+        &'a self,
+        req: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<(LlmResponse, ProviderCallMeta), LlmError>> {
+        Box::pin(async move { Ok((self.complete(req).await?, ProviderCallMeta::default())) })
+    }
+
+    fn context_window_k(&self) -> i32 {
+        128
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -56,15 +75,54 @@ pub struct ProfileConfig {
     pub model: String,
     pub api_key: String,
     pub rate_per_second: f64,
+    pub rate_per_minute: f64,
+    pub context_window_k: i32,
     pub max_tokens: i32,
     pub max_tokens_field: String,
     pub session_header_key: String,
     pub streaming: bool,
+    pub timeout_secs: i32,
+    pub temperature: Option<f64>,
+    pub reasoning_effort: String,
+    pub prompt_cache_mode: String,
+    pub extra_headers: Vec<(String, String)>,
+    pub extra_body: serde_json::Map<String, Value>,
+}
+
+pub fn parse_extra_headers(raw: &str) -> Result<Vec<(String, String)>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(Vec::new());
+    }
+    let map: serde_json::Map<String, Value> =
+        serde_json::from_str(t).map_err(|e| format!("extra_headers_json 格式错误: {e}"))?;
+    let mut out = Vec::with_capacity(map.len());
+    for (k, v) in map {
+        let key = k.trim().to_string();
+        let Some(s) = v.as_str() else {
+            return Err(format!("extra_headers_json 中请求头 '{k}' 的值必须为字符串"));
+        };
+        if key.is_empty() {
+            return Err("extra_headers_json 包含空请求头名称".to_string());
+        }
+        out.push((key, s.to_string()));
+    }
+    Ok(out)
+}
+
+pub fn parse_extra_body(raw: &str) -> Result<serde_json::Map<String, Value>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    serde_json::from_str(t).map_err(|e| format!("extra_body_json 格式错误: {e}"))
 }
 
 struct RateGate {
     min_interval: Option<Duration>,
     last_call: Option<Instant>,
+    rpm_limit: Option<usize>,
+    rpm_window: VecDeque<Instant>,
 }
 
 pub fn resolve_openai_chat_url(base_url: &str) -> String {
@@ -115,25 +173,33 @@ pub struct HttpLlmProvider {
 }
 
 impl HttpLlmProvider {
-    pub fn new(cfg: ProfileConfig, shared_client: Option<Client>) -> Result<Self, LlmError> {
+    pub fn new(cfg: ProfileConfig, _shared_client: Option<Client>) -> Result<Self, LlmError> {
+        let timeout = Duration::from_secs(if cfg.timeout_secs <= 0 {
+            180
+        } else {
+            cfg.timeout_secs.clamp(10, 900) as u64
+        });
         let client = if cfg.proxy.trim().is_empty() {
-            shared_client.unwrap_or_else(|| {
-                Client::builder()
-                    .timeout(Duration::from_secs(180))
-                    .build()
-                    .expect("reqwest client")
-            })
+            Client::builder()
+                .timeout(timeout)
+                .build()
+                .map_err(|e| LlmError::transport(format!("client build: {e}")))?
         } else {
             let proxy = reqwest::Proxy::all(cfg.proxy.trim())
                 .map_err(|e| LlmError::transport(format!("invalid proxy: {e}")))?;
             Client::builder()
                 .proxy(proxy)
-                .timeout(Duration::from_secs(180))
+                .timeout(timeout)
                 .build()
                 .map_err(|e| LlmError::transport(format!("client build: {e}")))?
         };
         let min_interval = if cfg.rate_per_second > 0.0 {
             Some(Duration::from_secs_f64(1.0 / cfg.rate_per_second))
+        } else {
+            None
+        };
+        let rpm_limit = if cfg.rate_per_minute > 0.0 {
+            Some((cfg.rate_per_minute.floor() as usize).max(1))
         } else {
             None
         };
@@ -143,35 +209,98 @@ impl HttpLlmProvider {
             rate_gate: Mutex::new(RateGate {
                 min_interval,
                 last_call: None,
+                rpm_limit,
+                rpm_window: VecDeque::new(),
             }),
             anthropic_cache_ok: AtomicBool::new(true),
             openai_stream_usage_ok: AtomicBool::new(true),
         })
     }
 
+    fn effective_prompt_cache(&self) -> bool {
+        match self.cfg.prompt_cache_mode.trim().to_ascii_lowercase().as_str() {
+            "on" => true,
+            "off" => false,
+            _ => is_prompt_cache_enabled(),
+        }
+    }
+
+    fn resolve_max_tokens(req_cap: Option<i32>, cfg_cap: i32) -> Option<i32> {
+        match (req_cap.filter(|&v| v > 0), (cfg_cap > 0).then_some(cfg_cap)) {
+            (Some(r), Some(c)) => Some(r.min(c)),
+            (Some(r), None) => Some(r),
+            (None, Some(c)) => Some(c),
+            (None, None) => None,
+        }
+    }
+
+    fn merge_extra_body(&self, body: &mut serde_json::Map<String, Value>, reserved: &[&str]) {
+        for (k, v) in &self.cfg.extra_body {
+            if !reserved.contains(&k.as_str()) {
+                body.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    fn apply_extra_headers(
+        &self,
+        mut rb: reqwest::RequestBuilder,
+        req: &LlmRequest,
+    ) -> reqwest::RequestBuilder {
+        if !self.cfg.session_header_key.trim().is_empty()
+            && let Some(sid) = &req.session_id
+        {
+            rb = rb.header(self.cfg.session_header_key.trim(), sid);
+        }
+        for (k, v) in &self.cfg.extra_headers {
+            rb = rb.header(k.as_str(), v.as_str());
+        }
+        rb
+    }
+
     async fn wait_rate_limit(&self) {
         let sleep_for = {
             let mut gate = self.rate_gate.lock().await;
-            let Some(interval) = gate.min_interval else {
-                return;
-            };
             let now = Instant::now();
-            if let Some(prev) = gate.last_call {
+            let mut scheduled = now;
+
+            if let Some(interval) = gate.min_interval
+                && let Some(prev) = gate.last_call
+            {
                 let target = prev + interval;
-                if target > now {
-                    gate.last_call = Some(target);
-                    Some(target - now)
-                } else {
-                    gate.last_call = Some(now);
-                    None
+                if target > scheduled {
+                    scheduled = target;
                 }
-            } else {
-                gate.last_call = Some(now);
-                None
             }
+
+            if let Some(rpm) = gate.rpm_limit {
+                let window = Duration::from_secs(60);
+                while gate
+                    .rpm_window
+                    .front()
+                    .is_some_and(|t| scheduled.saturating_duration_since(*t) >= window)
+                {
+                    gate.rpm_window.pop_front();
+                }
+                if gate.rpm_window.len() >= rpm
+                    && let Some(oldest) = gate.rpm_window.front()
+                {
+                    let target = *oldest + window;
+                    if target > scheduled {
+                        scheduled = target;
+                    }
+                    gate.rpm_window.pop_front();
+                }
+                gate.rpm_window.push_back(scheduled);
+            }
+
+            if gate.min_interval.is_some() {
+                gate.last_call = Some(scheduled);
+            }
+            scheduled.saturating_duration_since(now)
         };
-        if let Some(d) = sleep_for {
-            tokio::time::sleep(d).await;
+        if !sleep_for.is_zero() {
+            tokio::time::sleep(sleep_for).await;
         }
     }
 
@@ -206,11 +335,7 @@ impl HttpLlmProvider {
             body.insert("tools".into(), Value::Array(tools));
         }
 
-        let cap = req
-            .max_tokens
-            .filter(|&v| v > 0)
-            .or_else(|| (self.cfg.max_tokens > 0).then_some(self.cfg.max_tokens));
-        if let Some(m) = cap {
+        if let Some(m) = Self::resolve_max_tokens(req.max_tokens, self.cfg.max_tokens) {
             let field = if self.cfg.max_tokens_field.trim().is_empty() {
                 "max_tokens"
             } else {
@@ -218,6 +343,15 @@ impl HttpLlmProvider {
             };
             body.insert(field.into(), json!(m));
         }
+
+        if let Some(t) = self.cfg.temperature {
+            body.insert("temperature".into(), json!(t));
+        }
+        let eff = self.cfg.reasoning_effort.trim().to_ascii_lowercase();
+        if !eff.is_empty() {
+            body.insert("reasoning_effort".into(), json!(eff));
+        }
+        self.merge_extra_body(&mut body, &["model", "messages"]);
 
         Value::Object(body)
     }
@@ -288,17 +422,12 @@ impl HttpLlmProvider {
             self.cfg.streaming && self.openai_stream_usage_ok.load(Ordering::Relaxed);
         let body = self.build_openai_body(req, &msgs, include_usage);
         let send_body = |payload: Value| {
-            let mut rb = self
+            let rb = self
                 .client
                 .post(&url)
                 .bearer_auth(&self.cfg.api_key)
                 .json(&payload);
-            if !self.cfg.session_header_key.trim().is_empty()
-                && let Some(sid) = &req.session_id
-            {
-                rb = rb.header(self.cfg.session_header_key.trim(), sid);
-            }
-            rb
+            self.apply_extra_headers(rb, req)
         };
 
         let mut resp = send_body(body)
@@ -377,16 +506,29 @@ impl HttpLlmProvider {
             }
         }
 
-        let max_tok = req
-            .max_tokens
-            .filter(|&v| v > 0)
-            .or_else(|| (self.cfg.max_tokens > 0).then_some(self.cfg.max_tokens))
-            .unwrap_or(4096);
+        let mut max_tok = Self::resolve_max_tokens(req.max_tokens, self.cfg.max_tokens).unwrap_or(4096);
+        let thinking_budget = match self.cfg.reasoning_effort.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(2048),
+            "medium" => Some(8192),
+            "high" => Some(16384),
+            _ => None,
+        };
+        if let Some(budget) = thinking_budget {
+            max_tok = max_tok.max(budget + 1024);
+        }
 
         let mut body = serde_json::Map::new();
         body.insert("model".into(), json!(self.cfg.model));
         body.insert("max_tokens".into(), json!(max_tok));
         body.insert("messages".into(), Value::Array(msgs));
+        if let Some(budget) = thinking_budget {
+            body.insert(
+                "thinking".into(),
+                json!({ "type": "enabled", "budget_tokens": budget }),
+            );
+        } else if let Some(t) = self.cfg.temperature {
+            body.insert("temperature".into(), json!(t));
+        }
         if !req.system.trim().is_empty() {
             if use_cache {
                 body.insert(
@@ -419,6 +561,7 @@ impl HttpLlmProvider {
             }
             body.insert("tools".into(), Value::Array(tools));
         }
+        self.merge_extra_body(&mut body, &["model", "messages"]);
 
         Value::Object(body)
     }
@@ -430,17 +573,13 @@ impl HttpLlmProvider {
         use_cache: bool,
     ) -> Result<LlmResponse, LlmError> {
         let body = self.build_anthropic_body(req, use_cache);
-        let mut rb = self
+        let rb = self
             .client
             .post(url)
             .header("x-api-key", &self.cfg.api_key)
             .header("anthropic-version", "2023-06-01")
             .json(&body);
-        if !self.cfg.session_header_key.trim().is_empty()
-            && let Some(sid) = &req.session_id
-        {
-            rb = rb.header(self.cfg.session_header_key.trim(), sid);
-        }
+        let rb = self.apply_extra_headers(rb, req);
 
         let resp = rb
             .send()
@@ -461,7 +600,7 @@ impl HttpLlmProvider {
     async fn call_anthropic(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
         let url = resolve_anthropic_messages_url(&self.cfg.base_url);
         let use_cache =
-            is_prompt_cache_enabled() && self.anthropic_cache_ok.load(Ordering::Relaxed);
+            self.effective_prompt_cache() && self.anthropic_cache_ok.load(Ordering::Relaxed);
         match self.send_anthropic(&url, req, use_cache).await {
             Ok(resp) => Ok(resp),
             Err(e) if use_cache && e.status == Some(400) => {
@@ -550,24 +689,24 @@ impl HttpLlmProvider {
                 .collect();
             body.insert("tools".into(), Value::Array(tools));
         }
-        let cap = req
-            .max_tokens
-            .filter(|&v| v > 0)
-            .or_else(|| (self.cfg.max_tokens > 0).then_some(self.cfg.max_tokens));
-        if let Some(m) = cap {
+        if let Some(m) = Self::resolve_max_tokens(req.max_tokens, self.cfg.max_tokens) {
             body.insert("max_output_tokens".into(), json!(m));
         }
+        if let Some(t) = self.cfg.temperature {
+            body.insert("temperature".into(), json!(t));
+        }
+        let eff = self.cfg.reasoning_effort.trim().to_ascii_lowercase();
+        if !eff.is_empty() {
+            body.insert("reasoning".into(), json!({ "effort": eff }));
+        }
+        self.merge_extra_body(&mut body, &["model", "input"]);
 
-        let mut rb = self
+        let rb = self
             .client
             .post(&url)
             .bearer_auth(&self.cfg.api_key)
             .json(&Value::Object(body));
-        if !self.cfg.session_header_key.trim().is_empty()
-            && let Some(sid) = &req.session_id
-        {
-            rb = rb.header(self.cfg.session_header_key.trim(), sid);
-        }
+        let rb = self.apply_extra_headers(rb, req);
 
         let resp = rb
             .send()
@@ -596,6 +735,27 @@ impl LlmProvider for HttpLlmProvider {
                 _ => self.call_openai(req).await,
             }
         })
+    }
+
+    fn complete_traced<'a>(
+        &'a self,
+        req: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<(LlmResponse, ProviderCallMeta), LlmError>> {
+        Box::pin(async move {
+            let resp = self.complete(req).await?;
+            Ok((
+                resp,
+                ProviderCallMeta {
+                    profile_id: (self.cfg.id > 0).then_some(self.cfg.id),
+                    profile_name: self.cfg.name.clone(),
+                    model: self.cfg.model.clone(),
+                },
+            ))
+        })
+    }
+
+    fn context_window_k(&self) -> i32 {
+        self.cfg.context_window_k.max(4)
     }
 }
 
@@ -900,7 +1060,7 @@ pub fn parse_openai_responses_json(v: &Value) -> Result<LlmResponse, LlmError> {
 
 pub type DynProvider = Arc<dyn LlmProvider>;
 
-pub async fn test_profile_connection(cfg: &ProfileConfig) -> Result<(u64, String), String> {
+pub async fn test_profile_connection(cfg: &ProfileConfig) -> Result<(u64, String, Usage), String> {
     let mut probe_cfg = cfg.clone();
     probe_cfg.streaming = false;
     if probe_cfg.max_tokens <= 0 {
@@ -917,13 +1077,18 @@ pub async fn test_profile_connection(cfg: &ProfileConfig) -> Result<(u64, String
     let t0 = Instant::now();
     let resp = prov.complete(&req).await.map_err(|e| e.to_string())?;
     let ms = t0.elapsed().as_millis() as u64;
-    Ok((ms, resp.message.text()))
+    Ok((ms, resp.message.text(), resp.usage))
 }
 
 pub async fn fetch_remote_models(cfg: &ProfileConfig) -> Result<Vec<String>, String> {
+    let timeout = Duration::from_secs(if cfg.timeout_secs <= 0 {
+        20
+    } else {
+        cfg.timeout_secs.clamp(10, 120) as u64
+    });
     let client = if cfg.proxy.trim().is_empty() {
         Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(timeout)
             .build()
             .map_err(|e| format!("http client: {e}"))?
     } else {
@@ -931,7 +1096,7 @@ pub async fn fetch_remote_models(cfg: &ProfileConfig) -> Result<Vec<String>, Str
             .map_err(|e| format!("invalid proxy: {e}"))?;
         Client::builder()
             .proxy(proxy)
-            .timeout(Duration::from_secs(20))
+            .timeout(timeout)
             .build()
             .map_err(|e| format!("http client: {e}"))?
     };
@@ -967,6 +1132,9 @@ pub async fn fetch_remote_models(cfg: &ProfileConfig) -> Result<Vec<String>, Str
         }
     } else if !cfg.api_key.trim().is_empty() {
         req = req.bearer_auth(cfg.api_key.trim());
+    }
+    for (k, v) in &cfg.extra_headers {
+        req = req.header(k.as_str(), v.as_str());
     }
 
     let resp = req
@@ -1094,12 +1262,20 @@ mod tests {
             model: "claude-sonnet".into(),
             api_key: "sk".into(),
             rate_per_second: 0.0,
+            rate_per_minute: 0.0,
+            context_window_k: 200,
             max_tokens: 1024,
             max_tokens_field: String::new(),
             session_header_key: String::new(),
             streaming: false,
+            timeout_secs: 180,
+            temperature: Some(0.3),
+            reasoning_effort: String::new(),
+            prompt_cache_mode: "auto".into(),
+            extra_headers: Vec::new(),
+            extra_body: serde_json::Map::new(),
         };
-        let prov = HttpLlmProvider::new(cfg, None).unwrap();
+        let prov = HttpLlmProvider::new(cfg.clone(), None).unwrap();
         let req = LlmRequest {
             system: "Static sys prompt".into(),
             messages: vec![
@@ -1174,5 +1350,51 @@ mod tests {
                 .cache_read_tokens,
             40
         );
+
+        // Temperature & extra_body merge while protecting reserved keys
+        let b_temp = prov.build_anthropic_body(&req, true);
+        assert_eq!(b_temp["temperature"], 0.3);
+        assert_eq!(b_temp["max_tokens"], 1024);
+
+        // Thinking mode omits temperature and forces max_tokens > budget_tokens; prompt_cache_mode="off" skips cache_control
+        let mut eb = serde_json::Map::new();
+        eb.insert("top_p".into(), json!(0.85));
+        eb.insert("model".into(), json!("hijack"));
+        let prov_think = HttpLlmProvider::new(
+            ProfileConfig {
+                reasoning_effort: "medium".into(),
+                prompt_cache_mode: "off".into(),
+                extra_body: eb.clone(),
+                ..cfg.clone()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(!prov_think.effective_prompt_cache());
+        let b_think = prov_think.build_anthropic_body(&req, false);
+        assert!(b_think.get("temperature").is_none());
+        assert_eq!(b_think["thinking"]["budget_tokens"], 8192);
+        assert_eq!(b_think["max_tokens"], 9216);
+        assert_eq!(b_think["top_p"], 0.85);
+        assert_eq!(b_think["model"], "claude-sonnet");
+
+        let prov_oa = HttpLlmProvider::new(
+            ProfileConfig {
+                format: "openai".into(),
+                max_tokens: 2048,
+                max_tokens_field: "max_completion_tokens".into(),
+                reasoning_effort: "high".into(),
+                extra_body: eb,
+                ..cfg
+            },
+            None,
+        )
+        .unwrap();
+        let oa_body = prov_oa.build_openai_body(&req, &[json!({"role":"user","content":"hi"})], false);
+        assert_eq!(oa_body["max_completion_tokens"], 2048);
+        assert_eq!(oa_body["reasoning_effort"], "high");
+        assert_eq!(oa_body["temperature"], 0.3);
+        assert_eq!(oa_body["top_p"], 0.85);
+        assert_eq!(oa_body["model"], "claude-sonnet");
     }
 }
