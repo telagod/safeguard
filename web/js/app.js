@@ -275,12 +275,14 @@ const App = (() => {
         },
       },
       {
-        label: "动作：配置 / 切换 LLM 模型",
+        label: "动作：配置全局出口代理与 MITM 抓包设置",
+        hint: "Proxy / Settings",
+        run: () => (location.hash = "#/platform?tab=settings"),
+      },
+      {
+        label: "动作：配置 / 切换 LLM 模型与模型代理",
         hint: "LLM",
-        run: () => {
-          location.hash = "#/platform";
-          setTimeout(() => PlatformView.openNewLlmModal(), 40);
-        },
+        run: () => (location.hash = "#/platform?tab=llm"),
       },
       { label: "切换深色 / 浅色主题", hint: "Theme", run: toggleTheme },
     ]);

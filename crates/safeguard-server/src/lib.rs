@@ -144,7 +144,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/findings/export", get(routes::findings::export))
         .route("/findings/groups", get(routes::phase4::finding_groups))
         .route("/findings/asset-tree", get(routes::phase4::finding_asset_tree))
-        .route("/findings/{id}", patch(routes::findings::patch))
+        .route("/findings/{id}", patch(routes::findings::patch).delete(routes::findings::delete_one))
         .route("/findings/{id}/lineage", get(routes::findings::lineage))
         .route("/findings/{id}/poc", get(routes::phase4::finding_poc))
         .route("/findings/{id}/traffic", get(routes::findings::list_traffic).post(routes::findings::pin_traffic))
@@ -231,6 +231,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/notify/channels/{id}/test", post(routes::notify::test_channel))
         .route("/notify/deliveries", get(routes::notify::list_deliveries))
         .route("/notify/deliveries/{id}/retry", post(routes::notify::retry_delivery))
+        // Runtime Settings & Proxy Controls
+        .route("/settings", get(routes::settings::get_settings).put(routes::settings::put_settings))
+        .route("/settings/detect-python", post(routes::settings::detect_python))
+        .route("/settings/proxy-test", post(routes::settings::test_proxy))
+        .route("/proxy/ca.pem", get(routes::settings::download_ca_pem))
         // Traffic
         .route("/traffic", get(routes::traffic::list))
         .route("/traffic/{id}", get(routes::traffic::detail))
@@ -1583,6 +1588,106 @@ mod tests {
         assert_eq!(paged["total"], 2);
         assert_eq!(paged["items"].as_array().unwrap().len(), 1);
         assert!(paged["items"][0]["value"].as_str().unwrap().contains("alpha"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn settings_proxy_and_delete_finding_end_to_end() {
+        let dir = temp_dir("settings_e2e");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            proxy_addr: Some("127.0.0.1:28998".into()),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let finding = state
+            .storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: None,
+                node_id: None,
+                asset_id: None,
+                title: "Temp finding".into(),
+                severity: safeguard_core::exploration::Severity::Low,
+                vuln_type: "info".into(),
+                summary: "Test".into(),
+                evidence: json!({}),
+            })
+            .unwrap();
+
+        let app = build_router(state);
+        let (_, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "SettingsPassword123" })),
+        )
+        .await;
+        let token = init_res["token"].as_str().unwrap().to_string();
+
+        // 1. Initial GET /api/v1/settings
+        let (st, s0) = json_req(&app, "GET", "/api/v1/settings", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(s0["proxy_addr"], "127.0.0.1:28998");
+        assert_eq!(s0["traffic_capture"], true);
+        assert_eq!(s0["global_proxy"], "");
+
+        // 2. Reject invalid proxy URL
+        let (st, _) = json_req(
+            &app,
+            "PUT",
+            "/api/v1/settings",
+            Some(&token),
+            Some(json!({ "global_proxy": "ftp://bad-proxy:21" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 3. Valid partial PUT updates proxy, capture, workers, web search & notify
+        let (st, s1) = json_req(
+            &app,
+            "PUT",
+            "/api/v1/settings",
+            Some(&token),
+            Some(json!({
+                "global_proxy": "socks5h://127.0.0.1:1080",
+                "traffic_capture": false,
+                "workers": 6,
+                "web_search_enabled": true,
+                "web_search_backend": "brave",
+                "brave_search_api_key": "secret-brave-key",
+                "web_search_proxy": "http://127.0.0.1:8080",
+                "notify_enabled": false,
+                "notify_public_base_url": "https://sec.example.com/",
+                "notify_digest_interval_min": 30
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(s1["global_proxy"], "socks5h://127.0.0.1:1080");
+        assert_eq!(s1["traffic_capture"], false);
+        assert_eq!(s1["workers"], 6);
+        assert_eq!(s1["web_search_enabled"], true);
+        assert_eq!(s1["web_search_backend"], "brave");
+        assert_eq!(s1["brave_key_set"], true);
+        assert!(s1.get("brave_search_api_key").is_none());
+        assert_eq!(s1["web_search_proxy"], "http://127.0.0.1:8080");
+        assert_eq!(s1["notify_enabled"], false);
+        assert_eq!(s1["notify_public_base_url"], "https://sec.example.com");
+        assert_eq!(s1["notify_digest_interval_min"], 30);
+
+        // 4. Delete finding
+        let (st, del_res) = json_req(
+            &app,
+            "DELETE",
+            &format!("/api/v1/findings/{}", finding.id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(del_res["deleted"], true);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

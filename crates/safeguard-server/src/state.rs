@@ -17,6 +17,7 @@ use safeguard_storage::assets::{BatchUpsertOptions, BatchUpsertReport};
 use safeguard_storage::llm::LlmHealthRow;
 use safeguard_agent::ExplorationEngine;
 use safeguard_notify::NotifyDispatcher;
+use safeguard_traffic::TrafficProxyHandle;
 use tokio::sync::broadcast;
 
 use crate::auth::load_or_create_jwt_key;
@@ -89,6 +90,7 @@ pub struct AppState {
     pub logs: Arc<LogHub>,
     pub login_limiter: Arc<LoginRateLimiter>,
     pub http_client: Client,
+    pub proxy_handle: Arc<Mutex<Option<Arc<TrafficProxyHandle>>>>,
     pub jwt_key: Arc<Vec<u8>>,
     pub events: broadcast::Sender<ServerEvent>,
 }
@@ -169,12 +171,71 @@ impl AppState {
             logs,
             login_limiter,
             http_client,
+            proxy_handle: Arc::new(Mutex::new(None)),
             jwt_key,
             events,
         };
         state.rebuild_llm_pool();
         state.sync_guard_judge_from_settings();
+        let _ = state.apply_runtime_settings();
         Ok(state)
+    }
+
+    pub fn attach_proxy_handle(&self, handle: Arc<TrafficProxyHandle>) {
+        *self.proxy_handle.lock().expect("proxy handle lock") = Some(handle);
+        let _ = self.apply_runtime_settings();
+    }
+
+    pub fn get_bool_setting(&self, key: &str, default: bool) -> bool {
+        match self.storage.get_setting(key).ok().flatten() {
+            Some(v) => matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ),
+            None => default,
+        }
+    }
+
+    pub fn set_bool_setting(&self, key: &str, val: bool) -> Result<(), String> {
+        self.storage
+            .set_setting(key, if val { "1" } else { "0" })
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn effective_global_proxy(&self) -> String {
+        match self.storage.get_setting("global_proxy").ok().flatten() {
+            Some(v) => v.trim().to_string(),
+            None => self.cfg.global_proxy.clone().unwrap_or_default(),
+        }
+    }
+
+    pub fn apply_runtime_settings(&self) -> Result<(), String> {
+        let gp = self.effective_global_proxy();
+        let cap = self.get_bool_setting("traffic_capture", true);
+        let conc_on = self.get_bool_setting("task_concurrency_enabled", false);
+        let conc_limit = self
+            .storage
+            .get_setting("task_concurrency_limit")
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(5);
+
+        self.engine
+            .set_global_proxy((!gp.is_empty()).then(|| gp.clone()));
+        self.engine.set_traffic_capture(cap);
+        self.engine
+            .set_max_concurrent_tasks(if conc_on { conc_limit } else { 64 });
+
+        let handle_opt = self.proxy_handle.lock().expect("proxy handle lock").clone();
+        if let Some(h) = handle_opt {
+            h.set_upstream_proxy(Some(&gp))?;
+            h.set_capture_enabled(cap);
+        }
+
+        self.rebuild_llm_pool();
+        Ok(())
     }
 
     pub fn sync_guard_judge_from_settings(&self) {
@@ -203,10 +264,15 @@ impl AppState {
         let Ok(profiles) = self.storage.list_llm_profiles(true) else {
             return;
         };
+        let pool_enabled = self.get_bool_setting("llm_pool_enabled", true);
         let mut members = Vec::new();
         let mut per_profile: Vec<(i64, DynProvider)> = Vec::new();
         for p in profiles {
-            let excluded = p.pool_exclude && !p.is_default;
+            let excluded = if pool_enabled {
+                p.pool_exclude && !p.is_default
+            } else {
+                !p.is_default
+            };
             let rules = serde_json::from_str::<Vec<ErrorRule>>(&p.error_rules_json)
                 .ok()
                 .and_then(|r| normalize_rules(&r).ok())

@@ -2,9 +2,12 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
+
+use arc_swap::ArcSwap;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
@@ -31,6 +34,8 @@ const BATCH_WRITE_SIZE: usize = 64;
 pub struct TrafficProxyHandle {
     pub listen_addr: SocketAddr,
     pub ca_pem_path: PathBuf,
+    upstream: Arc<ArcSwap<Client>>,
+    capture_enabled: Arc<AtomicBool>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -38,6 +43,53 @@ impl TrafficProxyHandle {
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
     }
+
+    pub fn set_upstream_proxy(&self, proxy: Option<&str>) -> Result<(), String> {
+        let clean = match proxy {
+            Some(raw) => validate_proxy_url(raw)?,
+            None => None,
+        };
+        let client = build_upstream_client(clean.as_deref())?;
+        self.upstream.store(Arc::new(client));
+        Ok(())
+    }
+
+    pub fn set_capture_enabled(&self, enabled: bool) {
+        self.capture_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn capture_enabled(&self) -> bool {
+        self.capture_enabled.load(Ordering::Relaxed)
+    }
+}
+
+pub fn validate_proxy_url(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://")
+        && !lower.starts_with("https://")
+        && !lower.starts_with("socks5://")
+        && !lower.starts_with("socks5h://")
+    {
+        return Err("代理地址必须以 http://、https://、socks5:// 或 socks5h:// 开头".into());
+    }
+    reqwest::Proxy::all(trimmed).map_err(|e| format!("无效代理地址: {e}"))?;
+    Ok(Some(trimmed.to_string()))
+}
+
+pub fn build_upstream_client(global_proxy: Option<&str>) -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(60));
+    if let Some(p) = global_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        let proxy = reqwest::Proxy::all(p).map_err(|e| format!("upstream proxy: {e}"))?;
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|e| format!("upstream client: {e}"))
 }
 
 struct ProxyFilterState {
@@ -163,12 +215,8 @@ pub async fn start_proxy_with_bypass(
         .local_addr()
         .map_err(|e| format!("local_addr: {e}"))?;
 
-    let upstream = Client::builder()
-        .danger_accept_invalid_certs(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("upstream client: {e}"))?;
+    let upstream = Arc::new(ArcSwap::from_pointee(build_upstream_client(None)?));
+    let capture_enabled = Arc::new(AtomicBool::new(true));
 
     let (tx, rx) = mpsc::channel::<CapturedTraffic>(CAPTURE_CHANNEL_CAP);
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -180,6 +228,8 @@ pub async fn start_proxy_with_bypass(
     });
 
     let storage_loop = storage.clone();
+    let upstream_loop = upstream.clone();
+    let cap_loop = capture_enabled.clone();
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -192,12 +242,13 @@ pub async fn start_proxy_with_bypass(
                     match accept_res {
                         Ok((stream, _)) => {
                             let ca_c = ca.clone();
-                            let up_c = upstream.clone();
+                            let up_c = upstream_loop.clone();
+                            let cap_c = cap_loop.clone();
                             let tx_c = tx.clone();
                             let flt_c = filter.clone();
                             let st_c = storage_loop.clone();
                             tokio::spawn(async move {
-                                if let Err(e) = serve_connection(stream, ca_c, flt_c, st_c, up_c, tx_c).await {
+                                if let Err(e) = serve_connection(stream, ca_c, flt_c, st_c, up_c, cap_c, tx_c).await {
                                     debug!("proxy conn closed: {e}");
                                 }
                             });
@@ -215,6 +266,8 @@ pub async fn start_proxy_with_bypass(
     Ok(TrafficProxyHandle {
         listen_addr,
         ca_pem_path,
+        upstream,
+        capture_enabled,
         shutdown_tx,
     })
 }
@@ -260,7 +313,8 @@ async fn serve_connection(
     ca: Arc<CertAuthority>,
     filter: Arc<ProxyFilterState>,
     storage: Arc<Storage>,
-    upstream: Client,
+    upstream: Arc<ArcSwap<Client>>,
+    capture_enabled: Arc<AtomicBool>,
     tx: mpsc::Sender<CapturedTraffic>,
 ) -> Result<(), String> {
     let io = TokioIo::new(stream);
@@ -269,12 +323,13 @@ async fn serve_connection(
         let flt_c = filter.clone();
         let st_c = storage.clone();
         let up_c = upstream.clone();
+        let cap_c = capture_enabled.clone();
         let tx_c = tx.clone();
         async move {
             if req.method() == Method::CONNECT {
-                handle_connect(req, ca_c, flt_c, st_c, up_c, tx_c).await
+                handle_connect(req, ca_c, flt_c, st_c, up_c, cap_c, tx_c).await
             } else {
-                handle_http(req, "http", None, st_c, up_c, tx_c).await
+                handle_http(req, "http", None, st_c, up_c, cap_c, tx_c).await
             }
         }
     });
@@ -293,7 +348,8 @@ async fn handle_connect(
     ca: Arc<CertAuthority>,
     filter: Arc<ProxyFilterState>,
     storage: Arc<Storage>,
-    upstream: Client,
+    upstream: Arc<ArcSwap<Client>>,
+    capture_enabled: Arc<AtomicBool>,
     tx: mpsc::Sender<CapturedTraffic>,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     let authority = req.uri().authority().map(|a| a.as_str()).unwrap_or_default().to_string();
@@ -389,6 +445,7 @@ async fn handle_connect(
                 Some(auth_clone.clone()),
                 st_inner.clone(),
                 upstream.clone(),
+                capture_enabled.clone(),
                 tx.clone(),
             )
         });
@@ -408,7 +465,8 @@ async fn handle_http(
     scheme: &str,
     default_authority: Option<String>,
     storage: Arc<Storage>,
-    upstream: Client,
+    upstream: Arc<ArcSwap<Client>>,
+    capture_enabled: Arc<AtomicBool>,
     tx: mpsc::Sender<CapturedTraffic>,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     let method = req.method().clone();
@@ -459,7 +517,8 @@ async fn handle_http(
 
     let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
         .unwrap_or(reqwest::Method::GET);
-    let mut rb = upstream.request(req_method, &full_url);
+    let client = upstream.load_full();
+    let mut rb = client.request(req_method, &full_url);
     for (k, v) in &req_headers {
         if is_hop_header(k.as_str()) || k == http::header::HOST {
             continue;
@@ -490,29 +549,31 @@ async fn handle_http(
     let resp_head = format_headers(&resp_headers);
     let resp_bytes = resp.bytes().await.unwrap_or_default();
 
-    let cap_req = if body_bytes.len() > MAX_CAPTURE_BODY_BYTES {
-        body_bytes[..MAX_CAPTURE_BODY_BYTES].to_vec()
-    } else {
-        body_bytes.to_vec()
-    };
-    let cap_resp = if resp_bytes.len() > MAX_CAPTURE_BODY_BYTES {
-        resp_bytes[..MAX_CAPTURE_BODY_BYTES].to_vec()
-    } else {
-        resp_bytes.to_vec()
-    };
+    if capture_enabled.load(Ordering::Relaxed) {
+        let cap_req = if body_bytes.len() > MAX_CAPTURE_BODY_BYTES {
+            body_bytes[..MAX_CAPTURE_BODY_BYTES].to_vec()
+        } else {
+            body_bytes.to_vec()
+        };
+        let cap_resp = if resp_bytes.len() > MAX_CAPTURE_BODY_BYTES {
+            resp_bytes[..MAX_CAPTURE_BODY_BYTES].to_vec()
+        } else {
+            resp_bytes.to_vec()
+        };
 
-    let _ = tx.try_send(CapturedTraffic {
-        ts: Storage::now_ts(),
-        host,
-        method: method.to_string(),
-        url: full_url,
-        status: status.as_u16(),
-        content_type,
-        req_head,
-        req_body: cap_req,
-        resp_head,
-        resp_body: cap_resp,
-    });
+        let _ = tx.try_send(CapturedTraffic {
+            ts: Storage::now_ts(),
+            host,
+            method: method.to_string(),
+            url: full_url,
+            status: status.as_u16(),
+            content_type,
+            req_head,
+            req_body: cap_req,
+            resp_head,
+            resp_body: cap_resp,
+        });
+    }
 
     let mut out = Response::builder().status(status);
     for (k, v) in &resp_headers {

@@ -264,3 +264,22 @@ pub async fn report(State(state): State<AppState>, Path(id): Path<i64>) -> impl 
         }
     }
 }
+
+pub async fn delete_one(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match state.storage.delete_finding(id) {
+        Ok(true) => Json(json!({ "deleted": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "finding not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}

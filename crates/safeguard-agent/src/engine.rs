@@ -1,6 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -45,6 +45,8 @@ pub struct ExplorationEngine {
     skill_dir: PathBuf,
     proxy_addr: Arc<Mutex<Option<String>>>,
     ca_pem_path: Arc<Mutex<Option<PathBuf>>>,
+    global_proxy: Arc<Mutex<Option<String>>>,
+    traffic_capture: AtomicBool,
     events: Option<broadcast::Sender<ServerEvent>>,
     runtimes: Arc<DashMap<i64, TaskRuntime>>,
     queued_tasks: Mutex<VecDeque<i64>>,
@@ -82,6 +84,8 @@ impl ExplorationEngine {
             skill_dir,
             proxy_addr: Arc::new(Mutex::new(None)),
             ca_pem_path: Arc::new(Mutex::new(None)),
+            global_proxy: Arc::new(Mutex::new(None)),
+            traffic_capture: AtomicBool::new(true),
             events,
             runtimes: Arc::new(DashMap::new()),
             queued_tasks: Mutex::new(VecDeque::new()),
@@ -182,11 +186,33 @@ impl ExplorationEngine {
         &self.data_dir
     }
 
-    pub fn proxy_settings(&self) -> (Option<String>, Option<PathBuf>) {
+    pub fn mitm_proxy_info(&self) -> (Option<String>, Option<PathBuf>) {
         (
             self.proxy_addr.lock().expect("proxy lock").clone(),
             self.ca_pem_path.lock().expect("ca lock").clone(),
         )
+    }
+
+    pub fn proxy_settings(&self) -> (Option<String>, Option<PathBuf>) {
+        let mitm = self.proxy_addr.lock().expect("proxy lock").clone();
+        let ca = self.ca_pem_path.lock().expect("ca lock").clone();
+        if self.traffic_capture.load(Ordering::Relaxed) && mitm.is_some() {
+            return (mitm, ca);
+        }
+        let gp = self.global_proxy.lock().expect("global proxy lock").clone();
+        if gp.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            return (gp, None);
+        }
+        (None, None)
+    }
+
+    pub fn set_global_proxy(&self, proxy: Option<String>) {
+        *self.global_proxy.lock().expect("global proxy lock") =
+            proxy.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+
+    pub fn set_traffic_capture(&self, enabled: bool) {
+        self.traffic_capture.store(enabled, Ordering::Relaxed);
     }
 
     pub fn skill_dir(&self) -> &PathBuf {
@@ -828,8 +854,7 @@ impl ExplorationEngine {
         planner_wake: Arc<Notify>,
         todolist: Arc<Mutex<Vec<TodoItem>>>,
     ) -> Arc<ToolContext> {
-        let proxy_addr = self.proxy_addr.lock().expect("proxy lock").clone();
-        let ca_pem_path = self.ca_pem_path.lock().expect("ca lock").clone();
+        let (proxy_addr, ca_pem_path) = self.proxy_settings();
         Arc::new(ToolContext {
             storage: self.storage.clone(),
             guard: self.guard.clone(),

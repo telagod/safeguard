@@ -1268,6 +1268,13 @@ impl Storage {
         })
     }
 
+    pub fn delete_finding(&self, finding_id: i64) -> Result<bool> {
+        self.with_writer(|conn| {
+            let n = conn.execute("DELETE FROM findings WHERE id = ?1", [finding_id])?;
+            Ok(n > 0)
+        })
+    }
+
     pub fn pin_finding_traffic(&self, finding_id: i64, traffic_id: i64) -> Result<()> {
         self.with_writer(|conn| {
             conn.execute(

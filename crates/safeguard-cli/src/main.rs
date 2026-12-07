@@ -2,6 +2,7 @@ mod bench;
 mod migrate;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -283,7 +284,9 @@ async fn serve(cfg: AppConfig) -> Result<()> {
                 state
                     .engine
                     .set_proxy(Some(h.listen_addr.to_string()), Some(h.ca_pem_path.clone()));
-                Some(h)
+                let h_arc = Arc::new(h);
+                state.attach_proxy_handle(h_arc.clone());
+                Some(h_arc)
             }
             Err(e) => {
                 warn!(error = %e, "failed to start traffic recording proxy, continuing without proxy");

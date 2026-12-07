@@ -19,6 +19,8 @@ const MissionsView = (() => {
     taskScopeTotal: 0,
     scopeQ: "",
     scopeLimit: 80,
+    taskAssets: [],
+    checkedTaskIds: new Set(),
     categories: [],
     templates: [],
     llmProfiles: [],
@@ -27,6 +29,17 @@ const MissionsView = (() => {
   let currentRoot = null;
   let unsubSse = null;
   let sseTimer = null;
+
+  function shouldSendChatKey(ev) {
+    if (ev.key !== "Enter") return false;
+    let mode = "enter";
+    try {
+      mode = localStorage.getItem("sg_chat_send_mode") || "enter";
+    } catch {
+      // ignore storage errors
+    }
+    return mode === "ctrl_enter" ? ev.ctrlKey || ev.metaKey : !ev.shiftKey;
+  }
 
   function openNewTaskModal(onCreated, prefill = null) {
     const p = prefill || {};
@@ -574,7 +587,10 @@ const MissionsView = (() => {
           };
           bd.querySelector("#cv-send")?.addEventListener("click", sendConv);
           bd.querySelector("#cv-msg-inp")?.addEventListener("keydown", (ev) => {
-            if (ev.key === "Enter") sendConv();
+            if (shouldSendChatKey(ev)) {
+              ev.preventDefault();
+              sendConv();
+            }
           });
         };
         await draw();
@@ -641,9 +657,22 @@ const MissionsView = (() => {
       state.taskScopeTotal = Number((scRes && scRes.total) ?? state.taskScopes.length);
       if (state.subtab === "workspace") {
         await loadWorkspace(state.wsPath);
+      } else if (state.subtab === "assets") {
+        await loadTaskAssets();
       } else {
         renderDetailPane();
       }
+    } catch (e) {
+      if (e.name !== "AbortError") UI.toast(e.message, "err");
+    }
+  }
+
+  async function loadTaskAssets() {
+    if (!state.selectedId) return;
+    try {
+      const res = await Api.get(`/tasks/${state.selectedId}/assets`, { abortKey: "ms_assets" });
+      state.taskAssets = (res && res.items) || [];
+      renderDetailPane();
     } catch (e) {
       if (e.name !== "AbortError") UI.toast(e.message, "err");
     }
@@ -706,15 +735,41 @@ const MissionsView = (() => {
               ${state.categories.map((c) => `<option value="${c.id}" ${state.categoryFilter === String(c.id) ? "selected" : ""}>${UI.esc(UI.clip(c.name, 16))}</option>`).join("")}
             </select>
           </div>
+          <div id="ms-batch-bar"></div>
           <div class="mission-list" id="ms-task-list"></div>
         </div>
 
         <div id="ms-detail-pane"></div>
       </div>`;
 
+    renderTaskBatchBar();
     renderTaskList();
     renderDetailPane();
     wireShellEvents();
+  }
+
+  function renderTaskBatchBar() {
+    if (!currentRoot) return;
+    const bar = currentRoot.querySelector("#ms-batch-bar");
+    if (!bar) return;
+    const n = state.checkedTaskIds.size;
+    if (!n) {
+      bar.innerHTML = "";
+      return;
+    }
+    bar.innerHTML = `
+      <div class="toolbar" style="margin-bottom:8px;padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm)">
+        <span class="tnum muted" style="font-size:11.5px">已选 ${n}</span>
+        <button class="btn xs ok" data-bctrl="resume">启动</button>
+        <button class="btn xs" data-bctrl="pause">暂停</button>
+        <button class="btn xs danger" data-bctrl="stop">停止</button>
+        <select id="ms-batch-cat" class="sel-xs" style="height:24px;font-size:11.5px" aria-label="批量改分类">
+          <option value="">改分类...</option>
+          <option value="0">清除分类</option>
+          ${state.categories.map((c) => `<option value="${c.id}">${UI.esc(UI.clip(c.name, 14))}</option>`).join("")}
+        </select>
+        <button class="btn xs ghost" id="ms-batch-clear">清空</button>
+      </div>`;
   }
 
   function renderTaskList() {
@@ -726,14 +781,15 @@ const MissionsView = (() => {
       ? tList
           .map(
             (t) => `
-          <button class="mission-item ${t.id === state.selectedId ? "active" : ""}" data-tid="${t.id}">
-            <div class="mission-item-hd">
+          <div class="mission-item ${t.id === state.selectedId ? "active" : ""}" data-tid="${t.id}" role="button" tabindex="0">
+            <div class="mission-item-hd" style="grid-template-columns:auto minmax(0,1fr) auto;gap:6px">
+              <input type="checkbox" class="ms-chk" value="${t.id}" ${state.checkedTaskIds.has(t.id) ? "checked" : ""} aria-label="勾选任务 #${t.id}" style="width:auto;height:auto;margin:0">
               <strong class="truncate" title="#${t.id} ${UI.esc(t.title)}">#${t.id} ${UI.esc(t.title)}</strong>
               ${UI.statusBadge(t.status)}
             </div>
             <div class="muted truncate" style="font-size:12px" title="${UI.esc(t.goal)}">${UI.esc(t.goal)}</div>
             <div class="muted tnum" style="font-size:11px">Round ${t.round_no} · 并发 ${t.max_workers}</div>
-          </button>`
+          </div>`
           )
           .join("")
       : `<div class="empty">暂无匹配任务</div>`;
@@ -789,6 +845,7 @@ const MissionsView = (() => {
         <div class="seg">
           ${[
             ["graph", "图谱与目标"],
+            ["assets", "关联资产"],
             ["activity", "实时轨迹"],
             ["askchat", "问答与指挥"],
             ["workspace", "任务工作区"],
@@ -804,10 +861,79 @@ const MissionsView = (() => {
     wireDetailControls(pane, curTask.id);
     const sub = pane.querySelector("#ms-sub-body");
     if (state.subtab === "graph") renderGraphSubtab(sub, curTask);
+    else if (state.subtab === "assets") renderAssetsSubtab(sub, curTask.id);
     else if (state.subtab === "activity") renderActivitySubtab(sub);
     else if (state.subtab === "askchat") renderAskChatSubtab(sub, curTask.id);
     else if (state.subtab === "workspace") renderWorkspaceSubtab(sub);
     else if (state.subtab === "guard") renderGuardSubtab(sub, curTask.id);
+  }
+
+  function renderAssetsSubtab(sub, tid) {
+    sub.innerHTML = `
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title">任务关联资产 (${state.taskAssets.length})</div>
+          <button class="btn sm" id="ma-goto-surface">前往资产库查看全部</button>
+        </div>
+        <div class="toolbar">
+          <input id="ma-ids" class="field-grow" placeholder="输入要关联的资产 ID（逗号分隔，如 10,11,12）">
+          <button class="btn sm primary" id="ma-attach">关联资产</button>
+        </div>
+        ${
+          state.taskAssets.length
+            ? `<div class="table-wrap"><table class="data-table" style="min-width:680px">
+                <colgroup><col style="width:72px"><col style="width:98px"><col><col style="width:140px"><col style="width:180px"><col style="width:76px"></colgroup>
+                <thead><tr><th>ID</th><th>类型</th><th>主机 / 路径</th><th>IP:端口</th><th>标题</th><th>操作</th></tr></thead>
+                <tbody>
+                  ${state.taskAssets
+                    .map((a) => {
+                      const hostUrl = `${a.proto_or_method ? `${a.proto_or_method}://` : ""}${a.host || ""}${a.path || ""}`;
+                      const ipPort = `${a.ip || "-"}${a.port ? `:${a.port}` : ""}`;
+                      return `<tr>
+                        <td class="mono tnum">#${a.id}</td>
+                        <td>${UI.badge(a.kind, "st-muted mono")}</td>
+                        <td><span class="cell-clip mono" title="${UI.esc(hostUrl)}">${UI.esc(hostUrl)}</span></td>
+                        <td><span class="cell-clip mono tnum" title="${UI.esc(ipPort)}">${UI.esc(ipPort)}</span></td>
+                        <td><span class="cell-clip" title="${UI.esc(a.title || "-")}">${UI.esc(a.title || "-")}</span></td>
+                        <td><div class="row-actions"><button class="btn xs danger" data-detach-aid="${a.id}">移除</button></div></td>
+                      </tr>`;
+                    })
+                    .join("")}
+                </tbody>
+              </table></div>`
+            : `<div class="empty">当前任务尚未直接挂载资产（可通过资产合集或下方输入资产 ID 挂载）</div>`
+        }
+      </div>`;
+
+    sub.querySelector("#ma-goto-surface")?.addEventListener("click", () => {
+      location.hash = "#/surface";
+    });
+    sub.querySelector("#ma-attach")?.addEventListener("click", async () => {
+      const asset_ids = sub
+        .querySelector("#ma-ids")
+        .value.split(",")
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isFinite(n) && n > 0);
+      if (!asset_ids.length) return UI.toast("请填写有效的资产 ID", "err");
+      try {
+        const res = await Api.post(`/tasks/${tid}/assets`, { asset_ids });
+        UI.toast(`已关联 ${res.added || 0} 条资产`, "ok");
+        await loadTaskAssets();
+      } catch (e) {
+        UI.toast(e.message, "err");
+      }
+    });
+    sub.querySelectorAll("[data-detach-aid]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await Api.del(`/tasks/${tid}/assets/${btn.dataset.detachAid}`);
+          UI.toast("已移除资产关联", "ok");
+          await loadTaskAssets();
+        } catch (e) {
+          UI.toast(e.message, "err");
+        }
+      });
+    });
   }
 
   function renderScopeHost() {
@@ -1223,7 +1349,10 @@ const MissionsView = (() => {
 
     sub.querySelector("#ac-send")?.addEventListener("click", doSend);
     sub.querySelector("#ac-input")?.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") doSend();
+      if (shouldSendChatKey(ev)) {
+        ev.preventDefault();
+        doSend();
+      }
     });
   }
 
@@ -1241,7 +1370,13 @@ const MissionsView = (() => {
       <div class="card">
         <div class="card-hd">
           <div class="toolbar" style="margin:0">${crumbs.join("")}</div>
-          <button class="btn sm primary" id="ws-new-file">${UI.icon("plus", 13)} 新建 / 写入文件</button>
+          <div class="pills">
+            <label class="btn sm" style="cursor:pointer">
+              ${UI.icon("download", 13)} 上传到 uploads/
+              <input type="file" id="ws-upload-file" class="hidden">
+            </label>
+            <button class="btn sm primary" id="ws-new-file">${UI.icon("plus", 13)} 新建 / 写入文件</button>
+          </div>
         </div>
         ${
           d.kind === "file"
@@ -1283,6 +1418,23 @@ const MissionsView = (() => {
         await Api.post(`/tasks/${state.selectedId}/workspace`, { path: state.wsPath, content });
         UI.toast("文件已保存", "ok");
         await loadWorkspace(state.wsPath);
+      } catch (e) {
+        UI.toast(e.message, "err");
+      }
+    });
+
+    sub.querySelector("#ws-upload-file")?.addEventListener("change", async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      try {
+        const content = await file.text();
+        const r = await Api.post("/chat/upload", {
+          task_id: state.selectedId,
+          filename: file.name,
+          content,
+        });
+        UI.toast(`已上传至 ${r.path}`, "ok");
+        await loadWorkspace("uploads");
       } catch (e) {
         UI.toast(e.message, "err");
       }
@@ -1424,9 +1576,54 @@ const MissionsView = (() => {
       renderTaskList();
     });
 
+    currentRoot.querySelector("#ms-task-list")?.addEventListener("change", (ev) => {
+      if (!ev.target.classList.contains("ms-chk")) return;
+      const tid = Number(ev.target.value);
+      if (ev.target.checked) state.checkedTaskIds.add(tid);
+      else state.checkedTaskIds.delete(tid);
+      renderTaskBatchBar();
+    });
+
     currentRoot.querySelector("#ms-task-list")?.addEventListener("click", (ev) => {
+      if (ev.target.classList.contains("ms-chk")) return;
       const item = ev.target.closest("[data-tid]");
       if (item) selectTask(Number(item.dataset.tid));
+    });
+
+    currentRoot.querySelector("#ms-batch-bar")?.addEventListener("click", async (ev) => {
+      const bCtrl = ev.target.closest("[data-bctrl]");
+      if (bCtrl) {
+        const ids = Array.from(state.checkedTaskIds);
+        if (!ids.length) return;
+        try {
+          await Api.post("/tasks/control/batch", { ids, action: bCtrl.dataset.bctrl });
+          UI.toast(`已对 ${ids.length} 个任务执行 ${bCtrl.dataset.bctrl}`, "ok");
+          state.checkedTaskIds.clear();
+          await loadTasks(state.selectedId);
+        } catch (e) {
+          UI.toast(e.message, "err");
+        }
+        return;
+      }
+      if (ev.target.closest("#ms-batch-clear")) {
+        state.checkedTaskIds.clear();
+        renderTaskBatchBar();
+        renderTaskList();
+      }
+    });
+
+    currentRoot.querySelector("#ms-batch-bar")?.addEventListener("change", async (ev) => {
+      if (ev.target.id !== "ms-batch-cat" || !ev.target.value) return;
+      const task_ids = Array.from(state.checkedTaskIds);
+      const raw = Number(ev.target.value);
+      try {
+        await Api.post("/tasks/category/batch", { task_ids, category_id: raw === 0 ? null : raw });
+        UI.toast("批量分类已更新", "ok");
+        state.checkedTaskIds.clear();
+        await loadTasks(state.selectedId);
+      } catch (e) {
+        UI.toast(e.message, "err");
+      }
     });
   }
 
@@ -1435,6 +1632,7 @@ const MissionsView = (() => {
       btn.addEventListener("click", () => {
         state.subtab = btn.dataset.subtab;
         if (state.subtab === "workspace") loadWorkspace(state.wsPath);
+        else if (state.subtab === "assets") loadTaskAssets();
         else renderDetailPane();
       });
     });

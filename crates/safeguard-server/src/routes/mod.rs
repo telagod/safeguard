@@ -7,6 +7,7 @@ pub mod llm;
 pub mod mcp;
 pub mod notify;
 pub mod phase4;
+pub mod settings;
 pub mod shodan;
 pub mod system;
 pub mod tasks;

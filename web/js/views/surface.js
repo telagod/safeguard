@@ -18,6 +18,7 @@ const SurfaceView = (() => {
     trMethod: "",
     trStatus: "",
     drifts: [],
+    proxySettings: null,
   };
 
   let currentRoot = null;
@@ -661,8 +662,12 @@ const SurfaceView = (() => {
       wireAssetsShell(actions, host);
       renderAssetsMetaAndTable();
     } else if (state.mode === "traffic") {
-      actions.innerHTML = `<button class="btn sm danger" id="tr-prune">按配额清理流量</button>`;
+      actions.innerHTML = `
+        <button class="btn sm" id="tr-ca-dl">${UI.icon("download", 13)} 下载 CA 证书</button>
+        <button class="btn sm" id="tr-proxy-cfg">${UI.icon("sliders", 13)} 代理设置</button>
+        <button class="btn sm danger" id="tr-prune">按配额清理流量</button>`;
       host.innerHTML = `
+        <div class="banner info" id="tr-proxy-bar" style="margin-bottom:12px"></div>
         <div class="card">
           <div class="toolbar">
             <input id="tr-q" class="field-grow" placeholder="FTS5 trigram 全文检索 (>=3字符)..." value="${UI.esc(state.trQ)}">
@@ -674,6 +679,7 @@ const SurfaceView = (() => {
           <div id="tr-table-host">${UI.skeleton(5)}</div>
         </div>`;
       wireTrafficShell(actions, host);
+      renderTrafficProxyBar();
       renderTrafficTable();
     } else {
       actions.innerHTML = `<button class="btn sm" id="dr-refresh">${UI.icon("refresh", 13)} 刷新漂移事件</button>`;
@@ -781,6 +787,22 @@ const SurfaceView = (() => {
     bar.innerHTML = state.selectedIds.size
       ? `<button class="btn sm danger" id="sf-del-sel">删除已选 (${state.selectedIds.size})</button>`
       : "";
+  }
+
+  function renderTrafficProxyBar() {
+    if (!currentRoot || state.mode !== "traffic") return;
+    const bar = currentRoot.querySelector("#tr-proxy-bar");
+    if (!bar) return;
+    const ps = state.proxySettings || {};
+    const mitm = ps.proxy_addr || "未启动 (--no-proxy)";
+    const upstream = ps.global_proxy || "直连 (无上游代理)";
+    const cap = ps.traffic_capture !== false;
+    bar.innerHTML = `
+      <div class="pills" style="gap:10px">
+        <span><strong>MITM 录痕监听:</strong> <code class="mono">${UI.esc(mitm)}</code></span>
+        <span><strong>上游出口代理:</strong> <code class="mono">${UI.esc(upstream)}</code></span>
+        ${UI.badge(cap ? "自动录痕 开启" : "自动录痕 暂停", cap ? "st-ok" : "st-warn")}
+      </div>`;
   }
 
   function renderTrafficTable() {
@@ -967,6 +989,17 @@ const SurfaceView = (() => {
     host.querySelector("#tr-q")?.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") runTr();
     });
+    actions.querySelector("#tr-ca-dl")?.addEventListener("click", async () => {
+      try {
+        await Api.download("/proxy/ca.pem", "safeguard-ca.pem");
+        UI.toast("已下载 MITM CA 证书 (safeguard-ca.pem)", "ok");
+      } catch (e) {
+        UI.toast(e.message, "err");
+      }
+    });
+    actions.querySelector("#tr-proxy-cfg")?.addEventListener("click", () => {
+      location.hash = "#/platform?tab=settings";
+    });
     actions.querySelector("#tr-prune")?.addEventListener("click", async () => {
       try {
         const r = await Api.post("/traffic/prune", {});
@@ -1020,8 +1053,13 @@ const SurfaceView = (() => {
     if (state.trMethod) qs.set("method", state.trMethod.toUpperCase());
     if (state.trStatus && Number(state.trStatus)) qs.set("status", state.trStatus);
     try {
-      const res = await Api.get(`/traffic?${qs.toString()}`, { abortKey: "sf_traffic" });
+      const [res, ps] = await Promise.all([
+        Api.get(`/traffic?${qs.toString()}`, { abortKey: "sf_traffic" }),
+        Api.swr("settings", () => Api.get("/settings"), 5000).catch(() => null),
+      ]);
       state.traffic = (res && res.items) || [];
+      if (ps) state.proxySettings = ps;
+      renderTrafficProxyBar();
       renderTrafficTable();
     } catch (e) {
       if (e.name !== "AbortError") UI.toast(e.message, "err");
@@ -1039,8 +1077,12 @@ const SurfaceView = (() => {
     }
   }
 
-  function mount(root) {
+  function mount(root, params) {
     currentRoot = root;
+    const reqMode = params && params.get("mode");
+    if (["assets", "traffic", "drifts"].includes(reqMode)) {
+      state.mode = reqMode;
+    }
     renderTopBar();
     if (state.mode === "traffic") loadTraffic();
     else if (state.mode === "drifts") loadDrifts();

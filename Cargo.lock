@@ -1559,6 +1559,7 @@ dependencies = [
 name = "safeguard-traffic"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "axum",
  "bytes",
  "dashmap",

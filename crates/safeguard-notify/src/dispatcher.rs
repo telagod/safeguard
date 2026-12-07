@@ -59,6 +59,16 @@ impl NotifyDispatcher {
     }
 
     pub async fn tick_once(&self) {
+        if self
+            .storage
+            .get_setting("notify_enabled")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("0")
+        {
+            return;
+        }
         self.materialize_events();
         let Ok(channels) = self.storage.list_notify_channels() else {
             return;

@@ -1469,6 +1469,77 @@ white-space: nowrap;
 width: auto;
 margin: 0;
 }
+.setting-list {
+display: flex;
+flex-direction: column;
+gap: 10px;
+}
+.setting-row {
+display: flex;
+align-items: center;
+justify-content: space-between;
+gap: 14px;
+padding: 10px 12px;
+border-radius: var(--radius-sm);
+background: var(--bg);
+border: 1px solid var(--border);
+min-width: 0;
+}
+.setting-info {
+flex: 1 1 200px;
+min-width: 0;
+}
+.setting-title {
+font-size: 13px;
+font-weight: 600;
+color: var(--text-strong);
+}
+.setting-desc {
+font-size: 12px;
+color: var(--muted);
+margin-top: 2px;
+overflow-wrap: anywhere;
+}
+.sg-switch {
+position: relative;
+display: inline-flex;
+align-items: center;
+flex-shrink: 0;
+cursor: pointer;
+}
+.sg-switch input {
+position: absolute;
+opacity: 0;
+width: 0;
+height: 0;
+}
+.sg-switch-track {
+width: 38px;
+height: 22px;
+border-radius: 999px;
+background: var(--surface-3);
+border: 1px solid var(--border-strong);
+transition: background 0.16s ease, border-color 0.16s ease;
+position: relative;
+}
+.sg-switch-track::after {
+content: "";
+position: absolute;
+top: 2px;
+left: 2px;
+width: 16px;
+height: 16px;
+border-radius: 50%;
+background: #fff;
+transition: transform 0.16s ease;
+}
+.sg-switch input:checked + .sg-switch-track {
+background: var(--accent);
+border-color: var(--accent);
+}
+.sg-switch input:checked + .sg-switch-track::after {
+transform: translateX(16px);
+}
 @media (max-width: 1024px) {
 .mission-list {
 max-height: 230px;
@@ -2418,6 +2489,7 @@ ${["open", "confirmed", "fixed", "false_positive"]
 <button class="btn sm" id="fd-poc-py">生成 Python PoC</button>
 <button class="btn sm" id="fd-report">生成 / 刷新报告</button>
 ${f.task_id ? `<button class="btn sm" id="fd-goto-task">查看任务 #${f.task_id}</button>` : ""}
+<button class="btn sm danger" id="fd-del">删除漏洞</button>
 </div>
 <div class="card hidden" id="fd-poc-wrap" style="margin-bottom:12px">
 <div class="card-hd">
@@ -2580,6 +2652,18 @@ UI.toast(e.message, "err");
 drawerBody.querySelector("#fd-goto-task")?.addEventListener("click", () => {
 UI.closeOverlay();
 window.location.hash = `#/missions?task=${f.task_id}`;
+});
+drawerBody.querySelector("#fd-del")?.addEventListener("click", async () => {
+if (!window.confirm(`确认永久删除漏洞 #${fid}？`)) return;
+try {
+await Api.del(`/findings/${fid}`);
+UI.closeOverlay();
+UI.toast(`漏洞 #${fid} 已删除`, "ok");
+Api.invalidate("outcomes");
+load();
+} catch (e) {
+UI.toast(e.message, "err");
+}
 });
 } catch (e) {
 const drawerBody = document.getElementById("sg-overlay-body");
@@ -3074,6 +3158,8 @@ taskScopes: [],
 taskScopeTotal: 0,
 scopeQ: "",
 scopeLimit: 80,
+taskAssets: [],
+checkedTaskIds: new Set(),
 categories: [],
 templates: [],
 llmProfiles: [],
@@ -3081,6 +3167,16 @@ llmProfiles: [],
 let currentRoot = null;
 let unsubSse = null;
 let sseTimer = null;
+function shouldSendChatKey(ev) {
+if (ev.key !== "Enter") return false;
+let mode = "enter";
+try {
+mode = localStorage.getItem("sg_chat_send_mode") || "enter";
+} catch {
+// ignore storage errors
+}
+return mode === "ctrl_enter" ? ev.ctrlKey || ev.metaKey : !ev.shiftKey;
+}
 function openNewTaskModal(onCreated, prefill = null) {
 const p = prefill || {};
 UI.openModal({
@@ -3617,7 +3713,10 @@ UI.toast(e.message, "err");
 };
 bd.querySelector("#cv-send")?.addEventListener("click", sendConv);
 bd.querySelector("#cv-msg-inp")?.addEventListener("keydown", (ev) => {
-if (ev.key === "Enter") sendConv();
+if (shouldSendChatKey(ev)) {
+ev.preventDefault();
+sendConv();
+}
 });
 };
 await draw();
@@ -3680,9 +3779,21 @@ state.taskScopes = (scRes && scRes.items) || [];
 state.taskScopeTotal = Number((scRes && scRes.total) ?? state.taskScopes.length);
 if (state.subtab === "workspace") {
 await loadWorkspace(state.wsPath);
+} else if (state.subtab === "assets") {
+await loadTaskAssets();
 } else {
 renderDetailPane();
 }
+} catch (e) {
+if (e.name !== "AbortError") UI.toast(e.message, "err");
+}
+}
+async function loadTaskAssets() {
+if (!state.selectedId) return;
+try {
+const res = await Api.get(`/tasks/${state.selectedId}/assets`, { abortKey: "ms_assets" });
+state.taskAssets = (res && res.items) || [];
+renderDetailPane();
 } catch (e) {
 if (e.name !== "AbortError") UI.toast(e.message, "err");
 }
@@ -3741,13 +3852,38 @@ ${UI.icon("download", 13)} 导入归档
 ${state.categories.map((c) => `<option value="${c.id}" ${state.categoryFilter === String(c.id) ? "selected" : ""}>${UI.esc(UI.clip(c.name, 16))}</option>`).join("")}
 </select>
 </div>
+<div id="ms-batch-bar"></div>
 <div class="mission-list" id="ms-task-list"></div>
 </div>
 <div id="ms-detail-pane"></div>
 </div>`;
+renderTaskBatchBar();
 renderTaskList();
 renderDetailPane();
 wireShellEvents();
+}
+function renderTaskBatchBar() {
+if (!currentRoot) return;
+const bar = currentRoot.querySelector("#ms-batch-bar");
+if (!bar) return;
+const n = state.checkedTaskIds.size;
+if (!n) {
+bar.innerHTML = "";
+return;
+}
+bar.innerHTML = `
+<div class="toolbar" style="margin-bottom:8px;padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm)">
+<span class="tnum muted" style="font-size:11.5px">已选 ${n}</span>
+<button class="btn xs ok" data-bctrl="resume">启动</button>
+<button class="btn xs" data-bctrl="pause">暂停</button>
+<button class="btn xs danger" data-bctrl="stop">停止</button>
+<select id="ms-batch-cat" class="sel-xs" style="height:24px;font-size:11.5px" aria-label="批量改分类">
+<option value="">改分类...</option>
+<option value="0">清除分类</option>
+${state.categories.map((c) => `<option value="${c.id}">${UI.esc(UI.clip(c.name, 14))}</option>`).join("")}
+</select>
+<button class="btn xs ghost" id="ms-batch-clear">清空</button>
+</div>`;
 }
 function renderTaskList() {
 if (!currentRoot) return;
@@ -3758,14 +3894,15 @@ box.innerHTML = tList.length
 ? tList
 .map(
 (t) => `
-<button class="mission-item ${t.id === state.selectedId ? "active" : ""}" data-tid="${t.id}">
-<div class="mission-item-hd">
+<div class="mission-item ${t.id === state.selectedId ? "active" : ""}" data-tid="${t.id}" role="button" tabindex="0">
+<div class="mission-item-hd" style="grid-template-columns:auto minmax(0,1fr) auto;gap:6px">
+<input type="checkbox" class="ms-chk" value="${t.id}" ${state.checkedTaskIds.has(t.id) ? "checked" : ""} aria-label="勾选任务 #${t.id}" style="width:auto;height:auto;margin:0">
 <strong class="truncate" title="#${t.id} ${UI.esc(t.title)}">#${t.id} ${UI.esc(t.title)}</strong>
 ${UI.statusBadge(t.status)}
 </div>
 <div class="muted truncate" style="font-size:12px" title="${UI.esc(t.goal)}">${UI.esc(t.goal)}</div>
 <div class="muted tnum" style="font-size:11px">Round ${t.round_no} · 并发 ${t.max_workers}</div>
-</button>`
+</div>`
 )
 .join("")
 : `<div class="empty">暂无匹配任务</div>`;
@@ -3817,6 +3954,7 @@ ${curTask.token_budget ? UI.badge(`预算 ${UI.fmtNum(curTask.token_budget)}`, "
 <div class="seg">
 ${[
 ["graph", "图谱与目标"],
+["assets", "关联资产"],
 ["activity", "实时轨迹"],
 ["askchat", "问答与指挥"],
 ["workspace", "任务工作区"],
@@ -3830,10 +3968,77 @@ ${[
 wireDetailControls(pane, curTask.id);
 const sub = pane.querySelector("#ms-sub-body");
 if (state.subtab === "graph") renderGraphSubtab(sub, curTask);
+else if (state.subtab === "assets") renderAssetsSubtab(sub, curTask.id);
 else if (state.subtab === "activity") renderActivitySubtab(sub);
 else if (state.subtab === "askchat") renderAskChatSubtab(sub, curTask.id);
 else if (state.subtab === "workspace") renderWorkspaceSubtab(sub);
 else if (state.subtab === "guard") renderGuardSubtab(sub, curTask.id);
+}
+function renderAssetsSubtab(sub, tid) {
+sub.innerHTML = `
+<div class="card">
+<div class="card-hd">
+<div class="card-title">任务关联资产 (${state.taskAssets.length})</div>
+<button class="btn sm" id="ma-goto-surface">前往资产库查看全部</button>
+</div>
+<div class="toolbar">
+<input id="ma-ids" class="field-grow" placeholder="输入要关联的资产 ID（逗号分隔，如 10,11,12）">
+<button class="btn sm primary" id="ma-attach">关联资产</button>
+</div>
+${
+state.taskAssets.length
+? `<div class="table-wrap"><table class="data-table" style="min-width:680px">
+<colgroup><col style="width:72px"><col style="width:98px"><col><col style="width:140px"><col style="width:180px"><col style="width:76px"></colgroup>
+<thead><tr><th>ID</th><th>类型</th><th>主机 / 路径</th><th>IP:端口</th><th>标题</th><th>操作</th></tr></thead>
+<tbody>
+${state.taskAssets
+.map((a) => {
+const hostUrl = `${a.proto_or_method ? `${a.proto_or_method}://` : ""}${a.host || ""}${a.path || ""}`;
+const ipPort = `${a.ip || "-"}${a.port ? `:${a.port}` : ""}`;
+return `<tr>
+<td class="mono tnum">#${a.id}</td>
+<td>${UI.badge(a.kind, "st-muted mono")}</td>
+<td><span class="cell-clip mono" title="${UI.esc(hostUrl)}">${UI.esc(hostUrl)}</span></td>
+<td><span class="cell-clip mono tnum" title="${UI.esc(ipPort)}">${UI.esc(ipPort)}</span></td>
+<td><span class="cell-clip" title="${UI.esc(a.title || "-")}">${UI.esc(a.title || "-")}</span></td>
+<td><div class="row-actions"><button class="btn xs danger" data-detach-aid="${a.id}">移除</button></div></td>
+</tr>`;
+})
+.join("")}
+</tbody>
+</table></div>`
+: `<div class="empty">当前任务尚未直接挂载资产（可通过资产合集或下方输入资产 ID 挂载）</div>`
+}
+</div>`;
+sub.querySelector("#ma-goto-surface")?.addEventListener("click", () => {
+location.hash = "#/surface";
+});
+sub.querySelector("#ma-attach")?.addEventListener("click", async () => {
+const asset_ids = sub
+.querySelector("#ma-ids")
+.value.split(",")
+.map((s) => Number(s.trim()))
+.filter((n) => Number.isFinite(n) && n > 0);
+if (!asset_ids.length) return UI.toast("请填写有效的资产 ID", "err");
+try {
+const res = await Api.post(`/tasks/${tid}/assets`, { asset_ids });
+UI.toast(`已关联 ${res.added || 0} 条资产`, "ok");
+await loadTaskAssets();
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+sub.querySelectorAll("[data-detach-aid]").forEach((btn) => {
+btn.addEventListener("click", async () => {
+try {
+await Api.del(`/tasks/${tid}/assets/${btn.dataset.detachAid}`);
+UI.toast("已移除资产关联", "ok");
+await loadTaskAssets();
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+});
 }
 function renderScopeHost() {
 if (!currentRoot) return;
@@ -4223,7 +4428,10 @@ renderAskChatSubtab(sub, tid);
 };
 sub.querySelector("#ac-send")?.addEventListener("click", doSend);
 sub.querySelector("#ac-input")?.addEventListener("keydown", (ev) => {
-if (ev.key === "Enter") doSend();
+if (shouldSendChatKey(ev)) {
+ev.preventDefault();
+doSend();
+}
 });
 }
 function renderWorkspaceSubtab(sub) {
@@ -4239,7 +4447,13 @@ sub.innerHTML = `
 <div class="card">
 <div class="card-hd">
 <div class="toolbar" style="margin:0">${crumbs.join("")}</div>
+<div class="pills">
+<label class="btn sm" style="cursor:pointer">
+${UI.icon("download", 13)} 上传到 uploads/
+<input type="file" id="ws-upload-file" class="hidden">
+</label>
 <button class="btn sm primary" id="ws-new-file">${UI.icon("plus", 13)} 新建 / 写入文件</button>
+</div>
 </div>
 ${
 d.kind === "file"
@@ -4279,6 +4493,22 @@ try {
 await Api.post(`/tasks/${state.selectedId}/workspace`, { path: state.wsPath, content });
 UI.toast("文件已保存", "ok");
 await loadWorkspace(state.wsPath);
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+sub.querySelector("#ws-upload-file")?.addEventListener("change", async (ev) => {
+const file = ev.target.files && ev.target.files[0];
+if (!file) return;
+try {
+const content = await file.text();
+const r = await Api.post("/chat/upload", {
+task_id: state.selectedId,
+filename: file.name,
+content,
+});
+UI.toast(`已上传至 ${r.path}`, "ok");
+await loadWorkspace("uploads");
 } catch (e) {
 UI.toast(e.message, "err");
 }
@@ -4412,9 +4642,51 @@ currentRoot.querySelector("#ms-cat-filter")?.addEventListener("change", (ev) => 
 state.categoryFilter = ev.target.value;
 renderTaskList();
 });
+currentRoot.querySelector("#ms-task-list")?.addEventListener("change", (ev) => {
+if (!ev.target.classList.contains("ms-chk")) return;
+const tid = Number(ev.target.value);
+if (ev.target.checked) state.checkedTaskIds.add(tid);
+else state.checkedTaskIds.delete(tid);
+renderTaskBatchBar();
+});
 currentRoot.querySelector("#ms-task-list")?.addEventListener("click", (ev) => {
+if (ev.target.classList.contains("ms-chk")) return;
 const item = ev.target.closest("[data-tid]");
 if (item) selectTask(Number(item.dataset.tid));
+});
+currentRoot.querySelector("#ms-batch-bar")?.addEventListener("click", async (ev) => {
+const bCtrl = ev.target.closest("[data-bctrl]");
+if (bCtrl) {
+const ids = Array.from(state.checkedTaskIds);
+if (!ids.length) return;
+try {
+await Api.post("/tasks/control/batch", { ids, action: bCtrl.dataset.bctrl });
+UI.toast(`已对 ${ids.length} 个任务执行 ${bCtrl.dataset.bctrl}`, "ok");
+state.checkedTaskIds.clear();
+await loadTasks(state.selectedId);
+} catch (e) {
+UI.toast(e.message, "err");
+}
+return;
+}
+if (ev.target.closest("#ms-batch-clear")) {
+state.checkedTaskIds.clear();
+renderTaskBatchBar();
+renderTaskList();
+}
+});
+currentRoot.querySelector("#ms-batch-bar")?.addEventListener("change", async (ev) => {
+if (ev.target.id !== "ms-batch-cat" || !ev.target.value) return;
+const task_ids = Array.from(state.checkedTaskIds);
+const raw = Number(ev.target.value);
+try {
+await Api.post("/tasks/category/batch", { task_ids, category_id: raw === 0 ? null : raw });
+UI.toast("批量分类已更新", "ok");
+state.checkedTaskIds.clear();
+await loadTasks(state.selectedId);
+} catch (e) {
+UI.toast(e.message, "err");
+}
 });
 }
 function wireDetailControls(pane, tid) {
@@ -4422,6 +4694,7 @@ pane.querySelectorAll("[data-subtab]").forEach((btn) => {
 btn.addEventListener("click", () => {
 state.subtab = btn.dataset.subtab;
 if (state.subtab === "workspace") loadWorkspace(state.wsPath);
+else if (state.subtab === "assets") loadTaskAssets();
 else renderDetailPane();
 });
 });
@@ -4543,6 +4816,7 @@ trHost: "",
 trMethod: "",
 trStatus: "",
 drifts: [],
+proxySettings: null,
 };
 let currentRoot = null;
 function openAssetDrawer(a) {
@@ -5162,8 +5436,12 @@ host.innerHTML = `
 wireAssetsShell(actions, host);
 renderAssetsMetaAndTable();
 } else if (state.mode === "traffic") {
-actions.innerHTML = `<button class="btn sm danger" id="tr-prune">按配额清理流量</button>`;
+actions.innerHTML = `
+<button class="btn sm" id="tr-ca-dl">${UI.icon("download", 13)} 下载 CA 证书</button>
+<button class="btn sm" id="tr-proxy-cfg">${UI.icon("sliders", 13)} 代理设置</button>
+<button class="btn sm danger" id="tr-prune">按配额清理流量</button>`;
 host.innerHTML = `
+<div class="banner info" id="tr-proxy-bar" style="margin-bottom:12px"></div>
 <div class="card">
 <div class="toolbar">
 <input id="tr-q" class="field-grow" placeholder="FTS5 trigram 全文检索 (>=3字符)..." value="${UI.esc(state.trQ)}">
@@ -5175,6 +5453,7 @@ host.innerHTML = `
 <div id="tr-table-host">${UI.skeleton(5)}</div>
 </div>`;
 wireTrafficShell(actions, host);
+renderTrafficProxyBar();
 renderTrafficTable();
 } else {
 actions.innerHTML = `<button class="btn sm" id="dr-refresh">${UI.icon("refresh", 13)} 刷新漂移事件</button>`;
@@ -5276,6 +5555,21 @@ if (!bar) return;
 bar.innerHTML = state.selectedIds.size
 ? `<button class="btn sm danger" id="sf-del-sel">删除已选 (${state.selectedIds.size})</button>`
 : "";
+}
+function renderTrafficProxyBar() {
+if (!currentRoot || state.mode !== "traffic") return;
+const bar = currentRoot.querySelector("#tr-proxy-bar");
+if (!bar) return;
+const ps = state.proxySettings || {};
+const mitm = ps.proxy_addr || "未启动 (--no-proxy)";
+const upstream = ps.global_proxy || "直连 (无上游代理)";
+const cap = ps.traffic_capture !== false;
+bar.innerHTML = `
+<div class="pills" style="gap:10px">
+<span><strong>MITM 录痕监听:</strong> <code class="mono">${UI.esc(mitm)}</code></span>
+<span><strong>上游出口代理:</strong> <code class="mono">${UI.esc(upstream)}</code></span>
+${UI.badge(cap ? "自动录痕 开启" : "自动录痕 暂停", cap ? "st-ok" : "st-warn")}
+</div>`;
 }
 function renderTrafficTable() {
 if (!currentRoot || state.mode !== "traffic") return;
@@ -5456,6 +5750,17 @@ host.querySelector("#tr-search-btn")?.addEventListener("click", runTr);
 host.querySelector("#tr-q")?.addEventListener("keydown", (ev) => {
 if (ev.key === "Enter") runTr();
 });
+actions.querySelector("#tr-ca-dl")?.addEventListener("click", async () => {
+try {
+await Api.download("/proxy/ca.pem", "safeguard-ca.pem");
+UI.toast("已下载 MITM CA 证书 (safeguard-ca.pem)", "ok");
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+actions.querySelector("#tr-proxy-cfg")?.addEventListener("click", () => {
+location.hash = "#/platform?tab=settings";
+});
 actions.querySelector("#tr-prune")?.addEventListener("click", async () => {
 try {
 const r = await Api.post("/traffic/prune", {});
@@ -5506,8 +5811,13 @@ if (state.trHost) qs.set("host", state.trHost);
 if (state.trMethod) qs.set("method", state.trMethod.toUpperCase());
 if (state.trStatus && Number(state.trStatus)) qs.set("status", state.trStatus);
 try {
-const res = await Api.get(`/traffic?${qs.toString()}`, { abortKey: "sf_traffic" });
+const [res, ps] = await Promise.all([
+Api.get(`/traffic?${qs.toString()}`, { abortKey: "sf_traffic" }),
+Api.swr("settings", () => Api.get("/settings"), 5000).catch(() => null),
+]);
 state.traffic = (res && res.items) || [];
+if (ps) state.proxySettings = ps;
+renderTrafficProxyBar();
 renderTrafficTable();
 } catch (e) {
 if (e.name !== "AbortError") UI.toast(e.message, "err");
@@ -5523,8 +5833,12 @@ renderDriftsTable();
 if (e.name !== "AbortError") UI.toast(e.message, "err");
 }
 }
-function mount(root) {
+function mount(root, params) {
 currentRoot = root;
+const reqMode = params && params.get("mode");
+if (["assets", "traffic", "drifts"].includes(reqMode)) {
+state.mode = reqMode;
+}
 renderTopBar();
 if (state.mode === "traffic") loadTraffic();
 else if (state.mode === "drifts") loadDrifts();
@@ -5562,7 +5876,10 @@ toolStats: [],
 logs: [],
 logStreamOn: false,
 metrics: null,
+settings: null,
+proxyTestOut: "",
 };
+const VALID_TABS = ["approvals", "llm", "settings", "integrations", "system"];
 let currentRoot = null;
 let logEs = null;
 let logRaf = 0;
@@ -5577,6 +5894,16 @@ logRaf = 0;
 }
 state.logStreamOn = false;
 }
+function switchHtml(id, checked, extraAttrs = "") {
+return `<label class="sg-switch"><input type="checkbox" id="${UI.esc(id)}" ${checked ? "checked" : ""} ${extraAttrs}><span class="sg-switch-track"></span></label>`;
+}
+async function patchSetting(patch, { rerender = false, okMsg = "设置已更新" } = {}) {
+const res = await Api.put("/settings", patch);
+state.settings = res;
+UI.toast(okMsg, "ok");
+if (rerender) renderActiveTabBody();
+return res;
+}
 function openNewRuleModal() {
 UI.openModal({
 title: "新增全局 Guard 风控规则",
@@ -5587,22 +5914,33 @@ bodyHtml: `
 <label class="field">匹配字段<select id="gr-target"><option value="tool_input">tool_input</option><option value="tool_name">tool_name</option></select></label>
 <label class="field">匹配模式<select id="gr-type"><option value="regex">regex</option><option value="string">string</option></select></label>
 <label class="field">处置动作<select id="gr-act"><option value="deny">deny (阻断)</option><option value="ask">ask (人工审批)</option><option value="allow">allow (放行)</option></select></label>
+<label class="field">审批超时 (秒)<input id="gr-to-sec" type="number" min="5" max="3600" value="60"></label>
+<label class="field">超时兜底动作<select id="gr-to-act"><option value="deny">deny (默认拒绝)</option><option value="allow">allow (超时放行)</option></select></label>
 </div>
 <label class="field" style="margin-top:10px">匹配表达式<input id="gr-pat" placeholder="如 (?i)drop\\s+table"></label>
 <label class="field" style="margin-top:10px">拦截提示信息<input id="gr-msg" placeholder="命中风控规则"></label>
+<div class="toolbar" style="margin-top:10px;margin-bottom:0">
+<label class="check-row"><input type="checkbox" id="gr-en" checked> 立即启用规则</label>
+<label class="check-row"><input type="checkbox" id="gr-to-en" checked> 启用 ask 超时兜底</label>
+</div>
 `,
 actionsHtml: `<button class="btn" id="gr-cancel">取消</button><button class="btn primary" id="gr-save">保存规则</button>`,
 onMount: (root) => {
 root.querySelector("#gr-cancel")?.addEventListener("click", UI.closeOverlay);
 root.querySelector("#gr-save")?.addEventListener("click", async () => {
+const timeoutSec = Math.max(5, Number(root.querySelector("#gr-to-sec").value || 60));
 const body = {
 name: root.querySelector("#gr-name").value.trim(),
+enabled: root.querySelector("#gr-en").checked,
 priority: Number(root.querySelector("#gr-pri").value || 0),
 match_target: root.querySelector("#gr-target").value,
 match_type: root.querySelector("#gr-type").value,
 action: root.querySelector("#gr-act").value,
 pattern: root.querySelector("#gr-pat").value.trim(),
 message: root.querySelector("#gr-msg").value.trim(),
+timeout_enabled: root.querySelector("#gr-to-en").checked,
+timeout_seconds: timeoutSec,
+timeout_action: root.querySelector("#gr-to-act").value,
 };
 if (!body.name || !body.pattern) return UI.toast("请填写名称和表达式", "err");
 try {
@@ -5617,37 +5955,69 @@ UI.toast(e.message, "err");
 },
 });
 }
-function openNewLlmModal() {
+function openNewLlmModal(existing = null) {
+const p = existing && existing.id ? existing : null;
+let formattedRules = p ? p.error_rules_json || "[]" : "[]";
+try {
+formattedRules = JSON.stringify(JSON.parse(formattedRules), null, 2);
+} catch {
+// preserve raw string
+}
+const keyHint = p && p.api_key_hint ? `已配置 (${p.api_key_hint})，留空保留原 Key` : "sk-...";
 UI.openModal({
-title: "添加 / 更新 LLM 模型配置",
+title: p ? `编辑 LLM 模型配置 #${p.id}` : "添加 LLM 模型配置",
 bodyHtml: `
 <div class="form-grid">
-<label class="field">配置名称<input id="lm-name" placeholder="如 primary-gpt"></label>
-<label class="field">协议格式<select id="lm-fmt"><option value="openai">openai</option><option value="anthropic">anthropic</option><option value="openai-responses">openai-responses</option></select></label>
-<label class="field">Model<input id="lm-model" placeholder="如 gpt-4o / claude-sonnet-4-20250514"></label>
-<label class="field">优先级<input id="lm-pri" type="number" value="100"></label>
+<label class="field">配置名称<input id="lm-name" value="${UI.esc(p ? p.name : "")}" placeholder="如 primary-gpt"></label>
+<label class="field">协议格式<select id="lm-fmt">
+<option value="openai" ${!p || p.format === "openai" ? "selected" : ""}>openai</option>
+<option value="anthropic" ${p && p.format === "anthropic" ? "selected" : ""}>anthropic</option>
+<option value="openai-responses" ${p && p.format === "openai-responses" ? "selected" : ""}>openai-responses</option>
+</select></label>
+<label class="field">Model<input id="lm-model" value="${UI.esc(p ? p.model : "")}" placeholder="如 gpt-4o / claude-sonnet-4-20250514"></label>
+<label class="field">优先级 (高优先)<input id="lm-pri" type="number" value="${p ? Number(p.priority || 0) : 100}"></label>
 </div>
-<label class="field" style="margin-top:10px">Base URL<input id="lm-url" placeholder="如 https://api.openai.com/v1"></label>
-<label class="field" style="margin-top:10px">API Key<input id="lm-key" type="password" placeholder="sk-..."></label>
+<label class="field" style="margin-top:10px">Base URL<input id="lm-url" value="${UI.esc(p ? p.base_url || "" : "")}" placeholder="如 https://api.openai.com/v1"></label>
+<div class="form-grid" style="margin-top:10px">
+<label class="field">API Key<input id="lm-key" type="password" autocomplete="new-password" placeholder="${UI.esc(keyHint)}"></label>
+<label class="field">模型专用代理 (Proxy)<input id="lm-proxy" value="${UI.esc(p ? p.proxy || "" : "")}" placeholder="留空沿用全局代理，如 socks5://127.0.0.1:1080"></label>
+</div>
 <div class="toolbar" style="margin-top:10px">
 <button class="btn sm" id="lm-fetch-models">拉取远程模型</button>
 <select id="lm-model-pick" class="field-grow hidden"></select>
 </div>
-<div class="toolbar" style="margin-top:6px;margin-bottom:0">
-<label class="check-row"><input type="checkbox" id="lm-def" checked> 设为默认</label>
-<label class="check-row"><input type="checkbox" id="lm-stream" checked> 启用流式</label>
+<div class="form-grid" style="margin-top:6px">
+<label class="field">RPS 限速 (次/秒, 0=不限)<input id="lm-rps" type="number" min="0" step="0.5" value="${p ? Number(p.rate_per_second || 0) : 0}"></label>
+<label class="field">RPM 限速 (次/分, 0=不限)<input id="lm-rpm" type="number" min="0" step="1" value="${p ? Number(p.rate_per_minute || 0) : 0}"></label>
+<label class="field">上下文窗口 (K)<input id="lm-ctx" type="number" min="4" value="${p ? Number(p.context_window_k || 128) : 128}"></label>
+<label class="field">Max Tokens (0=默认)<input id="lm-mtok" type="number" min="0" value="${p ? Number(p.max_tokens || 0) : 0}"></label>
+<label class="field">Token 字段名<select id="lm-mtokf">
+<option value="" ${!p || !p.max_tokens_field ? "selected" : ""}>自动判断</option>
+<option value="max_tokens" ${p && p.max_tokens_field === "max_tokens" ? "selected" : ""}>max_tokens</option>
+<option value="max_completion_tokens" ${p && p.max_tokens_field === "max_completion_tokens" ? "selected" : ""}>max_completion_tokens</option>
+</select></label>
+<label class="field">Session Header Key<input id="lm-shdr" value="${UI.esc(p ? p.session_header_key || "" : "")}" placeholder="如 X-Session-Id (可选)"></label>
 </div>
+<div class="toolbar" style="margin-top:10px;margin-bottom:8px">
+<label class="check-row"><input type="checkbox" id="lm-def" ${p ? (p.is_default ? "checked" : "") : "checked"}> 设为默认</label>
+<label class="check-row"><input type="checkbox" id="lm-stream" ${p ? (p.streaming !== false ? "checked" : "") : "checked"}> 启用流式</label>
+<label class="check-row"><input type="checkbox" id="lm-exc" ${p && p.pool_exclude ? "checked" : ""}> 排除出故障转移池</label>
+</div>
+<label class="field">模型级错误重试策略 JSON<textarea id="lm-erules" style="min-height:86px">${UI.esc(formattedRules)}</textarea></label>
 `,
 actionsHtml: `<button class="btn" id="lm-cancel">取消</button><button class="btn primary" id="lm-save">保存配置</button>`,
 onMount: (root) => {
 root.querySelector("#lm-cancel")?.addEventListener("click", UI.closeOverlay);
 root.querySelector("#lm-fetch-models")?.addEventListener("click", async () => {
 try {
-const res = await Api.post("/llm/models", {
+const payload = {
 format: root.querySelector("#lm-fmt").value,
 base_url: root.querySelector("#lm-url").value.trim(),
+proxy: root.querySelector("#lm-proxy").value.trim(),
 api_key: root.querySelector("#lm-key").value.trim(),
-});
+};
+if (p) payload.profile_id = p.id;
+const res = await Api.post("/llm/models", payload);
 const models = (res && res.models) || [];
 const sel = root.querySelector("#lm-model-pick");
 sel.classList.remove("hidden");
@@ -5663,15 +6033,31 @@ UI.toast(e.message, "err");
 }
 });
 root.querySelector("#lm-save")?.addEventListener("click", async () => {
+const rulesRaw = root.querySelector("#lm-erules").value.trim() || "[]";
+try {
+JSON.parse(rulesRaw);
+} catch (e) {
+return UI.toast(`错误策略 JSON 无效: ${e.message}`, "err");
+}
 const body = {
+id: p ? p.id : null,
 name: root.querySelector("#lm-name").value.trim(),
 format: root.querySelector("#lm-fmt").value,
 model: root.querySelector("#lm-model").value.trim(),
 priority: Number(root.querySelector("#lm-pri").value || 0),
 base_url: root.querySelector("#lm-url").value.trim(),
+proxy: root.querySelector("#lm-proxy").value.trim(),
 api_key: root.querySelector("#lm-key").value.trim(),
+rate_per_second: Number(root.querySelector("#lm-rps").value || 0),
+rate_per_minute: Number(root.querySelector("#lm-rpm").value || 0),
+context_window_k: Math.max(4, Number(root.querySelector("#lm-ctx").value || 128)),
+max_tokens: Math.max(0, Number(root.querySelector("#lm-mtok").value || 0)),
+max_tokens_field: root.querySelector("#lm-mtokf").value,
+session_header_key: root.querySelector("#lm-shdr").value.trim(),
 is_default: root.querySelector("#lm-def").checked,
 streaming: root.querySelector("#lm-stream").checked,
+pool_exclude: root.querySelector("#lm-exc").checked,
+error_rules_json: rulesRaw,
 };
 if (!body.name || !body.model) return UI.toast("请填写配置名称和 Model", "err");
 try {
@@ -5679,6 +6065,221 @@ await Api.post("/llm/profiles", body);
 UI.closeOverlay();
 UI.toast("LLM 配置已保存并重编译故障转移池", "ok");
 loadTab("llm");
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+},
+});
+}
+function openMcpModal(existing = null) {
+const s = existing && existing.id ? existing : null;
+let hdrStr = s ? s.headers_json || "{}" : "{}";
+try {
+hdrStr = JSON.stringify(JSON.parse(hdrStr), null, 2);
+} catch {
+// keep raw
+}
+UI.openModal({
+title: s ? `编辑 MCP 工具服务器 #${s.id}` : "添加 MCP 工具服务器",
+bodyHtml: `
+<div class="form-grid">
+<label class="field">服务名称 (唯一标识)<input id="mc-m-name" value="${UI.esc(s ? s.name : "")}" ${s ? "readonly" : ""} placeholder="如 nuclei-mcp"></label>
+<label class="field">传输协议<select id="mc-m-tr">
+<option value="http" ${!s || s.transport === "http" ? "selected" : ""}>http (Streamable HTTP)</option>
+<option value="sse" ${s && s.transport === "sse" ? "selected" : ""}>sse</option>
+</select></label>
+</div>
+<label class="field" style="margin-top:10px">端点 URL<input id="mc-m-url" value="${UI.esc(s ? s.url : "")}" placeholder="https://mcp.example.com/mcp"></label>
+<label class="field" style="margin-top:10px">自定义请求头 JSON (headers_json)<textarea id="mc-m-hdrs" style="min-height:92px">${UI.esc(hdrStr)}</textarea></label>
+<div class="toolbar" style="margin-top:8px;margin-bottom:0">
+<label class="check-row"><input type="checkbox" id="mc-m-en" ${!s || s.enabled !== false ? "checked" : ""}> 启用此 MCP 服务器</label>
+</div>
+`,
+actionsHtml: `<button class="btn" id="mc-m-cancel">取消</button><button class="btn primary" id="mc-m-save">保存配置</button>`,
+onMount: (root) => {
+root.querySelector("#mc-m-cancel")?.addEventListener("click", UI.closeOverlay);
+root.querySelector("#mc-m-save")?.addEventListener("click", async () => {
+const name = root.querySelector("#mc-m-name").value.trim();
+const transport = root.querySelector("#mc-m-tr").value;
+const url = root.querySelector("#mc-m-url").value.trim();
+const headersRaw = root.querySelector("#mc-m-hdrs").value.trim() || "{}";
+const enabled = root.querySelector("#mc-m-en").checked;
+if (!name || !url) return UI.toast("请填写 MCP 名称与 URL", "err");
+try {
+const parsed = JSON.parse(headersRaw);
+if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+return UI.toast("请求头必须是 JSON 对象", "err");
+}
+} catch (e) {
+return UI.toast(`请求头 JSON 无效: ${e.message}`, "err");
+}
+try {
+await Api.post("/mcp/servers", { name, transport, url, headers_json: headersRaw, enabled });
+UI.closeOverlay();
+UI.toast("MCP 服务器配置已保存", "ok");
+loadTab("integrations");
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+},
+});
+}
+function channelCfgFieldsHtml(kind, cfg) {
+const isMasked = (v) => typeof v === "string" && v.includes("****");
+const ph = (val, fallback) => (isMasked(val) ? `已配置 (${val})，留空保留原值` : fallback);
+if (kind === "webhook") {
+const hdrMasked = isMasked(cfg.headers);
+return `
+<label class="field">Webhook URL<input id="chc-url" value="${isMasked(cfg.webhook_url) ? "" : UI.esc(cfg.webhook_url || "")}" placeholder="${UI.esc(ph(cfg.webhook_url, "https://hooks.example.com/..."))}"></label>
+<label class="field" style="margin-top:8px">自定义 HTTP Headers JSON (可选)<textarea id="chc-hdrs" style="min-height:74px" placeholder="${UI.esc(hdrMasked ? "已配置请求头，留空保留原值" : '{"Authorization":"Bearer ..."}')}">${!hdrMasked && cfg.headers ? UI.esc(JSON.stringify(cfg.headers, null, 2)) : ""}</textarea></label>`;
+}
+if (kind === "dingtalk" || kind === "feishu") {
+return `
+<label class="field">Webhook URL<input id="chc-url" value="${isMasked(cfg.webhook_url) ? "" : UI.esc(cfg.webhook_url || "")}" placeholder="${UI.esc(ph(cfg.webhook_url, "https://oapi.dingtalk.com/robot/send?access_token=..."))}"></label>
+<label class="field" style="margin-top:8px">加签密钥 Secret (可选)<input id="chc-sec" type="password" autocomplete="new-password" placeholder="${UI.esc(ph(cfg.secret, "SEC... (修改 Webhook 地址时请重新输入)"))}"></label>`;
+}
+if (kind === "wecom") {
+return `
+<label class="field">企业微信机器人 Webhook URL<input id="chc-url" value="${isMasked(cfg.webhook_url) ? "" : UI.esc(cfg.webhook_url || "")}" placeholder="${UI.esc(ph(cfg.webhook_url, "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."))}"></label>`;
+}
+if (kind === "telegram") {
+return `
+<div class="form-grid">
+<label class="field">Chat ID<input id="chc-chat" value="${UI.esc(cfg.chat_id || "")}" placeholder="-1001234567890"></label>
+<label class="field">Bot Token<input id="chc-tok" type="password" autocomplete="new-password" placeholder="${UI.esc(ph(cfg.bot_token, "123456:ABC-DEF..."))}"></label>
+</div>
+<label class="field" style="margin-top:8px">API Base (可选)<input id="chc-api" value="${UI.esc(cfg.api_base || "")}" placeholder="默认 https://api.telegram.org"></label>`;
+}
+return `
+<div class="form-grid">
+<label class="field">SMTP 主机<input id="chc-host" value="${UI.esc(cfg.smtp_host || "")}" placeholder="smtp.example.com"></label>
+<label class="field">SMTP 端口<input id="chc-port" type="number" value="${Number(cfg.smtp_port || 587)}"></label>
+<label class="field">SMTP 用户名<input id="chc-user" value="${UI.esc(cfg.smtp_user || "")}" placeholder="user@example.com"></label>
+<label class="field">SMTP 密码<input id="chc-pass" type="password" autocomplete="new-password" placeholder="${UI.esc(ph(cfg.smtp_pass, "授权码 / 密码"))}"></label>
+<label class="field">发件人 (From)<input id="chc-from" value="${UI.esc(cfg.from || "")}" placeholder="safeguard@example.com"></label>
+<label class="field">收件人 (To)<input id="chc-to" value="${UI.esc(cfg.to || "")}" placeholder="sec@example.com"></label>
+</div>
+<div class="toolbar" style="margin-top:8px;margin-bottom:0">
+<label class="check-row"><input type="checkbox" id="chc-tls" ${cfg.starttls !== false ? "checked" : ""}> 启用 STARTTLS</label>
+</div>`;
+}
+function openNotifyChannelModal(existing = null) {
+const c = existing && existing.id ? existing : null;
+const cfg = (c && c.config) || {};
+UI.openModal({
+title: c ? `编辑告警渠道 #${c.id}` : "新建告警通知渠道",
+bodyHtml: `
+<div class="form-grid">
+<label class="field">渠道名称<input id="chm-name" value="${UI.esc(c ? c.name : "")}" placeholder="如 安全应急群"></label>
+<label class="field">渠道类型<select id="chm-kind" ${c ? "disabled" : ""}>
+${["webhook", "dingtalk", "feishu", "wecom", "telegram", "email"]
+.map((k) => `<option value="${k}" ${(c ? c.kind : "webhook") === k ? "selected" : ""}>${k}</option>`)
+.join("")}
+</select></label>
+<label class="field">推送模式<select id="chm-mode">
+<option value="realtime" ${!c || c.mode === "realtime" ? "selected" : ""}>realtime (实时)</option>
+<option value="digest" ${c && c.mode === "digest" ? "selected" : ""}>digest (定时汇总)</option>
+</select></label>
+<label class="field">最低触发等级<select id="chm-sev">
+${["info", "low", "medium", "high", "critical"]
+.map((s) => `<option value="${s}" ${(c ? c.min_severity : "medium") === s ? "selected" : ""}>${s}</option>`)
+.join("")}
+</select></label>
+<label class="field">限流 (条/分钟)<input id="chm-rate" type="number" min="1" max="600" value="${c ? Number(c.rate_per_min || 20) : 20}"></label>
+</div>
+<div class="form-grid" style="margin-top:8px">
+<label class="field">包含关键词过滤 (逗号分隔)<input id="chm-inc" value="${UI.esc(c ? c.include_kw || "" : "")}" placeholder="如 SQLi,RCE (留空不过滤)"></label>
+<label class="field">排除关键词过滤 (逗号分隔)<input id="chm-exc" value="${UI.esc(c ? c.exclude_kw || "" : "")}" placeholder="如 info,test (可选)"></label>
+</div>
+<div class="toolbar" style="margin-top:8px;margin-bottom:8px">
+<label class="check-row"><input type="checkbox" id="chm-en" ${!c || c.enabled !== false ? "checked" : ""}> 启用此渠道</label>
+<label class="check-row"><input type="checkbox" id="chm-chg" ${c && c.on_status_change ? "checked" : ""}> 状态变更时推送通知</label>
+</div>
+<div id="chm-cfg-box">${channelCfgFieldsHtml(c ? c.kind : "webhook", cfg)}</div>
+`,
+actionsHtml: `<button class="btn" id="chm-cancel">取消</button><button class="btn primary" id="chm-save">保存渠道</button>`,
+onMount: (root) => {
+const kindSel = root.querySelector("#chm-kind");
+const cfgBox = root.querySelector("#chm-cfg-box");
+kindSel?.addEventListener("change", () => {
+cfgBox.innerHTML = channelCfgFieldsHtml(kindSel.value, {});
+});
+root.querySelector("#chm-cancel")?.addEventListener("click", UI.closeOverlay);
+root.querySelector("#chm-save")?.addEventListener("click", async () => {
+const kind = kindSel.value;
+const name = root.querySelector("#chm-name").value.trim();
+if (!name) return UI.toast("请填写渠道名称", "err");
+const outCfg = {};
+if (kind === "webhook" || kind === "dingtalk" || kind === "feishu" || kind === "wecom") {
+const url = root.querySelector("#chc-url")?.value.trim() || "";
+if (!c && !url) return UI.toast("请填写 Webhook URL", "err");
+if (url) outCfg.webhook_url = url;
+if (kind === "webhook") {
+const hdrRaw = root.querySelector("#chc-hdrs")?.value.trim() || "";
+if (hdrRaw) {
+try {
+const parsed = JSON.parse(hdrRaw);
+if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+return UI.toast("Headers 必须是 JSON 对象", "err");
+}
+outCfg.headers = parsed;
+} catch (e) {
+return UI.toast(`Headers JSON 无效: ${e.message}`, "err");
+}
+}
+} else if (kind === "dingtalk" || kind === "feishu") {
+const sec = root.querySelector("#chc-sec")?.value.trim() || "";
+if (sec) outCfg.secret = sec;
+}
+} else if (kind === "telegram") {
+const chat_id = root.querySelector("#chc-chat")?.value.trim() || "";
+const bot_token = root.querySelector("#chc-tok")?.value.trim() || "";
+const api_base = root.querySelector("#chc-api")?.value.trim() || "";
+if (!chat_id || (!c && !bot_token)) return UI.toast("请填写 Chat ID 与 Bot Token", "err");
+outCfg.chat_id = chat_id;
+if (bot_token) outCfg.bot_token = bot_token;
+if (api_base) outCfg.api_base = api_base;
+} else if (kind === "email") {
+const smtp_host = root.querySelector("#chc-host")?.value.trim() || "";
+const smtp_port = Number(root.querySelector("#chc-port")?.value || 587);
+const smtp_user = root.querySelector("#chc-user")?.value.trim() || "";
+const smtp_pass = root.querySelector("#chc-pass")?.value || "";
+const from = root.querySelector("#chc-from")?.value.trim() || "";
+const to = root.querySelector("#chc-to")?.value.trim() || "";
+const starttls = !!root.querySelector("#chc-tls")?.checked;
+if (!smtp_host || !to) return UI.toast("请填写 SMTP 主机与收件人", "err");
+outCfg.smtp_host = smtp_host;
+outCfg.smtp_port = smtp_port;
+if (smtp_user) outCfg.smtp_user = smtp_user;
+if (smtp_pass) outCfg.smtp_pass = smtp_pass;
+if (from) outCfg.from = from;
+outCfg.to = to;
+outCfg.starttls = starttls;
+}
+const body = {
+name,
+kind,
+enabled: root.querySelector("#chm-en").checked,
+mode: root.querySelector("#chm-mode").value,
+min_severity: root.querySelector("#chm-sev").value,
+rate_per_min: Math.max(1, Number(root.querySelector("#chm-rate").value || 20)),
+include_kw: root.querySelector("#chm-inc").value.trim(),
+exclude_kw: root.querySelector("#chm-exc").value.trim(),
+on_status_change: root.querySelector("#chm-chg").checked,
+config_json: JSON.stringify(outCfg),
+};
+try {
+if (c) {
+await Api.put(`/notify/channels/${c.id}`, body);
+UI.toast("告警渠道已更新", "ok");
+} else {
+await Api.post("/notify/channels", body);
+UI.toast("告警渠道已创建", "ok");
+}
+UI.closeOverlay();
+loadTab("integrations");
 } catch (e) {
 UI.toast(e.message, "err");
 }
@@ -5695,6 +6296,7 @@ currentRoot.innerHTML = `
 ${[
 ["approvals", `审批与风控${pendCnt ? ` (${pendCnt})` : ""}`],
 ["llm", "模型池与预算"],
+["settings", "代理与运行设置"],
 ["integrations", "集成与告警"],
 ["system", "技能与系统安全"],
 ]
@@ -5724,6 +6326,7 @@ const bd = currentRoot.querySelector("#pl-body");
 if (!bd) return;
 if (state.tab === "approvals") renderApprovals(bd);
 else if (state.tab === "llm") renderLlm(bd);
+else if (state.tab === "settings") renderSettings(bd);
 else if (state.tab === "integrations") renderIntegrations(bd);
 else renderSystem(bd);
 }
@@ -5781,19 +6384,23 @@ a.status === "pending"
 <div class="card-title">全局 RegexSet 规则 (${state.rules.length})</div>
 <button class="btn sm primary" id="gd-new-rule">${UI.icon("plus", 13)} 新增规则</button>
 </div>
-<div class="table-wrap"><table class="data-table" style="min-width:800px">
-<colgroup><col style="width:66px"><col style="width:70px"><col style="width:170px"><col><col style="width:82px"><col style="width:94px"><col style="width:80px"></colgroup>
-<thead><tr><th>ID</th><th>优先级</th><th>名称</th><th>模式</th><th>动作</th><th>启用</th><th>操作</th></tr></thead>
+<div class="table-wrap"><table class="data-table" style="min-width:860px">
+<colgroup><col style="width:66px"><col style="width:70px"><col style="width:165px"><col><col style="width:140px"><col style="width:94px"><col style="width:80px"></colgroup>
+<thead><tr><th>ID</th><th>优先级</th><th>名称</th><th>模式</th><th>动作 / 超时</th><th>启用</th><th>操作</th></tr></thead>
 <tbody>
 ${state.rules
 .map((r) => {
 const pat = `${r.match_target}:${r.match_type} → ${r.pattern}`;
+const toHint =
+r.action === "ask" && r.timeout_enabled
+? ` <span class="muted mono tnum" style="font-size:11px">${r.timeout_seconds}s→${UI.esc(r.timeout_action)}</span>`
+: "";
 return `<tr>
 <td class="mono tnum">#${r.id}</td>
 <td class="tnum">${r.priority}</td>
 <td><span class="cell-clip" title="${UI.esc(r.name)}">${UI.esc(r.name)}</span></td>
 <td><span class="cell-clip mono" title="${UI.esc(pat)}">${UI.esc(pat)}</span></td>
-<td>${UI.statusBadge(r.action)}</td>
+<td><div class="row-actions">${UI.statusBadge(r.action)}${toHint}</div></td>
 <td><button class="btn xs ${r.enabled ? "ok" : ""}" data-tog-r="${r.id}" data-en="${r.enabled ? 0 : 1}">${r.enabled ? "已启用" : "已停用"}</button></td>
 <td><div class="row-actions"><button class="btn xs danger" data-del-r="${r.id}">删除</button></div></td>
 </tr>`;
@@ -5944,31 +6551,58 @@ out.textContent = e.message;
 }
 function renderLlm(bd) {
 const hMap = new Map(state.llmHealth || []);
+const s = state.settings || {};
 bd.innerHTML = `
 <div class="card" style="margin-bottom:14px">
 <div class="card-hd">
-<div class="card-title">模型配置与阶梯熔断状态</div>
+<div class="card-title">模型配置与阶梯熔断状态 (${state.llmProfiles.length})</div>
 <div class="pills">
 <button class="btn sm" id="lm-reset-h">重置全部熔断器</button>
 <button class="btn sm primary" id="lm-new">${UI.icon("plus", 13)} 添加模型</button>
 </div>
 </div>
+<div class="setting-list" style="margin-bottom:12px">
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">启用多模型故障转移池 (llm_pool_enabled)</div>
+<div class="setting-desc">开启后按优先级自动路由与故障切换；关闭时仅使用默认模型。</div>
+</div>
+${switchHtml("lm-pool-en", s.llm_pool_enabled !== false)}
+</div>
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">绑定同格式降级回退 (llm_pool_bind_fallback)</div>
+<div class="setting-desc">异常降级时优先或限定切换至相同 API 协议格式的备用模型。</div>
+</div>
+${switchHtml("lm-pool-bind", !!s.llm_pool_bind_fallback)}
+</div>
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">审计落库全部 LLM 请求 (llm_record)</div>
+<div class="setting-desc">开启后将每次调用的完整请求与响应 Payload 记录到审计表。</div>
+</div>
+${switchHtml("lm-rec-en", !!s.llm_record)}
+</div>
+</div>
 ${
 state.llmProfiles.length
-? `<div class="table-wrap"><table class="data-table" style="min-width:860px">
-<colgroup><col style="width:62px"><col style="width:160px"><col style="width:200px"><col><col style="width:110px"><col style="width:190px"></colgroup>
-<thead><tr><th>ID</th><th>名称</th><th>格式 / Model</th><th>Base URL</th><th>熔断健康度</th><th>操作</th></tr></thead>
+? `<div class="table-wrap"><table class="data-table" style="min-width:940px">
+<colgroup><col style="width:58px"><col style="width:170px"><col style="width:185px"><col><col style="width:118px"><col style="width:104px"><col style="width:225px"></colgroup>
+<thead><tr><th>ID</th><th>名称</th><th>格式 / Model</th><th>Base URL / 专用代理</th><th>优先级 · 限速</th><th>熔断健康度</th><th>操作</th></tr></thead>
 <tbody>
 ${state.llmProfiles
 .map((p) => {
 const h = hMap.get(p.id);
 const tripped = h && h.open_until > Math.floor(Date.now() / 1000);
 const fmtModel = `${p.format} · ${p.model}`;
+const urlProxy = `${p.base_url || "(default)"}${p.proxy ? ` · via ${p.proxy}` : ""}`;
+const rps = p.rate_per_second > 0 ? `${p.rate_per_second}/s` : "不限速";
 return `<tr>
 <td class="mono tnum">#${p.id}</td>
-<td><div style="display:flex;align-items:center;gap:6px;min-width:0"><strong class="truncate" title="${UI.esc(p.name)}">${UI.esc(p.name)}</strong>${p.is_default ? UI.badge("默认", "st-ok") : ""}</div></td>
+<td><div style="display:flex;align-items:center;gap:5px;min-width:0"><strong class="truncate" title="${UI.esc(p.name)}">${UI.esc(p.name)}</strong>${p.is_default ? UI.badge("默认", "st-ok") : ""}${p.pool_exclude ? UI.badge("隔离", "st-muted") : ""}</div></td>
 <td><span class="cell-clip mono" title="${UI.esc(fmtModel)}">${UI.esc(fmtModel)}</span></td>
-<td><span class="cell-clip mono muted" title="${UI.esc(p.base_url || "-")}">${UI.esc(p.base_url || "-")}</span></td>
+<td><span class="cell-clip mono muted" title="${UI.esc(urlProxy)}">${UI.esc(urlProxy)}</span></td>
+<td class="mono tnum nowrap">P${Number(p.priority || 0)} · ${rps}</td>
 <td>${
 tripped
 ? UI.badge(`熔断 (${h.fails})`, "st-danger")
@@ -5977,8 +6611,9 @@ tripped
 : UI.badge("健康", "st-ok")
 }</td>
 <td><div class="row-actions">
+<button class="btn xs" data-edit-lm="${p.id}">编辑</button>
 <button class="btn xs" data-test-lm="${p.id}">连通</button>
-${p.is_default ? "" : `<button class="btn xs primary" data-act-lm="${p.id}">设为默认</button>`}
+${p.is_default ? "" : `<button class="btn xs primary" data-act-lm="${p.id}">设默认</button>`}
 <button class="btn xs danger" data-del-lm="${p.id}">删除</button>
 </div></td>
 </tr>`;
@@ -6062,7 +6697,28 @@ return `<tr class="clickable" data-rec-id="${r.id}">
 : `<div class="empty">暂无 LLM 请求审计记录</div>`
 }
 </div>`;
-bd.querySelector("#lm-new")?.addEventListener("click", openNewLlmModal);
+for (const [sel, key, label] of [
+["#lm-pool-en", "llm_pool_enabled", "故障转移池状态已更新"],
+["#lm-pool-bind", "llm_pool_bind_fallback", "同格式降级策略已更新"],
+["#lm-rec-en", "llm_record", "LLM 调用审计开关已更新"],
+]) {
+bd.querySelector(sel)?.addEventListener("change", async (ev) => {
+const checked = ev.target.checked;
+try {
+await patchSetting({ [key]: checked }, { okMsg: label });
+} catch (e) {
+ev.target.checked = !checked;
+UI.toast(e.message, "err");
+}
+});
+}
+bd.querySelector("#lm-new")?.addEventListener("click", () => openNewLlmModal(null));
+bd.querySelectorAll("[data-edit-lm]").forEach((b) => {
+b.addEventListener("click", () => {
+const prof = state.llmProfiles.find((x) => String(x.id) === String(b.dataset.editLm));
+if (prof) openNewLlmModal(prof);
+});
+});
 bd.querySelector("#lm-reset-h")?.addEventListener("click", async () => {
 try {
 await Api.post("/llm/health/reset", {});
@@ -6153,16 +6809,279 @@ UI.toast(e.message, "err");
 }
 });
 }
+function renderSettings(bd) {
+const s = state.settings || {};
+const chatMode = (() => {
+try {
+return localStorage.getItem("sg_chat_send_mode") || "enter";
+} catch {
+return "enter";
+}
+})();
+bd.innerHTML = `
+<div class="card" style="margin-bottom:14px">
+<div class="card-hd">
+<div class="card-title">网络出口代理与 MITM 录痕代理</div>
+<div class="pills">
+${s.global_proxy ? UI.badge(`出口: ${UI.clip(s.global_proxy, 26)}`, "st-ok mono", s.global_proxy) : UI.badge("直连模式 (无全局代理)", "st-muted")}
+${s.proxy_addr ? UI.badge(`MITM ${s.proxy_addr}`, "st-accent mono", s.proxy_addr) : UI.badge("MITM 未监听", "st-warn")}
+</div>
+</div>
+<label class="field">全局出口代理 URL (支持 http:// / https:// / socks5://，用于工具探测与出站默认上游)
+<input id="set-gproxy" value="${UI.esc(s.global_proxy || "")}" placeholder="如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080">
+</label>
+<div class="toolbar" style="margin-top:8px">
+<input id="set-proxy-tgt" class="field-grow" value="https://cp.cloudflare.com/generate_204" placeholder="代理连通性测试 URL">
+<button class="btn sm primary" id="set-gproxy-save">保存代理</button>
+<button class="btn sm" id="set-gproxy-test">测试连通</button>
+<button class="btn sm" id="set-gproxy-clear">清空直连</button>
+</div>
+<pre id="set-proxy-res" class="codebox ${state.proxyTestOut ? "" : "hidden"}" style="margin-bottom:10px">${UI.esc(state.proxyTestOut || "")}</pre>
+<div class="setting-list">
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">内置 MITM 流量录痕代理 · ${UI.esc(s.proxy_addr || "未启用")}</div>
+<div class="setting-desc">安装根证书可解密审计 Agent 发起的 HTTPS 请求，并实时与全局资产黑名单联动阻断。</div>
+</div>
+<button class="btn sm" id="set-dl-ca" ${s.proxy_ca_available ? "" : "disabled"}>${UI.icon("download", 13)} 下载 CA 证书</button>
+</div>
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">HTTP 流量实时录痕入库 (traffic_capture)</div>
+<div class="setting-desc">开启后 MITM 代理捕获的请求/响应实时落库并推送到「攻击面与流量」控制台。</div>
+</div>
+${switchHtml("set-tcap", s.traffic_capture !== false)}
+</div>
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">强制绑定 Agent 工具流量出口 (agent_traffic_binding)</div>
+<div class="setting-desc">沙箱命令强制注入 HTTP_PROXY / HTTPS_PROXY 指向 MITM 代理，确保工具与手工请求不绕过录痕。</div>
+</div>
+${switchHtml("set-atb", !!s.agent_traffic_binding)}
+</div>
+</div>
+</div>
+<div class="card" style="margin-bottom:14px">
+<div class="card-hd"><div class="card-title">并发调度、范围约束注入与执行环境</div></div>
+<div class="form-grid" style="margin-bottom:8px">
+<label class="field">并发 Worker 数 (1-64)<input id="set-workers" type="number" min="1" max="64" value="${Number(s.workers || 4)}"></label>
+<label class="field">多任务全局并发上限 (1-64)<input id="set-tlim" type="number" min="1" max="64" value="${Number(s.task_concurrency_limit || 5)}"></label>
+</div>
+<div class="toolbar" style="margin-bottom:10px">
+<input id="set-py" class="field-grow mono" value="${UI.esc(s.python_interpreter || "")}" placeholder="Python 解释器路径 (如 /usr/bin/python3，留空自动选择)">
+<button class="btn sm" id="set-py-detect">自动检测</button>
+<button class="btn sm primary" id="set-runtime-save">保存并发与环境</button>
+</div>
+<div class="setting-list">
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">启用全局多任务并发限流 (task_concurrency_enabled)</div>
+<div class="setting-desc">限制同时运行的渗透任务数量，超额任务自动排队等待空位释放。</div>
+</div>
+${switchHtml("set-tconc", !!s.task_concurrency_enabled)}
+</div>
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">向 Planner 注入任务范围与约束 (constraints_inject_planner)</div>
+<div class="setting-desc">规划阶段自动提示授权目标范围与禁止测试资产清单。</div>
+</div>
+${switchHtml("set-cplan", s.constraints_inject_planner !== false)}
+</div>
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">向 Worker 注入任务范围与约束 (constraints_inject_worker)</div>
+<div class="setting-desc">执行阶段将资产约束注入每个 Worker 上下文，降低越界风险。</div>
+</div>
+${switchHtml("set-cwork", s.constraints_inject_worker !== false)}
+</div>
+</div>
+</div>
+<div class="two-col-eq">
+<div class="card">
+<div class="card-hd">
+<div class="card-title">Web 搜索集成</div>
+<div class="pills">
+${UI.badge(`Brave: ${s.brave_key_set ? "已配置" : "未配置"}`, s.brave_key_set ? "st-ok" : "st-muted")}
+${UI.badge(`Tavily: ${s.tavily_key_set ? "已配置" : "未配置"}`, s.tavily_key_set ? "st-ok" : "st-muted")}
+</div>
+</div>
+<div class="setting-list" style="margin-bottom:10px">
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">启用 Web 搜索工具 (web_search_enabled)</div>
+<div class="setting-desc">允许 Agent 查询公开漏洞公告、POC 参考与组件版本号。</div>
+</div>
+${switchHtml("set-ws-en", !!s.web_search_enabled)}
+</div>
+</div>
+<div class="form-grid" style="margin-bottom:10px">
+<label class="field">搜索引擎后端<select id="set-ws-bk">
+<option value="ddgs" ${!s.web_search_backend || s.web_search_backend === "ddgs" ? "selected" : ""}>ddgs (DuckDuckGo 免 Key)</option>
+<option value="brave" ${s.web_search_backend === "brave" ? "selected" : ""}>brave (Brave Search)</option>
+<option value="tavily" ${s.web_search_backend === "tavily" ? "selected" : ""}>tavily (Tavily AI)</option>
+</select></label>
+<label class="field">搜索专用代理 (可选)<input id="set-ws-proxy" value="${UI.esc(s.web_search_proxy || "")}" placeholder="留空沿用全局出口代理"></label>
+<label class="field">Brave API Key<input id="set-ws-brave" type="password" autocomplete="new-password" placeholder="${s.brave_key_set ? "已配置（留空保留）" : "BSA..."}"></label>
+<label class="field">Tavily API Key<input id="set-ws-tavily" type="password" autocomplete="new-password" placeholder="${s.tavily_key_set ? "已配置（留空保留）" : "tvly-..."}"></label>
+</div>
+<div class="toolbar" style="margin-bottom:0">
+<div class="spacer"></div>
+<button class="btn sm primary" id="set-ws-save">保存搜索设置</button>
+</div>
+</div>
+<div class="card">
+<div class="card-hd"><div class="card-title">全局告警策略与控制台偏好</div></div>
+<div class="setting-list" style="margin-bottom:10px">
+<div class="setting-row">
+<div class="setting-info">
+<div class="setting-title">启用异步告警投递引擎 (notify_enabled)</div>
+<div class="setting-desc">关闭后暂停向外部渠道发送漏洞及任务状态通知。</div>
+</div>
+${switchHtml("set-nf-en", s.notify_enabled !== false)}
+</div>
+</div>
+<div class="form-grid" style="margin-bottom:10px">
+<label class="field">外部访问基地址 (Public Base URL)<input id="set-nf-base" value="${UI.esc(s.notify_public_base_url || "")}" placeholder="如 https://safeguard.example.com"></label>
+<label class="field">Digest 汇总周期 (分钟)<input id="set-nf-min" type="number" min="1" max="1440" value="${Number(s.notify_digest_interval_min || 15)}"></label>
+<label class="field">对话发送快捷键 (本机)<select id="set-chat-key">
+<option value="enter" ${chatMode === "enter" ? "selected" : ""}>Enter 发送 / Shift+Enter 换行</option>
+<option value="ctrl_enter" ${chatMode === "ctrl_enter" ? "selected" : ""}>Ctrl+Enter (Cmd+Enter) 发送</option>
+</select></label>
+</div>
+<div class="toolbar" style="margin-bottom:0">
+<div class="spacer"></div>
+<button class="btn sm primary" id="set-nf-save">保存告警与偏好</button>
+</div>
+</div>
+</div>`;
+for (const [sel, key, label] of [
+["#set-tcap", "traffic_capture", "HTTP 流量实时录痕已切换"],
+["#set-atb", "agent_traffic_binding", "Agent 代理强制绑定已切换"],
+["#set-tconc", "task_concurrency_enabled", "多任务并发限流已切换"],
+["#set-cplan", "constraints_inject_planner", "Planner 约束注入已切换"],
+["#set-cwork", "constraints_inject_worker", "Worker 约束注入已切换"],
+["#set-ws-en", "web_search_enabled", "Web 搜索开关已更新"],
+["#set-nf-en", "notify_enabled", "告警投递总开关已更新"],
+]) {
+bd.querySelector(sel)?.addEventListener("change", async (ev) => {
+const checked = ev.target.checked;
+try {
+await patchSetting({ [key]: checked }, { okMsg: label });
+} catch (e) {
+ev.target.checked = !checked;
+UI.toast(e.message, "err");
+}
+});
+}
+bd.querySelector("#set-gproxy-save")?.addEventListener("click", async () => {
+try {
+await patchSetting(
+{ global_proxy: bd.querySelector("#set-gproxy").value.trim() },
+{ rerender: true, okMsg: "全局出口代理已保存并热生效" }
+);
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+bd.querySelector("#set-gproxy-clear")?.addEventListener("click", async () => {
+try {
+state.proxyTestOut = "";
+await patchSetting({ global_proxy: "" }, { rerender: true, okMsg: "已清空全局代理，切换为直连模式" });
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+bd.querySelector("#set-gproxy-test")?.addEventListener("click", async () => {
+const box = bd.querySelector("#set-proxy-res");
+box.classList.remove("hidden");
+box.textContent = "正在探测代理连通性...";
+try {
+const res = await Api.post("/settings/proxy-test", {
+proxy_url: bd.querySelector("#set-gproxy").value.trim(),
+target_url: bd.querySelector("#set-proxy-tgt").value.trim(),
+});
+state.proxyTestOut = JSON.stringify(res, null, 2);
+box.textContent = state.proxyTestOut;
+UI.toast(`探测成功 (${res.latency_ms}ms)`, "ok");
+} catch (e) {
+state.proxyTestOut = JSON.stringify(e.data || { ok: false, error: e.message }, null, 2);
+box.textContent = state.proxyTestOut;
+UI.toast(e.message, "err");
+}
+});
+bd.querySelector("#set-dl-ca")?.addEventListener("click", async () => {
+try {
+await Api.download("/proxy/ca.pem", "safeguard-ca.pem");
+UI.toast("正在下载 MITM 根证书 safeguard-ca.pem", "ok");
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+bd.querySelector("#set-py-detect")?.addEventListener("click", async () => {
+try {
+const r = await Api.post("/settings/detect-python", {});
+const inp = bd.querySelector("#set-py");
+if (inp) inp.value = r.python_interpreter || "";
+if (state.settings) state.settings.python_interpreter = r.python_interpreter || "";
+UI.toast(`已检测到解释器: ${r.python_interpreter}`, "ok");
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+bd.querySelector("#set-runtime-save")?.addEventListener("click", async () => {
+const workers = Number(bd.querySelector("#set-workers").value || 0);
+const task_concurrency_limit = Number(bd.querySelector("#set-tlim").value || 0);
+const python_interpreter = bd.querySelector("#set-py").value.trim();
+try {
+await patchSetting(
+{ workers, task_concurrency_limit, python_interpreter },
+{ rerender: true, okMsg: "并发参数与 Python 环境已更新" }
+);
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+bd.querySelector("#set-ws-save")?.addEventListener("click", async () => {
+const patch = {
+web_search_backend: bd.querySelector("#set-ws-bk").value,
+web_search_proxy: bd.querySelector("#set-ws-proxy").value.trim(),
+};
+const brave = bd.querySelector("#set-ws-brave").value.trim();
+const tavily = bd.querySelector("#set-ws-tavily").value.trim();
+if (brave) patch.brave_search_api_key = brave;
+if (tavily) patch.tavily_search_api_key = tavily;
+try {
+await patchSetting(patch, { rerender: true, okMsg: "Web 搜索配置已保存" });
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+bd.querySelector("#set-nf-save")?.addEventListener("click", async () => {
+const notify_public_base_url = bd.querySelector("#set-nf-base").value.trim();
+const notify_digest_interval_min = Number(bd.querySelector("#set-nf-min").value || 15);
+const sendMode = bd.querySelector("#set-chat-key").value;
+try {
+localStorage.setItem("sg_chat_send_mode", sendMode);
+} catch {
+// ignore storage restrictions
+}
+try {
+await patchSetting(
+{ notify_public_base_url, notify_digest_interval_min },
+{ rerender: true, okMsg: "告警策略与界面偏好已保存" }
+);
+} catch (e) {
+UI.toast(e.message, "err");
+}
+});
+}
 function renderIntegrations(bd) {
 bd.innerHTML = `
 <div class="two-col-eq">
 <div class="card">
-<div class="card-hd"><div class="card-title">MCP 工具服务器 (${state.mcpServers.length})</div></div>
-<div class="form-grid" style="margin-bottom:10px">
-<input id="mc-name" placeholder="MCP 名称">
-<select id="mc-tr"><option value="http">http</option><option value="sse">sse</option></select>
-<input id="mc-url" placeholder="https://.../mcp">
-<button class="btn primary" id="mc-add">添加 MCP</button>
+<div class="card-hd">
+<div class="card-title">MCP 工具服务器 (${state.mcpServers.length})</div>
+<button class="btn sm primary" id="mc-new">${UI.icon("plus", 13)} 添加 MCP</button>
 </div>
 <div class="feed-list">
 ${
@@ -6175,8 +7094,10 @@ state.mcpServers.length
 <div class="feed-item-meta">
 <strong class="truncate">${UI.esc(s.name)}</strong>
 ${UI.badge(s.transport, "st-muted mono")}
+${s.enabled === false ? UI.badge("停用", "st-muted") : UI.badge("启用", "st-ok")}
 </div>
 <div class="row-actions">
+<button class="btn xs" data-edit-mcp="${s.id}">编辑</button>
 <button class="btn xs" data-disc-mcp="${s.id}">探测工具</button>
 <button class="btn xs danger" data-del-mcp="${s.id}">删除</button>
 </div>
@@ -6185,7 +7106,7 @@ ${UI.badge(s.transport, "st-muted mono")}
 </div>`
 )
 .join("")
-: `<div class="empty">暂无外部 MCP Server</div>`
+: `<div class="empty">暂无外部 MCP Server，点击「添加 MCP」接入自定义 HTTP/SSE 工具源</div>`
 }
 </div>
 ${
@@ -6195,19 +7116,9 @@ state.mcpTools.length
 }
 </div>
 <div class="card">
-<div class="card-hd"><div class="card-title">告警通知渠道 (${state.channels.length})</div></div>
-<div class="form-grid" style="margin-bottom:10px">
-<input id="ch-name" placeholder="渠道名称">
-<select id="ch-kind">
-<option value="webhook">webhook</option>
-<option value="dingtalk">dingtalk</option>
-<option value="feishu">feishu</option>
-<option value="wecom">wecom</option>
-<option value="telegram">telegram</option>
-<option value="email">email</option>
-</select>
-<input id="ch-url" placeholder="Webhook URL">
-<button class="btn primary" id="ch-add">添加渠道</button>
+<div class="card-hd">
+<div class="card-title">告警通知渠道 (${state.channels.length})</div>
+<button class="btn sm primary" id="ch-new">${UI.icon("plus", 13)} 新建渠道</button>
 </div>
 <div class="feed-list">
 ${
@@ -6220,8 +7131,11 @@ state.channels.length
 <div class="feed-item-meta">
 <strong class="truncate">${UI.esc(c.name)}</strong>
 ${UI.badge(c.kind, "st-accent")}
+${c.enabled === false ? UI.badge("停用", "st-muted") : UI.badge(c.mode === "digest" ? "汇总" : "实时", "st-ok")}
+${UI.badge(`>=${c.min_severity || "medium"}`, "st-muted")}
 </div>
 <div class="row-actions">
+<button class="btn xs" data-edit-ch="${c.id}">编辑</button>
 <button class="btn xs" data-test-ch="${c.id}">测试</button>
 <button class="btn xs danger" data-del-ch="${c.id}">删除</button>
 </div>
@@ -6342,18 +7256,12 @@ UI.toast(e.message, "err");
 }
 });
 });
-bd.querySelector("#mc-add")?.addEventListener("click", async () => {
-const name = bd.querySelector("#mc-name").value.trim();
-const transport = bd.querySelector("#mc-tr").value;
-const url = bd.querySelector("#mc-url").value.trim();
-if (!name || !url) return UI.toast("请填写 MCP 名称和 URL", "err");
-try {
-await Api.post("/mcp/servers", { name, transport, url });
-UI.toast("MCP 服务器已添加", "ok");
-loadTab("integrations");
-} catch (e) {
-UI.toast(e.message, "err");
-}
+bd.querySelector("#mc-new")?.addEventListener("click", () => openMcpModal(null));
+bd.querySelectorAll("[data-edit-mcp]").forEach((b) => {
+b.addEventListener("click", () => {
+const srv = state.mcpServers.find((x) => String(x.id) === String(b.dataset.editMcp));
+if (srv) openMcpModal(srv);
+});
 });
 bd.querySelectorAll("[data-disc-mcp]").forEach((b) => {
 b.addEventListener("click", async () => {
@@ -6376,22 +7284,12 @@ UI.toast(e.message, "err");
 }
 });
 });
-bd.querySelector("#ch-add")?.addEventListener("click", async () => {
-const name = bd.querySelector("#ch-name").value.trim();
-const kind = bd.querySelector("#ch-kind").value;
-const webhook_url = bd.querySelector("#ch-url").value.trim();
-if (!name || !webhook_url) return UI.toast("请填写渠道名与地址", "err");
-try {
-await Api.post("/notify/channels", {
-name,
-kind,
-config_json: JSON.stringify({ webhook_url }),
+bd.querySelector("#ch-new")?.addEventListener("click", () => openNotifyChannelModal(null));
+bd.querySelectorAll("[data-edit-ch]").forEach((b) => {
+b.addEventListener("click", () => {
+const ch = state.channels.find((x) => String(x.id) === String(b.dataset.editCh));
+if (ch) openNotifyChannelModal(ch);
 });
-UI.toast("通知渠道已创建", "ok");
-loadTab("integrations");
-} catch (e) {
-UI.toast(e.message, "err");
-}
 });
 bd.querySelectorAll("[data-test-ch]").forEach((b) => {
 b.addEventListener("click", async () => {
@@ -6811,12 +7709,13 @@ state.judge = jd || state.judge;
 state.blacklist = (bl && bl.items) || [];
 if (typeof App !== "undefined" && App.refreshPendingCount) App.refreshPendingCount();
 } else if (tab === "llm") {
-const [lm, rec, dayTok, modTok, bud] = await Promise.all([
+const [lm, rec, dayTok, modTok, bud, st] = await Promise.all([
 Api.get("/llm/profiles", { abortKey: "pl_lm" }),
 Api.get("/llm/records?limit=50", { abortKey: "pl_rec" }),
 Api.get("/tokens/daily?days=14", { abortKey: "pl_dt" }),
 Api.get("/tokens/by-model", { abortKey: "pl_mtk" }),
 Api.get("/tokens/budget", { abortKey: "pl_bud" }),
+Api.get("/settings", { abortKey: "pl_set" }),
 ]);
 state.llmProfiles = (lm && lm.items) || [];
 state.llmHealth = (lm && lm.health) || [];
@@ -6825,6 +7724,10 @@ state.llmRecords = (rec && rec.items) || [];
 state.dailyTokens = (dayTok && dayTok.items) || [];
 state.modelTokens = (modTok && modTok.items) || [];
 state.tokenBudget = bud || state.tokenBudget;
+state.settings = st || state.settings;
+} else if (tab === "settings") {
+const st = await Api.get("/settings", { abortKey: "pl_set" });
+state.settings = st || {};
 } else if (tab === "integrations") {
 const [mc, mt, ct, ch, dl] = await Promise.all([
 Api.get("/mcp/servers", { abortKey: "pl_mc" }),
@@ -6868,8 +7771,12 @@ renderActiveTabBody();
 if (e.name !== "AbortError") UI.toast(e.message, "err");
 }
 }
-function mount(root) {
+function mount(root, params) {
 currentRoot = root;
+const reqTab = params && params.get("tab");
+if (reqTab && VALID_TABS.includes(reqTab)) {
+state.tab = reqTab;
+}
 renderTabsShell();
 loadTab(state.tab);
 return () => {
@@ -7140,12 +8047,14 @@ setTimeout(() => PlatformView.openNewRuleModal(), 40);
 },
 },
 {
-label: "动作：配置 / 切换 LLM 模型",
-hint: "LLM",
-run: () => {
-location.hash = "#/platform";
-setTimeout(() => PlatformView.openNewLlmModal(), 40);
+label: "动作：配置全局出口代理与 MITM 抓包设置",
+hint: "Proxy / Settings",
+run: () => (location.hash = "#/platform?tab=settings"),
 },
+{
+label: "动作：配置 / 切换 LLM 模型与模型代理",
+hint: "LLM",
+run: () => (location.hash = "#/platform?tab=llm"),
 },
 { label: "切换深色 / 浅色主题", hint: "Theme", run: toggleTheme },
 ]);

@@ -72,6 +72,7 @@ const OutcomesView = (() => {
           <button class="btn sm" id="fd-poc-py">生成 Python PoC</button>
           <button class="btn sm" id="fd-report">生成 / 刷新报告</button>
           ${f.task_id ? `<button class="btn sm" id="fd-goto-task">查看任务 #${f.task_id}</button>` : ""}
+          <button class="btn sm danger" id="fd-del">删除漏洞</button>
         </div>
 
         <div class="card hidden" id="fd-poc-wrap" style="margin-bottom:12px">
@@ -246,6 +247,19 @@ const OutcomesView = (() => {
       drawerBody.querySelector("#fd-goto-task")?.addEventListener("click", () => {
         UI.closeOverlay();
         window.location.hash = `#/missions?task=${f.task_id}`;
+      });
+
+      drawerBody.querySelector("#fd-del")?.addEventListener("click", async () => {
+        if (!window.confirm(`确认永久删除漏洞 #${fid}？`)) return;
+        try {
+          await Api.del(`/findings/${fid}`);
+          UI.closeOverlay();
+          UI.toast(`漏洞 #${fid} 已删除`, "ok");
+          Api.invalidate("outcomes");
+          load();
+        } catch (e) {
+          UI.toast(e.message, "err");
+        }
       });
     } catch (e) {
       const drawerBody = document.getElementById("sg-overlay-body");
