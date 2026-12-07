@@ -643,7 +643,7 @@ export function SettingsPage({
       return (
         <div
           key={field.key}
-          className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#0d1320]"
+          className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#151412]"
         >
           <div className="min-w-0">
             <div className="text-sm font-medium text-slate-800 dark:text-slate-100">
@@ -869,7 +869,7 @@ export function SettingsPage({
             onClick={() => setTier("required")}
             className={`px-3.5 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
               tier === "required"
-                ? "bg-white dark:bg-slate-800 text-cyan-600 dark:text-cyan-300 shadow-sm"
+                ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
             }`}
           >
@@ -881,7 +881,7 @@ export function SettingsPage({
             onClick={() => setTier("advanced")}
             className={`px-3.5 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
               tier === "advanced"
-                ? "bg-white dark:bg-slate-800 text-cyan-600 dark:text-cyan-300 shadow-sm"
+                ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
             }`}
           >
@@ -895,7 +895,7 @@ export function SettingsPage({
       {tier === "required" && (
         <div className="space-y-4 min-w-0">
           {/* Readiness Banner */}
-          <div className="sg-card p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3 bg-gradient-to-r from-cyan-500/5 via-transparent to-emerald-500/5">
+          <div className="sg-card p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3 bg-gradient-to-r from-[#EFECE4]/80 via-transparent to-[#E8E2D6]/50 dark:from-[#24221F]/80 dark:via-transparent dark:to-[#1C1A17]/50">
             <div className="flex items-start gap-3 min-w-0">
               <div
                 className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
@@ -936,7 +936,7 @@ export function SettingsPage({
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Cpu className="w-4 h-4 text-cyan-500" />
+                  <Cpu className="w-4 h-4 text-slate-700 dark:text-slate-200" />
                   <span>大模型配置与负载均衡池 ({profiles.length})</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -978,8 +978,8 @@ export function SettingsPage({
                     key={p.id}
                     className={`p-3.5 rounded-xl border transition-colors ${
                       p.is_default
-                        ? "border-cyan-500/60 bg-cyan-50/40 dark:bg-cyan-500/10"
-                        : "border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-[#0d1320]"
+                        ? "border-[#1A1917]/75 bg-[#EEEAE0] dark:border-[#E8E2D6]/60 dark:bg-[#24221F]"
+                        : "border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-[#151412]"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -989,7 +989,7 @@ export function SettingsPage({
                             {p.name}
                           </span>
                           {p.is_default && (
-                            <span className="px-1.5 py-0.5 text-[11px] rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30">
+                            <span className="px-1.5 py-0.5 text-[11px] rounded bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]">
                               默认主模型
                             </span>
                           )}
@@ -1081,7 +1081,7 @@ export function SettingsPage({
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
                   <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <Network className="w-4 h-4 text-cyan-500" />
+                    <Network className="w-4 h-4 text-slate-700 dark:text-slate-200" />
                     <span>出口网络与默认调度参数</span>
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -1110,7 +1110,7 @@ export function SettingsPage({
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-cyan-500" />
+                  <KeyRound className="w-4 h-4 text-slate-700 dark:text-slate-200" />
                   <span>管理员账号与登录安全</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -1195,7 +1195,7 @@ export function SettingsPage({
                   onClick={() => setAdvSection(item.id)}
                   className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                     active
-                      ? "bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30"
+                      ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
                       : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70"
                   }`}
                 >
@@ -1294,7 +1294,7 @@ export function SettingsPage({
                     {approvals.map((ap) => (
                       <div
                         key={ap.id}
-                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0d1320] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -1495,7 +1495,7 @@ export function SettingsPage({
                       >
                         <div className="min-w-0 truncate">
                           <span className="font-medium text-slate-800 dark:text-slate-200">{b.name}</span>
-                          <span className="mx-2 font-mono text-cyan-600 dark:text-cyan-300">{b.pattern}</span>
+                          <span className="mx-2 font-mono font-semibold text-slate-900 dark:text-slate-100">{b.pattern}</span>
                           <span className="text-slate-400">({b.kind})</span>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -1717,7 +1717,7 @@ export function SettingsPage({
                           <span className="font-semibold text-slate-900 dark:text-slate-100">
                             {ch.name}
                           </span>
-                          <span className="ml-2 font-mono text-cyan-600 dark:text-cyan-300">
+                          <span className="ml-2 font-mono text-slate-600 dark:text-slate-300">
                             {ch.kind} · {ch.min_severity}
                           </span>
                         </div>
@@ -1917,7 +1917,7 @@ export function SettingsPage({
                 <div className="sg-card p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                      <Clock className="w-4 h-4 text-cyan-500" />
+                      <Clock className="w-4 h-4 text-slate-700 dark:text-slate-200" />
                       <span>定时巡检计划 ({schedules.length})</span>
                     </h3>
                   </div>
@@ -2039,7 +2039,7 @@ export function SettingsPage({
                                 ? "text-rose-400"
                                 : l.level === "warn"
                                 ? "text-amber-400"
-                                : "text-cyan-400"
+                                : "text-stone-300"
                             }
                           >
                             [{(l.level || "info").toUpperCase()}]
@@ -2105,7 +2105,7 @@ export function SettingsPage({
                         key={k}
                         className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center gap-2"
                       >
-                        <div className="font-mono text-xs text-cyan-600 dark:text-cyan-300 sm:w-56 shrink-0 truncate">
+                        <div className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100 sm:w-56 shrink-0 truncate">
                           ext.{k}
                         </div>
                         <input
@@ -2217,7 +2217,7 @@ export function SettingsPage({
                 type="button"
                 disabled={fetchingModels}
                 onClick={handleFetchModels}
-                className="text-xs text-cyan-600 dark:text-cyan-400 hover:underline"
+                className="text-xs text-slate-700 dark:text-slate-300 hover:underline"
               >
                 {fetchingModels ? "拉取中..." : "从上游拉取可用模型列表"}
               </button>
@@ -2236,7 +2236,7 @@ export function SettingsPage({
                     key={m}
                     type="button"
                     onClick={() => setLlmForm({ ...llmForm, model: m })}
-                    className="px-2 py-0.5 text-[11px] font-mono rounded bg-slate-100 dark:bg-slate-800 hover:bg-cyan-500/20 text-slate-700 dark:text-slate-200"
+                    className="px-2 py-0.5 text-[11px] font-mono rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200"
                   >
                     {m}
                   </button>

@@ -364,7 +364,7 @@ export function AgentsPage({
               onClick={() => switchTab(t.id)}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
                 tab === t.id
-                  ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm"
+                  ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
               }`}
             >
@@ -478,7 +478,7 @@ export function AgentsPage({
                     return (
                       <span
                         key={gk}
-                        className="text-[11px] px-2 py-0.5 rounded-md bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/20"
+                        className="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
                       >
                         {meta?.label || gk}
                       </span>
@@ -521,7 +521,7 @@ export function AgentsPage({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           <div className="lg:col-span-6 sg-card flex flex-col h-[560px]">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
-              <Wand2 className="w-4 h-4 text-cyan-500" />
+              <Wand2 className="w-4 h-4 text-slate-700 dark:text-slate-200" />
               <span className="text-sm font-semibold">Agent 架构师对话</span>
             </div>
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
@@ -533,8 +533,8 @@ export function AgentsPage({
                   <div
                     className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap ${
                       m.role === "user"
-                        ? "bg-cyan-600 text-white"
-                        : "bg-slate-100 dark:bg-[#172033] border border-slate-200 dark:border-slate-800"
+                        ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
+                        : "bg-slate-100 dark:bg-[#22201D] border border-slate-200 dark:border-slate-800"
                     }`}
                   >
                     {m.content}
@@ -552,7 +552,7 @@ export function AgentsPage({
                     <button
                       key={preset}
                       onClick={() => sendBuilderChat(preset)}
-                      className="text-xs px-3 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 hover:border-cyan-500/60"
+                      className="text-xs px-3 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500"
                     >
                       {preset}
                     </button>
@@ -666,7 +666,7 @@ export function AgentsPage({
                           }
                           className={`text-xs px-2.5 py-1 rounded-lg border transition-colors ${
                             active
-                              ? "bg-cyan-600 text-white border-cyan-500"
+                              ? "bg-[#1A1917] text-[#FAF8F4] border-[#1A1917] dark:bg-[#F3EFE6] dark:text-[#141311] dark:border-[#F3EFE6]"
                               : "border-slate-200 dark:border-slate-700 text-slate-500"
                           }`}
                         >
@@ -707,7 +707,7 @@ export function AgentsPage({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <Code2 className="w-4 h-4 text-cyan-500 shrink-0" />
+                      <Code2 className="w-4 h-4 text-slate-700 dark:text-slate-200 shrink-0" />
                       <h4 className="text-sm font-semibold truncate">{sc.name}</h4>
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono">
                         {sc.language}
@@ -785,7 +785,7 @@ export function AgentsPage({
                         isNew: true,
                       })
                     }
-                    className="text-xs px-2.5 py-1 rounded-lg border border-amber-400/50 bg-white dark:bg-slate-900 hover:border-cyan-500 transition-colors"
+                    className="text-xs px-2.5 py-1 rounded-lg border border-amber-400/50 bg-[#FCFBF8] dark:bg-slate-900 hover:border-slate-400 dark:hover:border-slate-500 transition-colors"
                   >
                     + {ms.name} (命中 {ms.hit_count} 次)
                   </button>
@@ -836,7 +836,7 @@ export function AgentsPage({
                 onClick={() => setEvoFilter(st)}
                 className={`text-xs px-3 py-1 rounded-lg border ${
                   evoFilter === st
-                    ? "bg-cyan-600 text-white border-cyan-500"
+                    ? "bg-[#1A1917] text-[#FAF8F4] border-[#1A1917] dark:bg-[#F3EFE6] dark:text-[#141311] dark:border-[#F3EFE6]"
                     : "border-slate-200 dark:border-slate-800 text-slate-500"
                 }`}
               >
@@ -861,7 +861,7 @@ export function AgentsPage({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 font-mono">
+                      <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-mono">
                         {p.kind}
                       </span>
                       <h4 className="text-sm font-semibold">{p.title}</h4>
@@ -977,7 +977,7 @@ export function AgentsPage({
                       onClick={() => setEditingAgent({ ...editingAgent, avatar: av })}
                       className={`p-1 rounded-lg border ${
                         editingAgent.avatar === av
-                          ? "border-cyan-500 ring-1 ring-cyan-500"
+                          ? "border-[#1A1917] ring-1 ring-[#1A1917] dark:border-[#F3EFE6] dark:ring-[#F3EFE6]"
                           : "border-transparent"
                       }`}
                     >
@@ -991,7 +991,7 @@ export function AgentsPage({
                       onClick={() => setEditingAgent({ ...editingAgent, color: co })}
                       className={`text-[11px] px-2 py-1 rounded border ${
                         editingAgent.color === co
-                          ? "border-cyan-500 font-semibold"
+                          ? "border-[#1A1917] dark:border-[#F3EFE6] font-semibold"
                           : "border-slate-200 dark:border-slate-700"
                       }`}
                     >
@@ -1046,7 +1046,7 @@ export function AgentsPage({
                       key={g.key}
                       className={`p-2.5 rounded-xl border cursor-pointer flex items-start gap-2.5 transition-colors ${
                         checked
-                          ? "border-cyan-500/50 bg-cyan-500/10"
+                          ? "border-[#1A1917]/70 bg-[#EEEAE0] dark:border-[#E8E2D6]/60 dark:bg-[#24221F]"
                           : "border-slate-200 dark:border-slate-800"
                       }`}
                     >
@@ -1088,7 +1088,7 @@ export function AgentsPage({
                         scripts: (editingAgent.scripts || []).includes("*") ? [] : ["*"],
                       })
                     }
-                    className="text-[11px] text-cyan-500"
+                    className="text-[11px] text-slate-700 dark:text-slate-300 underline-offset-2 hover:underline"
                   >
                     {(editingAgent.scripts || []).includes("*") ? "取消全选" : "全选 (*)"}
                   </button>
@@ -1131,7 +1131,7 @@ export function AgentsPage({
                         skills: (editingAgent.skills || []).includes("*") ? [] : ["*"],
                       })
                     }
-                    className="text-[11px] text-cyan-500"
+                    className="text-[11px] text-slate-700 dark:text-slate-300 underline-offset-2 hover:underline"
                   >
                     {(editingAgent.skills || []).includes("*") ? "取消全选" : "全选 (*)"}
                   </button>
@@ -1200,7 +1200,7 @@ export function AgentsPage({
                             wrapup_prompt: v.wrapup_prompt,
                           })
                         }
-                        className="text-cyan-500 shrink-0 ml-2"
+                        className="text-slate-700 dark:text-slate-200 hover:underline shrink-0 ml-2"
                       >
                         恢复此版
                       </button>

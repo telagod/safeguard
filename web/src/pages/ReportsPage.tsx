@@ -46,7 +46,7 @@ interface RetestRow {
 const REPORT_STATUS_META: Record<string, { label: string; cls: string }> = {
   unread: {
     label: "未读",
-    cls: "bg-cyan-100 text-cyan-800 dark:bg-cyan-500/20 dark:text-cyan-300 border-cyan-300 dark:border-cyan-500/40",
+    cls: "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] border-[#1A1917] dark:border-[#F3EFE6]",
   },
   read: {
     label: "已读",
@@ -376,7 +376,7 @@ export function ReportsPage({
               人话简报与验证中心
             </h1>
             {counts.unread > 0 && (
-              <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30">
+              <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]">
                 {counts.unread} 份未读简报
               </span>
             )}
@@ -393,7 +393,7 @@ export function ReportsPage({
               onClick={() => setTab("plain")}
               className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
                 tab === "plain"
-                  ? "bg-white dark:bg-slate-800 text-cyan-600 dark:text-cyan-300 shadow-sm"
+                  ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
               }`}
             >
@@ -405,7 +405,7 @@ export function ReportsPage({
               onClick={() => setTab("findings")}
               className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
                 tab === "findings"
-                  ? "bg-white dark:bg-slate-800 text-cyan-600 dark:text-cyan-300 shadow-sm"
+                  ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
               }`}
             >
@@ -446,7 +446,7 @@ export function ReportsPage({
                     onClick={() => setStatusFilter(s.key)}
                     className={`px-2 py-1 rounded-md text-xs font-medium transition-colors ${
                       statusFilter === s.key
-                        ? "bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30"
+                        ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
                         : "text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                     }`}
                   >
@@ -494,14 +494,14 @@ export function ReportsPage({
                       }}
                       className={`w-full text-left p-3 rounded-xl border transition-all ${
                         active
-                          ? "border-cyan-500/60 bg-cyan-50/60 dark:bg-cyan-500/10"
-                          : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-[#0d1320]"
+                          ? "border-[#1A1917]/75 bg-[#EEEAE0] dark:border-[#E8E2D6]/60 dark:bg-[#24221F]"
+                          : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-[#FCFBF8] dark:bg-[#151412]"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
                           {r.status === "unread" && (
-                            <span className="w-2 h-2 rounded-full bg-cyan-500 shrink-0" />
+                            <span className="w-2 h-2 rounded-full bg-[#1A1917] dark:bg-[#F3EFE6] shrink-0" />
                           )}
                           <span className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
                             {r.title}
@@ -641,8 +641,8 @@ export function ReportsPage({
                 </div>
 
                 {/* Section 1: What is it */}
-                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0d1320] p-4">
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 mb-2">
+                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] p-4">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-900 dark:text-[#F3EFE6] mb-2">
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>1. 这是什么</span>
                   </div>
@@ -652,7 +652,7 @@ export function ReportsPage({
                 </section>
 
                 {/* Section 2: What can it do */}
-                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0d1320] p-4">
+                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] p-4">
                   <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400 mb-2">
                     <ShieldAlert className="w-3.5 h-3.5" />
                     <span>2. 能做什么 / 实际影响</span>
@@ -663,7 +663,7 @@ export function ReportsPage({
                 </section>
 
                 {/* Section 3: How to use */}
-                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0d1320] p-4 space-y-3">
+                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] p-4 space-y-3">
                   <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                     <Terminal className="w-3.5 h-3.5" />
                     <span>3. 怎么用 / 验证步骤</span>
@@ -687,8 +687,8 @@ export function ReportsPage({
                 </section>
 
                 {/* Section 4: Next Steps */}
-                <section className="rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/50 dark:bg-indigo-950/20 p-4">
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 mb-2">
+                <section className="rounded-xl border border-slate-300 dark:border-slate-700 bg-[#EFECE4]/90 dark:bg-[#22201D] p-4">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-900 dark:text-[#F3EFE6] mb-2">
                     <Play className="w-3.5 h-3.5" />
                     <span>4. 下一步建议</span>
                   </div>
@@ -721,7 +721,7 @@ export function ReportsPage({
                   onClick={() => setFindingFilter(s.key)}
                   className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
                     findingFilter === s.key
-                      ? "bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30"
+                      ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
                       : "text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                   }`}
                 >
@@ -774,8 +774,8 @@ export function ReportsPage({
                       }}
                       className={`w-full text-left p-3 rounded-xl border transition-all ${
                         active
-                          ? "border-cyan-500/60 bg-cyan-50/60 dark:bg-cyan-500/10"
-                          : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-[#0d1320]"
+                          ? "border-[#1A1917]/75 bg-[#EEEAE0] dark:border-[#E8E2D6]/60 dark:bg-[#24221F]"
+                          : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-[#FCFBF8] dark:bg-[#151412]"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -905,7 +905,7 @@ export function ReportsPage({
                   </div>
 
                   {/* Retest Box */}
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 bg-slate-50/70 dark:bg-[#0d1320]">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 bg-slate-50/70 dark:bg-[#151412]">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                         漏洞复测与验证 ({retests.length})
@@ -931,10 +931,10 @@ export function ReportsPage({
                         {retests.map((rt) => (
                           <div
                             key={rt.id}
-                            className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
+                            className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#1A1917] text-xs"
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-cyan-600 dark:text-cyan-300">
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
                                 {rt.status}
                               </span>
                               <span className="text-slate-400">{formatDateTime(rt.created_at)}</span>
@@ -1051,7 +1051,7 @@ export function ReportsPage({
                 }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
                   pocLang === lang
-                    ? "bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border-cyan-500/40"
+                    ? "bg-[#1A1917] text-[#FAF8F4] border-[#1A1917] dark:bg-[#F3EFE6] dark:text-[#141311] dark:border-[#F3EFE6]"
                     : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
                 }`}
               >

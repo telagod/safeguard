@@ -328,12 +328,12 @@ export function AssetsPage({
       <aside className="lg:col-span-3 sg-card p-3 space-y-1.5">
         <div className="px-2 py-1.5 flex items-center justify-between">
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5 text-cyan-500" />
+            <Layers className="w-3.5 h-3.5 text-slate-700 dark:text-slate-200" />
             专业资产分类
           </span>
           <button
             onClick={handleReclassify}
-            className="text-[11px] text-cyan-600 dark:text-cyan-400 hover:underline"
+            className="text-[11px] text-slate-700 dark:text-slate-300 hover:underline"
             title="根据最新规则重新归类未锁定资产"
           >
             重算分类
@@ -344,7 +344,7 @@ export function AssetsPage({
           onClick={() => setSelectedCat("all")}
           className={`w-full px-3 py-2 rounded-xl text-left flex items-center justify-between text-xs transition-colors ${
             selectedCat === "all"
-              ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 font-semibold"
+              ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] border border-[#1A1917] dark:border-[#F3EFE6] font-semibold"
               : "hover:bg-slate-100 dark:hover:bg-slate-800/60 border border-transparent"
           }`}
         >
@@ -368,7 +368,7 @@ export function AssetsPage({
               title={cat.description}
               className={`w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-2 text-xs transition-colors ${
                 active
-                  ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 font-semibold"
+                  ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] border border-[#1A1917] dark:border-[#F3EFE6] font-semibold"
                   : "hover:bg-slate-100 dark:hover:bg-slate-800/60 border border-transparent"
               }`}
             >
@@ -457,9 +457,9 @@ export function AssetsPage({
 
         {/* Batch Selection Action Bar */}
         {selectedIds.length > 0 && (
-          <div className="sg-card p-3 border-cyan-500/40 bg-cyan-500/5 flex flex-wrap items-center justify-between gap-2">
+          <div className="sg-card p-3 border-slate-400 dark:border-slate-600 bg-[#EFECE4]/70 dark:bg-[#22201D] flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-medium flex items-center gap-2">
-              <CheckSquare className="w-4 h-4 text-cyan-500" />
+              <CheckSquare className="w-4 h-4 text-slate-900 dark:text-slate-100" />
               <span>已选中 {selectedIds.length} 项资产</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -519,7 +519,7 @@ export function AssetsPage({
         <div className="sg-card overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-[#0d1422] border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+              <thead className="bg-slate-50 dark:bg-[#151412] border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                 <tr>
                   <th className="p-3 w-9">
                     <input
@@ -571,7 +571,7 @@ export function AssetsPage({
                       <td className="p-3 max-w-[260px]">
                         <button
                           onClick={() => setDetailAsset(a)}
-                          className="font-mono font-medium text-slate-900 dark:text-slate-100 hover:text-cyan-500 truncate block max-w-full text-left"
+                          className="font-mono font-medium text-slate-900 dark:text-slate-100 hover:underline truncate block max-w-full text-left"
                         >
                           {targetLabel}
                         </button>
@@ -597,7 +597,7 @@ export function AssetsPage({
                             {a.props.technologies.slice(0, 3).map((t) => (
                               <span
                                 key={t}
-                                className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/10 text-cyan-600 dark:text-cyan-300"
+                                className="text-[10px] px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
                               >
                                 {t}
                               </span>
@@ -786,7 +786,7 @@ export function AssetsPage({
                 onClick={() => setImportTab(t.id as typeof importTab)}
                 className={`px-3 py-1.5 rounded-lg text-xs border ${
                   importTab === t.id
-                    ? "bg-cyan-600 text-white border-cyan-500"
+                    ? "bg-[#1A1917] text-[#FAF8F4] border-[#1A1917] dark:bg-[#F3EFE6] dark:text-[#141311] dark:border-[#F3EFE6]"
                     : "border-slate-200 dark:border-slate-700 text-slate-500"
                 }`}
               >
@@ -884,7 +884,7 @@ export function AssetsPage({
         <div className="space-y-6 text-xs">
           <div className="space-y-2">
             <h4 className="font-semibold flex items-center gap-1.5">
-              <Building2 className="w-4 h-4 text-cyan-500" />
+              <Building2 className="w-4 h-4 text-slate-700 dark:text-slate-200" />
               <span>企业列表 ({companies.length})</span>
             </h4>
             <div className="flex gap-2">
@@ -973,7 +973,7 @@ export function AssetsPage({
 
           <div className="space-y-2 pt-3 border-t border-slate-200 dark:border-slate-800">
             <h4 className="font-semibold flex items-center gap-1.5">
-              <FolderKanban className="w-4 h-4 text-cyan-500" />
+              <FolderKanban className="w-4 h-4 text-slate-700 dark:text-slate-200" />
               <span>资产合集 ({collections.length})</span>
             </h4>
             <div className="space-y-1.5">

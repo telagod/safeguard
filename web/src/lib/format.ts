@@ -54,7 +54,7 @@ export const TRIAGE_LABELS: Record<string, { label: string; tone: string }> = {
   },
   processing: {
     label: "处理中",
-    tone: "bg-cyan-50 text-cyan-700 dark:bg-cyan-500/15 dark:text-cyan-300 border-cyan-200 dark:border-cyan-500/30",
+    tone: "bg-[#E9E4DA] text-[#1A1917] dark:bg-[#2E2B27] dark:text-[#F3EFE6] border-[#CFC7B8] dark:border-[#49453E]",
   },
   done: {
     label: "已处理",
@@ -96,7 +96,7 @@ export const TASK_STATUS_BADGE: Record<string, { label: string; cls: string }> =
   },
   queued: {
     label: "排队中",
-    cls: "bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300 border-indigo-300 dark:border-indigo-500/30",
+    cls: "bg-[#EEEAE0] text-[#3D3A34] dark:bg-[#2A2824] dark:text-[#DDD6C8] border-[#D8D1C4] dark:border-[#413E38]",
   },
   paused: {
     label: "已暂停",
@@ -104,11 +104,11 @@ export const TASK_STATUS_BADGE: Record<string, { label: string; cls: string }> =
   },
   settling: {
     label: "收尾中",
-    cls: "bg-cyan-100 text-cyan-800 dark:bg-cyan-500/20 dark:text-cyan-300 border-cyan-300 dark:border-cyan-500/30",
+    cls: "bg-stone-200 text-stone-800 dark:bg-stone-700/40 dark:text-stone-200 border-stone-300 dark:border-stone-600",
   },
   completed: {
     label: "已完成",
-    cls: "bg-cyan-50 text-cyan-700 dark:bg-cyan-500/15 dark:text-cyan-300 border-cyan-200 dark:border-cyan-500/30",
+    cls: "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] border-[#1A1917] dark:border-[#F3EFE6]",
   },
   stopped: {
     label: "已停止",
@@ -125,10 +125,10 @@ export const TASK_STATUS_BADGE: Record<string, { label: string; cls: string }> =
 };
 
 export const AGENT_COLOR_STYLE: Record<string, string> = {
-  cyan: "bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border-cyan-500/30",
-  emerald: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30",
-  indigo: "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/30",
-  amber: "bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30",
-  rose: "bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30",
-  violet: "bg-violet-500/15 text-violet-600 dark:text-violet-300 border-violet-500/30",
+  cyan: "bg-slate-900/10 text-slate-900 dark:bg-slate-100/15 dark:text-slate-100 border-slate-900/20 dark:border-slate-100/25",
+  emerald: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+  indigo: "bg-stone-800/10 text-stone-800 dark:bg-stone-200/15 dark:text-stone-200 border-stone-500/30",
+  amber: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
+  rose: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
+  violet: "bg-stone-700/15 text-stone-700 dark:text-stone-300 border-stone-500/30",
 };

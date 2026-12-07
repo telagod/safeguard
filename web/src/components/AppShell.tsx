@@ -60,7 +60,7 @@ export function AppShell({
     <div className="flex flex-col h-full">
       <div className="px-4 py-4 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-500 shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] flex items-center justify-center shrink-0 shadow-sm">
             <ShieldCheck className="w-4 h-4" />
           </div>
           <div className="min-w-0">
@@ -106,14 +106,20 @@ export function AppShell({
               }}
               className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-all ${
                 active
-                  ? "bg-cyan-500/12 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 shadow-sm"
-                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 border border-transparent"
+                  ? "bg-[#1A1917] text-[#FAF8F4] border border-[#1A1917] dark:bg-[#F3EFE6] dark:text-[#141311] dark:border-[#F3EFE6] shadow-sm"
+                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 border border-transparent"
               }`}
             >
-              <Icon className={`w-4 h-4 shrink-0 ${active ? "text-cyan-500" : ""}`} />
+              <Icon className={`w-4 h-4 shrink-0 ${active ? "text-[#FAF8F4] dark:text-[#141311]" : ""}`} />
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium truncate">{item.label}</div>
-                <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                <div
+                  className={`text-[11px] truncate ${
+                    active
+                      ? "text-[#CFC8BC] dark:text-[#57524A]"
+                      : "text-slate-400 dark:text-slate-500"
+                  }`}
+                >
                   {item.desc}
                 </div>
               </div>
@@ -143,7 +149,7 @@ export function AppShell({
             title="切换明暗主题"
           >
             {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{theme === "dark" ? "浅色" : "深色"}</span>
+            <span>{theme === "dark" ? "暖白" : "炭黑"}</span>
           </button>
           <button
             onClick={onRefresh}
@@ -167,9 +173,9 @@ export function AppShell({
   const activeNav = NAV_ITEMS.find((n) => n.id === page) ?? NAV_ITEMS[0];
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-[#0b0f17] text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen flex bg-[#F6F3EC] dark:bg-[#11100F] text-slate-900 dark:text-slate-100">
       {/* Desktop Fixed Rail */}
-      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0f1624]">
+      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#161513]">
         {navContent}
       </aside>
 
@@ -177,10 +183,10 @@ export function AppShell({
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
+            className="fixed inset-0 bg-[#11100F]/60 backdrop-blur-sm"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative z-10 w-64 max-w-[80vw] bg-white dark:bg-[#0f1624] border-r border-slate-200 dark:border-slate-800 h-full">
+          <aside className="relative z-10 w-64 max-w-[80vw] bg-[#FCFBF8] dark:bg-[#161513] border-r border-slate-200 dark:border-slate-800 h-full">
             {navContent}
           </aside>
         </div>
@@ -188,7 +194,7 @@ export function AppShell({
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/85 dark:bg-[#0b0f17]/85 backdrop-blur-md flex items-center justify-between gap-3">
+        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-[#FCFBF8]/90 dark:bg-[#11100F]/90 backdrop-blur-md flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setMobileOpen(true)}

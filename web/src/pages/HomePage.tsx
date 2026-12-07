@@ -331,11 +331,11 @@ export function HomePage({
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
           <button
             onClick={() => onNavigate("assets")}
-            className="sg-card p-4 text-left hover:border-cyan-500/50 transition-colors"
+            className="sg-card p-4 text-left hover:border-slate-400 dark:hover:border-slate-600 transition-colors"
           >
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>资产总盘与处置率</span>
-              <Database className="w-4 h-4 text-cyan-500" />
+              <Database className="w-4 h-4 text-slate-700 dark:text-slate-200" />
             </div>
             <div className="mt-2 flex items-baseline justify-between">
               <span className="text-2xl font-bold tabular-nums">
@@ -347,7 +347,7 @@ export function HomePage({
             </div>
             <div className="mt-2.5 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
               <div
-                className="h-full bg-cyan-500 rounded-full transition-all"
+                className="h-full bg-[#1A1917] dark:bg-[#F3EFE6] rounded-full transition-all"
                 style={{ width: `${donePct}%` }}
               />
             </div>
@@ -369,7 +369,7 @@ export function HomePage({
             </div>
             <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between">
               <span>脚本库复用</span>
-              <span className="font-mono text-cyan-600 dark:text-cyan-400 tabular-nums">
+              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
                 {summary?.scripts.total_uses ?? 0} 次 ({summary?.scripts.total ?? 0} 个)
               </span>
             </div>
@@ -403,7 +403,7 @@ export function HomePage({
           <div className="sg-card p-4">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>算力消耗与隔离沙箱</span>
-              <Cpu className="w-4 h-4 text-indigo-500" />
+              <Cpu className="w-4 h-4 text-slate-700 dark:text-slate-200" />
             </div>
             <div className="mt-2 flex items-baseline justify-between">
               <span className="text-2xl font-bold tabular-nums">
@@ -427,7 +427,7 @@ export function HomePage({
         <div className="sg-card p-3">
           <div className="flex items-center justify-between mb-2 px-1">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-cyan-500" />
+              <Layers className="w-3.5 h-3.5 text-slate-700 dark:text-slate-200" />
               8 大专业资产分类分布（点击直达分类）
             </span>
             <span className="text-[11px] text-slate-400">
@@ -439,7 +439,7 @@ export function HomePage({
               <button
                 key={cat.category}
                 onClick={() => onJumpCategory(cat.category)}
-                className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-cyan-500/50 bg-slate-50/70 dark:bg-[#0d1422] text-left transition-colors min-w-0"
+                className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 bg-slate-50/70 dark:bg-[#151412] text-left transition-colors min-w-0"
               >
                 <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
                   {cat.label}
@@ -462,7 +462,7 @@ export function HomePage({
       <section className="sg-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-cyan-500" />
+            <span className="w-2 h-2 rounded-full bg-[#1A1917] dark:bg-[#F3EFE6]" />
             <h3 className="text-sm font-semibold">总调度台</h3>
             <span className="text-xs text-slate-500 dark:text-slate-400">
               选定目标范围并指派任意 Agent 一键拉起执行
@@ -549,11 +549,11 @@ export function HomePage({
               return (
                 <div
                   key={t.id}
-                  className="shrink-0 flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0d1422] text-xs"
+                  className="shrink-0 flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] text-xs"
                 >
                   <button
                     onClick={() => openTaskInspector(t)}
-                    className="font-medium hover:text-cyan-500 truncate max-w-[180px]"
+                    className="font-medium hover:underline truncate max-w-[180px]"
                     title={t.goal}
                   >
                     #{t.id} {t.title}
@@ -602,7 +602,7 @@ export function HomePage({
         <div className="lg:col-span-4 xl:col-span-3 sg-card p-3.5 flex flex-col max-h-[620px]">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
-              <Bot className="w-4 h-4 text-cyan-500" />
+              <Bot className="w-4 h-4 text-slate-700 dark:text-slate-200" />
               <h3 className="text-sm font-semibold">Agent 列表</h3>
               <span className="text-xs text-slate-400 tabular-nums">({enabledAgents.length})</span>
             </div>
@@ -626,8 +626,8 @@ export function HomePage({
                   onClick={() => setSelectedAgentKey(ag.key)}
                   className={`w-full p-2.5 rounded-xl border text-left transition-all ${
                     active
-                      ? "border-cyan-500/50 bg-cyan-500/10 dark:bg-cyan-500/15"
-                      : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-slate-50/50 dark:bg-[#0d1422]"
+                      ? "border-[#1A1917] bg-[#EEEAE0] dark:border-[#E8E2D6]/70 dark:bg-[#24221F]"
+                      : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-slate-50/50 dark:bg-[#151412]"
                   }`}
                 >
                   <div className="flex items-start gap-2.5">
@@ -735,7 +735,7 @@ export function HomePage({
                     <button
                       key={q}
                       onClick={() => sendMessage(q)}
-                      className="text-xs px-3 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 hover:border-cyan-500/60 bg-slate-50 dark:bg-slate-800/60 transition-colors"
+                      className="text-xs px-3 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 bg-slate-50 dark:bg-slate-800/70 transition-colors"
                     >
                       {q}
                     </button>
@@ -756,8 +756,8 @@ export function HomePage({
                   <div
                     className={`max-w-[88%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
                       isUser
-                        ? "bg-cyan-600 text-white rounded-br-sm"
-                        : "bg-slate-100 dark:bg-[#172033] text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 rounded-bl-sm"
+                        ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] rounded-br-sm"
+                        : "bg-slate-100 dark:bg-[#22201D] text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 rounded-bl-sm"
                     }`}
                   >
                     {m.content}
@@ -771,7 +771,7 @@ export function HomePage({
                             [m.id]: !prev[m.id],
                           }))
                         }
-                        className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 hover:text-cyan-500 px-2 py-0.5 rounded bg-slate-100/80 dark:bg-slate-800/60"
+                        className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 px-2 py-0.5 rounded bg-slate-100/80 dark:bg-slate-800/60"
                       >
                         <Wrench className="w-3 h-3" />
                         <span>已调用 {traces.length} 次工具/脚本</span>
@@ -786,12 +786,14 @@ export function HomePage({
                           {traces.map((tr, i) => (
                             <div
                               key={i}
-                              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1320] p-2.5 text-xs"
+                              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#151412] p-2.5 text-xs"
                             >
                               <div className="flex items-center justify-between gap-2 font-mono">
                                 <span
                                   className={
-                                    tr.is_error ? "text-rose-500" : "text-cyan-500"
+                                    tr.is_error
+                                      ? "text-rose-500"
+                                      : "text-slate-900 dark:text-slate-100 font-semibold"
                                   }
                                 >
                                   {tr.tool}
@@ -817,7 +819,7 @@ export function HomePage({
             })}
             {sending && (
               <div className="flex items-center gap-2 text-xs text-slate-400 px-1">
-                <Sparkles className="w-3.5 h-3.5 animate-pulse text-cyan-500" />
+                <Sparkles className="w-3.5 h-3.5 animate-pulse text-slate-700 dark:text-slate-200" />
                 <span>Agent 正在思考并调用工具执行中...</span>
               </div>
             )}
@@ -835,7 +837,7 @@ export function HomePage({
                     onClick={() => insertMention(mt.label)}
                     className="w-full px-3 py-1.5 text-left text-xs rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2"
                   >
-                    <span className="font-mono text-cyan-600 dark:text-cyan-400 truncate">
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {mt.label}
                     </span>
                     <span className="text-slate-400 shrink-0">{mt.detail}</span>
@@ -895,7 +897,7 @@ export function HomePage({
                     className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs space-y-1"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-mono text-cyan-500">
+                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
                         {String(act.worker || "")} · {String(act.tool || act.kind || "")}
                       </span>
                       <span className="text-[10px] text-slate-400">

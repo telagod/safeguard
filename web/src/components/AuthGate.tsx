@@ -50,10 +50,10 @@ export function AuthGate({
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50 dark:bg-[#090d16]">
+    <div className="min-h-screen flex items-center justify-center p-4 bg-[#F6F3EC] dark:bg-[#11100F]">
       <div className="w-full max-w-md sg-card p-6 sm:p-8 shadow-xl">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-500">
+          <div className="w-11 h-11 rounded-xl bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] flex items-center justify-center shadow-sm">
             <ShieldCheck className="w-6 h-6" />
           </div>
           <div>

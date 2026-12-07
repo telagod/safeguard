@@ -10,7 +10,7 @@ import { ReportsPage } from "./pages/ReportsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { DashboardSummary, PageId } from "./types";
 
-const THEME_KEY = "safeguard_theme";
+const THEME_KEY = "safeguard_theme_v2";
 
 function parseHashPage(): PageId {
   const h = (window.location.hash || "").replace(/^#/, "").trim();
@@ -27,9 +27,9 @@ export default function App() {
 
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     try {
-      return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+      return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
     } catch {
-      return "dark";
+      return "light";
     }
   });
 
@@ -171,7 +171,7 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#090d16] text-slate-400 text-sm">
+      <div className="min-h-screen flex items-center justify-center bg-[#F6F3EC] dark:bg-[#11100F] text-slate-500 dark:text-slate-400 text-sm">
         正在初始化 Safeguard 控制台...
       </div>
     );

@@ -88,7 +88,7 @@ export function Drawer({
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-sm">
       <div className="flex-1" onClick={onClose} />
       <div
-        className={`relative z-10 w-full ${width} h-full flex flex-col bg-white dark:bg-[#0f1624] border-l border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden`}
+        className={`relative z-10 w-full ${width} h-full flex flex-col bg-[#FCFBF8] dark:bg-[#161513] border-l border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden`}
       >
         <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
           <div className="min-w-0">

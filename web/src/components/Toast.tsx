@@ -24,7 +24,7 @@ export function ToastList({
               ? "bg-rose-950/95 border-rose-700/70 text-rose-100"
               : t.kind === "success"
               ? "bg-emerald-950/95 border-emerald-700/70 text-emerald-100"
-              : "bg-slate-900/95 border-slate-700 text-slate-100"
+              : "bg-[#1C1B19]/95 border-[#34312C] text-[#FAF8F4]"
           }`}
         >
           {t.kind === "error" ? (
@@ -32,7 +32,7 @@ export function ToastList({
           ) : t.kind === "success" ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
           ) : (
-            <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+            <Info className="w-4 h-4 text-[#EFEAE0] shrink-0 mt-0.5" />
           )}
           <span className="flex-1 break-words">{t.message}</span>
           <button
