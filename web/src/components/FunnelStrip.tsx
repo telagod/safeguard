@@ -1,6 +1,37 @@
-import React from "react";
-import { CheckCircle2, Filter, Flame, Radar, ShieldAlert, Skull, Sparkles } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Filter,
+  Flame,
+  Loader2,
+  Play,
+  Radar,
+  ShieldAlert,
+  Skull,
+  Sparkles,
+  Square,
+} from "lucide-react";
+import { api } from "../lib/api";
 import { EvolutionRadarSummary, FunnelStats } from "../types";
+
+interface SweepStatus {
+  running: boolean;
+  phase: string;
+  reclassified_assets: number;
+  linked_findings: number;
+  domains_backfilled: number;
+  total_findings_queued: number;
+  processed_findings: number;
+  gate1_rejected: number;
+  verified_live: number;
+  verified_dead: number;
+  needs_review: number;
+  deep_retested: number;
+  deep_live: number;
+  deep_dead: number;
+  assets_updated: number;
+  last_error?: string | null;
+}
 
 interface FunnelStripProps {
   funnel?: FunnelStats | null;
@@ -18,12 +49,77 @@ const DOMAIN_LABELS: Record<string, string> = {
   general: "通用",
 };
 
+const PHASE_LABELS: Record<string, string> = {
+  starting: "初始化巡检",
+  reclassifying_assets: "重整资产分类",
+  backfilling_lineage: "补齐血缘与领域",
+  stage2_verifying: "Stage 2 并发验活",
+  stage3_deep_retest: "Stage 3 深度复测",
+  recomputing_assets: "回写资产优先级",
+  completed: "整理复测完成",
+  cancelled: "已停止",
+  failed: "执行异常",
+};
+
 export const FunnelStrip: React.FC<FunnelStripProps> = ({
   funnel,
   radar,
   onOpenFindings,
   onOpenRadar,
 }) => {
+  const [sweep, setSweep] = useState<SweepStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const st = await api.get<SweepStatus>("/funnel/sweep/status");
+        if (alive) setSweep(st);
+      } catch {
+        // ignore
+      }
+    };
+    void poll();
+    const timer = setInterval(() => {
+      if (sweep?.running) void poll();
+    }, 2500);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [sweep?.running]);
+
+  const startSweep = async () => {
+    setBusy(true);
+    try {
+      const res = await api.post<{ started: boolean; status: SweepStatus }>("/funnel/sweep", {
+        reclassify_assets: true,
+        backfill_links: true,
+        verify_legacy_findings: true,
+        include_deep_retest: true,
+        deep_limit: 12,
+      });
+      setSweep(res.status);
+    } catch {
+      // ignore
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stopSweep = async () => {
+    setBusy(true);
+    try {
+      const res = await api.post<{ status: SweepStatus }>("/funnel/sweep/stop", {});
+      setSweep(res.status);
+    } catch {
+      // ignore
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!funnel) return null;
   const inFlight = funnel.candidate + funnel.verifying;
   const verifiedLive = funnel.live;
@@ -39,31 +135,76 @@ export const FunnelStrip: React.FC<FunnelStripProps> = ({
             智能验证漏斗 · Gate 1 / Stage 2 纯 Rust 引擎 / Gate 3
           </span>
         </div>
-        <div className="flex items-center gap-3 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+          {sweep?.running ? (
+            <div className="inline-flex items-center gap-2 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-mono">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>
+                {PHASE_LABELS[sweep.phase] || sweep.phase}
+                {sweep.total_findings_queued > 0
+                  ? ` ${sweep.processed_findings}/${sweep.total_findings_queued}`
+                  : ""}
+                {sweep.verified_live > 0 ? ` · 活体 ${sweep.verified_live}` : ""}
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void stopSweep()}
+                className="text-rose-600 dark:text-rose-400 hover:underline inline-flex items-center gap-0.5 ml-1"
+              >
+                <Square className="w-2.5 h-2.5 fill-current" />
+                停止
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void startSweep()}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium transition-colors"
+              title="全自动重整旧资产分类、补齐血缘并执行 Stage 2/3 复测"
+            >
+              <Play className="w-2.5 h-2.5 text-emerald-500 fill-current" />
+              全自动整理复测
+            </button>
+          )}
           {radar && radar.open_signals > 0 && onOpenRadar && (
             <button
+              type="button"
               onClick={onOpenRadar}
-              className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 hover:underline font-medium"
+              className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 hover:underline font-medium"
             >
               <Radar className="w-3.5 h-3.5" />
-              进化雷达 {radar.open_signals} 项待办
-              {radar.total_savable_tokens > 0 && (
-                <span className="text-[10px] opacity-80">
-                  (可省 ~{Math.round(radar.total_savable_tokens / 1000)}K tok)
-                </span>
-              )}
+              进化雷达 {radar.open_signals}
             </button>
           )}
           {onOpenFindings && (
             <button
+              type="button"
               onClick={onOpenFindings}
               className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium"
             >
-              查看白盒证据链 →
+              白盒证据链 →
             </button>
           )}
         </div>
       </div>
+
+      {sweep && !sweep.running && sweep.phase === "completed" && sweep.processed_findings > 0 && (
+        <div className="px-4 py-1.5 border-b border-[var(--border-hairline)] bg-emerald-500/5 text-[11px] font-mono text-[var(--text-secondary)] flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+            最近自动整理复测完成：
+          </span>
+          <span>重整资产 {sweep.reclassified_assets}</span>
+          <span>补齐关联 {sweep.linked_findings}</span>
+          <span>复测 {sweep.processed_findings} 条</span>
+          <span className="text-emerald-600 dark:text-emerald-400">
+            活体 {sweep.verified_live + sweep.deep_live}
+          </span>
+          <span>过滤死链/噪音 {sweep.verified_dead + sweep.deep_dead}</span>
+          <span>刷新资产优先级 {sweep.assets_updated}</span>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
         <div className="px-4 py-3">

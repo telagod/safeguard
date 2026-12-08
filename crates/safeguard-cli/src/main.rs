@@ -79,6 +79,11 @@ enum Commands {
         #[command(subcommand)]
         action: EvolveCmd,
     },
+    /// Inspect and run the V2 verification funnel (stats & automatic legacy sweep)
+    Funnel {
+        #[command(subcommand)]
+        action: FunnelCmd,
+    },
     /// Inspect and manage pure-Rust / YAML domain verifiers
     Verifier {
         #[command(subcommand)]
@@ -256,6 +261,28 @@ enum EvolveCmd {
 }
 
 #[derive(Subcommand)]
+enum FunnelCmd {
+    /// Print current V2 verification funnel breakdown
+    Stats {
+        #[arg(long)]
+        task_id: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run full automatic legacy asset reclassification, lineage backfill, Stage 2 & Stage 3 re-verification
+    Sweep {
+        #[arg(long, default_value_t = 12)]
+        deep_limit: usize,
+        #[arg(long)]
+        no_deep: bool,
+        #[arg(long)]
+        stale_hours: Option<u64>,
+        #[arg(long, default_value_t = 2000)]
+        max_findings: usize,
+    },
+}
+
+#[derive(Subcommand)]
 enum VerifierCmd {
     /// List registered builtin Rust and declarative YAML domain verifiers
     List {
@@ -322,6 +349,7 @@ async fn main() -> Result<()> {
         Commands::Guard { action } => handle_guard(cfg, action),
         Commands::Auth { action } => handle_auth(cfg, action),
         Commands::Evolve { action } => handle_evolve(cfg, action),
+        Commands::Funnel { action } => handle_funnel(cfg, action).await,
         Commands::Verifier { action } => handle_verifier(cfg, action),
         Commands::MigratePgJson { file } => {
             let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
@@ -847,6 +875,68 @@ fn handle_evolve(cfg: AppConfig, action: EvolveCmd) -> Result<()> {
                     );
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_funnel(cfg: AppConfig, action: FunnelCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        FunnelCmd::Stats {
+            task_id,
+            json: as_json,
+        } => {
+            let stats = state.storage.funnel_stats(task_id)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&stats)?);
+                return Ok(());
+            }
+            println!(
+                "=== Safeguard Verification Funnel (total={}) ===",
+                stats.total
+            );
+            println!(
+                "  Stages   : candidate={} verifying={} verified={} reported={} needs_review={} archived_dead={}",
+                stats.candidate,
+                stats.verifying,
+                stats.verified,
+                stats.reported,
+                stats.needs_review,
+                stats.archived_dead
+            );
+            println!(
+                "  Liveness : live={} exhausted={} revoked={} unreachable={} unverified={}",
+                stats.live, stats.exhausted, stats.revoked, stats.unreachable, stats.unverified
+            );
+            println!(
+                "  Tiers    : P0={} P1={} P2={} P3={}",
+                stats.p0, stats.p1, stats.p2, stats.p3
+            );
+            for d in &stats.by_domain {
+                println!(
+                    "  [domain={:<10}] total={:<4} live={:<3} dead={:<3} pending={}",
+                    d.domain, d.total, d.live, d.dead, d.pending
+                );
+            }
+        }
+        FunnelCmd::Sweep {
+            deep_limit,
+            no_deep,
+            stale_hours,
+            max_findings,
+        } => {
+            let opts = safeguard_server::sweeper::SweepOptions {
+                reclassify_assets: true,
+                backfill_links: true,
+                verify_legacy_findings: true,
+                include_deep_retest: !no_deep,
+                deep_limit,
+                stale_hours,
+                max_findings,
+            };
+            let status = state.sweeper.run_sweep_blocking(state.clone(), opts).await;
+            println!("{}", serde_json::to_string_pretty(&status)?);
         }
     }
     Ok(())

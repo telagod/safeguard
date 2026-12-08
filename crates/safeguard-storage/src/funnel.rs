@@ -944,6 +944,109 @@ impl Storage {
             })
         })
     }
+
+    // ── Legacy Sweep & Automatic Backfill Helpers ────────────────────────
+
+    pub fn list_findings_needing_verification(
+        &self,
+        stale_before_ts: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Finding>> {
+        let lim = limit.clamp(1, 5000) as i64;
+        self.with_reader(|conn| {
+            let sql = if stale_before_ts.is_some() {
+                format!(
+                    "SELECT {FINDING_SELECT_COLS} FROM findings
+                     WHERE status NOT IN ('fixed','false_positive')
+                       AND (verified_at IS NULL OR liveness = 'unverified' OR verified_at < ?1)
+                     ORDER BY CASE LOWER(severity)
+                         WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4
+                     END ASC, id DESC
+                     LIMIT ?2"
+                )
+            } else {
+                format!(
+                    "SELECT {FINDING_SELECT_COLS} FROM findings
+                     WHERE status NOT IN ('fixed','false_positive')
+                       AND (verified_at IS NULL OR liveness = 'unverified')
+                     ORDER BY CASE LOWER(severity)
+                         WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4
+                     END ASC, id DESC
+                     LIMIT ?1"
+                )
+            };
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = if let Some(cutoff) = stale_before_ts {
+                stmt.query_map(params![cutoff, lim], scan_finding_row)?
+            } else {
+                stmt.query_map(params![lim], scan_finding_row)?
+            };
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn find_asset_id_by_host(&self, host: &str) -> Result<Option<i64>> {
+        let h = host.trim().to_ascii_lowercase();
+        if h.is_empty() {
+            return Ok(None);
+        }
+        self.with_reader(|conn| {
+            conn.query_row(
+                "SELECT id FROM assets
+                 WHERE LOWER(host) = ?1
+                 ORDER BY CASE kind WHEN 4 THEN 0 WHEN 5 THEN 1 WHEN 2 THEN 2 ELSE 3 END ASC, last_seen DESC
+                 LIMIT 1",
+                [h],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn backfill_finding_asset_and_domain(
+        &self,
+        finding_id: i64,
+        asset_id: Option<i64>,
+        domain: Option<&str>,
+    ) -> Result<bool> {
+        let dom = domain.map(normalize_domain);
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            let changed = conn.execute(
+                "UPDATE findings SET
+                    asset_id = COALESCE(asset_id, ?2),
+                    domain = CASE WHEN (domain = '' OR domain = 'general') AND ?3 IS NOT NULL THEN ?3 ELSE domain END,
+                    updated_at = ?4
+                 WHERE id = ?1
+                   AND ((asset_id IS NULL AND ?2 IS NOT NULL)
+                        OR ((domain = '' OR domain = 'general') AND ?3 IS NOT NULL AND ?3 != 'general'))",
+                params![finding_id, asset_id, dom, now],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    pub fn recompute_all_asset_verifications(&self) -> Result<usize> {
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            let asset_ids: Vec<i64> = {
+                let mut stmt = tx.prepare(
+                    "SELECT DISTINCT asset_id FROM findings WHERE asset_id IS NOT NULL",
+                )?;
+                let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            let count = asset_ids.len();
+            for aid in asset_ids {
+                recompute_asset_verification_tx(&tx, aid, now)?;
+            }
+            tx.commit()?;
+            Ok(count)
+        })
+    }
 }
 
 fn recompute_asset_verification_tx(

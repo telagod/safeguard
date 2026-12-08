@@ -7,6 +7,7 @@ pub mod scheduler;
 pub mod scopesentry;
 pub mod shodan;
 pub mod state;
+pub mod sweeper;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -266,6 +267,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/evolution/signals/{id}/status", post(routes::funnel::update_evolution_signal_status))
         // V2 Verification Funnel & Pure-Rust/YAML Verifiers
         .route("/funnel/stats", get(routes::funnel::get_funnel_stats))
+        .route("/funnel/sweep", post(routes::funnel::start_funnel_sweep))
+        .route("/funnel/sweep/status", get(routes::funnel::get_funnel_sweep_status))
+        .route("/funnel/sweep/stop", post(routes::funnel::stop_funnel_sweep))
         .route("/findings/funnel", get(routes::funnel::list_funnel_findings))
         .route("/findings/{id}/verify", post(routes::funnel::verify_finding_now))
         .route("/verifiers", get(routes::funnel::list_verifiers).post(routes::funnel::save_verifier))

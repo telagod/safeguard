@@ -25,6 +25,7 @@ use tokio::sync::{Semaphore, broadcast};
 
 use crate::auth::{AUTH_EPOCH_KEY, AUTH_PASS_KEY, generate_random_token, load_or_create_jwt_key};
 use crate::logs::LogHub;
+use crate::sweeper::FunnelSweeper;
 
 pub const SETTING_GLOBAL_RETRY_RULES: &str = "llm.global_error_rules";
 
@@ -140,6 +141,7 @@ pub struct AppState {
     pub scheduled_job_locks: Arc<DashMap<i64, ()>>,
     pub events: broadcast::Sender<ServerEvent>,
     pub summary_cache: Arc<Mutex<Option<(Instant, serde_json::Value)>>>,
+    pub sweeper: Arc<FunnelSweeper>,
 }
 
 impl AppState {
@@ -235,6 +237,7 @@ impl AppState {
         let notify = Arc::new(NotifyDispatcher::new(storage.clone()));
         let logs = Arc::new(LogHub::new());
         let login_limiter = Arc::new(LoginRateLimiter::new());
+        let sweeper = Arc::new(FunnelSweeper::new());
         logs.push("info", "safeguard::server", "AppState initialized");
         let state = Self {
             cfg,
@@ -255,6 +258,7 @@ impl AppState {
             scheduled_job_locks: Arc::new(DashMap::new()),
             events,
             summary_cache: Arc::new(Mutex::new(None)),
+            sweeper,
         };
         state.rebuild_llm_pool();
         state.sync_guard_judge_from_settings();

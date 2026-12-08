@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::state::AppState;
+use crate::sweeper::SweepOptions;
 
 struct JobLockGuard {
     locks: Arc<DashMap<i64, ()>>,
@@ -171,6 +172,8 @@ pub fn spawn_scheduler(state: AppState) -> (watch::Sender<bool>, JoinHandle<()>)
     let (tx, mut rx) = watch::channel(false);
     let handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
+        let mut auto_sweep_checked_boot = false;
+        let mut last_periodic_sweep_ts: i64 = 0;
         // Skip immediate initial tick so server boot finishes cleanly first
         interval.tick().await;
         loop {
@@ -185,6 +188,47 @@ pub fn spawn_scheduler(state: AppState) -> (watch::Sender<bool>, JoinHandle<()>)
                         .duration_since(UNIX_EPOCH)
                         .map(|d| d.as_secs() as i64)
                         .unwrap_or(0);
+
+                    // Automatic self-healing legacy & stale verification sweep:
+                    // 1) Once on boot (30s after start) if unverified legacy findings exist
+                    // 2) Every 6 hours automatically refresh stale verifications (>24h old)
+                    let auto_sweep_enabled = state
+                        .storage
+                        .get_setting("auto_funnel_sweep")
+                        .ok()
+                        .flatten()
+                        .is_none_or(|v| !matches!(v.trim(), "0" | "false" | "off"));
+                    if auto_sweep_enabled && !state.sweeper.is_running() {
+                        if !auto_sweep_checked_boot {
+                            auto_sweep_checked_boot = true;
+                            if let Ok(stats) = state.storage.funnel_stats(None)
+                                && (stats.candidate > 0 || stats.unverified > 0)
+                            {
+                                info!(
+                                    unverified = stats.unverified,
+                                    candidates = stats.candidate,
+                                    "auto-triggering startup legacy verification sweep"
+                                );
+                                let _ = state.sweeper.spawn_sweep(state.clone(), SweepOptions::default());
+                                last_periodic_sweep_ts = now;
+                            }
+                        } else if now - last_periodic_sweep_ts >= 6 * 3600 {
+                            last_periodic_sweep_ts = now;
+                            let _ = state.sweeper.spawn_sweep(
+                                state.clone(),
+                                SweepOptions {
+                                    reclassify_assets: false,
+                                    backfill_links: true,
+                                    verify_legacy_findings: true,
+                                    include_deep_retest: true,
+                                    deep_limit: 8,
+                                    stale_hours: Some(24),
+                                    max_findings: 1000,
+                                },
+                            );
+                        }
+                    }
+
                     let due = match state.storage.list_due_scheduled_jobs(now) {
                         Ok(list) => list,
                         Err(e) => {

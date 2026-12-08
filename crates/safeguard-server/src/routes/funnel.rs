@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::routes::ApiError;
 use crate::state::AppState;
+use crate::sweeper::SweepOptions;
 
 #[derive(Deserialize)]
 pub struct FunnelQuery {
@@ -281,4 +282,35 @@ pub async fn update_evolution_signal_status(
         return Err(ApiError::not_found("evolution signal not found"));
     }
     Ok(Json(json!({ "ok": true, "id": id, "status": req.status })))
+}
+
+// ── Automatic Legacy Sweep Controls ──────────────────────────────────────
+
+pub async fn start_funnel_sweep(
+    State(state): State<AppState>,
+    body: Option<Json<SweepOptions>>,
+) -> Result<Json<Value>, ApiError> {
+    let opts = body.map(|b| b.0).unwrap_or_default();
+    let (started, status) = state.sweeper.spawn_sweep(state.clone(), opts);
+    Ok(Json(json!({
+        "started": started,
+        "status": status,
+    })))
+}
+
+pub async fn get_funnel_sweep_status(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    let status = state.sweeper.snapshot();
+    Ok(Json(serde_json::to_value(status).unwrap_or_else(|_| json!({}))))
+}
+
+pub async fn stop_funnel_sweep(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    let stopped = state.sweeper.request_stop();
+    Ok(Json(json!({
+        "stop_requested": stopped,
+        "status": state.sweeper.snapshot(),
+    })))
 }
