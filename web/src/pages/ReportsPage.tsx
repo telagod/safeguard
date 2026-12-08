@@ -9,7 +9,6 @@ import {
   ChevronRight,
   ClipboardCopy,
   Download,
-  Eye,
   FilePlus2,
   FileText,
   KeyRound,
@@ -26,12 +25,15 @@ import {
 } from "lucide-react";
 import { CodeBlock } from "../components/CodeBlock";
 import { FunnelStrip } from "../components/FunnelStrip";
+import { MarkdownContent } from "../components/MarkdownContent";
 import { Modal } from "../components/Modal";
 import { SkeletonList } from "../components/ui/Skeleton";
 import { api, downloadBlob } from "../lib/api";
 import {
   buildFindingSessionTitle,
   classifyFinding,
+  distillKeySummary,
+  extractKeyCredential,
   extractPrimaryHighlightChip,
   FINDING_CATEGORIES,
   FindingCategoryId,
@@ -235,6 +237,7 @@ export function ReportsPage({
   const [findingReportBusy, setFindingReportBusy] = useState(false);
   const [confirmDeleteFindingId, setConfirmDeleteFindingId] = useState<number | null>(null);
   const [evidenceExpanded, setEvidenceExpanded] = useState(false);
+  const [retestsExpanded, setRetestsExpanded] = useState(false);
   const [allPermsExpanded, setAllPermsExpanded] = useState(false);
 
   // PoC Modal
@@ -458,6 +461,7 @@ export function ReportsPage({
     setSelectedFindingDetail(null);
     setFindingReportMd("");
     setEvidenceExpanded(false);
+    setRetestsExpanded(false);
     setAllPermsExpanded(false);
     Promise.all([
       api.get<Finding>(`/findings/${selectedFindingId}`).catch(() => null),
@@ -786,271 +790,279 @@ export function ReportsPage({
         </div>
       </div>
 
-      {/* Primary Tab: Plain Action Reports */}
+      {/* Primary Tab: Plain Action Reports (Unified Equal-Height Split Shell) */}
       {tab === "plain" && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-w-0">
-          {/* Left Report List */}
-          <div className="lg:col-span-5 xl:col-span-4 sg-card p-3 flex flex-col gap-3 min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1 flex-wrap">
-                {[
-                  { key: "all", label: `全部 (${counts.total})` },
-                  { key: "unread", label: `未读 (${counts.unread})` },
-                  { key: "read", label: `已读 (${counts.read})` },
-                  { key: "archived", label: `归档 (${counts.archived})` },
-                ].map((s) => (
-                  <button
-                    key={s.key}
-                    type="button"
-                    onClick={() => setStatusFilter(s.key)}
-                    className={`px-2 py-1 rounded-md text-xs font-medium transition-colors ${
-                      statusFilter === s.key
-                        ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
-                        : "text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-              <select
-                value={riskFilter}
-                onChange={(e) => setRiskFilter(e.target.value)}
-                className="sg-input py-1 px-2 text-xs w-auto"
-                aria-label="按风险等级筛选"
-              >
-                <option value="all">全部风险</option>
-                <option value="critical">严重</option>
-                <option value="high">高危</option>
-                <option value="medium">中危</option>
-                <option value="low">低危</option>
-                <option value="info">信息</option>
-              </select>
-            </div>
-
-            <div className="space-y-2 max-h-[68vh] overflow-y-auto pr-1">
-              {loadingReports && reports.length === 0 ? (
-                <div className="px-2 py-2">
-                  <SkeletonList rows={5} />
-                </div>
-              ) : reports.length === 0 ? (
-                <div className="text-center py-10 px-3 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-                  <FileText className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    暂无符合条件的人话简报。任务完成时会自动生成，也可点击右上角手动生成。
-                  </p>
-                </div>
-              ) : (
-                reports.map((r) => {
-                  const active = r.id === selectedReportId;
-                  const risk = RISK_BADGE[r.risk_level] || RISK_BADGE.info;
-                  const st = REPORT_STATUS_META[r.status] || REPORT_STATUS_META.unread;
-                  return (
+        <div className="sg-card overflow-hidden min-w-0">
+          <div className="grid grid-cols-1 lg:grid-cols-12 lg:divide-x lg:divide-[var(--border-hairline)] lg:h-[calc(100vh-220px)] lg:min-h-[580px] min-w-0">
+            {/* Left Report List */}
+            <div className="lg:col-span-4 flex flex-col min-w-0 lg:h-full overflow-hidden border-b lg:border-b-0 border-[var(--border-hairline)]">
+              <div className="h-11 px-3.5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {[
+                    { key: "all", label: `全部 ${counts.total}` },
+                    { key: "unread", label: `未读 ${counts.unread}` },
+                    { key: "read", label: `已读 ${counts.read}` },
+                    { key: "archived", label: `归档 ${counts.archived}` },
+                  ].map((s) => (
                     <button
-                      key={r.id}
+                      key={s.key}
                       type="button"
-                      onClick={() => {
-                        setSelectedReportId(r.id);
-                        setConfirmDeleteReportId(null);
-                      }}
-                      className={`w-full text-left p-3 rounded-xl border transition-all ${
-                        active
-                          ? "border-[#1A1917]/75 bg-[#EEEAE0] dark:border-[#E8E2D6]/60 dark:bg-[#24221F]"
-                          : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-[#FCFBF8] dark:bg-[#151412]"
+                      onClick={() => setStatusFilter(s.key)}
+                      className={`h-7 px-2 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                        statusFilter === s.key
+                          ? "bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F]"
+                          : "text-slate-500 dark:text-slate-400 hover:bg-[var(--bg-surface)]"
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {r.status === "unread" && (
-                            <span className="w-2 h-2 rounded-full bg-[#1A1917] dark:bg-[#F3EFE6] shrink-0" />
-                          )}
-                          <span className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
-                            {r.title}
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  value={riskFilter}
+                  onChange={(e) => setRiskFilter(e.target.value)}
+                  className="sg-input h-7 py-0 px-2 text-xs w-auto shrink-0"
+                  aria-label="按风险等级筛选"
+                >
+                  <option value="all">全部风险</option>
+                  <option value="critical">严重</option>
+                  <option value="high">高危</option>
+                  <option value="medium">中危</option>
+                  <option value="low">低危</option>
+                  <option value="info">信息</option>
+                </select>
+              </div>
+
+              <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)] min-h-0">
+                {loadingReports && reports.length === 0 ? (
+                  <div className="p-3">
+                    <SkeletonList rows={5} />
+                  </div>
+                ) : reports.length === 0 ? (
+                  <div className="text-center py-14 px-4">
+                    <FileText className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      暂无符合条件的人话简报。任务完成时会自动生成，也可点击右上角手动生成。
+                    </p>
+                  </div>
+                ) : (
+                  reports.map((r) => {
+                    const active = r.id === selectedReportId;
+                    const risk = RISK_BADGE[r.risk_level] || RISK_BADGE.info;
+                    const st = REPORT_STATUS_META[r.status] || REPORT_STATUS_META.unread;
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedReportId(r.id);
+                          setConfirmDeleteReportId(null);
+                        }}
+                        className={`w-full text-left px-4 py-3 border-l-[3px] transition-colors ${
+                          active
+                            ? "border-l-[#141413] dark:border-l-[#F3F1EC] bg-[var(--bg-subtle)]/80"
+                            : "border-l-transparent hover:bg-[var(--bg-subtle)]/45"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {r.status === "unread" && (
+                              <span className="w-2 h-2 rounded-full bg-[#141413] dark:bg-[#F3F1EC] shrink-0" />
+                            )}
+                            <span className="font-semibold text-[13px] text-slate-900 dark:text-slate-100 truncate">
+                              {r.title}
+                            </span>
+                          </div>
+                          <span className={`px-1.5 py-0.5 text-[10.5px] rounded border shrink-0 ${risk.cls}`}>
+                            {risk.label}
                           </span>
                         </div>
-                        <span className={`px-1.5 py-0.5 text-[11px] rounded border shrink-0 ${risk.cls}`}>
-                          {risk.label}
-                        </span>
-                      </div>
 
-                      <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-1.5">
-                        {r.what_is_it}
-                      </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-1">
+                          {r.what_is_it}
+                        </p>
 
-                      <div className="flex items-center justify-between gap-2 mt-2 text-[11px] text-slate-400">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className={`px-1.5 py-0.5 rounded border ${st.cls}`}>{st.label}</span>
-                          {Array.isArray(r.loot_items) && r.loot_items.length > 0 && (
-                            <span className="px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium">
-                              战利品 {r.loot_items.length}
-                            </span>
-                          )}
-                          <span>资产 {r.asset_count}</span>
-                          <span>发现 {r.finding_count}</span>
+                        <div className="flex items-center justify-between gap-2 mt-2 text-[11px] text-slate-400">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`px-1.5 py-0.5 rounded border ${st.cls}`}>{st.label}</span>
+                            {Array.isArray(r.loot_items) && r.loot_items.length > 0 && (
+                              <span className="px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium">
+                                战利品 {r.loot_items.length}
+                              </span>
+                            )}
+                            <span>资产 {r.asset_count}</span>
+                            <span>发现 {r.finding_count}</span>
+                          </div>
+                          <span className="shrink-0 tabular-nums">{formatTimeAgo(r.updated_at)}</span>
                         </div>
-                        <span className="shrink-0">{formatTimeAgo(r.updated_at)}</span>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {/* Right Plain-Language Reader */}
-          <div className="lg:col-span-7 xl:col-span-8 sg-card p-4 sm:p-6 min-w-0">
-            {!selectedReport ? (
-              <div className="py-20 text-center text-slate-400 text-sm">
-                请在左侧选择一份人话简报查看详情
+                      </button>
+                    );
+                  })
+                )}
               </div>
-            ) : (
-              <div className="space-y-5 min-w-0">
-                {/* Report Title + Actions (2-row stack so title never gets crushed by buttons) */}
-                <div className="flex flex-col gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
+            </div>
+
+            {/* Right Plain-Language Reader */}
+            <div className="lg:col-span-8 flex flex-col min-w-0 lg:h-full overflow-hidden">
+              <div className="h-11 px-5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 flex items-center justify-between gap-2 shrink-0 text-xs text-slate-500 dark:text-slate-400">
+                {selectedReport ? (
+                  <>
+                    <div className="flex items-center gap-2 min-w-0 truncate">
                       <span
-                        className={`px-2 py-0.5 text-xs font-medium rounded border whitespace-nowrap ${
+                        className={`px-1.5 py-0.5 text-[11px] font-medium rounded border whitespace-nowrap ${
                           (RISK_BADGE[selectedReport.risk_level] || RISK_BADGE.info).cls
                         }`}
                       >
                         {(RISK_BADGE[selectedReport.risk_level] || RISK_BADGE.info).label}
                       </span>
                       <span
-                        className={`px-2 py-0.5 text-xs rounded border whitespace-nowrap ${
+                        className={`px-1.5 py-0.5 text-[11px] rounded border whitespace-nowrap ${
                           (REPORT_STATUS_META[selectedReport.status] || REPORT_STATUS_META.unread).cls
                         }`}
                       >
                         {(REPORT_STATUS_META[selectedReport.status] || REPORT_STATUS_META.unread).label}
                       </span>
                       {selectedReport.task_id ? (
-                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        <span className="font-mono whitespace-nowrap">
                           任务 #{selectedReport.task_id}
                         </span>
                       ) : null}
-                      <span className="text-xs text-slate-400 whitespace-nowrap">
-                        更新于 {formatDateTime(selectedReport.updated_at)}
-                      </span>
+                      <span className="opacity-35">·</span>
+                      <span className="whitespace-nowrap">资产 {selectedReport.asset_count}</span>
+                      <span className="whitespace-nowrap">发现 {selectedReport.finding_count}</span>
                     </div>
-                    <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100 mt-2 break-words">
-                      {selectedReport.title}
-                    </h2>
-                    <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 mt-1 flex-wrap">
-                      <span>涉及资产：{selectedReport.asset_count}</span>
-                      <span>相关发现：{selectedReport.finding_count}</span>
-                      <span>生成方式：{selectedReport.generated_by || "system"}</span>
-                    </div>
-                  </div>
+                    <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0 tabular-nums">
+                      更新于 {formatDateTime(selectedReport.updated_at)}
+                    </span>
+                  </>
+                ) : (
+                  <span>战利品简报详情</span>
+                )}
+              </div>
 
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {onStartFindingConversation &&
-                      (() => {
-                        const reportFindingIds = Array.from(
-                          new Set(
-                            (selectedReport.loot_items ?? [])
-                              .map((it) => it.finding_id)
-                              .filter((id): id is number => typeof id === "number" && id > 0)
-                          )
-                        );
-                        if (reportFindingIds.length === 0) return null;
-                        return (
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6 min-h-0">
+                {!selectedReport ? (
+                  <div className="py-20 text-center text-slate-400 text-sm">
+                    请在左侧选择一份人话简报查看详情
+                  </div>
+                ) : (
+                  <div className="space-y-5 min-w-0">
+                    {/* Report Title + Uniform h-8 Action Bar */}
+                    <div className="flex flex-col gap-3 pb-4 border-b border-[var(--border-hairline)]">
+                      <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-[#F8F6F1] leading-snug break-words">
+                        {selectedReport.title}
+                      </h2>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {onStartFindingConversation &&
+                          (() => {
+                            const reportFindingIds = Array.from(
+                              new Set(
+                                (selectedReport.loot_items ?? [])
+                                  .map((it) => it.finding_id)
+                                  .filter((id): id is number => typeof id === "number" && id > 0)
+                              )
+                            );
+                            if (reportFindingIds.length === 0) return null;
+                            return (
+                              <button
+                                type="button"
+                                disabled={startingChatBusy}
+                                onClick={() =>
+                                  void onStartFindingConversation(reportFindingIds, {
+                                    title: `简报战果 · ${selectedReport.title.slice(0, 26)}`,
+                                    agentKey: chatAgentKey || "dispatcher",
+                                  })
+                                }
+                                className="sg-btn-primary h-8 text-xs px-3 py-0"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                                <span>围绕 {reportFindingIds.length} 条战利品开启对话</span>
+                              </button>
+                            );
+                          })()}
+                        <button
+                          type="button"
+                          disabled={refreshReportBusy}
+                          onClick={() => handleRefreshSelectedReportWithRetest(selectedReport)}
+                          className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
+                        >
+                          <RotateCcw className={`w-3.5 h-3.5 ${refreshReportBusy ? "animate-spin" : ""}`} />
+                          <span>{refreshReportBusy ? "复测中..." : "复测并刷新简报"}</span>
+                        </button>
+                        {selectedReport.task_id && onJumpTask && (
                           <button
                             type="button"
-                            disabled={startingChatBusy}
-                            onClick={() =>
-                              void onStartFindingConversation(reportFindingIds, {
-                                title: `简报战果 · ${selectedReport.title.slice(0, 26)}`,
-                                agentKey: chatAgentKey || "dispatcher",
-                              })
-                            }
-                            className="sg-btn-primary text-xs px-2.5 py-1.5"
+                            onClick={() => onJumpTask(selectedReport.task_id!)}
+                            className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
                           >
-                            <MessageSquare className="w-3.5 h-3.5" />
-                            <span>围绕 {reportFindingIds.length} 条战利品开启对话</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                            <span>打开任务续跑</span>
                           </button>
-                        );
-                      })()}
-                    <button
-                      type="button"
-                      disabled={refreshReportBusy}
-                      onClick={() => handleRefreshSelectedReportWithRetest(selectedReport)}
-                      className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                    >
-                      <RotateCcw className={`w-3.5 h-3.5 ${refreshReportBusy ? "animate-spin" : ""}`} />
-                      <span>{refreshReportBusy ? "复测中..." : "复测并刷新简报"}</span>
-                    </button>
-                    {selectedReport.task_id && onJumpTask && (
-                      <button
-                        type="button"
-                        onClick={() => onJumpTask(selectedReport.task_id!)}
-                        className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                      >
-                        <ArrowRight className="w-3.5 h-3.5" />
-                        <span>打开任务续跑</span>
-                      </button>
-                    )}
-                    {selectedReport.status !== "read" && (
-                      <button
-                        type="button"
-                        onClick={() => handlePatchReportStatus(selectedReport, "read")}
-                        className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                        <span>标为已读</span>
-                      </button>
-                    )}
-                    {selectedReport.status !== "archived" && (
-                      <button
-                        type="button"
-                        onClick={() => handlePatchReportStatus(selectedReport, "archived")}
-                        className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                      >
-                        <Archive className="w-3.5 h-3.5" />
-                        <span>归档</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleCopyMarkdown(selectedReport.markdown)}
-                      className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                    >
-                      {copiedMd ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      ) : (
-                        <ClipboardCopy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedMd ? "已复制" : "复制 Markdown"}</span>
-                    </button>
+                        )}
+                        {selectedReport.status !== "read" && (
+                          <button
+                            type="button"
+                            onClick={() => handlePatchReportStatus(selectedReport, "read")}
+                            className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                            <span>标为已读</span>
+                          </button>
+                        )}
+                        {selectedReport.status !== "archived" && (
+                          <button
+                            type="button"
+                            onClick={() => handlePatchReportStatus(selectedReport, "archived")}
+                            className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
+                          >
+                            <Archive className="w-3.5 h-3.5" />
+                            <span>归档</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleCopyMarkdown(selectedReport.markdown)}
+                          className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
+                        >
+                          {copiedMd ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <ClipboardCopy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedMd ? "已复制" : "复制 Markdown"}</span>
+                        </button>
 
-                    {confirmDeleteReportId === selectedReport.id ? (
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteReport(selectedReport.id)}
-                          className="sg-btn-danger text-xs px-2.5 py-1.5"
-                        >
-                          确认删除
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteReportId(null)}
-                          className="sg-btn-secondary text-xs px-2 py-1.5"
-                        >
-                          取消
-                        </button>
+                        {confirmDeleteReportId === selectedReport.id ? (
+                          <div className="inline-flex items-center gap-1 ml-auto">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteReport(selectedReport.id)}
+                              className="sg-btn-danger h-8 text-xs px-2.5 py-0"
+                            >
+                              确认删除
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteReportId(null)}
+                              className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteReportId(selectedReport.id)}
+                            className="ml-auto inline-flex items-center justify-center h-8 w-8 rounded-lg border border-[var(--border-hairline)] text-slate-400 hover:text-rose-600 hover:border-rose-500/35 hover:bg-rose-500/10 transition-colors"
+                            aria-label="删除简报"
+                            title="删除简报"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteReportId(selectedReport.id)}
-                        className="sg-btn-danger text-xs px-2.5 py-1.5"
-                        aria-label="删除简报"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
+                    </div>
 
                 {/* Section 0: Verified Plaintext Loot */}
                 <section className="rounded-xl border border-[#D9D2C4] dark:border-[#34302A] bg-[#FAF8F4] dark:bg-[#191815] p-4 space-y-3">
@@ -1285,22 +1297,24 @@ export function ReportsPage({
                     {selectedReport.next_steps || "暂无进一步建议"}
                   </p>
                 </section>
+                  </div>
+                )}
               </div>
-            )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* Primary Tab: Fine-Grained Findings & Loot Classification */}
+      {/* Primary Tab: Fine-Grained Findings & Loot Classification (Single Unified Frame) */}
       {tab === "findings" && (
         <div className="space-y-4 min-w-0 pb-16">
           <FunnelStrip funnel={funnelStats} />
 
-          {/* Multi-Dimensional Classification & Filter Workbench */}
-          <div className="sg-card p-3.5 space-y-3">
-            {/* Row 1: Quality Funnel Bucket Tabs + Search + Export */}
-            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
-              <div className="inline-flex items-center gap-1 flex-wrap p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+          {/* ONE Unified Workbench Card: Aligned Toolbar + Equal-Height Split Panes */}
+          <div className="sg-card overflow-hidden min-w-0">
+            {/* Toolbar Row 1: Quality Funnel Bucket Tabs + Search + Export (Uniform h-8) */}
+            <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5">
+              <div className="inline-flex items-center gap-0.5 flex-wrap p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
                 {(
                   [
                     { key: "active", label: "有效战果", count: funnelCounts.active, accent: "" },
@@ -1321,7 +1335,7 @@ export function ReportsPage({
                       key={b.key}
                       type="button"
                       onClick={() => setFindingLivenessFilter(b.key)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                      className={`h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                         active
                           ? "bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F] shadow-sm"
                           : `text-slate-600 dark:text-slate-300 hover:bg-[var(--bg-surface)]/70 ${b.accent}`
@@ -1340,18 +1354,18 @@ export function ReportsPage({
                 })}
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <input
                   type="search"
-                  className="sg-input text-xs py-1.5 w-full sm:w-56"
-                  placeholder="搜索 #ID / 标题 / 验证器 / 分类..."
+                  className="sg-input h-8 text-xs py-0 px-2.5 w-full sm:w-52"
+                  placeholder="搜索 #ID / 标题 / 分类..."
                   value={findingSearch}
                   onChange={(e) => setFindingSearch(e.target.value)}
                 />
                 <button
                   type="button"
                   onClick={loadFindings}
-                  className="sg-btn-secondary text-xs px-2.5 py-1.5"
+                  className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingFindings ? "animate-spin" : ""}`} />
                   <span>刷新</span>
@@ -1361,7 +1375,7 @@ export function ReportsPage({
                     key={fmt}
                     type="button"
                     onClick={() => handleExportFindings(fmt)}
-                    className="sg-btn-secondary text-xs px-2 py-1.5"
+                    className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>{fmt.toUpperCase()}</span>
@@ -1370,79 +1384,74 @@ export function ReportsPage({
               </div>
             </div>
 
-            {/* Row 2: Fine-Grained 8-Category Operational Taxonomy Facets */}
-            <div className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="sg-kicker">精细化战果分类</span>
-                {findingCategoryFilter !== "all" && (
+            {/* Toolbar Row 2: Fine-Grained 8-Category Facets (Uniform h-7 chips) */}
+            <div className="px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/20 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setFindingCategoryFilter("all")}
+                className={`h-7 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  findingCategoryFilter === "all"
+                    ? "bg-[#141413] text-[#FAF8F4] border-[#141413] dark:bg-[#F3F1EC] dark:text-[#11100F] dark:border-[#F3F1EC]"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-slate-700 dark:text-slate-200 hover:border-[var(--border-strong)]"
+                }`}
+              >
+                <span>全部分类</span>
+                <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
+                  {bucketFiltered.length}
+                </span>
+              </button>
+              {FINDING_CATEGORIES.map((cat) => {
+                const stat = categoryCounts[cat.id] ?? { total: 0, live: 0 };
+                const active = findingCategoryFilter === cat.id;
+                return (
                   <button
+                    key={cat.id}
                     type="button"
-                    onClick={() => setFindingCategoryFilter("all")}
-                    className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 underline"
+                    onClick={() =>
+                      setFindingCategoryFilter(active ? "all" : cat.id)
+                    }
+                    title={cat.description}
+                    className={`h-7 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                      active
+                        ? "bg-[#141413] text-[#FAF8F4] border-[#141413] dark:bg-[#F3F1EC] dark:text-[#11100F] dark:border-[#F3F1EC]"
+                        : stat.total === 0
+                        ? "border-[var(--border-hairline)] bg-transparent text-slate-400 dark:text-slate-500"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-slate-700 dark:text-slate-200 hover:border-[var(--border-strong)]"
+                    }`}
                   >
-                    重置分类
+                    <span>{cat.label}</span>
+                    <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
+                      {stat.total}
+                    </span>
+                    {stat.live > 0 && (
+                      <span
+                        className={`px-1 rounded text-[9.5px] font-mono font-semibold ${
+                          active
+                            ? "bg-emerald-500/25 text-emerald-300 dark:text-emerald-700"
+                            : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        }`}
+                      >
+                        {stat.live} LIVE
+                      </span>
+                    )}
                   </button>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
+                );
+              })}
+              {findingCategoryFilter !== "all" && (
                 <button
                   type="button"
                   onClick={() => setFindingCategoryFilter("all")}
-                  className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                    findingCategoryFilter === "all"
-                      ? "bg-[#141413] text-[#FAF8F4] border-[#141413] dark:bg-[#F3F1EC] dark:text-[#11100F] dark:border-[#F3F1EC]"
-                      : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-slate-700 dark:text-slate-200 hover:border-[var(--border-strong)]"
-                  }`}
+                  className="ml-auto text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 underline"
                 >
-                  <span>全部分类</span>
-                  <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
-                    {bucketFiltered.length}
-                  </span>
+                  重置
                 </button>
-                {FINDING_CATEGORIES.map((cat) => {
-                  const stat = categoryCounts[cat.id] ?? { total: 0, live: 0 };
-                  const active = findingCategoryFilter === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() =>
-                        setFindingCategoryFilter(active ? "all" : cat.id)
-                      }
-                      title={cat.description}
-                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                        active
-                          ? "bg-[#141413] text-[#FAF8F4] border-[#141413] dark:bg-[#F3F1EC] dark:text-[#11100F] dark:border-[#F3F1EC]"
-                          : stat.total === 0
-                          ? "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/40 text-slate-400 dark:text-slate-500"
-                          : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-slate-700 dark:text-slate-200 hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      <span>{cat.label}</span>
-                      <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
-                        {stat.total}
-                      </span>
-                      {stat.live > 0 && (
-                        <span
-                          className={`px-1 py-0.2 rounded text-[9.5px] font-mono font-semibold ${
-                            active
-                              ? "bg-emerald-500/25 text-emerald-300 dark:text-emerald-700"
-                              : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                          }`}
-                        >
-                          {stat.live} LIVE
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+              )}
             </div>
 
-            {/* Row 3: Severity & Disposition Segmented Filters */}
-            <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
+            {/* Toolbar Row 3: Severity & Disposition (Uniform h-6 chips) */}
+            <div className="px-4 py-1.5 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1 flex-wrap">
-                <span className="text-[11px] text-slate-400 mr-1">严重度:</span>
+                <span className="text-[11px] text-slate-400 mr-1">严重度</span>
                 {[
                   { key: "all", label: "全部" },
                   { key: "critical", label: "严重" },
@@ -1455,7 +1464,7 @@ export function ReportsPage({
                     key={s.key}
                     type="button"
                     onClick={() => setFindingFilter(s.key)}
-                    className={`px-2 py-0.5 rounded-md text-[11.5px] font-medium transition-colors ${
+                    className={`h-6 px-2 rounded-md text-[11.5px] font-medium transition-colors ${
                       findingFilter === s.key
                         ? "bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F]"
                         : "text-slate-500 dark:text-slate-400 hover:bg-[var(--bg-subtle)]"
@@ -1467,7 +1476,7 @@ export function ReportsPage({
               </div>
 
               <div className="flex items-center gap-1 flex-wrap">
-                <span className="text-[11px] text-slate-400 mr-1">处置:</span>
+                <span className="text-[11px] text-slate-400 mr-1">处置</span>
                 {[
                   { key: "all", label: "全部" },
                   { key: "open", label: "待确认" },
@@ -1479,7 +1488,7 @@ export function ReportsPage({
                     key={st.key}
                     type="button"
                     onClick={() => setFindingStatusFilter(st.key)}
-                    className={`px-2 py-0.5 rounded-md text-[11.5px] font-medium transition-colors ${
+                    className={`h-6 px-2 rounded-md text-[11.5px] font-medium transition-colors ${
                       findingStatusFilter === st.key
                         ? "bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F]"
                         : "text-slate-500 dark:text-slate-400 hover:bg-[var(--bg-subtle)]"
@@ -1490,194 +1499,187 @@ export function ReportsPage({
                 ))}
               </div>
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-w-0 items-start">
-            {/* Clean Flush Hairline-Divided Findings List (zero box-in-box clutter) */}
-            <div className="lg:col-span-5 sg-card overflow-hidden flex flex-col max-h-[74vh] min-w-0">
-              <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 flex items-center justify-between gap-2 shrink-0 text-[11.5px]">
-                <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                  <span className="font-medium tabular-nums">
-                    命中 {filteredFindings.length} 条
-                  </span>
-                  {checkedFindingIds.size > 0 && (
-                    <span className="px-1.5 py-0.2 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-[10.5px] font-semibold">
-                      已选 {checkedFindingIds.size}
+            {/* Equal-Height Flush Split Panes: Left List (4) | Right Detail (8) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 lg:divide-x lg:divide-[var(--border-hairline)] lg:h-[calc(100vh-300px)] lg:min-h-[580px] min-w-0">
+              {/* Left Pane: Flush Findings Inbox */}
+              <div className="lg:col-span-4 flex flex-col min-w-0 lg:h-full overflow-hidden border-b lg:border-b-0 border-[var(--border-hairline)]">
+                <div className="h-10 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 flex items-center justify-between gap-2 shrink-0 text-[11.5px]">
+                  <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                    <span className="font-medium tabular-nums">
+                      命中 {filteredFindings.length} 条
                     </span>
+                    {checkedFindingIds.size > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-[10.5px] font-semibold">
+                        已选 {checkedFindingIds.size}
+                      </span>
+                    )}
+                  </div>
+                  {filteredFindings.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const slice = filteredFindings.slice(0, 20);
+                        const allIn = slice.every((f) => checkedFindingIds.has(f.id));
+                        if (allIn) {
+                          setCheckedFindingIds(new Set());
+                        } else {
+                          setCheckedFindingIds(new Set(slice.map((f) => f.id)));
+                        }
+                      }}
+                      className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:underline"
+                    >
+                      {checkedFindingIds.size > 0 ? "清空勾选" : "勾选前 20 条"}
+                    </button>
                   )}
                 </div>
-                {filteredFindings.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const slice = filteredFindings.slice(0, 20);
-                      const allIn = slice.every((f) => checkedFindingIds.has(f.id));
-                      if (allIn) {
-                        setCheckedFindingIds(new Set());
-                      } else {
-                        setCheckedFindingIds(new Set(slice.map((f) => f.id)));
-                      }
-                    }}
-                    className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:underline"
-                  >
-                    {checkedFindingIds.size > 0 ? "清空勾选" : "勾选前 20 条"}
-                  </button>
-                )}
-              </div>
 
-              <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)] min-h-0">
-                {loadingFindings && findings.length === 0 ? (
-                  <div className="p-3">
-                    <SkeletonList rows={6} />
-                  </div>
-                ) : filteredFindings.length === 0 ? (
-                  <div className="py-14 text-center text-xs text-slate-400">
-                    当前分类下暂无匹配战果或漏洞记录
-                  </div>
-                ) : (
-                  <>
-                    {filteredFindings.slice(0, visibleFindingCap).map((f) => {
-                      const active = f.id === selectedFindingId;
-                      const checked = checkedFindingIds.has(f.id);
-                      const cat = classifyFinding(f);
-                      const highlight = extractPrimaryHighlightChip(f);
-                      const isLive = f.liveness === "live";
-                      return (
-                        <div
-                          key={f.id}
-                          onClick={() => {
-                            setSelectedFindingId(f.id);
-                            setConfirmDeleteFindingId(null);
-                          }}
-                          role="button"
-                          tabIndex={0}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
+                <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)] min-h-0">
+                  {loadingFindings && findings.length === 0 ? (
+                    <div className="p-3">
+                      <SkeletonList rows={6} />
+                    </div>
+                  ) : filteredFindings.length === 0 ? (
+                    <div className="py-14 text-center text-xs text-slate-400">
+                      当前分类下暂无匹配战果或漏洞记录
+                    </div>
+                  ) : (
+                    <>
+                      {filteredFindings.slice(0, visibleFindingCap).map((f) => {
+                        const active = f.id === selectedFindingId;
+                        const checked = checkedFindingIds.has(f.id);
+                        const cat = classifyFinding(f);
+                        const highlight = extractPrimaryHighlightChip(f);
+                        const isLive = f.liveness === "live";
+                        return (
+                          <div
+                            key={f.id}
+                            onClick={() => {
                               setSelectedFindingId(f.id);
                               setConfirmDeleteFindingId(null);
-                            }
-                          }}
-                          className={`group relative w-full text-left px-4 py-3 border-l-[3px] transition-colors cursor-pointer ${
-                            active
-                              ? "border-l-[#141413] dark:border-l-[#F3F1EC] bg-[var(--bg-subtle)]/80"
-                              : checked
-                              ? "border-l-emerald-500 bg-emerald-500/[0.04]"
-                              : "border-l-transparent hover:bg-[var(--bg-subtle)]/45"
-                          }`}
-                        >
-                          <div className="flex items-start gap-2.5">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={() => toggleFindingChecked(f.id)}
-                              aria-label={`选择战果 #${f.id} 开启对话`}
-                              className="mt-1 h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 accent-emerald-600 shrink-0 cursor-pointer"
-                            />
-                            <div className="min-w-0 flex-1 space-y-1.5">
-                              {/* Line 1: Severity Dot + Clean Title + Quiet Time */}
-                              <div className="flex items-start justify-between gap-2.5">
-                                <div className="flex items-start gap-2 min-w-0 flex-1">
-                                  <span
-                                    className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${severityDotClass(
-                                      f.severity
-                                    )}`}
-                                    title={(RISK_BADGE[f.severity] || RISK_BADGE.info).label}
-                                  />
-                                  <span
-                                    className={`text-[13px] leading-snug line-clamp-2 ${
-                                      active
-                                        ? "font-semibold text-slate-950 dark:text-white"
-                                        : "font-medium text-slate-800 dark:text-slate-100"
-                                    }`}
-                                  >
-                                    {f.title}
+                            }}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setSelectedFindingId(f.id);
+                                setConfirmDeleteFindingId(null);
+                              }
+                            }}
+                            className={`group relative w-full text-left px-4 py-3 border-l-[3px] transition-colors cursor-pointer ${
+                              active
+                                ? "border-l-[#141413] dark:border-l-[#F3F1EC] bg-[var(--bg-subtle)]/80"
+                                : checked
+                                ? "border-l-emerald-500 bg-emerald-500/[0.04]"
+                                : "border-l-transparent hover:bg-[var(--bg-subtle)]/45"
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={() => toggleFindingChecked(f.id)}
+                                aria-label={`选择战果 #${f.id} 开启对话`}
+                                className="mt-1 h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 accent-emerald-600 shrink-0 cursor-pointer"
+                              />
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                                    <span
+                                      className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${severityDotClass(
+                                        f.severity
+                                      )}`}
+                                      title={(RISK_BADGE[f.severity] || RISK_BADGE.info).label}
+                                    />
+                                    <span
+                                      className={`text-[13px] leading-snug line-clamp-2 ${
+                                        active
+                                          ? "font-semibold text-slate-950 dark:text-white"
+                                          : "font-medium text-slate-800 dark:text-slate-100"
+                                      }`}
+                                    >
+                                      {f.title}
+                                    </span>
+                                  </div>
+                                  <span className="text-[11px] text-slate-400 shrink-0 tabular-nums pt-0.5">
+                                    {formatTimeAgo(f.created_at)}
                                   </span>
                                 </div>
-                                <span className="text-[11px] text-slate-400 shrink-0 tabular-nums pt-0.5">
-                                  {formatTimeAgo(f.created_at)}
-                                </span>
-                              </div>
 
-                              {/* Line 2: Calm 3-token metadata + hover chat action */}
-                              <div className="flex items-center justify-between gap-2 pl-4 text-[11px]">
-                                <div className="flex items-center gap-2 min-w-0 text-slate-500 dark:text-slate-400 truncate">
-                                  <span className="font-mono text-slate-400 shrink-0">
-                                    #{f.id}
-                                  </span>
-                                  {isLive ? (
-                                    <span className="inline-flex items-center gap-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                      {f.value_tier || "P1"} LIVE
+                                <div className="flex items-center justify-between gap-2 pl-4 text-[11px]">
+                                  <div className="flex items-center gap-1.5 min-w-0 text-slate-500 dark:text-slate-400 truncate">
+                                    <span className="font-mono text-slate-400 shrink-0">
+                                      #{f.id}
                                     </span>
-                                  ) : (
-                                    <span className="text-slate-400 shrink-0">
-                                      {(LIVENESS_BADGE[f.liveness || "unverified"] || LIVENESS_BADGE.unverified).label}
-                                    </span>
-                                  )}
-                                  <span className="opacity-35">·</span>
-                                  <span className="truncate">{cat.shortLabel}</span>
-                                  {highlight && (
-                                    <>
-                                      <span className="opacity-35">·</span>
-                                      <span className="font-mono text-slate-700 dark:text-slate-200 truncate">
-                                        {highlight}
+                                    {isLive ? (
+                                      <span className="inline-flex items-center gap-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                        {f.value_tier || "P1"} LIVE
                                       </span>
-                                    </>
+                                    ) : (
+                                      <span className="text-slate-400 shrink-0">
+                                        {(LIVENESS_BADGE[f.liveness || "unverified"] || LIVENESS_BADGE.unverified).label}
+                                      </span>
+                                    )}
+                                    <span className="opacity-35">·</span>
+                                    <span className="truncate">{cat.shortLabel}</span>
+                                    {highlight && (
+                                      <>
+                                        <span className="opacity-35">·</span>
+                                        <span className="font-mono text-slate-700 dark:text-slate-200 truncate">
+                                          {highlight}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+
+                                  {onStartFindingConversation && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleTriggerFindingChat([f]);
+                                      }}
+                                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 inline-flex items-center gap-1 h-5 px-2 rounded bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F] text-[10.5px] font-medium shrink-0 transition-opacity"
+                                      title="围绕该战果立即开启专项对话"
+                                    >
+                                      <MessageSquare className="w-2.5 h-2.5" />
+                                      <span>对话</span>
+                                    </button>
                                   )}
                                 </div>
-
-                                {onStartFindingConversation && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleTriggerFindingChat([f]);
-                                    }}
-                                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F] text-[10.5px] font-medium shrink-0 transition-opacity"
-                                    title="围绕该战果立即开启专项对话"
-                                  >
-                                    <MessageSquare className="w-2.5 h-2.5" />
-                                    <span>对话</span>
-                                  </button>
-                                )}
                               </div>
                             </div>
                           </div>
+                        );
+                      })}
+
+                      {filteredFindings.length > visibleFindingCap && (
+                        <div className="p-3">
+                          <button
+                            type="button"
+                            onClick={() => setVisibleFindingCap((n) => n + 100)}
+                            className="w-full h-8 rounded-lg border border-dashed border-[var(--border-strong)] text-xs text-slate-600 dark:text-slate-300 hover:bg-[var(--bg-subtle)] transition-colors"
+                          >
+                            加载更多（剩余 {filteredFindings.length - visibleFindingCap} 条）
+                          </button>
                         </div>
-                      );
-                    })}
-
-                    {filteredFindings.length > visibleFindingCap && (
-                      <div className="p-3">
-                        <button
-                          type="button"
-                          onClick={() => setVisibleFindingCap((n) => n + 100)}
-                          className="w-full py-2 rounded-lg border border-dashed border-[var(--border-strong)] text-xs text-slate-600 dark:text-slate-300 hover:bg-[var(--bg-subtle)] transition-colors"
-                        >
-                          加载更多（剩余 {filteredFindings.length - visibleFindingCap} 条）
-                        </button>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Clean Executive Finding Detail Workbench */}
-            <div className="lg:col-span-7 sg-card p-5 sm:p-6 min-w-0">
-              {!selectedFinding ? (
-                <div className="py-20 text-center text-sm text-slate-400">
-                  在左侧选择一个战果或漏洞查看详情与证据
+                      )}
+                    </>
+                  )}
                 </div>
-              ) : (
-                <div className="space-y-5 min-w-0">
-                  {/* Editorial Header: Breadcrumb -> Strong Title -> Clean Action Bar */}
-                  <div className="space-y-3.5 pb-4 border-b border-[var(--border-hairline)]">
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500 dark:text-slate-400">
-                        <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
+              </div>
+
+              {/* Right Pane: Aligned Key-Facts-Only Single Report Reader */}
+              <div className="lg:col-span-8 flex flex-col min-w-0 lg:h-full overflow-hidden">
+                {/* Flush Sub-Header Bar: Matches Left Pane Exact h-10 */}
+                <div className="h-10 px-5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 flex items-center justify-between gap-2 shrink-0 text-xs">
+                  {selectedFinding ? (
+                    <>
+                      <div className="flex items-center gap-2 min-w-0 truncate text-slate-500 dark:text-slate-400">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-100 whitespace-nowrap">
                           <span
                             className={`w-2 h-2 rounded-full ${severityDotClass(
                               selectedFinding.severity
@@ -1686,13 +1688,11 @@ export function ReportsPage({
                           {(RISK_BADGE[selectedFinding.severity] || RISK_BADGE.info).label}
                         </span>
                         <span className="opacity-35">·</span>
-                        <span className="whitespace-nowrap font-medium text-slate-700 dark:text-slate-200">
+                        <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
                           {classifyFinding(selectedFinding).label}
                         </span>
                         <span className="opacity-35">·</span>
-                        <span className="font-mono whitespace-nowrap">
-                          #{selectedFinding.id}
-                        </span>
+                        <span className="font-mono whitespace-nowrap">#{selectedFinding.id}</span>
                         {selectedFinding.task_id && (
                           <>
                             <span className="opacity-35">·</span>
@@ -1701,342 +1701,515 @@ export function ReportsPage({
                             </span>
                           </>
                         )}
-                        {activeFinding?.liveness === "live" && (
-                          <span className="ml-auto inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-semibold whitespace-nowrap">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                            {activeFinding.value_tier || "P1"} · LIVE 活体
-                          </span>
-                        )}
                       </div>
 
-                      <h3 className="text-[18px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-[#F8F6F1] leading-snug break-words">
-                        {selectedFinding.title}
-                      </h3>
+                      {activeFinding?.liveness === "live" ? (
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-semibold whitespace-nowrap shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          {activeFinding.value_tier || "P1"} · LIVE 活体
+                        </span>
+                      ) : activeFinding ? (
+                        <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                          {(LIVENESS_BADGE[activeFinding.liveness || "unverified"] || LIVENESS_BADGE.unverified).label}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="text-slate-400">战果详情</span>
+                  )}
+                </div>
+
+                {/* Independently Scrollable Right Pane Body */}
+                <div className="flex-1 overflow-y-auto p-5 sm:p-6 min-h-0">
+                  {!selectedFinding ? (
+                    <div className="py-20 text-center text-sm text-slate-400">
+                      在左侧选择一个战果或漏洞查看核心报告
                     </div>
+                  ) : (
+                    <div className="space-y-5 min-w-0">
+                      {/* Title + Uniform h-8 Action Bar */}
+                      <div className="space-y-3 pb-4 border-b border-[var(--border-hairline)]">
+                        <h3 className="text-[18px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-[#F8F6F1] leading-snug break-words">
+                          {selectedFinding.title}
+                        </h3>
 
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {onStartFindingConversation && (
-                          <button
-                            type="button"
-                            disabled={startingChatBusy}
-                            onClick={() => void handleTriggerFindingChat([selectedFinding])}
-                            className="sg-btn-primary text-xs px-3 py-1.5"
-                            title="携带该战果完整证据、估值与验活工具开启专项 Agent 对话"
-                          >
-                            <MessageSquare className="w-3.5 h-3.5" />
-                            <span>{startingChatBusy ? "创建中..." : "围绕此战果开启对话"}</span>
-                          </button>
-                        )}
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {onStartFindingConversation && (
+                              <button
+                                type="button"
+                                disabled={startingChatBusy}
+                                onClick={() => void handleTriggerFindingChat([selectedFinding])}
+                                className="sg-btn-primary h-8 text-xs px-3 py-0"
+                                title="携带该战果完整证据、估值与验活工具开启专项 Agent 对话"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                                <span>{startingChatBusy ? "创建中..." : "围绕此战果开启对话"}</span>
+                              </button>
+                            )}
 
-                        <button
-                          type="button"
-                          disabled={verifyingId === selectedFinding.id}
-                          onClick={() => void handleStage2Verify(selectedFinding.id)}
-                          className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                          title="执行确定性验活与额度检查（零 LLM 消耗）"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                          <span>
-                            {verifyingId === selectedFinding.id ? "验活中..." : "验活"}
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleOpenPoc(selectedFinding.id)}
-                          className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                        >
-                          <Terminal className="w-3.5 h-3.5" />
-                          <span>PoC</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={deepening}
-                          onClick={() => handleDeepenFinding(selectedFinding)}
-                          className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                        >
-                          <ArrowRight className="w-3.5 h-3.5" />
-                          <span>{deepening ? "派发中..." : "续跑深挖"}</span>
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <select
-                          value={selectedFinding.status}
-                          onChange={(e) => handlePatchFindingStatus(selectedFinding.id, e.target.value)}
-                          className="sg-input py-1 px-2 text-xs w-auto"
-                          aria-label="修改漏洞状态"
-                        >
-                          <option value="open">待确认</option>
-                          <option value="confirmed">已确认</option>
-                          <option value="fixed">已修复</option>
-                          <option value="false_positive">误报</option>
-                        </select>
-
-                        {confirmDeleteFindingId === selectedFinding.id ? (
-                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={() => handleDeleteFinding(selectedFinding.id)}
-                              className="sg-btn-danger text-xs px-2 py-1"
+                              disabled={verifyingId === selectedFinding.id}
+                              onClick={() => void handleStage2Verify(selectedFinding.id)}
+                              className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
+                              title="执行确定性验活与额度检查（零 LLM 消耗）"
                             >
-                              确认
+                              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                              <span>
+                                {verifyingId === selectedFinding.id ? "验活中..." : "验活"}
+                              </span>
                             </button>
+
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteFindingId(null)}
-                              className="sg-btn-secondary text-xs px-2 py-1"
+                              onClick={() => handleOpenPoc(selectedFinding.id)}
+                              className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
                             >
-                              取消
+                              <Terminal className="w-3.5 h-3.5" />
+                              <span>PoC</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={deepening}
+                              onClick={() => handleDeepenFinding(selectedFinding)}
+                              className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
+                            >
+                              <ArrowRight className="w-3.5 h-3.5" />
+                              <span>{deepening ? "派发中..." : "续跑深挖"}</span>
                             </button>
                           </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteFindingId(selectedFinding.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors"
-                            aria-label="删除漏洞"
-                            title="删除记录"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
 
-                  {/* Clean Structured Valuation & Permissions Overview (zero raw English DB dumps) */}
-                  {activeFinding &&
-                    (() => {
-                      const valDisplay = formatValuationDisplay(activeFinding.valuation);
-                      return (
-                        <div className="space-y-3">
-                          {valDisplay.scalars.length > 0 && (
-                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-xl bg-[var(--bg-subtle)]/55 px-4 py-3">
-                              {valDisplay.scalars.slice(0, 8).map((item) => (
-                                <div key={item.key} className="min-w-0">
-                                  <div className="text-[11px] text-slate-400">
-                                    {item.label}
-                                  </div>
-                                  <div
-                                    className={`mt-0.5 text-[13px] font-semibold font-mono truncate ${
-                                      item.highlight === "emerald"
-                                        ? "text-emerald-700 dark:text-emerald-300"
-                                        : item.highlight === "rose"
-                                        ? "text-rose-600 dark:text-rose-400"
-                                        : item.highlight === "amber"
-                                        ? "text-amber-700 dark:text-amber-300"
-                                        : "text-slate-900 dark:text-[#F3F1EC]"
-                                    }`}
-                                    title={item.value}
-                                  >
-                                    {item.value}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <select
+                              value={selectedFinding.status}
+                              onChange={(e) => handlePatchFindingStatus(selectedFinding.id, e.target.value)}
+                              className="sg-input h-8 py-0 px-2.5 text-xs w-auto"
+                              aria-label="修改漏洞状态"
+                            >
+                              <option value="open">待确认</option>
+                              <option value="confirmed">已确认</option>
+                              <option value="fixed">已修复</option>
+                              <option value="false_positive">误报</option>
+                            </select>
 
-                          {valDisplay.lists.map((listItem) => {
-                            const cap = allPermsExpanded ? listItem.items.length : 10;
-                            const hidden = Math.max(0, listItem.items.length - cap);
-                            return (
-                              <div key={listItem.key} className="space-y-1.5">
-                                <div className="flex items-center justify-between text-[11.5px] text-slate-500 dark:text-slate-400">
-                                  <span>
-                                    {listItem.label}（{listItem.items.length}）
-                                  </span>
-                                  {listItem.items.length > 10 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setAllPermsExpanded((v) => !v)}
-                                      className="text-[11px] hover:text-slate-900 dark:hover:text-slate-100 hover:underline"
-                                    >
-                                      {allPermsExpanded ? "收起" : `展开全部 ${listItem.items.length} 项`}
-                                    </button>
-                                  )}
-                                </div>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {listItem.items.slice(0, cap).map((tag) => (
-                                    <span
-                                      key={tag}
-                                      className="px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-slate-700 dark:text-slate-200 font-mono text-[11px]"
-                                    >
-                                      {tag}
-                                    </span>
-                                  ))}
-                                  {hidden > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setAllPermsExpanded(true)}
-                                      className="px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 font-mono text-[11px]"
-                                    >
-                                      +{hidden}
-                                    </button>
-                                  )}
-                                </div>
+                            {confirmDeleteFindingId === selectedFinding.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteFinding(selectedFinding.id)}
+                                  className="sg-btn-danger h-8 text-xs px-2.5 py-0"
+                                >
+                                  确认
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteFindingId(null)}
+                                  className="sg-btn-secondary h-8 text-xs px-2.5 py-0"
+                                >
+                                  取消
+                                </button>
                               </div>
-                            );
-                          })}
-
-                          {/* Quiet 1-line Provenance Footnote */}
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-slate-400 font-mono">
-                            <span>状态：{formatStageLabel(activeFinding.stage)}</span>
-                            {activeFinding.asset_id && <span>源资产 #{activeFinding.asset_id}</span>}
-                            {activeFinding.verifier_id && (
-                              <span>验证器：{activeFinding.verifier_id}</span>
-                            )}
-                            {activeFinding.proof_traffic_id && (
-                              <span>流量锚点 #{activeFinding.proof_traffic_id}</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteFindingId(selectedFinding.id)}
+                                className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-[var(--border-hairline)] text-slate-400 hover:text-rose-600 hover:border-rose-500/35 hover:bg-rose-500/10 transition-colors"
+                                aria-label="删除漏洞"
+                                title="删除记录"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             )}
                           </div>
                         </div>
-                      );
-                    })()}
+                      </div>
 
-                  {/* Clean Summary Narrative */}
-                  <div className="pt-4 border-t border-[var(--border-hairline)] space-y-1.5">
-                    <div className="sg-kicker">摘要与影响说明</div>
-                    <p className="text-[13.5px] leading-[1.7] text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
-                      {selectedFinding.summary || "暂无摘要"}
-                    </p>
-                  </div>
+                      {/* Flush Zero-Orphan Key Metrics Grid + Copyable Core Credential + Permissions */}
+                      {activeFinding &&
+                        (() => {
+                          const valDisplay = formatValuationDisplay(activeFinding.valuation);
+                          const keyCred = extractKeyCredential(activeFinding);
+                          const metricCells: Array<{
+                            key: string;
+                            label: string;
+                            value: string;
+                            highlight?: "emerald" | "rose" | "amber";
+                          }> = [...valDisplay.scalars.slice(0, 6)];
 
-                  {/* Collapsible Raw Evidence (keeps page clean & airy by default) */}
-                  <div className="pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEvidenceExpanded((v) => !v)}
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white"
-                      >
-                        {evidenceExpanded ? (
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                        )}
-                        <span>原始证据载荷 (evidence.json)</span>
-                      </button>
-                      {activeFinding?.evidence !== undefined && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopyPlainSecret(
-                              `ev-${selectedFinding.id}`,
-                              JSON.stringify(activeFinding?.evidence ?? {}, null, 2)
-                            )
+                          const extras: Array<{
+                            key: string;
+                            label: string;
+                            value: string;
+                            highlight?: "emerald" | "rose" | "amber";
+                          }> = [
+                            {
+                              key: "_stage",
+                              label: "验证阶段",
+                              value: formatStageLabel(activeFinding.stage),
+                              highlight:
+                                activeFinding.liveness === "live" ? "emerald" : undefined,
+                            },
+                          ];
+                          if (activeFinding.verifier_id) {
+                            extras.push({
+                              key: "_verifier",
+                              label: "验证器",
+                              value: activeFinding.verifier_id,
+                            });
                           }
-                          className="text-[11px] text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 inline-flex items-center gap-1"
-                        >
-                          <ClipboardCopy className="w-3 h-3" />
-                          <span>复制 JSON</span>
-                        </button>
-                      )}
-                    </div>
-                    {evidenceExpanded &&
-                      (loadingFindingDetail && !selectedFindingDetail ? (
-                        <div className="text-xs text-slate-400 py-2">
-                          正在加载完整证据...
-                        </div>
-                      ) : (
-                        <CodeBlock
-                          label="evidence.json"
-                          code={JSON.stringify(activeFinding?.evidence ?? {}, null, 2)}
-                        />
-                      ))}
-                  </div>
+                          if (activeFinding.asset_id) {
+                            extras.push({
+                              key: "_asset",
+                              label: "源资产",
+                              value: `#${activeFinding.asset_id}`,
+                            });
+                          }
+                          if (activeFinding.proof_traffic_id) {
+                            extras.push({
+                              key: "_traffic",
+                              label: "流量锚点",
+                              value: `#${activeFinding.proof_traffic_id}`,
+                            });
+                          }
 
-                  {/* Clean Hairline-Separated Retest Section (no nested heavy card) */}
-                  <div className="pt-4 border-t border-[var(--border-hairline)] space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="sg-kicker">
-                        实测复测记录 ({retests.length})
-                      </span>
-                      <button
-                        type="button"
-                        disabled={retestBusy}
-                        onClick={() => handleRetestFinding(selectedFinding.id)}
-                        className="sg-btn-secondary text-xs px-2.5 py-1"
-                      >
-                        <Play className="w-3 h-3" />
-                        <span>{retestBusy ? "复测中..." : "立即复测"}</span>
-                      </button>
-                    </div>
-                    <input
-                      className="sg-input text-xs py-1.5"
-                      placeholder="可选：补充复测环境、新 Cookie 或验证要点..."
-                      value={retestNote}
-                      onChange={(e) => setRetestNote(e.target.value)}
-                    />
-                    {retests.length > 0 && (
-                      <div className="divide-y divide-[var(--border-hairline)] max-h-80 overflow-y-auto">
-                        {retests.map((rt) => {
-                          const vMeta = rt.verdict ? VERDICT_META[rt.verdict] : undefined;
+                          for (const ex of extras) {
+                            if (metricCells.length >= 4 && metricCells.length % 4 === 0) break;
+                            metricCells.push(ex);
+                          }
+                          // Trim to exact complete row (4 or 8, or exact 2/3 if fewer) so there are ZERO orphan cells
+                          const displayCells =
+                            metricCells.length > 4 && metricCells.length < 8
+                              ? metricCells.slice(0, 4)
+                              : metricCells.slice(0, 8);
+                          const gridColsClass =
+                            displayCells.length === 1
+                              ? "grid-cols-1"
+                              : displayCells.length === 2
+                              ? "grid-cols-2"
+                              : displayCells.length === 3
+                              ? "grid-cols-3"
+                              : "grid-cols-2 sm:grid-cols-4";
+
                           return (
-                            <div key={rt.id} className="py-3 first:pt-1 space-y-2 text-xs">
-                              <div className="flex items-center justify-between gap-2 flex-wrap">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                    {rt.status}
-                                  </span>
-                                  {vMeta ? (
-                                    <span className={`px-1.5 py-0.5 text-[11px] font-medium rounded border ${vMeta.cls}`}>
-                                      {vMeta.label}
-                                    </span>
-                                  ) : rt.verdict ? (
-                                    <span className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300">
-                                      {rt.verdict}
-                                    </span>
-                                  ) : null}
+                            <div className="space-y-3">
+                              {displayCells.length > 0 && (
+                                <div
+                                  className={`grid ${gridColsClass} gap-px bg-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-xl overflow-hidden`}
+                                >
+                                  {displayCells.map((item) => (
+                                    <div
+                                      key={item.key}
+                                      className="bg-[var(--bg-surface)] px-3.5 py-2.5 min-w-0"
+                                    >
+                                      <div className="text-[11px] text-slate-400">
+                                        {item.label}
+                                      </div>
+                                      <div
+                                        className={`mt-0.5 text-[13px] font-semibold font-mono truncate ${
+                                          item.highlight === "emerald"
+                                            ? "text-emerald-700 dark:text-emerald-300"
+                                            : item.highlight === "rose"
+                                            ? "text-rose-600 dark:text-rose-400"
+                                            : item.highlight === "amber"
+                                            ? "text-amber-700 dark:text-amber-300"
+                                            : "text-slate-900 dark:text-[#F3F1EC]"
+                                        }`}
+                                        title={item.value}
+                                      >
+                                        {item.value}
+                                      </div>
+                                    </div>
+                                  ))}
                                 </div>
-                                <span className="text-slate-400">{formatDateTime(rt.created_at)}</span>
-                              </div>
-                              <p className="text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
-                                {rt.summary}
-                              </p>
-                              {hasRetestEvidence(rt.evidence) && (
-                                <CodeBlock
-                                  label="retest-evidence.json"
-                                  code={
-                                    typeof rt.evidence === "string"
-                                      ? rt.evidence
-                                      : JSON.stringify(rt.evidence, null, 2)
-                                  }
-                                />
                               )}
+
+                              {/* 1-Click Copyable Core Credential Strip */}
+                              {keyCred && (
+                                <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.05]">
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                    <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 shrink-0">
+                                      {keyCred.label}
+                                    </span>
+                                    <code className="font-mono text-xs text-slate-900 dark:text-slate-100 select-all truncate">
+                                      {keyCred.value}
+                                    </code>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleCopyPlainSecret(
+                                        `cred-${selectedFinding.id}`,
+                                        keyCred.value
+                                      )
+                                    }
+                                    className="sg-btn-secondary h-7 text-[11px] px-2.5 py-0 shrink-0"
+                                  >
+                                    {lootCopiedKey === `cred-${selectedFinding.id}` ? (
+                                      <Check className="w-3 h-3 text-emerald-500" />
+                                    ) : (
+                                      <ClipboardCopy className="w-3 h-3" />
+                                    )}
+                                    <span>
+                                      {lootCopiedKey === `cred-${selectedFinding.id}`
+                                        ? "已复制"
+                                        : "复制凭据"}
+                                    </span>
+                                  </button>
+                                </div>
+                              )}
+
+                              {/* Clean Collapsible Permissions / Models */}
+                              {valDisplay.lists.map((listItem) => {
+                                const cap = allPermsExpanded ? listItem.items.length : 10;
+                                const hidden = Math.max(0, listItem.items.length - cap);
+                                return (
+                                  <div key={listItem.key} className="space-y-1.5">
+                                    <div className="flex items-center justify-between text-[11.5px] text-slate-500 dark:text-slate-400">
+                                      <span>
+                                        {listItem.label}（{listItem.items.length}）
+                                      </span>
+                                      {listItem.items.length > 10 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setAllPermsExpanded((v) => !v)}
+                                          className="text-[11px] hover:text-slate-900 dark:hover:text-slate-100 hover:underline"
+                                        >
+                                          {allPermsExpanded
+                                            ? "收起"
+                                            : `展开全部 ${listItem.items.length} 项`}
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {listItem.items.slice(0, cap).map((tag) => (
+                                        <span
+                                          key={tag}
+                                          className="px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-slate-700 dark:text-slate-200 font-mono text-[11px]"
+                                        >
+                                          {tag}
+                                        </span>
+                                      ))}
+                                      {hidden > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setAllPermsExpanded(true)}
+                                          className="px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 font-mono text-[11px]"
+                                        >
+                                          +{hidden}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
                           );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                        })()}
 
-                  {/* Single Finding Detail Report */}
-                  <div className="pt-4 border-t border-[var(--border-hairline)] space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="sg-kicker">AI 详细报告 (Markdown)</span>
-                      <button
-                        type="button"
-                        disabled={findingReportBusy}
-                        onClick={() => handleGenerateFindingReport(selectedFinding.id)}
-                        className="sg-btn-secondary text-xs px-2.5 py-1"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>{findingReportBusy ? "生成中..." : "生成 / 刷新详报"}</span>
-                      </button>
+                      {/* ONE Clean Key-Facts-Only Report (Zero Process Diary) */}
+                      <section className="pt-4 border-t border-[var(--border-hairline)] space-y-3">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 sg-kicker">
+                            <Sparkles className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                            <span>{findingReportMd ? "战果精简报告" : "关键结论"}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {findingReportMd && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyPlainSecret(
+                                    `md-${selectedFinding.id}`,
+                                    findingReportMd
+                                  )
+                                }
+                                className="sg-btn-secondary h-7 text-[11.5px] px-2.5 py-0"
+                              >
+                                {lootCopiedKey === `md-${selectedFinding.id}` ? (
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                ) : (
+                                  <ClipboardCopy className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {lootCopiedKey === `md-${selectedFinding.id}`
+                                    ? "已复制"
+                                    : "复制报告"}
+                                </span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={findingReportBusy}
+                              onClick={() => handleGenerateFindingReport(selectedFinding.id)}
+                              className="sg-btn-secondary h-7 text-[11.5px] px-2.5 py-0"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              <span>
+                                {findingReportBusy
+                                  ? "提炼中..."
+                                  : findingReportMd
+                                  ? "重新提炼"
+                                  : "生成精简报告"}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {findingReportMd ? (
+                          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-4 py-3.5">
+                            <MarkdownContent content={findingReportMd} />
+                          </div>
+                        ) : (
+                          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-4 py-3.5 space-y-2.5">
+                            <p className="text-[13.5px] leading-[1.7] text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
+                              {distillKeySummary(selectedFinding.summary) || "暂无关键结论"}
+                            </p>
+                            <div className="text-[11px] text-slate-400">
+                              已自动滤除排查过程日志；点击右上角「生成精简报告」可一键输出标准四段式报告（结论 / 关键战果 / 复现命令 / 处置建议）。
+                            </div>
+                          </div>
+                        )}
+                      </section>
+
+                      {/* Quiet Collapsed Technical Appendix (Evidence & Retests) */}
+                      <section className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
+                        {/* Appendix A: Raw Evidence */}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEvidenceExpanded((v) => !v)}
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
+                            >
+                              {evidenceExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              )}
+                              <span>原始证据 (evidence.json)</span>
+                            </button>
+                            {activeFinding?.evidence !== undefined && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyPlainSecret(
+                                    `ev-${selectedFinding.id}`,
+                                    JSON.stringify(activeFinding?.evidence ?? {}, null, 2)
+                                  )
+                                }
+                                className="text-[11px] text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 inline-flex items-center gap-1"
+                              >
+                                <ClipboardCopy className="w-3 h-3" />
+                                <span>复制 JSON</span>
+                              </button>
+                            )}
+                          </div>
+                          {evidenceExpanded &&
+                            (loadingFindingDetail && !selectedFindingDetail ? (
+                              <div className="text-xs text-slate-400 py-2">
+                                正在加载完整证据...
+                              </div>
+                            ) : (
+                              <CodeBlock
+                                label="evidence.json"
+                                code={JSON.stringify(activeFinding?.evidence ?? {}, null, 2)}
+                              />
+                            ))}
+                        </div>
+
+                        {/* Appendix B: Retest Records (Collapsed by default, 1-click retest inline) */}
+                        <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setRetestsExpanded((v) => !v)}
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
+                            >
+                              {retestsExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              )}
+                              <span>实测复测记录 ({retests.length})</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={retestBusy}
+                              onClick={() => {
+                                setRetestsExpanded(true);
+                                void handleRetestFinding(selectedFinding.id);
+                              }}
+                              className="sg-btn-secondary h-7 text-[11px] px-2.5 py-0"
+                            >
+                              <Play className="w-3 h-3" />
+                              <span>{retestBusy ? "复测中..." : "立即复测"}</span>
+                            </button>
+                          </div>
+
+                          {retestsExpanded && (
+                            <div className="space-y-2.5 pt-1">
+                              <input
+                                className="sg-input h-8 text-xs py-0 px-2.5"
+                                placeholder="可选：补充复测环境、新 Cookie 或验证要点..."
+                                value={retestNote}
+                                onChange={(e) => setRetestNote(e.target.value)}
+                              />
+                              {retests.length === 0 ? (
+                                <div className="text-xs text-slate-400">暂无历史复测记录</div>
+                              ) : (
+                                <div className="divide-y divide-[var(--border-hairline)] max-h-72 overflow-y-auto">
+                                  {retests.map((rt) => {
+                                    const vMeta = rt.verdict ? VERDICT_META[rt.verdict] : undefined;
+                                    return (
+                                      <div key={rt.id} className="py-2.5 first:pt-1 space-y-1.5 text-xs">
+                                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                                          <div className="flex items-center gap-2 flex-wrap">
+                                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                              {rt.status}
+                                            </span>
+                                            {vMeta ? (
+                                              <span className={`px-1.5 py-0.5 text-[11px] font-medium rounded border ${vMeta.cls}`}>
+                                                {vMeta.label}
+                                              </span>
+                                            ) : rt.verdict ? (
+                                              <span className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                                                {rt.verdict}
+                                              </span>
+                                            ) : null}
+                                          </div>
+                                          <span className="text-slate-400 tabular-nums">
+                                            {formatDateTime(rt.created_at)}
+                                          </span>
+                                        </div>
+                                        <p className="text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
+                                          {rt.summary}
+                                        </p>
+                                        {hasRetestEvidence(rt.evidence) && (
+                                          <CodeBlock
+                                            label="retest-evidence.json"
+                                            code={
+                                              typeof rt.evidence === "string"
+                                                ? rt.evidence
+                                                : JSON.stringify(rt.evidence, null, 2)
+                                            }
+                                          />
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </section>
                     </div>
-                    {findingReportMd ? (
-                      <CodeBlock label="finding-report.md" code={findingReportMd} />
-                    ) : (
-                      <p className="text-xs text-slate-400">
-                        尚未生成单漏洞详细 Markdown 报告，可点击右上角即时生成。
-                      </p>
-                    )}
-                  </div>
+                  )}
                 </div>
-              )}
+              </div>
             </div>
           </div>
 

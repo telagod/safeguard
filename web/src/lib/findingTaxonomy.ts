@@ -412,3 +412,45 @@ export function severityDotClass(severity?: string): string {
   return SEVERITY_DOT_CLS[(severity || "info").toLowerCase()] || SEVERITY_DOT_CLS.info;
 }
 
+/** Strip noisy agent investigation process diary from legacy summaries, keeping key facts only. */
+export function distillKeySummary(raw?: string): string {
+  if (!raw) return "";
+  let s = raw.trim();
+  // Drop appended raw verifier suffix "| Live GitHub token for ..." (already rendered cleanly in valuation grid)
+  const pipeIdx = s.indexOf(" | ");
+  if (pipeIdx > 20) {
+    s = s.slice(0, pipeIdx).trim();
+  }
+  // Remove process-diary sentences like "此前 intent 17581 记录..." or "验证控制在 <=1 次"
+  s = s
+    .replace(/此前\s*intent\s*#?\d+[^。；\n]*[。；]?/gi, "")
+    .replace(/[（(][^()（）]*(?:未进一步枚举|验证控制在|≤\s*\d+\s*次|首次入库|从未入\s*finding)[^()（）]*[）)]/gi, "")
+    .replace(/20\d{2}-\d{2}-\d{2}T[\dx:.-]+Z?\s*本次\s*(?:GET|POST|PUT|HEAD)\s+https?:\/\/\S+\s*实测\s*HTTP\s*\d+[，,。；]?/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/[；;]\s*[。]/g, "。")
+    .trim();
+  return s || raw.trim();
+}
+
+const SECRET_PATTERNS: Array<{ label: string; re: RegExp }> = [
+  { label: "GitHub PAT", re: /\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
+  { label: "GitLab PAT", re: /\b(glpat-[A-Za-z0-9_-]{16,})\b/ },
+  { label: "OpenAI / LLM Key", re: /\b(sk-(?:proj-|or-v1-|ant-api\d+-|svcacct-)?[A-Za-z0-9_-]{20,})\b/ },
+  { label: "AWS Access Key", re: /\b(AKIA[0-9A-Z]{16})\b/ },
+  { label: "Google / Gemini Key", re: /\b(AIza[0-9A-Za-z_-]{30,})\b/ },
+  { label: "Slack Token", re: /\b(xox[baprs]-[0-9A-Za-z-]{16,})\b/ },
+];
+
+export function extractKeyCredential(f?: Finding | null): { label: string; value: string } | null {
+  if (!f) return null;
+  const hay = `${f.summary || ""}\n${typeof f.evidence === "string" ? f.evidence : JSON.stringify(f.evidence ?? {})}`;
+  for (const p of SECRET_PATTERNS) {
+    const m = p.re.exec(hay);
+    if (m && m[1]) {
+      return { label: p.label, value: m[1] };
+    }
+  }
+  return null;
+}
+
+

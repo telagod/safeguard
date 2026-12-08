@@ -18,16 +18,35 @@ pub async fn generate_finding_report(
     let f = &lineage.finding;
 
     let report = if let Some(prov) = provider {
-        let sys = "你是漏洞报告撰写专家。请基于提供的真实漏洞信息、血缘链与流量摘要，撰写专业、可复现、面向修复的 Markdown 漏洞报告（包含：概述、影响与危害、受影响资产、复现步骤与 PoC、证据、根因与修复建议）。严禁捏造未提供的请求或输出。";
+        let sys = "你是资深实战安全分析师，负责把单条战果整理成一份【极简、直击重点、说人话】的 Markdown 战果报告。\n\
+                   铁律：\n\
+                   1. 只写关键结论，绝不写排查过程！严禁出现时间戳流水账、intent 编号、\"此前未验\"、\"验证控制在 ≤1 次\"、\"本次调用 GET 返回 HTTP 200\"、\"首次入库\" 等内部操作过程废话。\n\
+                   2. 凭据/Token/Key/目标 URL 必须保持原始完整明文，严禁打码或截断，严禁捏造未提供的数据。\n\
+                   3. 严格按以下 4 个小节输出，语言克制直接，全文不超过 350 字（不含命令块）：\n\
+                      ## 结论\n（1-2 句人话说清是什么战果、位于哪个目标、当前是否有效）\n\
+                      ## 关键战果与权限\n（用短列表给出核心凭据/账号/余额/权限/影响面）\n\
+                      ## 复现命令\n（仅给出 1 条可直接复制执行的最小验证命令）\n\
+                      ## 处置建议\n（1-3 条直接可执行的修复动作）";
         let prompt = format!(
-            "漏洞 #{}: {} [{}]\n类型: {}\n摘要: {}\n证据: {}\n血缘节点数: {}\n关联资产: {}\n钉选流量: {}",
+            "战果 #{}: {} [严重度: {} | 活体: {} | 等级: {} | 领域: {}]\n\
+             类型: {}\n\
+             验证器: {}\n\
+             估值画像: {}\n\
+             原始摘要: {}\n\
+             原始证据: {}\n\
+             关联资产: {}\n\
+             关联流量: {}",
             f.id,
             f.title,
             f.severity.as_str(),
+            f.liveness,
+            f.value_tier,
+            f.domain,
             f.vuln_type,
+            f.verifier_id,
+            serde_json::to_string(&f.valuation).unwrap_or_default(),
             f.summary,
             f.evidence,
-            lineage.nodes.len(),
             serde_json::to_string(&lineage.assets).unwrap_or_default(),
             serde_json::to_string(&lineage.pinned_traffic).unwrap_or_default(),
         );
@@ -35,7 +54,7 @@ pub async fn generate_finding_report(
             system: sys.into(),
             messages: vec![Message::user(prompt)],
             tools: vec![],
-            max_tokens: Some(2048),
+            max_tokens: Some(1536),
             session_id: Some(format!("reporter-f{}", f.id)),
         };
         match prov.complete(&req).await {
@@ -59,26 +78,36 @@ fn render_fallback_markdown(lin: &safeguard_storage::exploration::FindingLineage
         .iter()
         .map(|a| format!("- `{}` ({}:{})", a.host, a.proto_or_method, a.port))
         .collect();
-    let traffic_str: Vec<String> = lin
-        .pinned_traffic
-        .iter()
-        .map(|t| format!("- `#{} {} {} -> HTTP {}`", t.id, t.method, t.url, t.status))
-        .collect();
+    let val_lines: Vec<String> = f
+        .valuation
+        .as_object()
+        .map(|obj| {
+            obj.iter()
+                .filter(|(k, _)| k.as_str() != "raw")
+                .take(8)
+                .map(|(k, v)| format!("- **{k}**: `{}`", v.to_string().trim_matches('"')))
+                .collect()
+        })
+        .unwrap_or_default();
 
     format!(
-        "# [{}] {}\n\n\
-         ## 概述\n{}\n\n\
-         ## 受影响资产\n{}\n\n\
-         ## 证据与 PoC\n```json\n{}\n```\n\n\
-         ## 关联流量证据\n{}\n\n\
-         ## 修复建议\n请结合漏洞类型 `{}` 实施最小权限校验、输入验证与安全配置加固，并通过复测确认。\n",
-        f.severity.as_str().to_uppercase(),
+        "## 结论\n**{}**（{} / {}）。{}\n\n\
+         ## 关键战果与权限\n{}\n{}\n\n\
+         ## 处置建议\n- 立即吊销或轮换受影响凭据 / 收紧目标接口访问控制，并在修复后执行复测确认。\n",
         f.title,
+        f.severity.as_str().to_uppercase(),
+        f.liveness,
         f.summary,
-        if assets_str.is_empty() { "- 见上下文".into() } else { assets_str.join("\n") },
-        serde_json::to_string_pretty(&f.evidence).unwrap_or_default(),
-        if traffic_str.is_empty() { "- 无绑定 HTTP 流量".into() } else { traffic_str.join("\n") },
-        f.vuln_type
+        if assets_str.is_empty() {
+            "- 关联目标见摘要".into()
+        } else {
+            assets_str.join("\n")
+        },
+        if val_lines.is_empty() {
+            String::new()
+        } else {
+            val_lines.join("\n")
+        },
     )
 }
 

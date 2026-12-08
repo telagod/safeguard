@@ -404,7 +404,7 @@ async fn try_llm_plain_report(
                铁律：\n\
                1. 先报战利品！将所有已复测可用或高可信实测可用的战利品放入 `loot_items` 数组，按可利用价值从高到低排列；已失效、无效候选、纯否定结论不要充数放进 `loot_items`。\n\
                2. 【绝对明文直出】`secret_plain` 和 `verify_cmd` 必须原原本本输出输入证据中的**完整明文**（API Key、Token、账号密码、Cookie、连接串、注入参数、后台 URL）——严禁打码（如 `****`、`***`）、严禁截断（`...`）、严禁输出 `<REDACTED>`、严禁脱敏或加密！\n\
-               3. 说人话！`what_is_it` / `what_can_it_do` / `how_to_use` / `next_steps` 直击实质，不写官话套话。\n\
+               3. 说人话、只写关键、不要过程！`what_is_it` / `what_can_it_do` / `how_to_use` / `next_steps` 必须直接写结论、影响、用法与处置，严禁写排查过程、时间线流水账、intent 编号、\"此前未验\"、\"验证控制在 ≤1 次\"、\"调用了什么工具\" 等过程废话。\n\
                4. 严格只返回 JSON 对象：\n\
                {\"title\":\"...\",\"risk_level\":\"critical|high|medium|low|info\",\
                \"loot_items\":[{\"finding_id\":123,\"kind\":\"api_key|credential|token|endpoint|database|admin_access|other\",\"title\":\"一句话战利品名称\",\"target\":\"端点或目标\",\"secret_plain\":\"完整未打码明文\",\"capability\":\"拿到后能干嘛\",\"verify_cmd\":\"可直接复制执行的完整明文命令\",\"verify_status\":\"retest_verified|observed_usable|unverified\",\"verify_proof\":\"实测返回证据\"}],\
