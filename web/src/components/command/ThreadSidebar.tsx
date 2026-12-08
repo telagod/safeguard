@@ -10,7 +10,11 @@ import {
   Trash2,
 } from "lucide-react";
 import { formatTimeAgo } from "../../lib/format";
-import { ConvSendingMeta, LiveTaskTicker, SidebarThreadFilter } from "../../stores/commandStore";
+import {
+  ConvSendingMeta,
+  LiveTaskTicker,
+  SidebarThreadFilter,
+} from "../../stores/commandStore";
 import { Conversation, DashboardSummary, Task } from "../../types";
 
 export type UnifiedThreadItem =
@@ -34,8 +38,8 @@ function taskStatusDotClass(status: string): string {
     return "bg-emerald-500 animate-pulse";
   if (status === "paused") return "bg-amber-500";
   if (status === "failed" || status === "timeout") return "bg-rose-500";
-  if (status === "completed") return "bg-[#1A1917] dark:bg-[#F3EFE6]";
-  return "bg-slate-400";
+  if (status === "completed") return "bg-inverse";
+  return "bg-ink-subtle";
 }
 
 /** Unified sidebar listing global chats and tasks strictly sorted by recent work time. */
@@ -88,7 +92,7 @@ export function ThreadSidebar({
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
+      <div className="p-2.5 border-b border-hairline space-y-2 shrink-0">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -110,7 +114,7 @@ export function ThreadSidebar({
         </div>
 
         <div className="relative">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             className="sg-input pl-8 pr-2.5 py-1 text-xs"
@@ -121,7 +125,7 @@ export function ThreadSidebar({
         </div>
       </div>
 
-      <div className="px-2 py-2 border-b border-slate-200/70 dark:border-slate-800/70 flex items-center gap-1 flex-wrap shrink-0">
+      <div className="px-2 py-2 border-b border-hairline flex items-center gap-1 flex-wrap shrink-0">
         {(
           [
             { key: "all", label: "全部" },
@@ -138,8 +142,8 @@ export function ThreadSidebar({
             onClick={() => onThreadFilterChange(chip.key)}
             className={`px-2 py-0.5 rounded text-[10.5px] font-medium tabular-nums transition-colors ${
               threadFilter === chip.key
-                ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
-                : "text-slate-500 dark:text-slate-400 hover:bg-[#EEEAE0]/80 dark:hover:bg-[#1E1D1A]"
+                ? "bg-inverse text-ink-inverse"
+                : "text-ink-muted hover:bg-hover hover:text-ink-primary"
             }`}
           >
             {chip.label}
@@ -153,11 +157,11 @@ export function ThreadSidebar({
       >
         {threads.length === 0 ? (
           threadFilter === "archived" ? (
-            <div className="py-8 px-2 text-center text-[11px] text-slate-400">
+            <div className="py-8 px-2 text-center text-[11px] text-ink-muted">
               {searchNeedle ? "无匹配归档会话或任务" : "暂无已归档会话或任务"}
             </div>
           ) : threadFilter === "running" ? (
-            <div className="py-8 px-2 text-center text-[11px] text-slate-400">
+            <div className="py-8 px-2 text-center text-[11px] text-ink-muted">
               当前暂无运行中任务
             </div>
           ) : (
@@ -166,8 +170,8 @@ export function ThreadSidebar({
               onClick={onStartNewGlobalChat}
               className={`w-full px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
                 selectedTaskId === null && activeConvId === null
-                  ? "bg-[#E9E4DA] dark:bg-[#24221F] text-slate-900 dark:text-[#F3EFE6] font-medium"
-                  : "text-slate-500 dark:text-slate-400 hover:bg-[#EEEAE0]/70 dark:hover:bg-[#1E1D1A]"
+                  ? "bg-active text-ink-primary font-medium"
+                  : "text-ink-muted hover:bg-hover"
               }`}
             >
               {searchNeedle
@@ -191,8 +195,8 @@ export function ThreadSidebar({
                   data-work-ts={u.workTs}
                   className={`group relative rounded-lg px-2.5 py-2 transition-colors ${
                     active
-                      ? "bg-[#E9E4DA] dark:bg-[#24221F] text-slate-900 dark:text-[#F3EFE6]"
-                      : "text-slate-700 dark:text-slate-300 hover:bg-[#EEEAE0]/70 dark:hover:bg-[#1E1D1A]"
+                      ? "bg-active text-ink-primary"
+                      : "text-ink-secondary hover:bg-hover/70"
                   }`}
                 >
                   <button
@@ -206,16 +210,16 @@ export function ThreadSidebar({
                       ) : boundCount > 0 ? (
                         <Gem className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                       ) : (
-                        <MessageSquare className="w-3 h-3 text-slate-400 shrink-0" />
+                        <MessageSquare className="w-3 h-3 text-ink-muted shrink-0" />
                       )}
                       <span className="text-xs font-medium truncate flex-1">
                         {c.title}
                       </span>
-                      <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0 group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
+                      <span className="text-[10px] font-mono tabular-nums text-ink-muted shrink-0 group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
                         {u.workTs > 0 ? formatTimeAgo(u.workTs) : ""}
                       </span>
                     </div>
-                    <div className="pl-[18px] mt-0.5 text-[10.5px] text-slate-400 truncate flex items-center gap-1.5">
+                    <div className="pl-[18px] mt-0.5 text-[10.5px] text-ink-muted truncate flex items-center gap-1.5">
                       <span>@{c.agent_key || "dispatcher"}</span>
                       {boundCount > 0 ? (
                         <span className="text-emerald-700 dark:text-emerald-300 font-medium">
@@ -225,7 +229,9 @@ export function ThreadSidebar({
                         <span>· 全局对话</span>
                       )}
                       {isThinking ? (
-                        <span className="text-emerald-600 dark:text-emerald-400">· 回复中...</span>
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          · 回复中...
+                        </span>
                       ) : null}
                       {c.archived ? " · 已归档" : ""}
                     </div>
@@ -233,9 +239,7 @@ export function ThreadSidebar({
 
                   <div
                     className={`absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded px-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-within:opacity-100 transition-opacity ${
-                      active
-                        ? "bg-[#E9E4DA] dark:bg-[#24221F]"
-                        : "bg-[#EEEAE0] dark:bg-[#1E1D1A]"
+                      active ? "bg-active" : "bg-hover"
                     }`}
                   >
                     <button
@@ -244,7 +248,7 @@ export function ThreadSidebar({
                         e.stopPropagation();
                         onArchiveConv(c.id, !c.archived);
                       }}
-                      className="p-1 rounded text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                      className="p-1 rounded text-ink-muted hover:text-ink-primary transition-colors"
                       title={c.archived ? "取消归档对话" : "归档对话"}
                       aria-label={
                         c.archived
@@ -264,7 +268,7 @@ export function ThreadSidebar({
                         e.stopPropagation();
                         onDeleteConv(c.id);
                       }}
-                      className="p-1 rounded text-slate-400 hover:text-rose-500 transition-colors"
+                      className="p-1 rounded text-ink-muted hover:text-rose-500 transition-colors"
                       title="删除对话"
                       aria-label={`删除对话 ${c.title}`}
                     >
@@ -287,8 +291,8 @@ export function ThreadSidebar({
                 data-work-ts={u.workTs}
                 className={`group relative rounded-lg px-2.5 py-2 transition-colors ${
                   active
-                    ? "bg-[#E9E4DA] dark:bg-[#24221F] text-slate-900 dark:text-[#F3EFE6]"
-                    : "text-slate-700 dark:text-slate-300 hover:bg-[#EEEAE0]/70 dark:hover:bg-[#1E1D1A]"
+                    ? "bg-active text-ink-primary"
+                    : "text-ink-secondary hover:bg-hover/70"
                 }`}
               >
                 <button
@@ -305,7 +309,7 @@ export function ThreadSidebar({
                     <span className="text-xs font-medium truncate flex-1">
                       #{t.id} {t.title}
                     </span>
-                    <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0 group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
+                    <span className="text-[10px] font-mono tabular-nums text-ink-muted shrink-0 group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
                       {u.workTs > 0 ? formatTimeAgo(u.workTs) : ""}
                     </span>
                   </div>
@@ -315,7 +319,7 @@ export function ThreadSidebar({
                         {tk.worker} · {tk.tool || tk.kind}
                       </span>
                     ) : (
-                      <span className="text-slate-400 tabular-nums font-mono">
+                      <span className="text-ink-muted tabular-nums font-mono">
                         第{t.round_no}轮 · {t.max_workers}W
                         {fStat && fStat.total > 0 ? ` · ${fStat.total}发现` : ""}
                         {t.archived ? " · 已归档" : ""}
@@ -326,9 +330,7 @@ export function ThreadSidebar({
 
                 <div
                   className={`absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded px-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-within:opacity-100 transition-opacity ${
-                    active
-                      ? "bg-[#E9E4DA] dark:bg-[#24221F]"
-                      : "bg-[#EEEAE0] dark:bg-[#1E1D1A]"
+                    active ? "bg-active" : "bg-hover"
                   }`}
                 >
                   <button
@@ -337,7 +339,7 @@ export function ThreadSidebar({
                       e.stopPropagation();
                       onArchiveTask(t.id, !t.archived);
                     }}
-                    className="p-1 rounded text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                    className="p-1 rounded text-ink-muted hover:text-ink-primary transition-colors"
                     title={t.archived ? "取消归档任务" : "归档任务"}
                     aria-label={
                       t.archived
@@ -358,7 +360,7 @@ export function ThreadSidebar({
         )}
       </div>
 
-      <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 shrink-0">
+      <div className="p-2.5 border-t border-hairline shrink-0">
         <button
           type="button"
           onClick={onOpenTasksDrawer}
@@ -368,7 +370,7 @@ export function ThreadSidebar({
             <Layers className="w-3.5 h-3.5" />
             <span>任务队列与并行管理</span>
           </span>
-          <span className="font-mono text-[11px] text-slate-400">
+          <span className="font-mono text-[11px] text-ink-muted">
             ({totalTaskCount})
           </span>
         </button>

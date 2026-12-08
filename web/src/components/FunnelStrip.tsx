@@ -131,7 +131,7 @@ export const FunnelStrip: React.FC<FunnelStripProps> = ({
       <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Filter className="w-3.5 h-3.5 text-emerald-500" />
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
             智能验证漏斗 · Gate 1 / Stage 2 纯 Rust 引擎 / Gate 3
           </span>
         </div>
@@ -161,7 +161,7 @@ export const FunnelStrip: React.FC<FunnelStripProps> = ({
               type="button"
               disabled={busy}
               onClick={() => void startSweep()}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-medium transition-colors"
               title="全自动重整旧资产分类、补齐血缘并执行 Stage 2/3 复测"
             >
               <Play className="w-2.5 h-2.5 text-emerald-500 fill-current" />
@@ -182,7 +182,7 @@ export const FunnelStrip: React.FC<FunnelStripProps> = ({
             <button
               type="button"
               onClick={onOpenFindings}
-              className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium"
+              className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-medium"
             >
               白盒证据链 →
             </button>
@@ -191,7 +191,7 @@ export const FunnelStrip: React.FC<FunnelStripProps> = ({
       </div>
 
       {sweep && !sweep.running && sweep.phase === "completed" && sweep.processed_findings > 0 && (
-        <div className="px-4 py-1.5 border-b border-[var(--border-hairline)] bg-emerald-500/5 text-[11px] font-mono text-[var(--text-secondary)] flex flex-wrap items-center gap-x-4 gap-y-1">
+        <div className="px-4 py-1.5 border-b border-[var(--border-hairline)] bg-emerald-500/5 text-[11px] font-mono text-[var(--ink-secondary)] flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="text-emerald-700 dark:text-emerald-300 font-medium">
             最近自动整理复测完成：
           </span>
@@ -208,15 +208,15 @@ export const FunnelStrip: React.FC<FunnelStripProps> = ({
 
       <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-hairline)]">
         <div className="px-4 py-3">
-          <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
+          <div className="text-[11px] text-[var(--ink-muted)] flex items-center gap-1.5">
             <Sparkles className="w-3 h-3 text-sky-500" />
             候选 / 验证中
           </div>
           <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+            <span className="text-xl font-semibold tabular-nums text-[var(--ink-primary)]">
               {inFlight}
             </span>
-            <span className="text-[11px] text-[var(--text-muted)]">总计 {funnel.total}</span>
+            <span className="text-[11px] text-[var(--ink-muted)]">总计 {funnel.total}</span>
           </div>
         </div>
 
@@ -229,7 +229,7 @@ export const FunnelStrip: React.FC<FunnelStripProps> = ({
             <span className="text-xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
               {verifiedLive}
             </span>
-            <span className="text-[11px] font-mono text-[var(--text-muted)]">
+            <span className="text-[11px] font-mono text-[var(--ink-muted)]">
               P0:{funnel.p0} · P1:{funnel.p1}
             </span>
           </div>
@@ -241,41 +241,41 @@ export const FunnelStrip: React.FC<FunnelStripProps> = ({
             待复核 / 深度复测
           </div>
           <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+            <span className="text-xl font-semibold tabular-nums text-[var(--ink-primary)]">
               {reviewQueue}
             </span>
-            <span className="text-[11px] text-[var(--text-muted)]">Stage 3</span>
+            <span className="text-[11px] text-[var(--ink-muted)]">Stage 3</span>
           </div>
         </div>
 
         <div className="px-4 py-3">
-          <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
+          <div className="text-[11px] text-[var(--ink-muted)] flex items-center gap-1.5">
             <Skull className="w-3 h-3 text-slate-400" />
             已过滤死链/无额
           </div>
           <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-xl font-semibold tabular-nums text-[var(--text-secondary)]">
+            <span className="text-xl font-semibold tabular-nums text-[var(--ink-secondary)]">
               {deadFiltered}
             </span>
-            <span className="text-[11px] text-[var(--text-muted)]">
+            <span className="text-[11px] text-[var(--ink-muted)]">
               无额:{funnel.exhausted} · 吊销:{funnel.revoked}
             </span>
           </div>
         </div>
 
         <div className="px-4 py-3 col-span-2 sm:col-span-1">
-          <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
+          <div className="text-[11px] text-[var(--ink-muted)] flex items-center gap-1.5">
             <Flame className="w-3 h-3 text-rose-500" />
             领域活体分布
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1">
             {funnel.by_domain.length === 0 ? (
-              <span className="text-[11px] text-[var(--text-muted)]">暂无数据</span>
+              <span className="text-[11px] text-[var(--ink-muted)]">暂无数据</span>
             ) : (
               funnel.by_domain.slice(0, 4).map((d) => (
                 <span
                   key={d.domain}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-[var(--bg-subtle)] text-[var(--ink-secondary)]"
                 >
                   {DOMAIN_LABELS[d.domain] || d.domain}
                   <span className="text-emerald-600 dark:text-emerald-400 font-semibold">

@@ -5,7 +5,6 @@ import {
   ChevronsRight,
   Database,
   FileText,
-  Flame,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -16,15 +15,14 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Sun,
   X,
 } from "lucide-react";
 import { PageId } from "../types";
 
-const NAV_COMPACT_KEY = "safeguard_nav_compact";
+const NAV_COMPACT_KEY = "safeguard_nav_compact_v2";
 
-const NAV_ITEMS: Array<{
+export const NAV_ITEMS: Array<{
   id: PageId;
   label: string;
   section: "ops" | "config";
@@ -38,10 +36,24 @@ const NAV_ITEMS: Array<{
   { id: "settings", label: "平台设置", section: "config", icon: Settings },
 ];
 
+function getInitialCompactPref(): boolean {
+  try {
+    const saved = localStorage.getItem(NAV_COMPACT_KEY);
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+    if (typeof window !== "undefined") {
+      return window.innerWidth < 1280;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** Unified fixed-viewport application shell (zero layout jump across routes). */
 export function AppShell({
   page,
   onNavigate,
-  onJumpHighPriorityAssets,
   onOpenCommandPalette,
   theme,
   onToggleTheme,
@@ -54,12 +66,10 @@ export function AppShell({
   onOpenApprovals,
   runningTasks,
   sseOnline,
-  fullBleed = false,
   children,
 }: {
   page: PageId;
   onNavigate: (p: PageId) => void;
-  onJumpHighPriorityAssets?: () => void;
   onOpenCommandPalette?: () => void;
   theme: "dark" | "light";
   onToggleTheme: () => void;
@@ -72,21 +82,10 @@ export function AppShell({
   onOpenApprovals?: () => void;
   runningTasks: number;
   sseOnline: boolean;
-  fullBleed?: boolean;
   children: ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [compactPref, setCompactPref] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(NAV_COMPACT_KEY);
-      if (saved === "0") return false;
-      return true;
-    } catch {
-      return true;
-    }
-  });
-
-  const isCompactDesktop = fullBleed && compactPref;
+  const [compactPref, setCompactPref] = useState<boolean>(getInitialCompactPref);
 
   const toggleCompactPref = () => {
     setCompactPref((prev) => {
@@ -103,29 +102,36 @@ export function AppShell({
   const opsItems = NAV_ITEMS.filter((i) => i.section === "ops");
   const cfgItems = NAV_ITEMS.filter((i) => i.section === "config");
 
-  const getBadge = (id: PageId): { count: number; cls: string } => {
+  const getBadge = (id: PageId): { count: number; cls: string; dotCls: string } => {
     if (id === "reports" && unreadReports > 0) {
-      return { count: unreadReports, cls: "bg-rose-600 text-white" };
+      return {
+        count: unreadReports,
+        cls: "bg-rose-600 text-white",
+        dotCls: "bg-rose-600 text-white",
+      };
     }
     if (id === "assets" && highPriorityCount > 0) {
       return {
         count: highPriorityCount,
         cls: "bg-orange-500/15 text-orange-700 dark:text-orange-300 border border-orange-500/30",
+        dotCls: "bg-orange-500 text-white",
       };
     }
     if (id === "agents" && pendingEvolution > 0) {
       return {
         count: pendingEvolution,
         cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30",
+        dotCls: "bg-amber-500 text-slate-950",
       };
     }
     if (id === "command" && runningTasks > 0) {
       return {
         count: runningTasks,
         cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30",
+        dotCls: "bg-emerald-500 text-slate-950",
       };
     }
-    return { count: 0, cls: "" };
+    return { count: 0, cls: "", dotCls: "" };
   };
 
   const renderNavItem = (item: (typeof NAV_ITEMS)[number], compact: boolean) => {
@@ -146,22 +152,14 @@ export function AppShell({
           }}
           className={`relative w-9 h-9 mx-auto rounded-lg flex items-center justify-center transition-colors ${
             active
-              ? "bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F]"
-              : "text-slate-500 dark:text-slate-400 hover:bg-[var(--bg-subtle)] hover:text-slate-900 dark:hover:text-slate-100"
+              ? "bg-inverse text-ink-inverse"
+              : "text-ink-muted hover:bg-subtle hover:text-ink-primary"
           }`}
         >
           <Icon className="w-[17px] h-[17px]" />
           {badge.count > 0 && (
             <span
-              className={`absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-bold tabular-nums flex items-center justify-center ring-2 ring-[var(--bg-surface)] ${
-                item.id === "reports"
-                  ? "bg-rose-600 text-white"
-                  : item.id === "assets"
-                  ? "bg-orange-500 text-white"
-                  : item.id === "command"
-                  ? "bg-emerald-500 text-slate-950"
-                  : "bg-amber-500 text-slate-950"
-              }`}
+              className={`absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-bold tabular-nums flex items-center justify-center ring-2 ring-surface ${badge.dotCls}`}
             >
               {badge.count > 99 ? "99" : badge.count}
             </span>
@@ -180,18 +178,18 @@ export function AppShell({
         }}
         className={`group relative w-full flex items-center gap-2.5 px-2.5 h-9 rounded-lg text-left transition-colors ${
           active
-            ? "bg-[var(--bg-subtle)] text-slate-900 dark:text-[#F3F1EC] font-semibold"
-            : "text-slate-600 dark:text-slate-400 hover:bg-[var(--bg-subtle)]/70 hover:text-slate-900 dark:hover:text-slate-100 font-medium"
+            ? "bg-subtle text-ink-primary font-semibold"
+            : "text-ink-secondary hover:bg-subtle/70 hover:text-ink-primary font-medium"
         }`}
       >
         {active && (
-          <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r-full bg-[#141413] dark:bg-[#F3F1EC]" />
+          <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r-full bg-inverse" />
         )}
         <Icon
           className={`w-4 h-4 shrink-0 ${
             active
-              ? "text-slate-900 dark:text-[#F3F1EC]"
-              : "text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200"
+              ? "text-ink-primary"
+              : "text-ink-muted group-hover:text-ink-primary"
           }`}
         />
         <span className="text-[13px] truncate flex-1">{item.label}</span>
@@ -212,8 +210,8 @@ export function AppShell({
       <div
         className={
           compact
-            ? "h-12 border-b border-[var(--border-hairline)] flex items-center justify-center"
-            : "h-12 px-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between"
+            ? "h-12 border-b border-hairline flex items-center justify-center shrink-0"
+            : "h-12 px-3.5 border-b border-hairline flex items-center justify-between shrink-0"
         }
       >
         <button
@@ -222,20 +220,20 @@ export function AppShell({
           className={`flex items-center ${compact ? "justify-center" : "gap-2.5 min-w-0"}`}
           title={sseOnline ? "Safeguard · 实时流在线" : "Safeguard · 正在重连"}
         >
-          <div className="relative w-7 h-7 rounded-lg bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F] flex items-center justify-center shrink-0">
+          <div className="relative w-7 h-7 rounded-lg bg-inverse text-ink-inverse flex items-center justify-center shrink-0">
             <ShieldCheck className="w-4 h-4" />
             <span
-              className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[var(--bg-surface)] ${
+              className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-surface ${
                 sseOnline ? "bg-emerald-500" : "bg-amber-400 animate-pulse"
               }`}
             />
           </div>
           {!compact && (
             <div className="min-w-0 text-left">
-              <div className="font-semibold text-[13.5px] tracking-[-0.02em] text-slate-900 dark:text-[#F3F1EC] leading-none">
+              <div className="font-semibold text-[13.5px] tracking-[-0.02em] text-ink-primary leading-none">
                 Safeguard
               </div>
-              <div className="text-[10.5px] font-mono text-slate-400 mt-0.5 leading-none">
+              <div className="text-[10.5px] font-mono text-ink-muted mt-0.5 leading-none">
                 {sseOnline ? "LIVE · SECOPS" : "RECONNECTING"}
               </div>
             </div>
@@ -246,7 +244,8 @@ export function AppShell({
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
-            className="lg:hidden p-1 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+            className="lg:hidden p-1 rounded-md text-ink-muted hover:text-ink-primary"
+            aria-label="关闭菜单"
           >
             <X className="w-4 h-4" />
           </button>
@@ -255,14 +254,14 @@ export function AppShell({
 
       {/* Quick Command Search Trigger */}
       {onOpenCommandPalette && (
-        <div className={compact ? "px-2 pt-2.5" : "px-3 pt-3"}>
+        <div className={compact ? "px-2 pt-2.5 shrink-0" : "px-3 pt-3 shrink-0"}>
           {compact ? (
             <button
               type="button"
               onClick={onOpenCommandPalette}
               title="快速搜索与跳转 (⌘K)"
               aria-label="打开命令面板"
-              className="w-9 h-8 mx-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 hover:bg-[var(--bg-subtle)] text-slate-500 dark:text-slate-400 flex items-center justify-center transition-colors"
+              className="w-9 h-8 mx-auto rounded-lg border border-hairline bg-subtle/60 hover:bg-subtle text-ink-muted hover:text-ink-primary flex items-center justify-center transition-colors"
             >
               <Search className="w-3.5 h-3.5" />
             </button>
@@ -270,7 +269,7 @@ export function AppShell({
             <button
               type="button"
               onClick={onOpenCommandPalette}
-              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 hover:bg-[var(--bg-subtle)] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2 text-xs transition-colors"
+              className="w-full h-8 px-2.5 rounded-lg border border-hairline bg-subtle/60 hover:bg-subtle text-ink-muted hover:text-ink-primary flex items-center justify-between gap-2 text-xs transition-colors"
             >
               <span className="inline-flex items-center gap-1.5 truncate">
                 <Search className="w-3.5 h-3.5 shrink-0" />
@@ -283,20 +282,34 @@ export function AppShell({
       )}
 
       {/* Navigation Sections */}
-      <nav className={`flex-1 overflow-y-auto ${compact ? "py-3 px-2 space-y-1.5" : "px-3 py-3 space-y-4"}`}>
+      <nav
+        className={`flex-1 overflow-y-auto ${
+          compact ? "py-3 px-2 space-y-1.5" : "px-3 py-3 space-y-4"
+        }`}
+      >
         <div className={compact ? "space-y-1.5" : "space-y-0.5"}>
           {!compact && <div className="px-2.5 pb-1 sg-kicker">作战视图</div>}
           {opsItems.map((it) => renderNavItem(it, compact))}
         </div>
 
-        <div className={compact ? "pt-2 border-t border-[var(--border-hairline)] space-y-1.5" : "space-y-0.5"}>
+        <div
+          className={
+            compact
+              ? "pt-2 border-t border-hairline space-y-1.5"
+              : "space-y-0.5"
+          }
+        >
           {!compact && <div className="px-2.5 pb-1 sg-kicker">编排与平台</div>}
           {cfgItems.map((it) => renderNavItem(it, compact))}
         </div>
       </nav>
 
       {/* Footer Controls */}
-      <div className={`${compact ? "p-2 space-y-1.5" : "p-3 space-y-2"} border-t border-[var(--border-hairline)]`}>
+      <div
+        className={`${
+          compact ? "p-2 space-y-1.5" : "p-3 space-y-2"
+        } border-t border-hairline shrink-0`}
+      >
         {pendingApprovals > 0 && onOpenApprovals && (
           compact ? (
             <button
@@ -330,30 +343,32 @@ export function AppShell({
 
         {compact ? (
           <div className="flex flex-col items-center gap-1">
-            {fullBleed && (
-              <button
-                type="button"
-                onClick={toggleCompactPref}
-                className="hidden lg:inline-flex w-9 h-8 items-center justify-center rounded-lg hover:bg-[var(--bg-subtle)] text-slate-500 dark:text-slate-400 transition-colors"
-                title="展开侧栏"
-                aria-label="展开侧栏"
-              >
-                <ChevronsRight className="w-4 h-4" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={toggleCompactPref}
+              className="hidden lg:inline-flex w-9 h-8 items-center justify-center rounded-lg hover:bg-subtle text-ink-muted hover:text-ink-primary transition-colors"
+              title="展开导航栏"
+              aria-label="展开导航栏"
+            >
+              <ChevronsRight className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={onToggleTheme}
-              className="w-9 h-8 inline-flex items-center justify-center rounded-lg hover:bg-[var(--bg-subtle)] text-slate-500 dark:text-slate-400 transition-colors"
+              className="w-9 h-8 inline-flex items-center justify-center rounded-lg hover:bg-subtle text-ink-muted hover:text-ink-primary transition-colors"
               title={theme === "dark" ? "切换暖白浅色" : "切换炭黑暗色"}
               aria-label="切换主题"
             >
-              {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {theme === "dark" ? (
+                <Sun className="w-4 h-4" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
             </button>
             <button
               type="button"
               onClick={onRefresh}
-              className="w-9 h-8 inline-flex items-center justify-center rounded-lg hover:bg-[var(--bg-subtle)] text-slate-500 dark:text-slate-400 transition-colors"
+              className="w-9 h-8 inline-flex items-center justify-center rounded-lg hover:bg-subtle text-ink-muted hover:text-ink-primary transition-colors"
               title="刷新数据"
               aria-label="刷新数据"
             >
@@ -362,7 +377,7 @@ export function AppShell({
             <button
               type="button"
               onClick={onLogout}
-              className="w-9 h-8 inline-flex items-center justify-center rounded-lg hover:bg-rose-500/10 text-slate-400 hover:text-rose-500 transition-colors"
+              className="w-9 h-8 inline-flex items-center justify-center rounded-lg hover:bg-rose-500/10 text-ink-muted hover:text-rose-500 transition-colors"
               title="退出登录"
               aria-label="退出登录"
             >
@@ -370,18 +385,16 @@ export function AppShell({
             </button>
           </div>
         ) : (
-          <div className="space-y-1.5">
-            {fullBleed && (
-              <button
-                type="button"
-                onClick={toggleCompactPref}
-                className="hidden lg:flex w-full sg-btn-ghost text-xs py-1 justify-between px-2"
-                title="收起为图标轨"
-              >
-                <span>收起导航</span>
-                <ChevronsLeft className="w-3.5 h-3.5" />
-              </button>
-            )}
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={toggleCompactPref}
+              className="hidden lg:flex w-full sg-btn-ghost text-xs py-1 justify-between px-2"
+              title="收起为图标轨"
+            >
+              <span>收起导航</span>
+              <ChevronsLeft className="w-3.5 h-3.5" />
+            </button>
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -424,20 +437,14 @@ export function AppShell({
   const activeNav = NAV_ITEMS.find((n) => n.id === page) ?? NAV_ITEMS[0];
 
   return (
-    <div
-      className={
-        fullBleed
-          ? "h-screen supports-[height:100dvh]:h-dvh overflow-hidden flex bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
-          : "min-h-screen flex bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
-      }
-    >
-      {/* Desktop Rail */}
+    <div className="h-screen supports-[height:100dvh]:h-dvh overflow-hidden flex bg-canvas text-ink-primary">
+      {/* Unified Desktop Rail (never auto-jumps width across routes) */}
       <aside
-        className={`hidden lg:flex shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] sticky top-0 h-screen transition-[width] duration-150 ${
-          isCompactDesktop ? "w-[56px]" : "w-[216px]"
+        className={`hidden lg:flex shrink-0 flex-col border-r border-hairline bg-surface h-full transition-[width] duration-150 ${
+          compactPref ? "w-[56px]" : "w-[216px]"
         }`}
       >
-        {renderNavContent(isCompactDesktop)}
+        {renderNavContent(compactPref)}
       </aside>
 
       {/* Mobile Drawer */}
@@ -447,35 +454,26 @@ export function AppShell({
             className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative z-10 w-60 max-w-[82vw] bg-[var(--bg-surface)] border-r border-[var(--border-hairline)] h-full">
+          <aside className="relative z-10 w-60 max-w-[82vw] bg-surface border-r border-hairline h-full">
             {renderNavContent(false)}
           </aside>
         </div>
       )}
 
-      {/* Main Content */}
-      <div
-        className={
-          fullBleed
-            ? "flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
-            : "flex-1 min-w-0 flex flex-col"
-        }
-      >
-        <header
-          className={`${
-            fullBleed ? "lg:hidden" : ""
-          } sticky top-0 z-30 h-12 px-4 sm:px-6 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0`}
-        >
+      {/* Main Content Viewport */}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+        {/* Mobile-only top header (desktop eliminates redundant top chrome) */}
+        <header className="lg:hidden h-12 px-4 border-b border-hairline bg-surface/95 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="lg:hidden p-1.5 rounded-lg border border-[var(--border-hairline)] text-slate-600 dark:text-slate-300"
+              className="p-1.5 rounded-lg border border-hairline text-ink-secondary"
               aria-label="打开菜单"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-[#F3F1EC] truncate">
+            <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-ink-primary truncate">
               {activeNav.label}
             </span>
           </div>
@@ -485,51 +483,17 @@ export function AppShell({
               <button
                 type="button"
                 onClick={onOpenApprovals}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/35 hover:bg-rose-500/20 transition-colors"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/35"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                <span>{pendingApprovals} 待审批</span>
+                <span>{pendingApprovals}</span>
               </button>
             )}
-
-            {highPriorityCount > 0 && page !== "assets" && onJumpHighPriorityAssets && (
-              <button
-                type="button"
-                onClick={onJumpHighPriorityAssets}
-                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-orange-500/10 text-orange-700 dark:text-orange-300 border border-orange-500/25 hover:bg-orange-500/18 transition-colors tabular-nums"
-              >
-                <Flame className="w-3.5 h-3.5" />
-                <span>{highPriorityCount} 高优待打</span>
-              </button>
-            )}
-
-            {unreadReports > 0 && page !== "reports" && (
-              <button
-                type="button"
-                onClick={() => onNavigate("reports")}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25 hover:bg-rose-500/18 transition-colors tabular-nums"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>{unreadReports} 未读战果</span>
-              </button>
-            )}
-
-            {pendingEvolution > 0 && page !== "agents" && (
-              <button
-                type="button"
-                onClick={() => onNavigate("agents")}
-                className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 hover:bg-amber-500/18 transition-colors tabular-nums"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{pendingEvolution} 进化待审</span>
-              </button>
-            )}
-
             {onOpenCommandPalette && (
               <button
                 type="button"
                 onClick={onOpenCommandPalette}
-                className="lg:hidden p-1.5 rounded-lg border border-[var(--border-hairline)] text-slate-500"
+                className="p-1.5 rounded-lg border border-hairline text-ink-muted"
                 aria-label="命令面板"
               >
                 <Search className="w-4 h-4" />
@@ -538,15 +502,26 @@ export function AppShell({
           </div>
         </header>
 
-        <main
-          className={
-            fullBleed
-              ? "flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
-              : "flex-1 min-w-0 px-4 py-5 sm:px-6 sm:py-6 max-w-[1520px] w-full mx-auto"
-          }
-        >
+        <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
           {children}
         </main>
+      </div>
+    </div>
+  );
+}
+
+/** Single-scroll container helper for flow pages inside the fixed AppShell. */
+export function PageScrollBody({
+  children,
+  maxWidth = "max-w-[1440px]",
+}: {
+  children: ReactNode;
+  maxWidth?: string;
+}) {
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className={`${maxWidth} w-full mx-auto px-4 py-5 sm:px-6 sm:py-6`}>
+        {children}
       </div>
     </div>
   );

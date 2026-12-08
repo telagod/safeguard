@@ -13,18 +13,13 @@ import {
   MissionTimeline,
 } from "../components/MissionTimeline";
 import { MentionItem, OmniComposer } from "../components/OmniComposer";
-import { SteerTargetInfo, SwarmPulseStrip } from "../components/SwarmPulseStrip";
-import {
-  AllTasksDrawer,
-  DispatchTaskModal,
-} from "../components/TaskControlModals";
+import type { SteerTargetInfo } from "../features/command/timelineModel";
 import { useCommandActions } from "../hooks/useCommandActions";
 import {
   refreshTaskActivityIncremental,
   useArchiveConvMutation,
   useArchiveTaskMutation,
   useBoundFindingsQuery,
-  useCollectionsQuery,
   useCommandSseSync,
   useConvMessagesQuery,
   useDeleteConvMutation,
@@ -35,16 +30,14 @@ import {
   useTasksQuery,
   useUpdateTaskWorkersMutation,
 } from "../hooks/useCommandData";
+import { useHighPriorityAssetsQuery } from "../hooks/useGlobalQueries";
 import { api } from "../lib/api";
 import { buildFindingSessionTitle } from "../lib/findingTaxonomy";
-import { workerOrderWeight } from "../lib/format";
-import {
-  fetchHighPriorityAssets,
-  formatAssetTarget,
-  ScoredAsset,
-} from "../lib/priority";
+import { formatAssetTarget } from "../lib/priority";
 import { qk, queryClient } from "../lib/queryClient";
+import { navigateTo, useRoute } from "../lib/router";
 import { useCommandStore } from "../stores/commandStore";
+import { useUiStore } from "../stores/uiStore";
 import {
   AgentRecord,
   Asset,
@@ -66,11 +59,6 @@ const INTENT_STATE_PRIORITY: Record<string, number> = {
 /** Orchestration workspace uniting chat threads, task execution, steering & loot workbench. */
 export function CommandCenterPage({
   summary,
-  refreshSignal,
-  initialTaskId,
-  onClearInitialTask,
-  initialConvId,
-  onClearInitialConv,
   onRefresh,
   onNavigate,
   onJumpHighPriorityAssets,
@@ -78,25 +66,21 @@ export function CommandCenterPage({
   notify,
 }: {
   summary: DashboardSummary | null;
-  refreshSignal: number;
-  initialTaskId?: number | null;
-  onClearInitialTask?: () => void;
-  initialConvId?: number | null;
-  onClearInitialConv?: () => void;
   onRefresh: () => void;
   onNavigate: (p: PageId) => void;
   onJumpHighPriorityAssets?: () => void;
   onOpenAgentBuilder: () => void;
   notify: (kind: "success" | "error" | "info", msg: string) => void;
 }) {
+  const { params } = useRoute();
+  const openDispatch = useUiStore((s) => s.openDispatch);
+  const openTasksDrawer = useUiStore((s) => s.openTasksDrawer);
+
   const {
     desktopSidebarOpen,
     mobileSidebarOpen,
     peekDrawer,
     feedTab,
-    allViewMode,
-    dispatchOpen,
-    tasksDrawerOpen,
     threadSearch,
     threadFilter,
     selectedTaskId,
@@ -106,18 +90,13 @@ export function CommandCenterPage({
     taskSendMode,
     steerTarget,
     contextRef,
-    workerFilter,
     liveStreamPaused,
     liveTaskTicker,
     sendingByConv,
-    scrollTriggerToken,
     setMobileSidebarOpen,
     toggleSidebar,
     setPeekDrawer,
     setFeedTab,
-    setAllViewMode,
-    setDispatchOpen,
-    setTasksDrawerOpen,
     setThreadSearch,
     setThreadFilter,
     setActiveConvId,
@@ -126,8 +105,6 @@ export function CommandCenterPage({
     setTaskSendMode,
     setSteerTarget,
     setContextRef,
-    setWorkerFilter,
-    setLiveStreamPaused,
     mergeLiveTickers,
     bumpScroll,
     selectTask,
@@ -148,27 +125,11 @@ export function CommandCenterPage({
   const [activityDetailCache, setActivityDetailCache] = useState<Record<number, string>>({});
   const [loadingActivityDetailId, setLoadingActivityDetailId] = useState<number | null>(null);
   const [copiedSecretKey, setCopiedSecretKey] = useState<string | null>(null);
-  const [highPriorityAssets, setHighPriorityAssets] = useState<ScoredAsset[]>([]);
-  const [loadingHighPriority, setLoadingHighPriority] = useState(false);
   const [dispatchingAssetId, setDispatchingAssetId] = useState<number | null>(null);
 
-  useEffect(() => {
-    if (selectedTaskId !== null) return;
-    const ac = new AbortController();
-    setLoadingHighPriority(true);
-    void fetchHighPriorityAssets({
-      onlyUnprocessed: true,
-      perCategoryLimit: 18,
-      signal: ac.signal,
-    })
-      .then((rows) => {
-        if (!ac.signal.aborted) setHighPriorityAssets(rows);
-      })
-      .finally(() => {
-        if (!ac.signal.aborted) setLoadingHighPriority(false);
-      });
-    return () => ac.abort();
-  }, [selectedTaskId, refreshSignal]);
+  const highPriorityQuery = useHighPriorityAssetsQuery(selectedTaskId === null, true);
+  const highPriorityAssets = highPriorityQuery.data ?? [];
+  const loadingHighPriority = highPriorityQuery.isLoading;
 
   const handleDispatchHighPriorityAsset = useCallback(
     async (asset: Asset) => {
@@ -186,6 +147,7 @@ export function CommandCenterPage({
         void queryClient.invalidateQueries({ queryKey: qk.tasks });
         onRefresh();
         selectTask(res.id, res.status);
+        navigateTo("command", { task: res.id }, { replace: false });
       } catch (err) {
         notify("error", err instanceof Error ? err.message : "派发排查任务失败");
       } finally {
@@ -210,11 +172,9 @@ export function CommandCenterPage({
 
   const tasksQuery = useTasksQuery();
   const convsQuery = useGlobalConversationsQuery();
-  const collectionsQuery = useCollectionsQuery(dispatchOpen);
 
   const allTasks = tasksQuery.data ?? [];
   const conversations = convsQuery.data ?? [];
-  const collections = collectionsQuery.data ?? [];
   const loadingTasks = tasksQuery.isLoading;
 
   const agents = summary?.agents ?? [];
@@ -325,32 +285,6 @@ export function CommandCenterPage({
     }
   }, [selectedTaskId, taskActivity, mergeLiveTickers]);
 
-  const lastRefreshRef = useRef(refreshSignal);
-  useEffect(() => {
-    if (lastRefreshRef.current !== refreshSignal) {
-      lastRefreshRef.current = refreshSignal;
-      void queryClient.invalidateQueries({ queryKey: qk.tasks });
-      void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
-    }
-  }, [refreshSignal]);
-
-  const handleMilestone = useCallback((m: LiveFindingMilestone) => {
-    setLiveFindingDelta((d) => d + 1);
-    if (m.finding_id > 0) {
-      setLiveMilestones((prev) => {
-        if (prev.some((x) => x.finding_id === m.finding_id)) return prev;
-        return [...prev, m].slice(-20);
-      });
-    }
-  }, []);
-
-  useCommandSseSync({
-    selectedTaskId,
-    feedTab,
-    liveStreamPaused,
-    onMilestone: handleMilestone,
-  });
-
   useEffect(() => {
     if (!selectedTaskId || liveStreamPaused || !selectedIsRunning) return;
     const timer = window.setInterval(() => {
@@ -376,26 +310,83 @@ export function CommandCenterPage({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  useEffect(() => {
-    if (initialTaskId && initialTaskId > 0) {
-      const matched = missionTasks.find((t) => t.id === initialTaskId);
-      selectTask(initialTaskId, matched?.status);
-      onClearInitialTask?.();
+  const handleMilestone = useCallback((m: LiveFindingMilestone) => {
+    setLiveFindingDelta((d) => d + 1);
+    if (m.finding_id > 0) {
+      setLiveMilestones((prev) => {
+        if (prev.some((x) => x.finding_id === m.finding_id)) return prev;
+        return [...prev, m].slice(-20);
+      });
     }
-  }, [initialTaskId, missionTasks, selectTask, onClearInitialTask]);
+  }, []);
+
+  useCommandSseSync({
+    selectedTaskId,
+    feedTab,
+    liveStreamPaused,
+    onMilestone: handleMilestone,
+  });
 
   useEffect(() => {
-    if (initialConvId && initialConvId > 0) {
-      const matched = conversations.find((c) => c.id === initialConvId);
-      if (matched) {
-        selectGlobalConv(matched);
-      } else {
-        setActiveConvId(initialConvId);
-        void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
+    const rawTask = params.get("task");
+    const rawConv = params.get("conv");
+    const rawTab = params.get("tab");
+    const tid = rawTask ? Number.parseInt(rawTask, 10) : NaN;
+    const cid = rawConv ? Number.parseInt(rawConv, 10) : NaN;
+    if (Number.isInteger(tid) && tid > 0) {
+      if (selectedTaskIdRef.current !== tid) {
+        const matched = missionTasks.find((t) => t.id === tid);
+        selectTask(tid, matched?.status);
       }
-      onClearInitialConv?.();
+      if (
+        rawTab === "all" ||
+        rawTab === "chat" ||
+        rawTab === "loot" ||
+        rawTab === "stream"
+      ) {
+        setFeedTab(rawTab);
+      }
+      return;
     }
-  }, [initialConvId, conversations, selectGlobalConv, setActiveConvId, onClearInitialConv]);
+    if (Number.isInteger(cid) && cid > 0) {
+      if (selectedTaskIdRef.current !== null || activeConvIdRef.current !== cid) {
+        const matched = conversations.find((c) => c.id === cid);
+        if (matched) {
+          selectGlobalConv(matched);
+        } else {
+          useCommandStore.setState({
+            selectedTaskId: null,
+            activeConvId: cid,
+            taskSendMode: "chat",
+          });
+          void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
+        }
+      }
+    }
+  }, [params, missionTasks, conversations, selectTask, selectGlobalConv]);
+
+  const handleSelectTaskSynced = useCallback(
+    (tid: number, statusHint?: string) => {
+      selectTask(tid, statusHint);
+      navigateTo("command", { task: tid }, { replace: false });
+    },
+    [selectTask]
+  );
+
+  const handleSelectConvSynced = useCallback(
+    (c: Conversation) => {
+      selectGlobalConv(c);
+      navigateTo("command", { conv: c.id }, { replace: false });
+    },
+    [selectGlobalConv]
+  );
+
+  const handleStartNewChatSynced = useCallback(() => {
+    startNewGlobalChat();
+    setMessages([]);
+    navigateTo("command", {}, { replace: false });
+    setTimeout(() => textareaRef.current?.focus(), 40);
+  }, [startNewGlobalChat]);
 
   const loadTaskConversation = useCallback(
     async (tid: number) => {
@@ -506,6 +497,7 @@ export function CommandCenterPage({
           ...old.filter((c) => c.id !== created.id),
         ]);
         selectGlobalConv(created);
+        navigateTo("command", { conv: created.id }, { replace: false });
         notify("success", `已开启战果专项对话「${created.title}」`);
         setTimeout(() => textareaRef.current?.focus(), 60);
       } catch (err) {
@@ -721,15 +713,6 @@ export function CommandCenterPage({
     [taskOverview]
   );
 
-  const sortedRunningWorkerWeightIntents = useMemo(() => {
-    return [...runningIntents].sort((a, b) => {
-      const wa = workerOrderWeight(a.owner || "worker");
-      const wb = workerOrderWeight(b.owner || "worker");
-      if (wa !== wb) return wa - wb;
-      return b.id - a.id;
-    });
-  }, [runningIntents]);
-
   const sortedIntents = useMemo(() => {
     const items = [...(taskOverview?.intents ?? [])];
     items.sort((a, b) => {
@@ -740,21 +723,6 @@ export function CommandCenterPage({
     });
     return items;
   }, [taskOverview]);
-
-  const latestByWorker = useMemo(() => {
-    const map: Record<string, TaskActivityItem> = {};
-    for (const act of taskActivity) {
-      if (
-        act.worker &&
-        act.worker !== "operator" &&
-        act.kind !== "steer_queued" &&
-        !map[act.worker]
-      ) {
-        map[act.worker] = act;
-      }
-    }
-    return map;
-  }, [taskActivity]);
 
   const currentChatAgentKey = selectedTaskId ? activeConvAgent : selectedAgentKey;
   const currentChatAgent: AgentRecord | undefined =
@@ -881,22 +849,18 @@ export function CommandCenterPage({
       liveTaskTicker={liveTaskTicker}
       sendingByConv={sendingByConv}
       findingsByTask={summary?.tasks.findings_by_task}
-      onStartNewGlobalChat={() => {
-        startNewGlobalChat();
-        setMessages([]);
-        setTimeout(() => textareaRef.current?.focus(), 40);
-      }}
+      onStartNewGlobalChat={handleStartNewChatSynced}
       onOpenDispatch={() => {
-        setDispatchOpen(true);
+        openDispatch();
         setMobileSidebarOpen(false);
       }}
       onOpenTasksDrawer={() => {
-        setTasksDrawerOpen(true);
+        openTasksDrawer();
         setMobileSidebarOpen(false);
         void queryClient.invalidateQueries({ queryKey: qk.tasks });
       }}
-      onSelectConv={selectGlobalConv}
-      onSelectTask={selectTask}
+      onSelectConv={handleSelectConvSynced}
+      onSelectTask={handleSelectTaskSynced}
       onArchiveTask={handleSetTaskArchived}
       onArchiveConv={handleSetConvArchived}
       onDeleteConv={(cid) => deleteConvMut.mutate(cid)}
@@ -906,7 +870,7 @@ export function CommandCenterPage({
   return (
     <div className="flex-1 min-h-0 flex relative overflow-hidden">
       {desktopSidebarOpen && (
-        <aside className="hidden lg:flex w-[248px] xl:w-[264px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-[#F6F3EC]/80 dark:bg-[#141311] min-h-0">
+        <aside className="hidden lg:flex w-[248px] xl:w-[264px] shrink-0 flex-col border-r border-hairline bg-subtle/45 min-h-0">
           {sidebarNode}
         </aside>
       )}
@@ -914,16 +878,16 @@ export function CommandCenterPage({
       {mobileSidebarOpen && (
         <div className="fixed inset-0 z-40 flex lg:hidden">
           <div
-            className="fixed inset-0 bg-[#11100F]/55"
+            className="fixed inset-0 bg-black/55"
             onClick={() => setMobileSidebarOpen(false)}
           />
-          <aside className="relative z-10 w-[280px] max-w-[84vw] h-full bg-[#F6F3EC] dark:bg-[#141311] border-r border-slate-200 dark:border-slate-800 flex flex-col">
+          <aside className="relative z-10 w-[280px] max-w-[84vw] h-full bg-surface border-r border-hairline flex flex-col">
             {sidebarNode}
           </aside>
         </div>
       )}
 
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#FCFBF8] dark:bg-[#171614]">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-canvas">
         <CommandTopBar
           selectedTask={selectedTask}
           activeGlobalConv={activeGlobalConv}
@@ -957,7 +921,7 @@ export function CommandCenterPage({
           }
           onToggleArchiveTask={handleSetTaskArchived}
           onToggleArchiveConv={handleSetConvArchived}
-          onSelectTask={selectTask}
+          onSelectTask={handleSelectTaskSynced}
           onOpenAgentBuilder={onOpenAgentBuilder}
         />
 
@@ -986,36 +950,8 @@ export function CommandCenterPage({
           onRestoreConv={(cid) => handleSetConvArchived(cid, false)}
         />
 
-        {selectedTask && (
-          <SwarmPulseStrip
-            taskStatus={selectedTask.status}
-            taskGoal={selectedTask.goal}
-            runningIntents={sortedRunningWorkerWeightIntents}
-            latestByWorker={latestByWorker}
-            totalIntentsCount={taskOverview?.intents.length ?? 0}
-            goalsCount={taskOverview?.goals.length ?? 0}
-            activeSteerIntentId={steerTarget?.intentId ?? null}
-            onInspectWorker={(workerName, intent) =>
-              setPeekDrawer({
-                mode: "worker",
-                workerName,
-                intentId: intent?.id ?? null,
-                intent: intent ?? null,
-              })
-            }
-            onTargetWorker={handleTargetWorker}
-            onOpenGoals={() =>
-              setPeekDrawer((p) => (p?.mode === "goals" ? null : { mode: "goals" }))
-            }
-          />
-        )}
-
         <MissionTimeline
           selectedTask={selectedTask}
-          feedTab={feedTab}
-          onTabChange={setFeedTab}
-          allViewMode={allViewMode}
-          onAllViewModeChange={setAllViewMode}
           messages={messages}
           currentChatAgent={currentChatAgent}
           currentChatAgentKey={currentChatAgentKey}
@@ -1028,10 +964,6 @@ export function CommandCenterPage({
           loadingLoot={loadingLoot}
           retestingFid={actions.retestingFid}
           genReportBusy={actions.genReportBusy}
-          liveStreamPaused={liveStreamPaused}
-          onToggleStreamPaused={() => setLiveStreamPaused((p) => !p)}
-          workerFilter={workerFilter}
-          onWorkerFilterChange={setWorkerFilter}
           expandedActivityIds={expandedActivityIds}
           activityDetailCache={activityDetailCache}
           loadingActivityDetailId={loadingActivityDetailId}
@@ -1052,12 +984,11 @@ export function CommandCenterPage({
           boundFindings={boundFindings}
           onStartFindingChat={(picked) => void handleStartFindingChat(picked)}
           onRemoveBoundFinding={(fid) => void handleRemoveBoundFinding(fid)}
-          scrollTriggerToken={scrollTriggerToken}
           runningTasks={runningTasks}
           highPriorityAssets={highPriorityAssets}
           loadingHighPriority={loadingHighPriority}
           dispatchingAssetId={dispatchingAssetId}
-          onSelectTask={selectTask}
+          onSelectTask={handleSelectTaskSynced}
           onDispatchHighPriorityAsset={(a) => void handleDispatchHighPriorityAsset(a)}
           onJumpHighPriorityAssets={onJumpHighPriorityAssets}
         />
@@ -1106,10 +1037,10 @@ export function CommandCenterPage({
       {selectedTask && peekDrawer !== null && (
         <div className="fixed inset-0 z-40 flex justify-end xl:static xl:inset-auto xl:z-auto xl:w-[420px] 2xl:w-[460px] xl:shrink-0 min-h-0">
           <div
-            className="fixed inset-0 bg-[#11100F]/50 xl:hidden"
+            className="fixed inset-0 bg-black/50 xl:hidden"
             onClick={() => setPeekDrawer(null)}
           />
-          <aside className="relative z-10 w-full max-w-[440px] xl:max-w-none h-full border-l border-slate-200 dark:border-slate-800 shadow-2xl xl:shadow-none flex flex-col min-h-0">
+          <aside className="relative z-10 w-full max-w-[440px] xl:max-w-none h-full border-l border-hairline shadow-2xl xl:shadow-none flex flex-col min-h-0">
             <DetailPeekDrawer
               taskId={selectedTask.id}
               peek={peekDrawer}
@@ -1140,50 +1071,6 @@ export function CommandCenterPage({
         </div>
       )}
 
-      <DispatchTaskModal
-        open={dispatchOpen}
-        onClose={() => setDispatchOpen(false)}
-        taxonomy={summary?.assets.taxonomy ?? []}
-        collections={collections}
-        enabledAgents={enabledAgents}
-        defaultWorkers={summary?.tasks.default_workers ?? 3}
-        onCreated={async (task) => {
-          await queryClient.invalidateQueries({ queryKey: qk.tasks });
-          onRefresh();
-          selectTask(task.id, task.status);
-        }}
-        notify={notify}
-      />
-
-      <AllTasksDrawer
-        open={tasksDrawerOpen}
-        onClose={() => setTasksDrawerOpen(false)}
-        tasks={allTasks}
-        loadingTasks={loadingTasks}
-        concurrencyLimit={summary?.tasks.concurrency_limit ?? 3}
-        defaultWorkers={summary?.tasks.default_workers ?? 3}
-        onRefreshTasks={() =>
-          queryClient.invalidateQueries({ queryKey: qk.tasks })
-        }
-        onSelectTask={(tid) => {
-          const matched = allTasks.find((x) => x.id === tid);
-          selectTask(tid, matched?.status);
-        }}
-        onTaskAction={actions.handleTaskAction}
-        onContinueTask={(tid) => actions.handleContinueTask(tid)}
-        onBatchPauseRunning={actions.handleBatchPauseRunning}
-        batchBusy={actions.batchBusy}
-        workerEdits={workerEdits}
-        setWorkerEdits={setWorkerEdits}
-        savingTaskId={
-          updateWorkersMut.isPending
-            ? updateWorkersMut.variables?.tid ?? null
-            : null
-        }
-        onSaveTaskWorkers={async (tid) => {
-          await actions.handleSaveTaskWorkers(tid);
-        }}
-      />
     </div>
   );
 }

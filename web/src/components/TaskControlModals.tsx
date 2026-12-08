@@ -1,6 +1,7 @@
 import { Dispatch, FormEvent, SetStateAction, useEffect, useState } from "react";
 import { Pause, Play, RefreshCw, Square } from "lucide-react";
 import { Drawer, Modal } from "./Modal";
+import { SegmentedControl } from "./ui/SegmentedControl";
 import { api } from "../lib/api";
 import { formatTimeAgo, isTaskTerminalOrPaused, TASK_STATUS_BADGE } from "../lib/format";
 import { AgentRecord, AssetCategorySummary, Task } from "../types";
@@ -98,7 +99,7 @@ export function DispatchTaskModal({
     >
       <form onSubmit={handleDispatch} className="space-y-4">
         <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+          <label className="block text-xs font-medium text-ink-secondary mb-1">
             调度目标
           </label>
           <textarea
@@ -112,7 +113,7 @@ export function DispatchTaskModal({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+            <label className="block text-xs font-medium text-ink-secondary mb-1">
               目标范围
             </label>
             <select
@@ -128,7 +129,7 @@ export function DispatchTaskModal({
 
           {scopeMode === "category" && (
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+              <label className="block text-xs font-medium text-ink-secondary mb-1">
                 专业分类
               </label>
               <select
@@ -147,7 +148,7 @@ export function DispatchTaskModal({
 
           {scopeMode === "collection" && (
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+              <label className="block text-xs font-medium text-ink-secondary mb-1">
                 资产合集
               </label>
               <select
@@ -166,7 +167,7 @@ export function DispatchTaskModal({
           )}
 
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+            <label className="block text-xs font-medium text-ink-secondary mb-1">
               指派执行 Agent
             </label>
             <select
@@ -183,7 +184,7 @@ export function DispatchTaskModal({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+            <label className="block text-xs font-medium text-ink-secondary mb-1">
               并行 Worker 数 (1-64)
             </label>
             <input
@@ -259,42 +260,35 @@ export function AllTasksDrawer({
     >
       <div className="space-y-4 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { key: "all", label: `全部 (${tasks.length})` },
-                {
-                  key: "running",
-                  label: `运行中 (${tasks.filter((t) => t.status === "running").length})`,
-                },
-                {
-                  key: "queued",
-                  label: `排队 (${tasks.filter((t) => t.status === "queued").length})`,
-                },
-                {
-                  key: "paused",
-                  label: `已暂停 (${tasks.filter((t) => t.status === "paused").length})`,
-                },
-                {
-                  key: "completed",
-                  label: `已完成 (${tasks.filter((t) => t.status === "completed").length})`,
-                },
-              ] as const
-            ).map((tabItem) => (
-              <button
-                key={tabItem.key}
-                type="button"
-                onClick={() => setDrawerFilter(tabItem.key)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
-                  drawerFilter === tabItem.key
-                    ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
-                    : "border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-[#EEEAE0] dark:hover:bg-[#22201D]"
-                }`}
-              >
-                {tabItem.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            size="xs"
+            value={drawerFilter}
+            onChange={setDrawerFilter}
+            ariaLabel="任务状态筛选"
+            options={[
+              { value: "all", label: "全部", count: tasks.length },
+              {
+                value: "running",
+                label: "运行中",
+                count: tasks.filter((t) => t.status === "running").length,
+              },
+              {
+                value: "queued",
+                label: "排队",
+                count: tasks.filter((t) => t.status === "queued").length,
+              },
+              {
+                value: "paused",
+                label: "已暂停",
+                count: tasks.filter((t) => t.status === "paused").length,
+              },
+              {
+                value: "completed",
+                label: "已完成",
+                count: tasks.filter((t) => t.status === "completed").length,
+              },
+            ]}
+          />
 
           <div className="flex flex-wrap items-center gap-2">
             {tasks.some((t) => t.status === "running") && (
@@ -322,7 +316,7 @@ export function AllTasksDrawer({
 
         <div className="space-y-2.5">
           {filtered.length === 0 ? (
-            <div className="py-10 text-center text-xs text-slate-400">
+            <div className="py-10 text-center text-xs text-ink-muted">
               {loadingTasks ? "加载任务列表中..." : "当前筛选条件下暂无任务"}
             </div>
           ) : (
@@ -337,7 +331,7 @@ export function AllTasksDrawer({
               return (
                 <div
                   key={t.id}
-                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#151412] space-y-2 min-w-0"
+                  className="p-3 rounded-xl border border-hairline bg-elevated space-y-2 min-w-0"
                 >
                   <div className="flex items-start justify-between gap-2 min-w-0">
                     <button
@@ -349,10 +343,10 @@ export function AllTasksDrawer({
                       className="text-left min-w-0 flex-1 hover:underline"
                       title={t.goal}
                     >
-                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      <div className="text-sm font-semibold text-ink-primary truncate">
                         #{t.id} {t.title}
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                      <div className="text-xs text-ink-muted line-clamp-1 mt-0.5">
                         {t.goal}
                       </div>
                     </button>
@@ -362,11 +356,11 @@ export function AllTasksDrawer({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                    <div className="text-ink-muted font-mono tabular-nums">
                       @{t.agent_key} · 第 {t.round_no} 轮 · {formatTimeAgo(t.updated_at)}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] text-slate-400">并行</span>
+                      <span className="text-[11px] text-ink-muted">并行</span>
                       <input
                         type="number"
                         min={1}

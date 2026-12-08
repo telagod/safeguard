@@ -148,7 +148,7 @@ function renderInline(text: string): ReactNode[] {
       out.push(
         <code
           key={`c-${keyIdx++}`}
-          className="px-1.5 py-0.5 mx-0.5 rounded bg-[#EFECE4] dark:bg-[#262420] text-[#1A1917] dark:text-[#F3EFE6] font-mono text-[12.5px] break-all"
+          className="px-1.5 py-0.5 mx-0.5 rounded bg-subtle text-ink-primary font-mono text-[12.5px] break-all"
         >
           {tok.slice(1, -1)}
         </code>
@@ -162,7 +162,7 @@ function renderInline(text: string): ReactNode[] {
             href={lm[2]}
             target="_blank"
             rel="noreferrer"
-            className="underline decoration-slate-400 hover:decoration-slate-900 dark:hover:decoration-slate-100 text-slate-900 dark:text-[#F3EFE6] font-medium break-all"
+            className="underline decoration-ink-muted hover:decoration-ink-primary text-ink-primary font-medium break-all"
           >
             {lm[1]}
           </a>
@@ -172,7 +172,7 @@ function renderInline(text: string): ReactNode[] {
       }
     } else if (tok.startsWith("**") && tok.endsWith("**")) {
       out.push(
-        <strong key={`b-${keyIdx++}`} className="font-semibold text-slate-900 dark:text-[#F8F5EE]">
+        <strong key={`b-${keyIdx++}`} className="font-semibold text-ink-primary">
           {tok.slice(2, -2)}
         </strong>
       );
@@ -208,13 +208,13 @@ function FenceBlock({ lang, code }: { lang: string; code: string }) {
   };
 
   return (
-    <div className="my-2 rounded-xl border border-slate-200 dark:border-[#2C2A26] bg-[#161513] text-[#F2EFE9] overflow-hidden min-w-0">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-[#1F1D1A] border-b border-[#2C2A26] text-[11px] text-[#A8A196]">
+    <div className="my-2 rounded-xl border border-hairline bg-code text-[#F2EFE9] overflow-hidden min-w-0">
+      <div className="flex items-center justify-between px-3 py-1.5 bg-white/[0.04] border-b border-white/10 text-[11px] text-slate-400">
         <span className="font-mono">{lang || "code"}</span>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#2B2925] hover:bg-[#3A3732] text-[#F2EFE9] transition-colors"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[#F2EFE9] transition-colors"
         >
           {copied ? (
             <>
@@ -251,10 +251,10 @@ export const MarkdownContent = memo(function MarkdownContent({ content }: { cont
         if (b.kind === "heading") {
           const cls =
             b.level === 1
-              ? "text-base font-bold text-slate-900 dark:text-[#F8F5EE] pt-1"
+              ? "text-base font-bold text-ink-primary pt-1"
               : b.level === 2
-              ? "text-[15px] font-bold text-slate-900 dark:text-[#F8F5EE] pt-1"
-              : "text-sm font-semibold text-slate-900 dark:text-[#F8F5EE] pt-0.5";
+              ? "text-[15px] font-bold text-ink-primary pt-1"
+              : "text-sm font-semibold text-ink-primary pt-0.5";
           return (
             <div key={idx} className={cls}>
               {renderInline(b.text)}
@@ -301,21 +301,21 @@ export const MarkdownContent = memo(function MarkdownContent({ content }: { cont
               className="overflow-x-auto my-2 rounded-lg border border-slate-200 dark:border-slate-800"
             >
               <table className="min-w-full text-xs border-collapse">
-                <thead className="bg-[#F1EDE4] dark:bg-[#22201D]">
+                <thead className="bg-subtle">
                   <tr>
                     {b.headers.map((h, hi) => (
                       <th
                         key={hi}
-                        className="px-3 py-1.5 text-left font-semibold text-slate-800 dark:text-slate-100 border-b border-slate-200 dark:border-slate-800 whitespace-nowrap"
+                        className="px-3 py-1.5 text-left font-semibold text-ink-primary border-b border-hairline whitespace-nowrap"
                       >
                         {renderInline(h)}
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                <tbody className="divide-y divide-hairline">
                   {b.rows.map((row, ri) => (
-                    <tr key={ri} className="bg-[#FCFBF8] dark:bg-[#171614]">
+                    <tr key={ri} className="bg-surface">
                       {b.headers.map((_, ci) => (
                         <td
                           key={ci}

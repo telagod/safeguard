@@ -14,7 +14,7 @@ export const DialogOverlay = forwardRef<
   return (
     <DialogPrimitive.Overlay
       ref={ref}
-      className={cn("fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm", className)}
+      className={cn("fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]", className)}
       {...props}
     />
   );
@@ -41,6 +41,27 @@ export const DialogContent = forwardRef<
   );
 });
 
+export const DialogCommandContent = forwardRef<
+  ElementRef<typeof DialogPrimitive.Content>,
+  ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
+>(function DialogCommandContent({ className, children, ...props }, ref) {
+  return (
+    <DialogPortal>
+      <DialogOverlay />
+      <DialogPrimitive.Content
+        ref={ref}
+        className={cn(
+          "fixed left-1/2 top-[12vh] z-50 -translate-x-1/2 w-[calc(100vw-2rem)] max-w-xl rounded-xl border border-edge-strong bg-surface shadow-2xl overflow-hidden focus:outline-none",
+          className
+        )}
+        {...props}
+      >
+        {children}
+      </DialogPrimitive.Content>
+    </DialogPortal>
+  );
+});
+
 export const DialogSheetContent = forwardRef<
   ElementRef<typeof DialogPrimitive.Content>,
   ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
@@ -51,7 +72,7 @@ export const DialogSheetContent = forwardRef<
       <DialogPrimitive.Content
         ref={ref}
         className={cn(
-          "fixed right-0 top-0 bottom-0 z-50 w-full h-full flex flex-col bg-[#FCFBF8] dark:bg-[#161513] border-l border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden focus:outline-none",
+          "fixed right-0 top-0 bottom-0 z-50 w-full h-full flex flex-col bg-surface border-l border-hairline shadow-2xl overflow-hidden focus:outline-none",
           className
         )}
         {...props}
@@ -69,10 +90,7 @@ export const DialogTitle = forwardRef<
   return (
     <DialogPrimitive.Title
       ref={ref}
-      className={cn(
-        "text-base font-semibold text-slate-900 dark:text-slate-100 truncate",
-        className
-      )}
+      className={cn("text-base font-semibold text-ink-primary truncate", className)}
       {...props}
     />
   );
@@ -85,7 +103,7 @@ export const DialogDescription = forwardRef<
   return (
     <DialogPrimitive.Description
       ref={ref}
-      className={cn("text-xs text-slate-500 dark:text-slate-400 mt-0.5", className)}
+      className={cn("text-xs text-ink-muted mt-0.5", className)}
       {...props}
     />
   );

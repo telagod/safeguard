@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Activity,
   ArrowRight,
@@ -15,8 +15,13 @@ import {
 } from "lucide-react";
 import { FunnelStrip } from "../components/FunnelStrip";
 import { HighPriorityAssetsPanel } from "../components/HighPriorityAssetsPanel";
-import { AllTasksDrawer, CollectionItem, DispatchTaskModal } from "../components/TaskControlModals";
 import { TokenChart } from "../components/ui/TokenChart";
+import { useTasksQuery } from "../hooks/useCommandData";
+import {
+  useDashboardAnalyticsQuery,
+  useHighPriorityAssetsQuery,
+} from "../hooks/useGlobalQueries";
+import { useTaskControlActions } from "../hooks/useTaskMutations";
 import { api } from "../lib/api";
 import {
   formatNumber,
@@ -26,33 +31,24 @@ import {
   TASK_STATUS_BADGE,
 } from "../lib/format";
 import {
-  fetchHighPriorityAssets,
   formatAssetTarget,
   HIGH_PRIORITY_CATEGORIES,
   P0_CATEGORIES,
   P1_CATEGORIES,
-  ScoredAsset,
 } from "../lib/priority";
+import { qk, queryClient } from "../lib/queryClient";
+import { useUiStore } from "../stores/uiStore";
 import {
   Asset,
-  DailyTokenStat,
   DashboardSummary,
-  ModelTokenStat,
   PageId,
   Task,
 } from "../types";
-
-interface ToolStatRow {
-  tool: string;
-  total_calls: number;
-  error_calls: number;
-}
 
 const HIGH_CAT_SET = new Set<string>(HIGH_PRIORITY_CATEGORIES);
 
 export function DashboardPage({
   summary,
-  refreshSignal,
   onRefresh,
   onNavigate,
   onJumpCategory,
@@ -61,7 +57,6 @@ export function DashboardPage({
   notify,
 }: {
   summary: DashboardSummary | null;
-  refreshSignal: number;
   onRefresh: () => void;
   onNavigate: (p: PageId) => void;
   onJumpCategory: (cat: string) => void;
@@ -69,73 +64,22 @@ export function DashboardPage({
   onJumpTask: (tid: number) => void;
   notify: (kind: "success" | "error" | "info", msg: string) => void;
 }) {
-  const [dailyTokens, setDailyTokens] = useState<DailyTokenStat[]>([]);
-  const [modelStats, setModelStats] = useState<ModelTokenStat[]>([]);
-  const [toolStats, setToolStats] = useState<ToolStatRow[]>([]);
-  const [allTasks, setAllTasks] = useState<Task[]>([]);
-  const [collections, setCollections] = useState<CollectionItem[]>([]);
-  const [highPriorityAssets, setHighPriorityAssets] = useState<ScoredAsset[]>([]);
-  const [loadingHighPriority, setLoadingHighPriority] = useState(true);
+  const openDispatch = useUiStore((s) => s.openDispatch);
+  const openTasksDrawer = useUiStore((s) => s.openTasksDrawer);
+
+  const analyticsQuery = useDashboardAnalyticsQuery(true);
+  const highPriorityQuery = useHighPriorityAssetsQuery(true, true);
+  const tasksQuery = useTasksQuery();
+  const { handleTaskAction, handleContinueTask } = useTaskControlActions();
+
+  const dailyTokens = analyticsQuery.data?.dailyTokens ?? [];
+  const modelStats = analyticsQuery.data?.modelStats ?? [];
+  const toolStats = analyticsQuery.data?.toolStats ?? [];
+  const highPriorityAssets = highPriorityQuery.data ?? [];
+  const loadingHighPriority = highPriorityQuery.isLoading;
+  const allTasks = tasksQuery.data ?? [];
+
   const [dispatchingAssetId, setDispatchingAssetId] = useState<number | null>(null);
-  const [loadingTasks, setLoadingTasks] = useState(false);
-
-  const [dispatchOpen, setDispatchOpen] = useState(false);
-  const [tasksDrawerOpen, setTasksDrawerOpen] = useState(false);
-  const [workerEdits, setWorkerEdits] = useState<Record<number, string>>({});
-  const [savingTaskId, setSavingTaskId] = useState<number | null>(null);
-  const [batchBusy, setBatchBusy] = useState(false);
-
-  const loadAllTasks = useCallback(async () => {
-    setLoadingTasks(true);
-    try {
-      const res = await api.get<{ items: Task[] }>("/tasks");
-      const list = res.items || [];
-      setAllTasks(list);
-      setWorkerEdits((prev) => {
-        const next: Record<number, string> = { ...prev };
-        for (const t of list) {
-          if (!(t.id in next)) next[t.id] = String(t.max_workers);
-        }
-        return next;
-      });
-    } catch {
-      // fallback to summary.tasks.recent
-    } finally {
-      setLoadingTasks(false);
-    }
-  }, []);
-
-  const loadAnalyticsAndPriority = useCallback(async () => {
-    setLoadingHighPriority(true);
-    const [dailyRes, modelRes, toolRes, colRes, hpRes] = await Promise.allSettled([
-      api.get<{ items: DailyTokenStat[] }>("/tokens/daily?days=14"),
-      api.get<{ items: ModelTokenStat[] }>("/tokens/by-model"),
-      api.get<{ items: ToolStatRow[] }>("/commands/stats"),
-      api.get<{ items: CollectionItem[] }>("/collections"),
-      fetchHighPriorityAssets({ onlyUnprocessed: true, perCategoryLimit: 25 }),
-    ]);
-    if (dailyRes.status === "fulfilled") {
-      setDailyTokens([...(dailyRes.value.items || [])].reverse());
-    }
-    if (modelRes.status === "fulfilled") {
-      setModelStats(modelRes.value.items || []);
-    }
-    if (toolRes.status === "fulfilled") {
-      setToolStats(toolRes.value.items || []);
-    }
-    if (colRes.status === "fulfilled") {
-      setCollections(colRes.value.items || []);
-    }
-    if (hpRes.status === "fulfilled") {
-      setHighPriorityAssets(hpRes.value);
-    }
-    setLoadingHighPriority(false);
-  }, []);
-
-  useEffect(() => {
-    void loadAnalyticsAndPriority();
-    void loadAllTasks();
-  }, [refreshSignal, loadAnalyticsAndPriority, loadAllTasks]);
 
   const handleQuickDispatchAsset = async (asset: Asset) => {
     setDispatchingAssetId(asset.id);
@@ -149,6 +93,7 @@ export function DashboardPage({
         agent_key: "worker",
       });
       notify("success", `已为 ${target} 创建任务 #${res.id}`);
+      void queryClient.invalidateQueries({ queryKey: qk.tasks });
       onRefresh();
       onJumpTask(res.id);
     } catch (err) {
@@ -158,85 +103,6 @@ export function DashboardPage({
     }
   };
 
-  const handleTaskAction = async (tid: number, action: "pause" | "resume" | "stop") => {
-    try {
-      if (action === "resume") {
-        await api.post(`/tasks/${tid}/continue`, { message: "" });
-      } else {
-        await api.post(`/tasks/${tid}/control`, { action });
-      }
-      notify(
-        "info",
-        action === "pause"
-          ? `任务 #${tid} 已暂停`
-          : action === "stop"
-          ? `任务 #${tid} 已停止`
-          : `任务 #${tid} 已唤醒运行`
-      );
-      await loadAllTasks();
-      onRefresh();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "操作失败");
-    }
-  };
-
-  const handleContinueTask = async (tid: number) => {
-    try {
-      const res = await api.post<{ previous_status: string }>(`/tasks/${tid}/continue`, {
-        message: "",
-      });
-      notify("success", `任务 #${tid} 已由「${res.previous_status}」恢复运行`);
-      await loadAllTasks();
-      onRefresh();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "续跑任务失败");
-    }
-  };
-
-  const handleSaveTaskWorkers = async (taskId: number) => {
-    const raw = (workerEdits[taskId] ?? "").trim();
-    const parsed = Number.parseInt(raw, 10);
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 64) {
-      notify("error", "并发 Worker 数需为 1–64 的整数");
-      return;
-    }
-    setSavingTaskId(taskId);
-    try {
-      await api.patch<Task>(`/tasks/${taskId}`, { max_workers: parsed });
-      notify("success", `任务 #${taskId} 并发数已更新为 ${parsed}`);
-      await loadAllTasks();
-      onRefresh();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "更新并发数失败");
-    } finally {
-      setSavingTaskId(null);
-    }
-  };
-
-  const handleBatchPauseRunning = async () => {
-    const ids = allTasks.filter((t) => t.status === "running").map((t) => t.id);
-    if (ids.length === 0) {
-      notify("info", "当前无运行中任务");
-      return;
-    }
-    setBatchBusy(true);
-    try {
-      const res = await api.post<{ ok_ids: number[] }>("/tasks/control/batch", {
-        ids,
-        action: "pause",
-      });
-      notify("success", `已暂停 ${res.ok_ids?.length ?? 0} 个运行中任务`);
-      await loadAllTasks();
-      onRefresh();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "批量暂停失败");
-    } finally {
-      setBatchBusy(false);
-    }
-  };
-
-  const agents = summary?.agents ?? [];
-  const enabledAgents = useMemo(() => agents.filter((a) => a.enabled), [agents]);
   const missionTasks = allTasks.length > 0 ? allTasks : summary?.tasks.recent ?? [];
 
   // Sort active running tasks to top for operational clarity
@@ -281,7 +147,7 @@ export function DashboardPage({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <div className="sg-kicker">OPERATIONS OVERVIEW</div>
-          <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-slate-900 dark:text-[#F3F1EC] mt-0.5">
+          <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-ink-primary mt-0.5">
             安全作战态势
           </h1>
         </div>
@@ -290,8 +156,8 @@ export function DashboardPage({
           <button
             type="button"
             onClick={() => {
-              setTasksDrawerOpen(true);
-              void loadAllTasks();
+              openTasksDrawer();
+              void queryClient.invalidateQueries({ queryKey: qk.tasks });
             }}
             className="sg-btn-secondary text-xs py-1.5 px-3"
           >
@@ -308,7 +174,7 @@ export function DashboardPage({
           </button>
           <button
             type="button"
-            onClick={() => setDispatchOpen(true)}
+            onClick={openDispatch}
             className="sg-btn-primary text-xs py-1.5 px-3.5"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -346,7 +212,7 @@ export function DashboardPage({
             <Flame className="w-4 h-4 text-rose-500" />
           </div>
           <div className="mt-3 flex items-baseline justify-between gap-2">
-            <span className="text-[30px] font-semibold tracking-[-0.03em] leading-none tabular-nums text-slate-900 dark:text-[#F3F1EC]">
+            <span className="text-[30px] font-semibold tracking-[-0.03em] leading-none tabular-nums text-ink-primary">
               {formatNumber(highPriorityUnprocessed)}
             </span>
             <span className="text-xs font-medium text-rose-600 dark:text-rose-400 group-hover:underline">
@@ -355,7 +221,7 @@ export function DashboardPage({
           </div>
           <div className="mt-3.5 h-1 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
             <div
-              className="h-full bg-[#141413] dark:bg-[#F3F1EC] rounded-full"
+              className="h-full bg-inverse rounded-full"
               style={{ width: `${donePct}%` }}
             />
           </div>
@@ -376,7 +242,7 @@ export function DashboardPage({
             <FileText className="w-4 h-4 text-orange-500" />
           </div>
           <div className="mt-3 flex items-baseline justify-between gap-2">
-            <span className="text-[30px] font-semibold tracking-[-0.03em] leading-none tabular-nums text-slate-900 dark:text-[#F3F1EC]">
+            <span className="text-[30px] font-semibold tracking-[-0.03em] leading-none tabular-nums text-ink-primary">
               {highCritCount}
             </span>
             {(summary?.reports.unread ?? 0) > 0 ? (
@@ -433,8 +299,8 @@ export function DashboardPage({
         <button
           type="button"
           onClick={() => {
-            setTasksDrawerOpen(true);
-            void loadAllTasks();
+            openTasksDrawer();
+            void queryClient.invalidateQueries({ queryKey: qk.tasks });
           }}
           className="sg-card p-4 sm:p-5 text-left hover:border-[var(--border-strong)] transition-colors min-w-0"
         >
@@ -443,7 +309,7 @@ export function DashboardPage({
             <Activity className="w-4 h-4 text-emerald-500" />
           </div>
           <div className="mt-3 flex items-baseline justify-between gap-2">
-            <span className="text-[30px] font-semibold tracking-[-0.03em] leading-none tabular-nums text-slate-900 dark:text-[#F3F1EC]">
+            <span className="text-[30px] font-semibold tracking-[-0.03em] leading-none tabular-nums text-ink-primary">
               {summary?.tasks.running ?? 0}
             </span>
             <span className="text-xs font-mono text-slate-400 tabular-nums">
@@ -465,7 +331,7 @@ export function DashboardPage({
             <Cpu className="w-4 h-4 text-slate-400" />
           </div>
           <div className="mt-3 flex items-baseline justify-between gap-2">
-            <span className="text-[30px] font-semibold tracking-[-0.03em] leading-none tabular-nums text-slate-900 dark:text-[#F3F1EC]">
+            <span className="text-[30px] font-semibold tracking-[-0.03em] leading-none tabular-nums text-ink-primary">
               {formatNumber(summary?.tokens.today_tokens ?? 0)}
             </span>
             <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[11px] font-mono font-medium tabular-nums">
@@ -515,8 +381,8 @@ export function DashboardPage({
               <button
                 type="button"
                 onClick={() => {
-                  setTasksDrawerOpen(true);
-                  void loadAllTasks();
+                  openTasksDrawer();
+                  void queryClient.invalidateQueries({ queryKey: qk.tasks });
                 }}
                 className="sg-btn-ghost text-xs py-1 px-2"
               >
@@ -551,7 +417,7 @@ export function DashboardPage({
                           >
                             {badge.label}
                           </span>
-                          <span className="text-[13px] font-medium text-slate-900 dark:text-[#F3F1EC] truncate">
+                          <span className="text-[13px] font-medium text-ink-primary truncate">
                             #{t.id} {t.title}
                           </span>
                         </div>
@@ -646,7 +512,7 @@ export function DashboardPage({
                           >
                             {risk.label}
                           </span>
-                          <span className="text-[13px] font-medium text-slate-900 dark:text-[#F3F1EC] truncate">
+                          <span className="text-[13px] font-medium text-ink-primary truncate">
                             {rpt.title}
                           </span>
                         </div>
@@ -720,14 +586,14 @@ export function DashboardPage({
                             待 {formatNumber(cat.unprocessed)}
                           </span>
                         )}
-                        <span className="font-semibold text-slate-900 dark:text-[#F3F1EC] w-11 text-right">
+                        <span className="font-semibold text-ink-primary w-11 text-right">
                           {formatNumber(cat.total)}
                         </span>
                       </div>
                     </div>
                     <div className="mt-1.5 h-1 rounded-full bg-[var(--bg-subtle)] overflow-hidden flex">
                       <div
-                        className="h-full bg-[#141413] dark:bg-[#F3F1EC]"
+                        className="h-full bg-inverse"
                         style={{ width: `${doneW}%` }}
                       />
                       <div
@@ -760,25 +626,25 @@ export function DashboardPage({
             <div className="pt-3 border-t border-[var(--border-hairline)] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
               <div>
                 <div className="text-[11px] text-slate-400">Planner 跳过</div>
-                <div className="font-mono font-semibold text-slate-900 dark:text-[#F3F1EC] tabular-nums mt-0.5">
+                <div className="font-mono font-semibold text-ink-primary tabular-nums mt-0.5">
                   {summary?.token_efficiency?.planner_skips ?? 0}
                 </div>
               </div>
               <div>
                 <div className="text-[11px] text-slate-400">工具去重命中</div>
-                <div className="font-mono font-semibold text-slate-900 dark:text-[#F3F1EC] tabular-nums mt-0.5">
+                <div className="font-mono font-semibold text-ink-primary tabular-nums mt-0.5">
                   {summary?.token_efficiency?.tool_dedup_hits ?? 0}
                 </div>
               </div>
               <div>
                 <div className="text-[11px] text-slate-400">意图去重</div>
-                <div className="font-mono font-semibold text-slate-900 dark:text-[#F3F1EC] tabular-nums mt-0.5">
+                <div className="font-mono font-semibold text-ink-primary tabular-nums mt-0.5">
                   {summary?.token_efficiency?.intent_dedups ?? 0}
                 </div>
               </div>
               <div>
                 <div className="text-[11px] text-slate-400">折叠 / 蒸馏</div>
-                <div className="font-mono font-semibold text-slate-900 dark:text-[#F3F1EC] tabular-nums mt-0.5">
+                <div className="font-mono font-semibold text-ink-primary tabular-nums mt-0.5">
                   {summary?.token_efficiency?.context_folds ?? 0} /{" "}
                   {formatNumber(summary?.token_efficiency?.chars_distilled ?? 0)}
                 </div>
@@ -840,39 +706,6 @@ export function DashboardPage({
         </div>
       </section>
 
-      <DispatchTaskModal
-        open={dispatchOpen}
-        onClose={() => setDispatchOpen(false)}
-        taxonomy={summary?.assets.taxonomy ?? []}
-        collections={collections}
-        enabledAgents={enabledAgents}
-        defaultWorkers={summary?.tasks.default_workers ?? 3}
-        onCreated={async (task) => {
-          await loadAllTasks();
-          onRefresh();
-          onJumpTask(task.id);
-        }}
-        notify={notify}
-      />
-
-      <AllTasksDrawer
-        open={tasksDrawerOpen}
-        onClose={() => setTasksDrawerOpen(false)}
-        tasks={allTasks}
-        loadingTasks={loadingTasks}
-        concurrencyLimit={summary?.tasks.concurrency_limit ?? 3}
-        defaultWorkers={summary?.tasks.default_workers ?? 3}
-        onRefreshTasks={loadAllTasks}
-        onSelectTask={(tid) => onJumpTask(tid)}
-        onTaskAction={handleTaskAction}
-        onContinueTask={handleContinueTask}
-        onBatchPauseRunning={handleBatchPauseRunning}
-        batchBusy={batchBusy}
-        workerEdits={workerEdits}
-        setWorkerEdits={setWorkerEdits}
-        savingTaskId={savingTaskId}
-        onSaveTaskWorkers={handleSaveTaskWorkers}
-      />
     </div>
   );
 }

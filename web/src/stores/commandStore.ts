@@ -28,8 +28,6 @@ interface CommandState {
   mobileSidebarOpen: boolean;
   peekDrawer: PeekDrawerState | null;
   feedTab: MissionFeedTab;
-  dispatchOpen: boolean;
-  tasksDrawerOpen: boolean;
 
   threadSearch: string;
   threadFilter: SidebarThreadFilter;
@@ -59,8 +57,6 @@ interface CommandState {
   ) => void;
   setFeedTab: (tab: MissionFeedTab) => void;
   setAllViewMode: (mode: MissionAllViewMode) => void;
-  setDispatchOpen: (v: boolean) => void;
-  setTasksDrawerOpen: (v: boolean) => void;
   setThreadSearch: (s: string) => void;
   setThreadFilter: (f: SidebarThreadFilter) => void;
   setActiveConvId: (id: number | null) => void;
@@ -87,8 +83,6 @@ export const useCommandStore = create<CommandState>((set) => ({
   mobileSidebarOpen: false,
   peekDrawer: null,
   feedTab: "all",
-  dispatchOpen: false,
-  tasksDrawerOpen: false,
 
   threadSearch: "",
   threadFilter: "all",
@@ -128,8 +122,6 @@ export const useCommandStore = create<CommandState>((set) => ({
     })),
   setFeedTab: (feedTab) => set({ feedTab }),
   setAllViewMode: (allViewMode) => set({ allViewMode }),
-  setDispatchOpen: (dispatchOpen) => set({ dispatchOpen }),
-  setTasksDrawerOpen: (tasksDrawerOpen) => set({ tasksDrawerOpen }),
   setThreadSearch: (threadSearch) => set({ threadSearch }),
   setThreadFilter: (threadFilter) => set({ threadFilter }),
   setActiveConvId: (activeConvId) => set({ activeConvId }),
@@ -210,8 +202,6 @@ export const useCommandStore = create<CommandState>((set) => ({
       peekDrawer: null,
       feedTab: "all",
       allViewMode: "lanes",
-      dispatchOpen: false,
-      tasksDrawerOpen: false,
       threadSearch: "",
       threadFilter: "all",
       selectedTaskId: null,

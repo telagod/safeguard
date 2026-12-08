@@ -21,13 +21,13 @@ export function CodeBlock({
   };
 
   return (
-    <div className="rounded-xl border border-slate-200 dark:border-[#2C2A26] bg-[#161513] text-[#F2EFE9] overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-[#1F1D1A] border-b border-[#2C2A26] text-xs text-[#A8A196]">
+    <div className="rounded-xl border border-hairline bg-code text-[#F2EFE9] overflow-hidden">
+      <div className="flex items-center justify-between px-3 py-1.5 bg-white/[0.04] border-b border-white/10 text-xs text-slate-400">
         <span className="font-mono">{label || "可执行命令 / 实操步骤"}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#2B2925] hover:bg-[#3A3732] text-[#F2EFE9] transition-colors"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[#F2EFE9] transition-colors"
         >
           {copied ? (
             <>

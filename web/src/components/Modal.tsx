@@ -27,7 +27,7 @@ export function Modal({
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className={maxWidth}>
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-hairline shrink-0">
           <div className="min-w-0">
             <DialogTitle>{title}</DialogTitle>
             <DialogDescription className={subtitle ? undefined : "sr-only"}>
@@ -37,7 +37,7 @@ export function Modal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-subtle transition-colors shrink-0"
             aria-label="关闭"
           >
             <X className="w-4 h-4" />
@@ -68,19 +68,17 @@ export function Drawer({
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogSheetContent className={width}>
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-hairline shrink-0">
           <div className="min-w-0">
             <DialogTitle>{title}</DialogTitle>
-            <DialogDescription
-              className={subtitle ? "truncate" : "sr-only"}
-            >
+            <DialogDescription className={subtitle ? "truncate" : "sr-only"}>
               {subtitle || title}
             </DialogDescription>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-subtle transition-colors shrink-0"
             aria-label="关闭"
           >
             <X className="w-4 h-4" />

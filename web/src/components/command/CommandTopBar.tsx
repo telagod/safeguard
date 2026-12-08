@@ -76,12 +76,12 @@ export function CommandTopBar({
     : null;
 
   return (
-    <div className="h-12 px-3 sm:px-5 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
+    <div className="h-12 px-3 sm:px-5 border-b border-hairline bg-surface flex items-center justify-between gap-2 shrink-0">
       <div className="flex items-center gap-2 min-w-0 flex-1">
         <button
           type="button"
           onClick={onToggleSidebar}
-          className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-[#EEEAE0] dark:hover:bg-[#22201D] transition-colors shrink-0"
+          className="p-1.5 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-subtle transition-colors shrink-0"
           aria-label="切换对话与任务边栏"
           title="切换边栏"
         >
@@ -91,7 +91,7 @@ export function CommandTopBar({
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <h1
             data-testid="command-header-title"
-            className="text-sm font-semibold text-slate-900 dark:text-[#F3EFE6] truncate"
+            className="text-sm font-semibold text-ink-primary truncate"
             title={
               selectedTask
                 ? `#${selectedTask.id} ${selectedTask.title}`
@@ -112,7 +112,7 @@ export function CommandTopBar({
               >
                 {selectedBadge.label}
               </span>
-              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+              <span className="text-[11px] font-mono text-ink-muted tabular-nums">
                 R{selectedTask.round_no}
                 {taskOverview
                   ? ` · 覆盖 ${taskOverview.coverage.coverage_pct.toFixed(0)}%`
@@ -132,13 +132,14 @@ export function CommandTopBar({
                 >
                   <Gem className="w-3 h-3" />
                   <span>
-                    {findingCount} 发现{highCritCount > 0 ? ` · ${highCritCount} 高危` : ""}
+                    {findingCount} 发现
+                    {highCritCount > 0 ? ` · ${highCritCount} 高危` : ""}
                   </span>
                 </button>
               )}
             </span>
           ) : (
-            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[11px] font-mono text-slate-600 dark:text-slate-300 shrink-0">
+            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-subtle text-[11px] font-mono text-ink-secondary shrink-0">
               @{currentChatAgentName}
             </span>
           )}
@@ -154,7 +155,7 @@ export function CommandTopBar({
                 <button
                   type="button"
                   onClick={() => onTaskAction(selectedTask.id, "pause")}
-                  className="sg-btn-secondary text-xs py-1 px-2 text-amber-700 dark:text-amber-300"
+                  className="sg-btn-secondary h-7 text-xs py-0 px-2 text-amber-700 dark:text-amber-300"
                 >
                   <Pause className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">暂停</span>
@@ -162,7 +163,7 @@ export function CommandTopBar({
                 <button
                   type="button"
                   onClick={() => onTaskAction(selectedTask.id, "stop")}
-                  className="sg-btn-secondary text-xs py-1 px-2 text-rose-600 dark:text-rose-300"
+                  className="sg-btn-secondary h-7 text-xs py-0 px-2 text-rose-600 dark:text-rose-300"
                   title="停止任务"
                   aria-label="停止任务"
                 >
@@ -175,7 +176,7 @@ export function CommandTopBar({
               <button
                 type="button"
                 onClick={() => onTaskAction(selectedTask.id, "stop")}
-                className="sg-btn-secondary text-xs py-1 px-2 text-rose-600 dark:text-rose-300"
+                className="sg-btn-secondary h-7 text-xs py-0 px-2 text-rose-600 dark:text-rose-300"
                 title="停止排队任务"
                 aria-label="停止排队任务"
               >
@@ -189,7 +190,7 @@ export function CommandTopBar({
                   type="button"
                   disabled={continuingTask}
                   onClick={() => onContinueTask(selectedTask.id)}
-                  className="sg-btn-primary text-xs py-1 px-2.5"
+                  className="sg-btn-primary h-7 text-xs py-0 px-2.5"
                 >
                   <Play className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">
@@ -199,7 +200,7 @@ export function CommandTopBar({
                 <button
                   type="button"
                   onClick={() => onTaskAction(selectedTask.id, "stop")}
-                  className="sg-btn-secondary text-xs py-1 px-2 text-rose-600 dark:text-rose-300"
+                  className="sg-btn-secondary h-7 text-xs py-0 px-2 text-rose-600 dark:text-rose-300"
                   title="停止任务"
                   aria-label="停止任务"
                 >
@@ -216,7 +217,7 @@ export function CommandTopBar({
                 type="button"
                 disabled={continuingTask}
                 onClick={() => onContinueTask(selectedTask.id)}
-                className="sg-btn-primary text-xs py-1 px-2.5"
+                className="sg-btn-primary h-7 text-xs py-0 px-2.5"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">
@@ -225,20 +226,19 @@ export function CommandTopBar({
               </button>
             )}
 
-            {/* Radix Concurrency Popover Chip */}
             <Popover open={workersOpen} onOpenChange={setWorkersOpen}>
               <PopoverTrigger asChild>
                 <button
                   type="button"
                   data-testid="workers-popover-trigger"
-                  className="sg-btn-secondary text-xs py-1 px-2 font-mono tabular-nums"
+                  className="sg-btn-secondary h-7 text-xs py-0 px-2 font-mono tabular-nums"
                   title="调整并发 Worker 数"
                 >
                   {selectedTask.max_workers}W
                 </button>
               </PopoverTrigger>
               <PopoverContent className="w-52 p-3 space-y-2">
-                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                <div className="text-xs font-semibold text-ink-primary">
                   并发 Worker 数量 (1–64)
                 </div>
                 <div className="flex gap-1.5">
@@ -277,10 +277,10 @@ export function CommandTopBar({
             <button
               type="button"
               onClick={onToggleGoalsDrawer}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium border transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-lg h-7 px-2.5 text-xs font-medium border transition-colors ${
                 peekDrawerOpen
-                  ? "bg-[#1A1917] text-[#FAF8F4] border-[#1A1917] dark:bg-[#F3EFE6] dark:text-[#141311] dark:border-[#F3EFE6]"
-                  : "border-slate-200 dark:border-slate-700 bg-[#FCFBF8] dark:bg-[#22201D] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#2C2925]"
+                  ? "bg-inverse text-ink-inverse border-transparent"
+                  : "border-edge bg-surface text-ink-primary hover:bg-subtle"
               }`}
               title="打开目标与探索意图抽屉"
             >
@@ -294,8 +294,10 @@ export function CommandTopBar({
               onClick={() =>
                 onToggleArchiveTask(selectedTask.id, !selectedTask.archived)
               }
-              className="sg-btn-secondary text-xs py-1 px-2"
-              title={selectedTask.archived ? "取消归档当前任务" : "归档当前任务"}
+              className="sg-btn-secondary h-7 text-xs py-0 px-2"
+              title={
+                selectedTask.archived ? "取消归档当前任务" : "归档当前任务"
+              }
               aria-label={
                 selectedTask.archived ? "取消归档当前任务" : "归档当前任务"
               }
@@ -322,12 +324,16 @@ export function CommandTopBar({
                     !activeGlobalConv.archived
                   )
                 }
-                className="sg-btn-secondary text-xs py-1 px-2"
+                className="sg-btn-secondary h-7 text-xs py-0 px-2"
                 title={
-                  activeGlobalConv.archived ? "取消归档当前对话" : "归档当前对话"
+                  activeGlobalConv.archived
+                    ? "取消归档当前对话"
+                    : "归档当前对话"
                 }
                 aria-label={
-                  activeGlobalConv.archived ? "取消归档当前对话" : "归档当前对话"
+                  activeGlobalConv.archived
+                    ? "取消归档当前对话"
+                    : "归档当前对话"
                 }
               >
                 {activeGlobalConv.archived ? (
@@ -346,14 +352,14 @@ export function CommandTopBar({
                 <PopoverTrigger asChild>
                   <button
                     type="button"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20 transition-colors"
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-xs font-medium bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20 transition-colors"
                   >
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                     <span>{runningTasks.length} 运行中</span>
                   </button>
                 </PopoverTrigger>
                 <PopoverContent className="w-80 max-w-[88vw] space-y-1.5">
-                  <div className="px-1 text-[11px] font-semibold text-slate-500">
+                  <div className="px-1 text-[11px] font-semibold text-ink-muted">
                     运行中任务实时速览
                   </div>
                   {runningTasks.slice(0, 5).map((rt) => {
@@ -366,13 +372,13 @@ export function CommandTopBar({
                           setRunningOpen(false);
                           onSelectTask(rt.id, rt.status);
                         }}
-                        className="w-full p-2 rounded-lg text-left hover:bg-[#EEEAE0] dark:hover:bg-[#22201D] transition-colors space-y-0.5"
+                        className="w-full p-2 rounded-lg text-left hover:bg-subtle transition-colors space-y-0.5"
                       >
-                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-ink-primary">
                           <span className="truncate">
                             #{rt.id} {rt.title}
                           </span>
-                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                          <span className="text-[10px] font-mono text-ink-muted shrink-0">
                             {rt.max_workers}W
                           </span>
                         </div>
@@ -394,7 +400,7 @@ export function CommandTopBar({
             <button
               type="button"
               onClick={onOpenAgentBuilder}
-              className="sg-btn-secondary text-xs py-1 px-2.5"
+              className="sg-btn-secondary h-7 text-xs py-0 px-2.5"
             >
               <Plus className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">对话新建 Agent</span>

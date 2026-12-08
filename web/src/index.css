@@ -5,25 +5,71 @@
 :root {
   --bg-canvas: #F5F4F0;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #EFEDE7;
-  --bg-hover: #E8E5DC;
-  --border-hairline: rgba(20, 20, 19, 0.085);
-  --border-strong: rgba(20, 20, 19, 0.16);
+  --bg-subtle: #EFECE6;
+  --bg-elevated: #F9F8F5;
+  --bg-hover: #E7E4DC;
+  --bg-active: #DFDBD1;
+  --bg-inverse: #141413;
+  --bg-code: #161513;
+
+  --border-hairline: rgba(20, 20, 19, 0.08);
+  --border-default: rgba(20, 20, 19, 0.13);
+  --border-strong: rgba(20, 20, 19, 0.22);
+
   --ink-primary: #141413;
-  --ink-secondary: #57544D;
-  --ink-muted: #8A867D;
+  --ink-secondary: #524F48;
+  --ink-muted: #7E7A71;
+  --ink-subtle: #A19D93;
+  --ink-inverse: #FAF8F4;
+
+  --rgb-bg-canvas: 245 244 240;
+  --rgb-bg-surface: 255 255 255;
+  --rgb-bg-subtle: 239 236 230;
+  --rgb-bg-elevated: 249 248 245;
+  --rgb-bg-hover: 231 228 220;
+  --rgb-bg-active: 223 219 209;
+  --rgb-bg-inverse: 20 20 19;
+  --rgb-bg-code: 22 21 19;
+  --rgb-ink-primary: 20 20 19;
+  --rgb-ink-secondary: 82 79 72;
+  --rgb-ink-muted: 126 122 113;
+  --rgb-ink-subtle: 161 157 147;
+  --rgb-ink-inverse: 250 248 244;
 }
 
 .dark {
   --bg-canvas: #0C0C0B;
   --bg-surface: #141413;
   --bg-subtle: #1B1A18;
-  --bg-hover: #23221F;
+  --bg-elevated: #21201D;
+  --bg-hover: #262521;
+  --bg-active: #2D2B27;
+  --bg-inverse: #F3F1EC;
+  --bg-code: #11100F;
+
   --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.15);
+  --border-default: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.20);
+
   --ink-primary: #F3F1EC;
-  --ink-secondary: #A6A299;
-  --ink-muted: #6F6B63;
+  --ink-secondary: #A8A49B;
+  --ink-muted: #77736A;
+  --ink-subtle: #55524B;
+  --ink-inverse: #11100F;
+
+  --rgb-bg-canvas: 12 12 11;
+  --rgb-bg-surface: 20 20 19;
+  --rgb-bg-subtle: 27 26 24;
+  --rgb-bg-elevated: 33 32 29;
+  --rgb-bg-hover: 38 37 33;
+  --rgb-bg-active: 45 43 39;
+  --rgb-bg-inverse: 243 241 236;
+  --rgb-bg-code: 17 16 15;
+  --rgb-ink-primary: 243 241 236;
+  --rgb-ink-secondary: 168 164 155;
+  --rgb-ink-muted: 119 115 106;
+  --rgb-ink-subtle: 85 82 75;
+  --rgb-ink-inverse: 17 16 15;
 }
 
 @layer base {
@@ -68,7 +114,7 @@
   background: rgba(120, 114, 104, 0.46);
 }
 
-/* Surface & component primitives inside @layer components so Tailwind utilities (pl-8, py-1, px-2, text-xs, etc.) always override cleanly */
+/* Surface & component primitives inside @layer components so Tailwind utilities always override cleanly */
 @layer components {
   .sg-card {
     background-color: var(--bg-surface);
@@ -77,53 +123,74 @@
   }
 
   .sg-card-elevated {
-    background-color: var(--bg-subtle);
+    background-color: var(--bg-elevated);
     border: 1px solid var(--border-hairline);
     border-radius: 0.75rem;
   }
 
   .sg-kicker {
-    @apply text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500 dark:text-slate-400;
+    color: var(--ink-muted);
+    @apply text-[11px] font-semibold uppercase tracking-[0.06em];
   }
 
   .sg-section-title {
-    @apply text-[13px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-[#F3F1EC];
+    color: var(--ink-primary);
+    @apply text-[13px] font-semibold tracking-[-0.01em];
   }
 
   .sg-input {
     background-color: var(--bg-surface);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-default);
     color: var(--ink-primary);
-    @apply w-full rounded-lg px-3 py-1.5 text-[13px] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 dark:focus:ring-slate-100/15 dark:focus:border-slate-300 transition-colors;
+    @apply w-full rounded-lg px-3 py-1.5 text-[13px] placeholder:text-ink-subtle focus:outline-none focus:ring-2 focus:ring-ink-primary/15 focus:border-edge-strong transition-colors;
   }
 
   select.sg-input {
     appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238A867D' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%237E7A71' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 0.6rem center;
     padding-right: 1.85rem;
   }
 
   .dark select.sg-input option {
-    background-color: #1B1A18;
-    color: #F3F1EC;
+    background-color: var(--bg-subtle);
+    color: var(--ink-primary);
+  }
+
+  .sg-select {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    color: var(--ink-primary);
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%237E7A71' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.6rem center;
+    padding-right: 1.85rem;
+    @apply rounded-lg px-2.5 py-1.5 text-[13px] focus:outline-none focus:ring-2 focus:ring-ink-primary/15 focus:border-edge-strong transition-colors;
+  }
+
+  .dark .sg-select option {
+    background-color: var(--bg-subtle);
+    color: var(--ink-primary);
   }
 
   .sg-btn-primary {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141413] hover:bg-[#2B2A27] active:bg-[#0C0C0B] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:hover:bg-[#E2DFD6] dark:active:bg-[#D2CEC3] dark:text-[#11100F] font-medium text-[13px] px-3.5 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
+    background-color: var(--bg-inverse);
+    color: var(--ink-inverse);
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:opacity-90 active:opacity-80 font-medium text-[13px] px-3.5 py-1.5 transition-opacity disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
   }
 
   .sg-btn-secondary {
     background-color: var(--bg-surface);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-default);
     color: var(--ink-primary);
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:bg-[var(--bg-subtle)] font-medium text-[13px] px-3 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:bg-subtle hover:border-edge-strong font-medium text-[13px] px-3 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
   }
 
   .sg-btn-ghost {
     color: var(--ink-secondary);
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] font-medium text-[13px] px-2.5 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:bg-subtle hover:text-ink-primary font-medium text-[13px] px-2.5 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
   }
 
   .sg-btn-danger {
@@ -132,7 +199,7 @@
 
   .sg-kbd {
     background-color: var(--bg-subtle);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-default);
     color: var(--ink-muted);
     @apply inline-flex items-center justify-center rounded px-1.5 py-0.5 font-mono text-[10px] leading-none;
   }

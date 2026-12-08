@@ -54,7 +54,7 @@ export const TRIAGE_LABELS: Record<string, { label: string; tone: string }> = {
   },
   processing: {
     label: "处理中",
-    tone: "bg-[#E9E4DA] text-[#1A1917] dark:bg-[#2E2B27] dark:text-[#F3EFE6] border-[#CFC7B8] dark:border-[#49453E]",
+    tone: "bg-subtle text-ink-primary border-edge",
   },
   done: {
     label: "已处理",
@@ -96,7 +96,7 @@ export const TASK_STATUS_BADGE: Record<string, { label: string; cls: string }> =
   },
   queued: {
     label: "排队中",
-    cls: "bg-[#EEEAE0] text-[#3D3A34] dark:bg-[#2A2824] dark:text-[#DDD6C8] border-[#D8D1C4] dark:border-[#413E38]",
+    cls: "bg-subtle text-ink-secondary border-hairline",
   },
   paused: {
     label: "已暂停",
@@ -108,7 +108,7 @@ export const TASK_STATUS_BADGE: Record<string, { label: string; cls: string }> =
   },
   completed: {
     label: "已完成",
-    cls: "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] border-[#1A1917] dark:border-[#F3EFE6]",
+    cls: "bg-inverse text-ink-inverse border-transparent",
   },
   stopped: {
     label: "已停止",

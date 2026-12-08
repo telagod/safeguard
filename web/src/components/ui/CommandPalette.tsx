@@ -21,6 +21,12 @@ import {
   ScoredAsset,
 } from "../../lib/priority";
 import { DashboardSummary, PageId } from "../../types";
+import {
+  Dialog,
+  DialogCommandContent,
+  DialogDescription,
+  DialogTitle,
+} from "./Dialog";
 
 interface CommandItem {
   id: string;
@@ -39,6 +45,7 @@ export function CommandPalette({
   summary,
   theme,
   pendingApprovals,
+  highPriorityAssetsOverride,
   onNavigate,
   onJumpHighPriorityAssets,
   onJumpTask,
@@ -50,6 +57,7 @@ export function CommandPalette({
   summary: DashboardSummary | null;
   theme: "dark" | "light";
   pendingApprovals: number;
+  highPriorityAssetsOverride?: ScoredAsset[];
   onNavigate: (p: PageId) => void;
   onJumpHighPriorityAssets: () => void;
   onJumpTask: (tid: number) => void;
@@ -66,6 +74,10 @@ export function CommandPalette({
     setQuery("");
     setActiveIdx(0);
     setTimeout(() => inputRef.current?.focus(), 20);
+    if (highPriorityAssetsOverride) {
+      setHpAssets(highPriorityAssetsOverride.slice(0, 8));
+      return;
+    }
     const ac = new AbortController();
     void fetchHighPriorityAssets({
       onlyUnprocessed: true,
@@ -75,12 +87,11 @@ export function CommandPalette({
       if (!ac.signal.aborted) setHpAssets(rows.slice(0, 8));
     });
     return () => ac.abort();
-  }, [open]);
+  }, [open, highPriorityAssetsOverride]);
 
   const items = useMemo<CommandItem[]>(() => {
     const out: CommandItem[] = [];
 
-    // Urgent / Quick Actions
     if (pendingApprovals > 0) {
       out.push({
         id: "act-approvals",
@@ -111,7 +122,6 @@ export function CommandPalette({
       },
     });
 
-    // Navigation
     const navs: Array<{ id: PageId; label: string; sub: string; icon: typeof Search }> = [
       { id: "command", label: "指挥中心", sub: "多智能体任务调度与实时作战室", icon: MessageSquare },
       { id: "dashboard", label: "态势总览", sub: "高优攻击面、活跃任务、战果与算力趋势", icon: LayoutDashboard },
@@ -134,7 +144,6 @@ export function CommandPalette({
       });
     }
 
-    // Active / Recent Tasks
     for (const t of (summary?.tasks.recent ?? []).slice(0, 6)) {
       out.push({
         id: `task-${t.id}`,
@@ -151,7 +160,6 @@ export function CommandPalette({
       });
     }
 
-    // High-Priority Assets preview
     for (const row of hpAssets) {
       const pMeta = PRIORITY_BADGE[row.priority.tier];
       out.push({
@@ -169,7 +177,6 @@ export function CommandPalette({
       });
     }
 
-    // Utility
     out.push({
       id: "act-theme",
       group: "偏好",
@@ -211,8 +218,6 @@ export function CommandPalette({
     setActiveIdx(0);
   }, [query]);
 
-  if (!open) return null;
-
   const grouped = new Map<string, Array<CommandItem & { flatIdx: number }>>();
   filtered.forEach((it, flatIdx) => {
     const arr = grouped.get(it.group) ?? [];
@@ -221,25 +226,21 @@ export function CommandPalette({
   });
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-black/55 backdrop-blur-[2px]"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-xl rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center gap-2.5 px-3.5 h-12 border-b border-[var(--border-hairline)]">
-          <Search className="w-4 h-4 text-slate-400 shrink-0" />
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogCommandContent>
+        <DialogTitle className="sr-only">全局命令面板</DialogTitle>
+        <DialogDescription className="sr-only">
+          搜索页面、任务、高优先级资产或快捷操作
+        </DialogDescription>
+
+        <div className="flex items-center gap-2.5 px-3.5 h-12 border-b border-hairline">
+          <Search className="w-4 h-4 text-ink-muted shrink-0" />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
-              } else if (e.key === "ArrowDown") {
+              if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActiveIdx((i) => (filtered.length ? (i + 1) % filtered.length : 0));
               } else if (e.key === "ArrowUp") {
@@ -253,20 +254,20 @@ export function CommandPalette({
               }
             }}
             placeholder="搜索页面、任务、高优先级资产或操作..."
-            className="flex-1 bg-transparent text-[13.5px] text-slate-900 dark:text-[#F3F1EC] placeholder:text-slate-400 focus:outline-none"
+            className="flex-1 bg-transparent text-[13.5px] text-ink-primary placeholder:text-ink-subtle focus:outline-none"
           />
           <kbd className="sg-kbd">ESC</kbd>
         </div>
 
         <div className="max-h-[56vh] overflow-y-auto py-2">
           {filtered.length === 0 ? (
-            <div className="py-10 text-center text-xs text-slate-400">
+            <div className="py-10 text-center text-xs text-ink-muted">
               未找到匹配的命令或目标
             </div>
           ) : (
             Array.from(grouped.entries()).map(([group, rows]) => (
               <div key={group} className="mb-1.5 last:mb-0">
-                <div className="px-3.5 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-slate-400 dark:text-slate-500">
+                <div className="px-3.5 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
                   {group}
                 </div>
                 {rows.map((it) => {
@@ -280,15 +281,15 @@ export function CommandPalette({
                       onClick={it.action}
                       className={`w-full px-3.5 py-2 flex items-center gap-3 text-left transition-colors ${
                         active
-                          ? "bg-[var(--bg-subtle)] text-slate-900 dark:text-[#F3F1EC]"
-                          : "text-slate-700 dark:text-slate-300"
+                          ? "bg-subtle text-ink-primary"
+                          : "text-ink-secondary"
                       }`}
                     >
-                      <Icon className="w-4 h-4 text-slate-400 shrink-0" />
+                      <Icon className="w-4 h-4 text-ink-muted shrink-0" />
                       <div className="min-w-0 flex-1">
                         <div className="text-[13px] font-medium truncate">{it.label}</div>
                         {it.sublabel && (
-                          <div className="text-[11px] text-slate-400 truncate">
+                          <div className="text-[11px] text-ink-muted truncate">
                             {it.sublabel}
                           </div>
                         )}
@@ -297,7 +298,7 @@ export function CommandPalette({
                         <span
                           className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold shrink-0 ${
                             it.badgeCls ||
-                            "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20"
+                            "bg-subtle text-ink-secondary border-hairline"
                           }`}
                         >
                           {it.badge}
@@ -311,7 +312,7 @@ export function CommandPalette({
           )}
         </div>
 
-        <div className="px-3.5 py-2 border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 flex items-center justify-between text-[11px] text-slate-400">
+        <div className="px-3.5 py-2 border-t border-hairline bg-subtle/50 flex items-center justify-between text-[11px] text-ink-muted">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <kbd className="sg-kbd">↑↓</kbd> 选择
@@ -322,7 +323,7 @@ export function CommandPalette({
           </div>
           <span className="font-mono">⌘K / Ctrl+K</span>
         </div>
-      </div>
-    </div>
+      </DialogCommandContent>
+    </Dialog>
   );
 }

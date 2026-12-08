@@ -1,12 +1,32 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ShieldAlert } from "lucide-react";
 import { Toaster, toast } from "sonner";
-import { AppShell } from "./components/AppShell";
+import { AppShell, PageScrollBody } from "./components/AppShell";
 import { AuthGate } from "./components/AuthGate";
 import { Modal } from "./components/Modal";
+import {
+  AllTasksDrawer,
+  DispatchTaskModal,
+} from "./components/TaskControlModals";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { SkeletonList } from "./components/ui/Skeleton";
+import { useCollectionsQuery, useTasksQuery } from "./hooks/useCommandData";
+import {
+  invalidateAllGlobalQueries,
+  useDashboardSummaryQuery,
+  useHighPriorityAssetsQuery,
+  usePendingApprovalsQuery,
+} from "./hooks/useGlobalQueries";
+import { useTaskControlActions } from "./hooks/useTaskMutations";
 import {
   api,
   getToken,
@@ -18,10 +38,12 @@ import {
 import { formatDateTime } from "./lib/format";
 import { HIGH_PRIORITY_CATEGORIES } from "./lib/priority";
 import { qk, queryClient } from "./lib/queryClient";
+import { navigateTo, useRoute } from "./lib/router";
 import { CommandCenterPage } from "./pages/CommandCenterPage";
 import type { AgentsTab } from "./pages/AgentsPage";
 import { useCommandStore } from "./stores/commandStore";
-import { Conversation, DashboardSummary, PageId } from "./types";
+import { useUiStore } from "./stores/uiStore";
+import { Conversation, PageId, Task } from "./types";
 
 const DashboardPage = lazy(() =>
   import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage }))
@@ -39,37 +61,18 @@ const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
 
-interface PendingGuardApproval {
-  id: number;
-  task_id?: number | null;
-  agent_name: string;
-  tool_name: string;
-  tool_input: unknown;
-  status: string;
-  reason: string;
-  created_at: number;
-}
-
 const THEME_KEY = "safeguard_theme_v2";
 const HIGH_PRIORITY_CAT_SET = new Set<string>(HIGH_PRIORITY_CATEGORIES);
+const VALID_AGENTS_TABS = new Set<AgentsTab>([
+  "roster",
+  "builder",
+  "verifiers",
+  "scripts",
+  "skills",
+  "evolution",
+]);
 
-function parseHashPage(): PageId {
-  const h = (window.location.hash || "").replace(/^#/, "").trim();
-  if (h === "models") return "settings";
-  if (h === "" || h === "home" || h === "command") return "command";
-  if (
-    h === "dashboard" ||
-    h === "agents" ||
-    h === "assets" ||
-    h === "reports" ||
-    h === "settings"
-  ) {
-    return h;
-  }
-  return "command";
-}
-
-export default function App() {
+function ConsoleApp() {
   const hasStoredToken = Boolean(getToken());
   const [authReady, setAuthReady] = useState<boolean>(hasStoredToken);
   const [initialized, setInitialized] = useState(true);
@@ -84,37 +87,34 @@ export default function App() {
     }
   });
 
-  const [page, setPage] = useState<PageId>(parseHashPage);
-  const pageRef = useRef<PageId>(page);
-  pageRef.current = page;
-
-  const [agentsTab, setAgentsTab] = useState<AgentsTab>("roster");
-  const [assetInitialCategory, setAssetInitialCategory] = useState<string | null>(null);
-  const [assetInitialHighPriority, setAssetInitialHighPriority] = useState<boolean>(false);
-  const [focusTaskId, setFocusTaskId] = useState<number | null>(null);
-  const [focusConvId, setFocusConvId] = useState<number | null>(null);
-
-  const [summary, setSummary] = useState<DashboardSummary | null>(null);
-  const [refreshSignal, setRefreshSignal] = useState(0);
+  const { page, params, navigate } = useRoute();
   const [sseOnline, setSseOnline] = useState(false);
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [decidingApprovalId, setDecidingApprovalId] = useState<number | null>(
+    null
+  );
+  const [workerEdits, setWorkerEdits] = useState<Record<number, string>>({});
 
-  // Global Guard human-in-the-loop approval queue + modal
-  const [pendingApprovals, setPendingApprovals] = useState<PendingGuardApproval[]>([]);
-  const [approvalModalOpen, setApprovalModalOpen] = useState(false);
-  const [decidingApprovalId, setDecidingApprovalId] = useState<number | null>(null);
+  const {
+    dispatchOpen,
+    tasksDrawerOpen,
+    approvalsOpen,
+    paletteOpen,
+    closeDispatch,
+    closeTasksDrawer,
+    setApprovalsOpen,
+    setPaletteOpen,
+    resetOverlays,
+  } = useUiStore();
 
-  const notify = useCallback((kind: "success" | "error" | "info", message: string) => {
-    if (kind === "error") {
-      toast.error(message);
-    } else if (kind === "success") {
-      toast.success(message);
-    } else {
-      toast.info(message);
-    }
-  }, []);
+  const notify = useCallback(
+    (kind: "success" | "error" | "info", message: string) => {
+      if (kind === "error") toast.error(message);
+      else if (kind === "success") toast.success(message);
+      else toast.info(message);
+    },
+    []
+  );
 
-  // Theme class sync
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     try {
@@ -124,52 +124,38 @@ export default function App() {
     }
   }, [theme]);
 
-  // Global ⌘K / Ctrl+K shortcut
   useEffect(() => {
     if (!authed) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setPaletteOpen((prev) => !prev);
+        setPaletteOpen(!useUiStore.getState().paletteOpen);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [authed]);
+  }, [authed, setPaletteOpen]);
 
-  // Register global 401 handler
   useEffect(() => {
     setUnauthorizedHandler(() => {
       queryClient.clear();
       useCommandStore.getState().reset();
+      useUiStore.getState().resetOverlays();
       setAuthed(false);
-      setSummary(null);
-      setPendingApprovals([]);
-      setApprovalModalOpen(false);
-      setPaletteOpen(false);
       setSseOnline(false);
     });
   }, []);
 
-  // Subscribe to true SSE connection status
   useEffect(() => {
-    return subscribeSseStatus((online) => {
-      setSseOnline(online);
-    });
-  }, []);
-
-  // Hash navigation sync
-  useEffect(() => {
-    const onHash = () => setPage(parseHashPage());
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    return subscribeSseStatus((online) => setSseOnline(online));
   }, []);
 
   const checkAuthStatus = useCallback(async () => {
     try {
-      const st = await api.get<{ initialized: boolean; init_token_required?: boolean }>(
-        "/auth/status"
-      );
+      const st = await api.get<{
+        initialized: boolean;
+        init_token_required?: boolean;
+      }>("/auth/status");
       setInitialized(Boolean(st.initialized));
       setInitTokenRequired(Boolean(st.init_token_required));
       if (!st.initialized) {
@@ -189,103 +175,39 @@ export default function App() {
     void checkAuthStatus();
   }, [checkAuthStatus]);
 
-  const loadPendingApprovals = useCallback(async () => {
-    if (!authed) return;
-    try {
-      const res = await api.get<{ items: PendingGuardApproval[] }>(
-        "/guard/approvals?status=pending&limit=50"
-      );
-      setPendingApprovals(res.items || []);
-    } catch {
-      // ignore transient error
-    }
-  }, [authed]);
+  const summaryQuery = useDashboardSummaryQuery(authed, page === "dashboard");
+  const approvalsQuery = usePendingApprovalsQuery(authed);
+  const hpAssetsQuery = useHighPriorityAssetsQuery(authed && paletteOpen, true);
+  const tasksQuery = useTasksQuery();
+  const collectionsQuery = useCollectionsQuery(authed && dispatchOpen);
+  const taskControl = useTaskControlActions();
 
-  const loadSummary = useCallback(
-    async (forceFull = false) => {
-      if (!authed) return;
-      const wantFull = forceFull || pageRef.current === "dashboard";
-      const path = wantFull ? "/dashboard/summary" : "/dashboard/summary?slim=1";
-      try {
-        const data = await api.get<DashboardSummary>(path);
-        setSummary(data);
-      } catch {
-        // SSE status tracked independently
-      }
-    },
-    [authed]
-  );
+  const summary = summaryQuery.data ?? null;
+  const pendingApprovals = approvalsQuery.data ?? [];
+  const allTasks = tasksQuery.data ?? summary?.tasks.recent ?? [];
+  const collections = collectionsQuery.data ?? [];
 
-  const navigate = useCallback(
-    (next: PageId) => {
-      setPage(next);
-      if (window.location.hash !== `#${next}`) {
-        window.location.hash = `#${next}`;
+  useEffect(() => {
+    if (allTasks.length === 0) return;
+    setWorkerEdits((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const t of allTasks) {
+        if (!(t.id in next)) {
+          next[t.id] = String(t.max_workers);
+          changed = true;
+        }
       }
-      if (next === "dashboard") {
-        void loadSummary(true);
-      }
-    },
-    [loadSummary]
-  );
-
-  const jumpHighPriorityAssets = useCallback(() => {
-    setAssetInitialCategory(null);
-    setAssetInitialHighPriority(true);
-    navigate("assets");
-  }, [navigate]);
-
-  const handleStartFindingConversation = useCallback(
-    async (
-      findingIds: number[],
-      opts?: { title?: string; agentKey?: string }
-    ) => {
-      const cleanIds = Array.from(new Set(findingIds.filter((n) => n > 0)));
-      if (cleanIds.length === 0) return;
-      try {
-        const created = await api.post<Conversation>("/conversations", {
-          title: opts?.title || "",
-          agent_key: opts?.agentKey || "dispatcher",
-          finding_ids: cleanIds,
-        });
-        queryClient.setQueryData<Conversation[]>(qk.globalConversations, (old = []) => [
-          created,
-          ...old.filter((c) => c.id !== created.id),
-        ]);
-        useCommandStore.getState().selectGlobalConv(created);
-        setFocusConvId(created.id);
-        navigate("command");
-        notify("success", `已开启战果专项对话「${created.title}」`);
-      } catch (err) {
-        notify("error", err instanceof Error ? err.message : "开启战果对话失败");
-      }
-    },
-    [navigate, notify]
-  );
+      return changed ? next : prev;
+    });
+  }, [allTasks]);
 
   const refreshDebounceRef = useRef<number | null>(null);
 
   const triggerRefresh = useCallback(() => {
-    setRefreshSignal((n) => n + 1);
-    void queryClient.invalidateQueries({ queryKey: qk.tasks });
-    void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
-    void loadSummary();
-    void loadPendingApprovals();
-  }, [loadSummary, loadPendingApprovals]);
+    invalidateAllGlobalQueries();
+  }, []);
 
-  useEffect(() => {
-    if (!authed) return;
-    void loadSummary();
-    void loadPendingApprovals();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      void loadSummary();
-      void loadPendingApprovals();
-    }, 25000);
-    return () => window.clearInterval(timer);
-  }, [authed, loadSummary, loadPendingApprovals]);
-
-  // Real-time SSE events subscription
   useEffect(() => {
     if (!authed) {
       setSseOnline(false);
@@ -293,16 +215,14 @@ export default function App() {
     }
     const unsub = subscribeEvents((ev) => {
       const t = String(ev.type || "");
-      if (t === "activity" || t === "intent_update") {
-        return;
-      }
+      if (t === "activity" || t === "intent_update") return;
       if (t === "intercept_pending") {
         notify(
           "info",
           `高危动作等待审批：${String(ev.agent || "agent")} · ${String(ev.tool || "")}`
         );
-        void loadPendingApprovals();
-        setApprovalModalOpen(true);
+        void queryClient.invalidateQueries({ queryKey: qk.approvals });
+        setApprovalsOpen(true);
         return;
       }
       if (t === "report_generated") {
@@ -323,7 +243,7 @@ export default function App() {
         }
         refreshDebounceRef.current = window.setTimeout(() => {
           refreshDebounceRef.current = null;
-          triggerRefresh();
+          invalidateAllGlobalQueries();
         }, 2500);
       }
     });
@@ -334,7 +254,7 @@ export default function App() {
         refreshDebounceRef.current = null;
       }
     };
-  }, [authed, notify, triggerRefresh, loadPendingApprovals]);
+  }, [authed, notify, setApprovalsOpen]);
 
   const highPriorityUnprocessedCount = useMemo(() => {
     const tax = summary?.assets?.taxonomy ?? [];
@@ -343,18 +263,84 @@ export default function App() {
       .reduce((acc, c) => acc + (c.unprocessed || 0), 0);
   }, [summary]);
 
+  const jumpHighPriorityAssets = useCallback(() => {
+    navigate("assets", { priority: "high" });
+  }, [navigate]);
+
+  const jumpTask = useCallback(
+    (tid: number) => {
+      const matched = allTasks.find((t) => t.id === tid);
+      useCommandStore.getState().selectTask(tid, matched?.status);
+      navigate("command", { task: tid });
+    },
+    [allTasks, navigate]
+  );
+
+  const handleNav = useCallback(
+    (next: PageId) => {
+      if (next === "command") {
+        const st = useCommandStore.getState();
+        if (st.selectedTaskId) {
+          navigate("command", { task: st.selectedTaskId });
+          return;
+        }
+        if (st.activeConvId) {
+          navigate("command", { conv: st.activeConvId });
+          return;
+        }
+      }
+      navigate(next);
+    },
+    [navigate]
+  );
+
+  const handleStartFindingConversation = useCallback(
+    async (
+      findingIds: number[],
+      opts?: { title?: string; agentKey?: string }
+    ) => {
+      const cleanIds = Array.from(new Set(findingIds.filter((n) => n > 0)));
+      if (cleanIds.length === 0) return;
+      try {
+        const created = await api.post<Conversation>("/conversations", {
+          title: opts?.title || "",
+          agent_key: opts?.agentKey || "dispatcher",
+          finding_ids: cleanIds,
+        });
+        queryClient.setQueryData<Conversation[]>(
+          qk.globalConversations,
+          (old = []) => [created, ...old.filter((c) => c.id !== created.id)]
+        );
+        useCommandStore.getState().selectGlobalConv(created);
+        navigate("command", { conv: created.id });
+        notify("success", `已开启战果专项对话「${created.title}」`);
+      } catch (err) {
+        notify(
+          "error",
+          err instanceof Error ? err.message : "开启战果对话失败"
+        );
+      }
+    },
+    [navigate, notify]
+  );
+
   const handleDecideApproval = async (id: number, allow: boolean) => {
     setDecidingApprovalId(id);
     try {
       await api.post(`/guard/approvals/${id}/decide`, { allow });
-      notify(allow ? "success" : "info", allow ? `已放行高危动作 #${id}` : `已拒绝高危动作 #${id}`);
-      setPendingApprovals((prev) => {
-        const next = prev.filter((a) => a.id !== id);
-        if (next.length === 0) setApprovalModalOpen(false);
-        return next;
-      });
+      notify(
+        allow ? "success" : "info",
+        allow ? `已放行高危动作 #${id}` : `已拒绝高危动作 #${id}`
+      );
+      await queryClient.invalidateQueries({ queryKey: qk.approvals });
+      const remaining =
+        queryClient.getQueryData<typeof pendingApprovals>(qk.approvals) ?? [];
+      if (remaining.length === 0) setApprovalsOpen(false);
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "提交审批决定失败");
+      notify(
+        "error",
+        err instanceof Error ? err.message : "提交审批决定失败"
+      );
     } finally {
       setDecidingApprovalId(null);
     }
@@ -365,25 +351,33 @@ export default function App() {
     setToken(null);
     queryClient.clear();
     useCommandStore.getState().reset();
+    resetOverlays();
     setAuthed(false);
-    setSummary(null);
-    setPendingApprovals([]);
-    setApprovalModalOpen(false);
-    setPaletteOpen(false);
     setSseOnline(false);
     notify("info", "已安全退出登录");
-  }, [notify]);
+  }, [notify, resetOverlays]);
+
+  const rawAgentsTab = params.get("tab") as AgentsTab | null;
+  const activeAgentsTab: AgentsTab =
+    rawAgentsTab && VALID_AGENTS_TABS.has(rawAgentsTab)
+      ? rawAgentsTab
+      : "roster";
+
+  const enabledAgents = useMemo(
+    () => (summary?.agents ?? []).filter((a) => a.enabled),
+    [summary]
+  );
 
   if (!authReady) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-slate-400 text-xs font-mono">
+      <div className="min-h-screen flex items-center justify-center bg-canvas text-ink-muted text-xs font-mono">
         INITIALIZING SAFEGUARD CONSOLE...
       </div>
     );
   }
 
   return (
-    <QueryClientProvider client={queryClient}>
+    <>
       {!authed ? (
         <AuthGate
           initialized={initialized}
@@ -392,18 +386,19 @@ export default function App() {
             setInitialized(true);
             setInitTokenRequired(false);
             setAuthed(true);
-            setRefreshSignal((n) => n + 1);
+            invalidateAllGlobalQueries();
             notify("success", "登录成功");
           }}
         />
       ) : (
         <AppShell
           page={page}
-          onNavigate={navigate}
-          onJumpHighPriorityAssets={jumpHighPriorityAssets}
+          onNavigate={handleNav}
           onOpenCommandPalette={() => setPaletteOpen(true)}
           theme={theme}
-          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          onToggleTheme={() =>
+            setTheme((t) => (t === "dark" ? "light" : "dark"))
+          }
           onRefresh={triggerRefresh}
           onLogout={handleLogout}
           unreadReports={summary?.reports?.unread ?? 0}
@@ -411,63 +406,56 @@ export default function App() {
           pendingApprovals={pendingApprovals.length}
           highPriorityCount={highPriorityUnprocessedCount}
           onOpenApprovals={() => {
-            void loadPendingApprovals();
-            setApprovalModalOpen(true);
+            void queryClient.invalidateQueries({ queryKey: qk.approvals });
+            setApprovalsOpen(true);
           }}
           runningTasks={summary?.tasks?.running ?? 0}
           sseOnline={sseOnline}
-          fullBleed={page === "command"}
         >
           {page === "command" && (
             <CommandCenterPage
               summary={summary}
-              refreshSignal={refreshSignal}
-              initialTaskId={focusTaskId}
-              onClearInitialTask={() => setFocusTaskId(null)}
-              initialConvId={focusConvId}
-              onClearInitialConv={() => setFocusConvId(null)}
               onRefresh={triggerRefresh}
               onNavigate={navigate}
               onJumpHighPriorityAssets={jumpHighPriorityAssets}
-              onOpenAgentBuilder={() => {
-                setAgentsTab("builder");
-                navigate("agents");
-              }}
+              onOpenAgentBuilder={() =>
+                navigateTo("agents", { tab: "builder" })
+              }
               notify={notify}
             />
           )}
 
           <Suspense
             fallback={
-              <div className="sg-card p-6 max-w-4xl mx-auto">
-                <SkeletonList rows={5} />
-              </div>
+              <PageScrollBody maxWidth="max-w-4xl">
+                <div className="sg-card p-6">
+                  <SkeletonList rows={5} />
+                </div>
+              </PageScrollBody>
             }
           >
             {page === "dashboard" && (
-              <DashboardPage
-                summary={summary}
-                refreshSignal={refreshSignal}
-                onRefresh={triggerRefresh}
-                onNavigate={navigate}
-                onJumpCategory={(cat) => {
-                  setAssetInitialHighPriority(false);
-                  setAssetInitialCategory(cat);
-                  navigate("assets");
-                }}
-                onJumpHighPriorityAssets={jumpHighPriorityAssets}
-                onJumpTask={(tid) => {
-                  setFocusTaskId(tid);
-                  navigate("command");
-                }}
-                notify={notify}
-              />
+              <PageScrollBody>
+                <DashboardPage
+                  summary={summary}
+                  onRefresh={triggerRefresh}
+                  onNavigate={navigate}
+                  onJumpCategory={(cat) =>
+                    navigate("assets", { category: cat })
+                  }
+                  onJumpHighPriorityAssets={jumpHighPriorityAssets}
+                  onJumpTask={jumpTask}
+                  notify={notify}
+                />
+              </PageScrollBody>
             )}
 
             {page === "agents" && (
               <AgentsPage
-                initialTab={agentsTab}
-                onTabChange={setAgentsTab}
+                initialTab={activeAgentsTab}
+                onTabChange={(t) =>
+                  navigate("agents", { tab: t }, { replace: true })
+                }
                 onRefreshGlobal={triggerRefresh}
                 notify={notify}
               />
@@ -475,15 +463,10 @@ export default function App() {
 
             {page === "assets" && (
               <AssetsPage
-                initialCategory={assetInitialCategory}
-                initialHighPriority={assetInitialHighPriority}
-                onClearInitialCategory={() => setAssetInitialCategory(null)}
-                onClearInitialHighPriority={() => setAssetInitialHighPriority(false)}
+                initialCategory={params.get("category")}
+                initialHighPriority={params.get("priority") === "high"}
                 onNavigate={navigate}
-                onJumpTask={(tid) => {
-                  setFocusTaskId(tid);
-                  navigate("command");
-                }}
+                onJumpTask={jumpTask}
                 onRefreshGlobal={triggerRefresh}
                 notify={notify}
               />
@@ -493,10 +476,7 @@ export default function App() {
               <ReportsPage
                 agents={summary?.agents ?? []}
                 onRefreshGlobal={triggerRefresh}
-                onJumpTask={(tid) => {
-                  setFocusTaskId(tid);
-                  navigate("command");
-                }}
+                onJumpTask={jumpTask}
                 onStartFindingConversation={handleStartFindingConversation}
                 notify={notify}
               />
@@ -517,47 +497,93 @@ export default function App() {
             summary={summary}
             theme={theme}
             pendingApprovals={pendingApprovals.length}
-            onNavigate={navigate}
+            highPriorityAssetsOverride={hpAssetsQuery.data}
+            onNavigate={handleNav}
             onJumpHighPriorityAssets={jumpHighPriorityAssets}
-            onJumpTask={(tid) => {
-              setFocusTaskId(tid);
-              navigate("command");
-            }}
+            onJumpTask={jumpTask}
             onOpenApprovals={() => {
-              void loadPendingApprovals();
-              setApprovalModalOpen(true);
+              void queryClient.invalidateQueries({ queryKey: qk.approvals });
+              setApprovalsOpen(true);
             }}
-            onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            onToggleTheme={() =>
+              setTheme((t) => (t === "dark" ? "light" : "dark"))
+            }
+          />
+
+          <DispatchTaskModal
+            open={dispatchOpen}
+            onClose={closeDispatch}
+            taxonomy={summary?.assets.taxonomy ?? []}
+            collections={collections}
+            enabledAgents={enabledAgents}
+            defaultWorkers={summary?.tasks.default_workers ?? 3}
+            onCreated={async (task: Task) => {
+              await queryClient.invalidateQueries({ queryKey: qk.tasks });
+              triggerRefresh();
+              useCommandStore.getState().selectTask(task.id, task.status);
+              navigate("command", { task: task.id });
+            }}
+            notify={notify}
+          />
+
+          <AllTasksDrawer
+            open={tasksDrawerOpen}
+            onClose={closeTasksDrawer}
+            tasks={allTasks}
+            loadingTasks={tasksQuery.isLoading}
+            concurrencyLimit={summary?.tasks.concurrency_limit ?? 3}
+            defaultWorkers={summary?.tasks.default_workers ?? 3}
+            onRefreshTasks={() =>
+              queryClient.invalidateQueries({ queryKey: qk.tasks })
+            }
+            onSelectTask={jumpTask}
+            onTaskAction={taskControl.handleTaskAction}
+            onContinueTask={taskControl.handleContinueTask}
+            onBatchPauseRunning={() =>
+              taskControl.handleBatchPauseRunning(allTasks)
+            }
+            batchBusy={taskControl.batchBusy}
+            workerEdits={workerEdits}
+            setWorkerEdits={setWorkerEdits}
+            savingTaskId={taskControl.savingTaskId}
+            onSaveTaskWorkers={async (tid) => {
+              await taskControl.handleSaveTaskWorkers(
+                tid,
+                workerEdits[tid] ?? ""
+              );
+            }}
           />
 
           <Modal
-            open={approvalModalOpen}
-            onClose={() => setApprovalModalOpen(false)}
+            open={approvalsOpen}
+            onClose={() => setApprovalsOpen(false)}
             title={`高危动作人工审批 (${pendingApprovals.length})`}
             subtitle="请审查完整工具调用参数后决策；超时未处理将自动拒绝。"
           >
             <div className="space-y-3 max-h-[68vh] overflow-y-auto pr-1">
               {pendingApprovals.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-400">
+                <div className="py-8 text-center text-xs text-ink-muted">
                   当前无待审批高危动作
                 </div>
               ) : (
                 pendingApprovals.map((ap) => (
                   <div
                     key={ap.id}
-                    className="p-3.5 rounded-xl border border-rose-500/30 bg-[var(--bg-subtle)] space-y-2.5"
+                    className="p-3.5 rounded-xl border border-rose-500/30 bg-subtle space-y-2.5"
                   >
                     <div className="flex items-start justify-between gap-2 text-xs">
                       <div className="space-y-0.5 min-w-0">
-                        <div className="font-semibold text-slate-900 dark:text-[#F3F1EC] flex items-center gap-1.5 flex-wrap">
+                        <div className="font-semibold text-ink-primary flex items-center gap-1.5 flex-wrap">
                           <ShieldAlert className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                           <span className="font-mono">#{ap.id}</span>
                           <span>{ap.agent_name}</span>
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-mono text-[11px]">
+                          <span className="px-1.5 py-0.5 rounded bg-surface border border-hairline font-mono text-[11px]">
                             {ap.tool_name}
                           </span>
                           {ap.task_id ? (
-                            <span className="font-mono text-slate-400">Task #{ap.task_id}</span>
+                            <span className="font-mono text-ink-muted">
+                              Task #{ap.task_id}
+                            </span>
                           ) : null}
                         </div>
                         {ap.reason && (
@@ -566,12 +592,12 @@ export default function App() {
                           </div>
                         )}
                       </div>
-                      <span className="text-[10.5px] font-mono text-slate-400 shrink-0">
+                      <span className="text-[10.5px] font-mono text-ink-muted shrink-0">
                         {ap.created_at ? formatDateTime(ap.created_at) : ""}
                       </span>
                     </div>
 
-                    <pre className="p-2.5 rounded-lg bg-[#141413] text-[#F2EFE9] border border-white/10 font-mono text-[11px] whitespace-pre-wrap break-all overflow-x-auto max-h-56">
+                    <pre className="p-2.5 rounded-lg bg-code text-[#F2EFE9] border border-white/10 font-mono text-[11px] whitespace-pre-wrap break-all overflow-x-auto max-h-56">
                       {typeof ap.tool_input === "string"
                         ? ap.tool_input
                         : JSON.stringify(ap.tool_input, null, 2)}
@@ -603,6 +629,14 @@ export default function App() {
         </AppShell>
       )}
       <Toaster position="bottom-right" theme={theme} richColors closeButton />
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ConsoleApp />
     </QueryClientProvider>
   );
 }

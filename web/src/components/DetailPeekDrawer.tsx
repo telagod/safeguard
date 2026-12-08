@@ -181,16 +181,16 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
   }, [intents, intentFilter]);
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[#FAF8F4] dark:bg-[#141311]">
+    <div className="flex flex-col h-full min-h-0 bg-surface">
       {/* Drawer Top Bar */}
-      <div className="h-12 px-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+      <div className="h-12 px-3.5 border-b border-hairline flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
           {peek.mode === "worker" ? (
             <>
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${workerAccent?.dot ?? "bg-emerald-500"}`}
               />
-              <span className="text-xs font-mono font-semibold text-slate-900 dark:text-[#F3EFE6] truncate">
+              <span className="text-xs font-mono font-semibold text-ink-primary truncate">
                 {peek.workerName}
                 {peek.intentId ? ` · #${peek.intentId}` : ""}
               </span>
@@ -202,8 +202,8 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
             </>
           ) : (
             <>
-              <ListChecks className="w-4 h-4 text-slate-700 dark:text-slate-200 shrink-0" />
-              <span className="text-xs font-semibold text-slate-900 dark:text-[#F3EFE6] truncate">
+              <ListChecks className="w-4 h-4 text-ink-secondary shrink-0" />
+              <span className="text-xs font-semibold text-ink-primary truncate">
                 探索目标 · 意图队列 · 约束
               </span>
             </>
@@ -215,7 +215,7 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
             <button
               type="button"
               onClick={() => onChangePeek({ mode: "goals" })}
-              className="px-2 py-1 rounded-md text-[11px] text-slate-600 dark:text-slate-300 hover:bg-[#EEEAE0] dark:hover:bg-[#22201D]"
+              className="px-2 py-1 rounded-md text-[11px] text-ink-secondary hover:bg-subtle hover:text-ink-primary"
             >
               全部意图
             </button>
@@ -223,7 +223,7 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-subtle transition-colors"
             aria-label="关闭详情抽屉"
           >
             <X className="w-4 h-4" />
@@ -234,9 +234,9 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
       {/* Mode 1: Worker Focus Trace */}
       {peek.mode === "worker" && (
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 min-h-0">
-          <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#191816] space-y-2.5 text-xs">
+          <div className="p-3 rounded-xl border border-hairline bg-elevated space-y-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-mono font-semibold text-slate-900 dark:text-[#F3EFE6]">
+              <span className="font-mono font-semibold text-ink-primary">
                 {focusedIntent
                   ? `意图 #${focusedIntent.id}`
                   : peek.workerName === "planner"
@@ -250,7 +250,7 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
                       ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                       : focusedIntent.state === "blocked"
                       ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                      : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                      : "bg-subtle text-ink-secondary"
                   }`}
                 >
                   {focusedIntent.state}
@@ -259,7 +259,7 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
             </div>
 
             {focusedIntent && (
-              <p className="text-[12px] text-slate-700 dark:text-slate-200 leading-relaxed break-words">
+              <p className="text-[12px] text-ink-secondary leading-relaxed break-words">
                 {focusedIntent.summary}
               </p>
             )}
@@ -363,7 +363,7 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
                               cStep.isError ? "bg-rose-500" : "bg-emerald-500/75"
                             }`}
                           />
-                          <span className="font-medium text-[11.5px] text-slate-900 dark:text-[#F3EFE6]">
+                          <span className="font-medium text-[11.5px] text-ink-primary">
                             {cStep.badge}
                           </span>
                           {cStep.isError && (
@@ -409,7 +409,7 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
                         {cStep.headline}
                       </div>
                       {isOpen && hasDetail && (
-                        <pre className="p-2 rounded-lg bg-[#161513] text-[#F2EFE9] border border-[#2C2924] font-mono text-[10.5px] whitespace-pre-wrap break-all overflow-x-auto max-h-56">
+                        <pre className="p-2 rounded-lg bg-code text-[#F2EFE9] border border-white/10 font-mono text-[10.5px] whitespace-pre-wrap break-all overflow-x-auto max-h-56">
                           {isLoadingFull && cachedDetail === undefined
                             ? "正在加载完整输出..."
                             : effDetail}
@@ -453,13 +453,13 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
                 {goals.map((g) => (
                   <div
                     key={g.id}
-                    className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#191816] flex items-start justify-between gap-2 text-[11px]"
+                    className="p-2 rounded-lg border border-hairline bg-elevated flex items-start justify-between gap-2 text-[11px]"
                   >
-                    <span className="text-slate-800 dark:text-slate-200 break-words">
-                      <span className="font-mono text-slate-400">#{g.id}</span>{" "}
+                    <span className="text-ink-primary break-words">
+                      <span className="font-mono text-ink-muted">#{g.id}</span>{" "}
                       {g.summary}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono shrink-0">
+                    <span className="px-1.5 py-0.5 rounded bg-subtle text-[10px] font-mono shrink-0 text-ink-secondary">
                       {g.state}
                     </span>
                   </div>
@@ -469,9 +469,9 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
           </div>
 
           {/* Intents Queue */}
-          <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <div className="space-y-2 pt-2 border-t border-hairline">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+              <span className="text-xs font-semibold text-ink-primary">
                 意图队列 ({filteredIntents.length})
               </span>
               <button
@@ -498,10 +498,10 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
                   key={f.id}
                   type="button"
                   onClick={() => setIntentFilter(f.id)}
-                  className={`px-2 py-0.5 rounded text-[10.5px] font-medium ${
+                  className={`px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors ${
                     intentFilter === f.id
-                      ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
-                      : "bg-[#EEEAE0] dark:bg-[#22201D] text-slate-600 dark:text-slate-300"
+                      ? "bg-inverse text-ink-inverse"
+                      : "bg-subtle text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
                   {f.label}
@@ -525,21 +525,21 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
                   className={`w-full text-left p-2 rounded-lg border text-xs flex items-start justify-between gap-2 transition-colors ${
                     it.state === "running"
                       ? "border-emerald-500/40 bg-emerald-500/5 hover:border-emerald-500"
-                      : "border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#191816] hover:border-slate-400 dark:hover:border-slate-600"
+                      : "border-hairline bg-elevated hover:border-edge-strong"
                   }`}
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="text-[11.5px] text-slate-800 dark:text-slate-200 break-words">
-                      <span className="font-mono text-slate-400">#{it.id}</span>{" "}
+                    <div className="text-[11.5px] text-ink-primary break-words">
+                      <span className="font-mono text-ink-muted">#{it.id}</span>{" "}
                       {it.summary}
                     </div>
                     {it.owner && (
-                      <div className="text-[10px] font-mono text-slate-400">
+                      <div className="text-[10px] font-mono text-ink-muted">
                         {it.owner}
                       </div>
                     )}
                   </div>
-                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono shrink-0">
+                  <span className="px-1.5 py-0.5 rounded bg-subtle text-[10px] font-mono shrink-0 text-ink-secondary">
                     {it.state}
                   </span>
                 </button>
@@ -548,15 +548,15 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
           </div>
 
           {constraints.length > 0 && (
-            <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+            <div className="space-y-1.5 pt-2 border-t border-hairline">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
                 <Shield className="w-3.5 h-3.5" />
                 <span>任务边界约束 ({constraints.length})</span>
               </div>
               {constraints.map((c) => (
                 <div
                   key={c.id}
-                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#191816] text-[11px] flex items-start gap-2"
+                  className="p-2 rounded-lg border border-hairline bg-elevated text-[11px] flex items-start gap-2"
                 >
                   <span
                     className={`px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0 ${

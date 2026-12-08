@@ -22,7 +22,7 @@ export function TokenChart({ data }: { data: DailyTokenStat[] }) {
 
   if (data.length === 0) {
     return (
-      <div className="h-44 rounded-lg border border-dashed border-slate-200 dark:border-slate-800 flex items-center justify-center text-xs text-slate-400">
+      <div className="h-44 rounded-lg border border-dashed border-edge flex items-center justify-center text-xs text-ink-muted">
         近 14 日暂无模型调用数据
       </div>
     );
@@ -62,26 +62,26 @@ export function TokenChart({ data }: { data: DailyTokenStat[] }) {
     <div className="space-y-3">
       {/* Structured Active Day Readout Bar */}
       {active && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] px-3 py-2 rounded-lg bg-[var(--bg-subtle)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] px-3 py-2 rounded-lg bg-subtle">
           <div className="flex items-center gap-2 font-mono tabular-nums">
-            <span className="font-semibold text-slate-900 dark:text-[#F3F1EC]">
+            <span className="font-semibold text-ink-primary">
               {active.day || "—"}
             </span>
-            <span className="text-slate-400">·</span>
-            <span className="text-slate-500 dark:text-slate-400">
+            <span className="text-ink-subtle">·</span>
+            <span className="text-ink-muted">
               {active.calls} 次调用
             </span>
             <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-medium">
               KV {activeCachePct}%
             </span>
           </div>
-          <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+          <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-ink-secondary">
             <span className="inline-flex items-center gap-1">
               <span className="w-2 h-2 rounded-[2px] bg-emerald-500" />
               缓存 {formatNumber(active.cache_read_tokens)}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-[2px] bg-slate-500 dark:bg-slate-400" />
+              <span className="w-2 h-2 rounded-[2px] bg-ink-muted" />
               入 {formatNumber(active.input_tokens)}
             </span>
             <span className="inline-flex items-center gap-1">
@@ -100,7 +100,6 @@ export function TokenChart({ data }: { data: DailyTokenStat[] }) {
         aria-label="近 14 日 Token 消耗趋势图"
         onMouseLeave={() => setHoverIdx(null)}
       >
-        {/* Horizontal dashed gridlines & Y ticks */}
         {yTicks.map((t, i) => (
           <g key={i}>
             <line
@@ -109,7 +108,7 @@ export function TokenChart({ data }: { data: DailyTokenStat[] }) {
               x2={chartW - padRight}
               y2={t.y}
               stroke="currentColor"
-              className="text-slate-300/70 dark:text-slate-700/70"
+              className="text-ink-subtle/40"
               strokeWidth={i === 2 ? 1 : 0.75}
               strokeDasharray={i === 2 ? undefined : "2.5 2.5"}
             />
@@ -117,14 +116,13 @@ export function TokenChart({ data }: { data: DailyTokenStat[] }) {
               x={padLeft - 6}
               y={t.y + 3}
               textAnchor="end"
-              className="fill-slate-400 dark:fill-slate-500 text-[8.5px] font-mono tabular-nums"
+              className="fill-ink-muted text-[8.5px] font-mono tabular-nums"
             >
               {formatNumber(t.val)}
             </text>
           </g>
         ))}
 
-        {/* Columns */}
         {data.map((d, idx) => {
           const slotX = padLeft + idx * slotW;
           const x = slotX + (slotW - barW) / 2;
@@ -136,7 +134,7 @@ export function TokenChart({ data }: { data: DailyTokenStat[] }) {
           const yOut = baseY - outputH;
           const yIn = yOut - inputH;
           const yCache = yIn - cacheH;
-          const shortDate = (d.day || "").slice(5); // MM-DD
+          const shortDate = (d.day || "").slice(5);
           const showLabel =
             idx === 0 || idx === data.length - 1 || idx % labelStep === 0;
 
@@ -147,7 +145,6 @@ export function TokenChart({ data }: { data: DailyTokenStat[] }) {
               onMouseEnter={() => setHoverIdx(idx)}
               onClick={() => setHoverIdx(idx)}
             >
-              {/* Active highlight band */}
               <rect
                 x={slotX + 1}
                 y={padTop - 2}
@@ -156,7 +153,7 @@ export function TokenChart({ data }: { data: DailyTokenStat[] }) {
                 rx={3}
                 className={
                   isSelected
-                    ? "fill-slate-900/[0.05] dark:fill-white/[0.06]"
+                    ? "fill-ink-primary/[0.06]"
                     : "fill-transparent"
                 }
               />
@@ -179,8 +176,8 @@ export function TokenChart({ data }: { data: DailyTokenStat[] }) {
                   rx={1.5}
                   className={
                     isSelected
-                      ? "fill-slate-600 dark:fill-slate-300"
-                      : "fill-slate-500/70 dark:fill-slate-500/80"
+                      ? "fill-ink-secondary"
+                      : "fill-ink-muted/75"
                   }
                 />
               )}
@@ -201,8 +198,8 @@ export function TokenChart({ data }: { data: DailyTokenStat[] }) {
                   textAnchor="middle"
                   className={
                     isSelected
-                      ? "fill-slate-900 dark:fill-slate-100 text-[8.5px] font-mono font-semibold"
-                      : "fill-slate-400 dark:fill-slate-500 text-[8.5px] font-mono"
+                      ? "fill-ink-primary text-[8.5px] font-mono font-semibold"
+                      : "fill-ink-muted text-[8.5px] font-mono"
                   }
                 >
                   {shortDate}

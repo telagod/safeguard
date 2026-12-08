@@ -18,10 +18,10 @@ export function ArchivedBanner({
   return (
     <div
       data-testid="archived-thread-banner"
-      className="px-4 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-[#EFECE3] dark:bg-[#1E1C19] flex items-center justify-between gap-3 text-xs shrink-0"
+      className="px-4 py-1.5 border-b border-hairline bg-subtle flex items-center justify-between gap-3 text-xs shrink-0"
     >
-      <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 truncate">
-        <Archive className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+      <div className="flex items-center gap-1.5 text-ink-secondary truncate">
+        <Archive className="w-3.5 h-3.5 shrink-0 text-ink-muted" />
         <span className="truncate">
           {selectedTask
             ? `任务 #${selectedTask.id} 已归档（新消息或唤醒续跑会自动恢复至活跃列表）`
@@ -38,7 +38,7 @@ export function ArchivedBanner({
             onRestoreConv(activeGlobalConv.id);
           }
         }}
-        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] text-[11px] font-medium shrink-0 hover:opacity-90 transition-opacity"
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-inverse text-ink-inverse text-[11px] font-medium shrink-0 hover:opacity-90 transition-opacity"
       >
         <ArchiveRestore className="w-3 h-3" />
         <span>取消归档</span>

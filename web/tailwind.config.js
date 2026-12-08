@@ -11,7 +11,30 @@ export default {
         45: "0.45",
         65: "0.65",
       },
+      boxShadow: {
+        elevation: "0 -4px 16px -4px rgba(0, 0, 0, 0.08)",
+      },
       colors: {
+        canvas: "rgb(var(--rgb-bg-canvas) / <alpha-value>)",
+        surface: "rgb(var(--rgb-bg-surface) / <alpha-value>)",
+        subtle: "rgb(var(--rgb-bg-subtle) / <alpha-value>)",
+        elevated: "rgb(var(--rgb-bg-elevated) / <alpha-value>)",
+        hover: "rgb(var(--rgb-bg-hover) / <alpha-value>)",
+        active: "rgb(var(--rgb-bg-active) / <alpha-value>)",
+        inverse: "rgb(var(--rgb-bg-inverse) / <alpha-value>)",
+        code: "rgb(var(--rgb-bg-code) / <alpha-value>)",
+        ink: {
+          primary: "rgb(var(--rgb-ink-primary) / <alpha-value>)",
+          secondary: "rgb(var(--rgb-ink-secondary) / <alpha-value>)",
+          muted: "rgb(var(--rgb-ink-muted) / <alpha-value>)",
+          subtle: "rgb(var(--rgb-ink-subtle) / <alpha-value>)",
+          inverse: "rgb(var(--rgb-ink-inverse) / <alpha-value>)",
+        },
+        hairline: "var(--border-hairline)",
+        edge: {
+          DEFAULT: "var(--border-default)",
+          strong: "var(--border-strong)",
+        },
         paper: "#FCFBF8",
         slate: {
           50: "#F6F3EC",

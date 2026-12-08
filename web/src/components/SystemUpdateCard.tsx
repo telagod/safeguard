@@ -186,7 +186,7 @@ export function SystemUpdateCard({
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F3F1EC] flex items-center gap-1.5">
+            <h3 className="text-sm font-semibold text-ink-primary flex items-center gap-1.5">
               <ArrowUpCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               <span>版本管理与应用内热更新</span>
             </h3>
@@ -287,7 +287,7 @@ export function SystemUpdateCard({
             {snap.cannot_update_reason}
           </div>
           {snap.in_container && (
-            <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#161513] text-[#F2EFE9] font-mono text-[11px]">
+            <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-code text-[#F2EFE9] font-mono text-[11px]">
               <span className="truncate select-all">{dockerUpgradeCmd}</span>
               <button
                 type="button"
@@ -301,7 +301,7 @@ export function SystemUpdateCard({
                     notify("error", "复制失败");
                   }
                 }}
-                className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#2B2925] hover:bg-[#3A3732] text-[10.5px]"
+                className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10.5px]"
               >
                 {copiedCmd ? (
                   <Check className="w-3 h-3 text-emerald-400" />

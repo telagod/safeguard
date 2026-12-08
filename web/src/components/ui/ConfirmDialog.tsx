@@ -1,5 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 import { Modal } from "../Modal";
+import { Button } from "./Button";
 
 export function ConfirmDialog({
   open,
@@ -31,32 +32,23 @@ export function ConfirmDialog({
               <AlertTriangle className="w-4 h-4" />
             </div>
           )}
-          <p className="text-[13px] leading-relaxed text-slate-600 dark:text-slate-300">
+          <p className="text-[13px] leading-relaxed text-ink-secondary">
             {description}
           </p>
         </div>
 
-        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onCancel}
-            className="sg-btn-secondary text-xs py-1.5 px-3"
-          >
+        <div className="flex items-center justify-end gap-2 pt-3 border-t border-hairline">
+          <Button variant="secondary" size="sm" disabled={busy} onClick={onCancel}>
             {cancelLabel}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant={tone === "danger" ? "danger" : "primary"}
+            size="sm"
             disabled={busy}
             onClick={onConfirm}
-            className={
-              tone === "danger"
-                ? "sg-btn-danger text-xs py-1.5 px-3.5"
-                : "sg-btn-primary text-xs py-1.5 px-3.5"
-            }
           >
             {busy ? "处理中..." : confirmLabel}
-          </button>
+          </Button>
         </div>
       </div>
     </Modal>

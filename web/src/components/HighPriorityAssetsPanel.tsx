@@ -112,14 +112,14 @@ export function HighPriorityAssetsPanel({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className="font-mono text-[12.5px] font-medium text-slate-900 dark:text-[#F3F1EC] truncate"
+                          className="font-mono text-[12.5px] font-medium text-ink-primary truncate"
                           title={target}
                         >
                           {target}
                         </span>
                         {asset.status_code > 0 && (
                           <span
-                            className={`px-1.5 py-0.2 rounded border font-mono text-[10px] tabular-nums shrink-0 ${httpStatusBadgeClass(
+                            className={`px-1.5 py-0.5 rounded border font-mono text-[10px] tabular-nums shrink-0 ${httpStatusBadgeClass(
                               asset.status_code
                             )}`}
                           >
@@ -162,7 +162,7 @@ export function HighPriorityAssetsPanel({
                       type="button"
                       disabled={busy}
                       onClick={() => onDispatchAsset(asset)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-medium border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[#141413] hover:text-[#FAF8F4] hover:border-[#141413] dark:hover:bg-[#F3F1EC] dark:hover:text-[#11100F] dark:hover:border-[#F3F1EC] text-slate-700 dark:text-slate-200 transition-colors"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-medium border border-edge-strong bg-surface hover:bg-inverse hover:text-ink-inverse hover:border-transparent text-ink-primary transition-colors"
                       title={`针对 ${target} 立即派发深度排查任务`}
                     >
                       {busy ? (

@@ -60,11 +60,11 @@ export function AuthGate({
     <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-[var(--bg-canvas)]">
       <div className="w-full max-w-[400px] sg-card p-6 sm:p-8 shadow-sm">
         <div className="flex items-center gap-3 pb-6 mb-6 border-b border-[var(--border-hairline)]">
-          <div className="w-10 h-10 rounded-xl bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F] flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-inverse text-ink-inverse flex items-center justify-center shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-[17px] font-semibold tracking-[-0.02em] text-slate-900 dark:text-[#F3F1EC]">
+            <h1 className="text-[17px] font-semibold tracking-[-0.02em] text-ink-primary">
               Safeguard
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
