@@ -1611,4 +1611,93 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn security_regressions_zstd_bomb_token_ledger_and_legacy_dedup_hash() {
+        // 1. Zstd decompression bomb rejection
+        let huge = vec![b'A'; 4 * 1024 * 1024];
+        let compressed = zstd::bulk::compress(&huge, 3).unwrap();
+        assert!(blob::decompress_inline_capped(&compressed, 1024 * 1024).is_err());
+        assert_eq!(
+            blob::decompress_inline_capped(&compressed, 5 * 1024 * 1024)
+                .unwrap()
+                .len(),
+            huge.len()
+        );
+
+        // 2. Legacy DB without findings.dedup_hash migrates cleanly on open
+        let dir_leg = temp_dir("legacy_findings");
+        std::fs::create_dir_all(&dir_leg).unwrap();
+        {
+            let conn = rusqlite::Connection::open(dir_leg.join("safeguard.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE findings (
+                    id INTEGER PRIMARY KEY,
+                    task_id INTEGER,
+                    node_id INTEGER,
+                    asset_id INTEGER,
+                    title TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    vuln_type TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT '',
+                    evidence_zstd BLOB,
+                    report_md TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'open',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+        }
+        let st_leg = Storage::open(&dir_leg, 16, 16).unwrap();
+        assert!(st_leg.list_findings(None, 10).unwrap().is_empty());
+        drop(st_leg);
+        let _ = std::fs::remove_dir_all(&dir_leg);
+
+        // 3. today_total_tokens survives delete_task and delete_task releases detail_blob refcounts
+        let dir = temp_dir("sec_ledger");
+        let st = Storage::open(&dir, 16, 16).unwrap();
+        let task = st.create_task("T", "G", "", 2, &[]).unwrap();
+        let big_detail = "Z".repeat(8192);
+        st.record_activity(&exploration::NewActivity {
+            task_id: task.id,
+            node_id: None,
+            worker: "worker-1".into(),
+            kind: "tool".into(),
+            tool: "Bash".into(),
+            is_error: false,
+            summary: "big".into(),
+            detail: big_detail,
+            input_tokens: 100,
+            output_tokens: 50,
+            cache_read_tokens: 0,
+        })
+        .unwrap();
+        st.insert_llm_call_record(&platform_ext::NewLlmCallRecord {
+            task_id: Some(task.id),
+            session_id: "sess-1".into(),
+            profile_id: None,
+            profile_name: "default".into(),
+            model: "test-model".into(),
+            latency_ms: 10,
+            input_tokens: 500,
+            output_tokens: 250,
+            cache_read_tokens: 0,
+            status: "ok".into(),
+            error: String::new(),
+            req_json: "{}".into(),
+            resp_json: "{}".into(),
+        })
+        .unwrap();
+        let before_blobs = st.stats().unwrap().blob_objects;
+        assert!(before_blobs >= 1);
+        assert!(st.delete_task(task.id).unwrap());
+        // Detail blob was dereferenced & unlinked on task deletion
+        assert_eq!(st.stats().unwrap().blob_objects, 0);
+        // Daily spend ledger preserved despite task deletion
+        assert!(st.today_total_tokens().unwrap() >= 750);
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

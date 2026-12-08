@@ -254,7 +254,26 @@ pub async fn export(
     Query(q): Query<ExportQuery>,
 ) -> impl IntoResponse {
     match export_findings_report(&state.storage, q.task_id, &q.format) {
-        Ok((ct, body)) => ([(header::CONTENT_TYPE, ct)], body).into_response(),
+        Ok((ct, body)) => {
+            if q.format.trim().eq_ignore_ascii_case("html") {
+                return (
+                    [
+                        (header::CONTENT_TYPE, ct),
+                        (
+                            header::CONTENT_DISPOSITION,
+                            "attachment; filename=\"safeguard-report.html\"".to_string(),
+                        ),
+                        (
+                            header::CONTENT_SECURITY_POLICY,
+                            "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:".to_string(),
+                        ),
+                    ],
+                    body,
+                )
+                    .into_response();
+            }
+            ([(header::CONTENT_TYPE, ct)], body).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e })),

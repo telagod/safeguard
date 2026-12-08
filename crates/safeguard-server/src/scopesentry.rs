@@ -10,29 +10,47 @@ pub struct ScopeSentryProject {
     pub tag: String,
 }
 
-fn validate_base_url(raw: &str) -> Result<String, String> {
+pub fn validate_base_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return Err("ScopeSentry base_url 必须以 http:// 或 https:// 开头".into());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("ScopeSentry base_url 格式无效: {e}"))?;
+    if parsed.host_str().is_none() {
+        return Err("ScopeSentry base_url 缺少主机名".into());
     }
     Ok(trimmed.to_string())
 }
 
 async fn get_json(client: &Client, url: &str, api_key: &str) -> Result<Value, String> {
-    let resp = client
+    get_json_query(client, url, api_key, &[]).await
+}
+
+async fn get_json_query(
+    client: &Client,
+    url: &str,
+    api_key: &str,
+    query: &[(&str, String)],
+) -> Result<Value, String> {
+    let mut req = client
         .get(url)
         .header("API-Key", api_key.trim())
-        .bearer_auth(api_key.trim())
+        .bearer_auth(api_key.trim());
+    if !query.is_empty() {
+        req = req.query(query);
+    }
+    let resp = req
         .send()
         .await
-        .map_err(|e| format!("ScopeSentry request failed: {e}"))?;
+        .map_err(|e| format!("ScopeSentry request failed: {}", e.without_url()))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("ScopeSentry HTTP {}", status.as_u16()));
     }
     resp.json::<Value>()
         .await
-        .map_err(|e| format!("ScopeSentry invalid JSON: {e}"))
+        .map_err(|e| format!("ScopeSentry invalid JSON: {}", e.without_url()))
 }
 
 async fn post_json(
@@ -48,14 +66,14 @@ async fn post_json(
         .json(body)
         .send()
         .await
-        .map_err(|e| format!("ScopeSentry request failed: {e}"))?;
+        .map_err(|e| format!("ScopeSentry request failed: {}", e.without_url()))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("ScopeSentry HTTP {}", status.as_u16()));
     }
     resp.json::<Value>()
         .await
-        .map_err(|e| format!("ScopeSentry invalid JSON: {e}"))
+        .map_err(|e| format!("ScopeSentry invalid JSON: {}", e.without_url()))
 }
 
 fn extract_list_array(v: &Value) -> Vec<Value> {
@@ -141,13 +159,14 @@ pub async fn fetch_project_assets(
     let v = match post_json(client, &format!("{base}/api/asset/data"), api_key, &body).await {
         Ok(v) => v,
         Err(_) => {
-            get_json(
+            get_json_query(
                 client,
-                &format!(
-                    "{base}/api/assets?project_id={}&limit={page_size}",
-                    project_id.trim()
-                ),
+                &format!("{base}/api/assets"),
                 api_key,
+                &[
+                    ("project_id", project_id.trim().to_string()),
+                    ("limit", page_size.to_string()),
+                ],
             )
             .await?
         }

@@ -103,6 +103,8 @@ pub async fn run_agent_loop_with_messages(
     let mut final_text = String::new();
     let mut tool_traces: Vec<ToolTraceEntry> = Vec::new();
     let deadline = tokio::time::Instant::now() + opts.timeout;
+    let allowed_tools: std::collections::HashSet<&str> =
+        tools.iter().map(|t| t.name.as_str()).collect();
     let mut recent_calls: VecDeque<u64> = VecDeque::with_capacity(4);
     let mut consecutive_waf_blocks = 0usize;
     let mut loop_breaker_trips = 0usize;
@@ -133,10 +135,12 @@ pub async fn run_agent_loop_with_messages(
                     &system,
                     &mut messages,
                     &tools,
+                    &allowed_tools,
                     &ctx,
                     &opts,
                     &mut total_usage,
                     &mut final_text,
+                    cancel_rx.clone(),
                 )
                 .await;
             }
@@ -179,9 +183,7 @@ pub async fn run_agent_loop_with_messages(
             opts.stats.as_deref(),
         );
 
-        if ctx.task_id > 0
-            && let Some(reason) = check_token_budget(&ctx)
-        {
+        if let Some(reason) = check_token_budget(&ctx) {
             emit_activity(
                 &ctx,
                 "error",
@@ -193,10 +195,21 @@ pub async fn run_agent_loop_with_messages(
                 0,
                 0,
             );
-            if let Ok(Some(t)) = ctx.storage.get_task(ctx.task_id)
+            if ctx.task_id > 0
+                && let Ok(Some(t)) = ctx.storage.get_task(ctx.task_id)
                 && !t.status.is_terminal()
             {
-                let _ = ctx.storage.update_task_status(ctx.task_id, TaskStatus::Settling);
+                let _ = ctx.storage.update_task_status(ctx.task_id, TaskStatus::Paused);
+                if let Some(bus) = &ctx.events {
+                    let _ = bus.send(ServerEvent::TaskStatus {
+                        task_id: ctx.task_id,
+                        status: "paused".into(),
+                        ts: Storage::now_ts(),
+                    });
+                }
+                if let Some(ctrl) = &ctx.engine_ctrl {
+                    let _ = ctrl.control_task_sync(ctx.task_id, "pause".into());
+                }
             }
             if final_text.is_empty() {
                 final_text = reason;
@@ -325,15 +338,23 @@ pub async fn run_agent_loop_with_messages(
 
         let mut result_blocks = Vec::with_capacity(calls.len());
         let mut hard_loop_abort = false;
+        let mut mid_turn_cancelled = false;
         for (call_id, tool_name, input) in calls {
             if *cancel_rx.borrow() {
+                mid_turn_cancelled = true;
                 break;
             }
             let call_sig = compute_call_sig(&tool_name, &input);
-            if recent_calls.len() >= 2 && recent_calls.iter().all(|&x| x == call_sig) {
+            let is_repeat_loop = (recent_calls.len() >= 2
+                && recent_calls.iter().rev().take(2).all(|&x| x == call_sig))
+                || (recent_calls.len() >= 3
+                    && recent_calls[recent_calls.len() - 2] == call_sig
+                    && recent_calls[recent_calls.len() - 1]
+                        == recent_calls[recent_calls.len() - 3]);
+            if is_repeat_loop {
                 loop_breaker_trips += 1;
                 let loop_msg = format!(
-                    "【死循环熔断】你已连续 3 次以完全相同的入参调用 {tool_name}，系统拒绝重复执行。\
+                    "【死循环熔断】检测到你反复循环调用 {tool_name}（重复或双步交替循环），系统拒绝继续执行。\
                      请更换思路、切换端点/参数或直接将当前发现写回探索图。"
                 );
                 emit_activity(
@@ -358,10 +379,34 @@ pub async fn run_agent_loop_with_messages(
                 continue;
             }
             loop_breaker_trips = 0;
-            if recent_calls.len() >= 3 {
+            if recent_calls.len() >= 4 {
                 recent_calls.pop_front();
             }
             recent_calls.push_back(call_sig);
+
+            // Enforce strict execution-time allowlist against the tools granted to this agent role.
+            if !allowed_tools.contains(tool_name.as_str()) {
+                let deny_msg = format!(
+                    "【权限拒绝】当前 Agent 角色未被授权调用工具 `{tool_name}`。请仅使用已声明工具。"
+                );
+                emit_activity(
+                    &ctx,
+                    "tool_result",
+                    &tool_name,
+                    true,
+                    format!("{tool_name}: unauthorized tool call blocked"),
+                    &deny_msg,
+                    0,
+                    0,
+                    0,
+                );
+                result_blocks.push(ContentBlock::ToolResult {
+                    tool_use_id: call_id,
+                    content: deny_msg,
+                    is_error: true,
+                });
+                continue;
+            }
 
             emit_activity(
                 &ctx,
@@ -446,6 +491,17 @@ pub async fn run_agent_loop_with_messages(
             });
         }
 
+        if mid_turn_cancelled || *cancel_rx.borrow() {
+            return Ok(RunReport {
+                final_text,
+                usage: total_usage,
+                counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
+                aborted: true,
+                tool_traces,
+                messages,
+            });
+        }
+
         if !result_blocks.is_empty() {
             messages.push(Message {
                 role: Role::User,
@@ -460,10 +516,12 @@ pub async fn run_agent_loop_with_messages(
                     &system,
                     &mut messages,
                     &tools,
+                    &allowed_tools,
                     &ctx,
                     &opts,
                     &mut total_usage,
                     &mut final_text,
+                    cancel_rx.clone(),
                 )
                 .await;
             }
@@ -481,7 +539,8 @@ pub async fn run_agent_loop_with_messages(
 }
 
 fn check_token_budget(ctx: &ToolContext) -> Option<String> {
-    if let Ok(Some(task)) = ctx.storage.get_task(ctx.task_id)
+    if ctx.task_id > 0
+        && let Ok(Some(task)) = ctx.storage.get_task(ctx.task_id)
         && task.token_budget > 0
         && let Ok(used) = ctx.storage.task_total_tokens(ctx.task_id)
         && used >= task.token_budget
@@ -510,11 +569,16 @@ async fn run_settlement_turns(
     system: &str,
     messages: &mut Vec<Message>,
     all_tools: &[ToolDef],
+    allowed_tools: &std::collections::HashSet<&str>,
     ctx: &Arc<ToolContext>,
     opts: &RunOptions,
     total_usage: &mut Usage,
     final_text: &mut String,
+    mut cancel_rx: watch::Receiver<bool>,
 ) {
+    if *cancel_rx.borrow() {
+        return;
+    }
     let has_writeback = all_tools.iter().any(|t| {
         matches!(
             t.name.as_str(),
@@ -530,6 +594,9 @@ async fn run_settlement_turns(
     ));
 
     for _ in 0..2 {
+        if *cancel_rx.borrow() {
+            break;
+        }
         let req = LlmRequest {
             system: system.to_string(),
             messages: messages.clone(),
@@ -537,12 +604,32 @@ async fn run_settlement_turns(
             max_tokens: None,
             session_id: (!opts.session_id.is_empty()).then(|| opts.session_id.clone()),
         };
-        let Ok(resp) = tokio::time::timeout(Duration::from_secs(30), provider.complete(&req)).await
-        else {
-            break;
-        };
-        let Ok(resp) = resp else {
-            break;
+        let t0 = std::time::Instant::now();
+        let resp = tokio::select! {
+            r = tokio::time::timeout(Duration::from_secs(30), provider.complete_traced(&req)) => {
+                match r {
+                    Ok(Ok((resp, meta))) => {
+                        let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
+                            task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+                            session_id: opts.session_id.clone(),
+                            profile_id: meta.profile_id,
+                            profile_name: meta.profile_name,
+                            model: meta.model,
+                            input_tokens: resp.usage.input_tokens,
+                            output_tokens: resp.usage.output_tokens,
+                            cache_read_tokens: resp.usage.cache_read_tokens,
+                            latency_ms: t0.elapsed().as_millis() as i64,
+                            status: "ok".into(),
+                            error: String::new(),
+                            req_json: String::new(),
+                            resp_json: String::new(),
+                        });
+                        resp
+                    }
+                    _ => break,
+                }
+            }
+            _ = wait_cancelled(&mut cancel_rx) => break,
         };
         total_usage.input_tokens += resp.usage.input_tokens;
         total_usage.output_tokens += resp.usage.output_tokens;
@@ -563,21 +650,25 @@ async fn run_settlement_turns(
         }
         let mut results = Vec::new();
         for (cid, tname, inp) in calls {
-            let allowed = matches!(
-                tname.as_str(),
-                "record_fact"
-                    | "insert_assets"
-                    | "report_finding"
-                    | "prove_goal"
-                    | "spawn_intent"
-                    | "add_hint"
-                    | "todo_write"
-            );
+            if *cancel_rx.borrow() {
+                return;
+            }
+            let allowed = allowed_tools.contains(tname.as_str())
+                && matches!(
+                    tname.as_str(),
+                    "record_fact"
+                        | "insert_assets"
+                        | "report_finding"
+                        | "prove_goal"
+                        | "spawn_intent"
+                        | "add_hint"
+                        | "todo_write"
+                );
             let (out, is_err) = if allowed {
                 execute_tool(ctx, &tname, &inp).await
             } else {
                 (
-                    "【预算收尾轮限制】禁止执行新探测，仅允许调用 record_fact / insert_assets / report_finding / prove_goal / spawn_intent 写回已有结论。".to_string(),
+                    "【预算收尾轮限制】禁止执行新探测，仅允许调用已授权的写回类工具。".to_string(),
                     true,
                 )
             };
@@ -937,15 +1028,20 @@ mod tests {
         let mut final_text = String::new();
         let opts = RunOptions::default();
 
+        let allowed: std::collections::HashSet<&str> =
+            all_tools.iter().map(|t| t.name.as_str()).collect();
+        let (_c_tx, c_rx) = watch::channel(false);
         run_settlement_turns(
             &prov,
             "sys",
             &mut msgs,
             &all_tools,
+            &allowed,
             &ctx,
             &opts,
             &mut usage,
             &mut final_text,
+            c_rx,
         )
         .await;
 

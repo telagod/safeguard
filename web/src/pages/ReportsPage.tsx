@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { CodeBlock } from "../components/CodeBlock";
 import { Modal } from "../components/Modal";
-import { api, getToken } from "../lib/api";
+import { api, downloadBlob } from "../lib/api";
 import { formatDateTime, formatTimeAgo, RISK_BADGE } from "../lib/format";
 import { ActionReport, Finding, FindingRetest, Task, VerifiedLootItem } from "../types";
 
@@ -510,21 +510,8 @@ export function ReportsPage({
 
   const handleExportFindings = async (format: "sarif" | "html" | "markdown" | "json") => {
     try {
-      const tok = getToken();
-      const resp = await fetch(`/api/v1/findings/export?format=${format}`, {
-        headers: tok ? { Authorization: `Bearer ${tok}` } : {},
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
       const ext = format === "markdown" ? "md" : format === "sarif" ? "sarif.json" : format;
-      a.href = url;
-      a.download = `safeguard-findings.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      await downloadBlob(`/findings/export?format=${format}`, `safeguard-findings.${ext}`);
       notify("success", `已导出 ${format.toUpperCase()} 报告`);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "导出失败");

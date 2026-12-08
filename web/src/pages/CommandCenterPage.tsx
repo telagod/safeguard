@@ -399,6 +399,14 @@ export function CommandCenterPage({
     [archiveConvMut]
   );
 
+  const summaryFindingBase = selectedTask
+    ? summary?.tasks.findings_by_task?.[String(selectedTask.id)]?.total ?? 0
+    : 0;
+
+  useEffect(() => {
+    setLiveFindingDelta(0);
+  }, [summaryFindingBase]);
+
   const actions = useCommandActions({
     allTasks,
     selectedTask,
@@ -426,6 +434,7 @@ export function CommandCenterPage({
     setFeedTab,
     bumpScroll,
     selectedTaskIdRef,
+    activeConvIdRef,
     selectedTaskRef,
     activeGlobalConvRef,
     skipNextConvMsgFetchRef,
@@ -678,8 +687,7 @@ export function CommandCenterPage({
   const selectedTaskFindingTotal = selectedTask
     ? taskFindings.length > 0
       ? taskFindings.length
-      : (summary?.tasks.findings_by_task?.[String(selectedTask.id)]?.total ?? 0) +
-        liveFindingDelta
+      : summaryFindingBase + liveFindingDelta
     : 0;
 
   const quickPrompts = selectedTask

@@ -14,7 +14,8 @@ use crate::channels::{build_no_redirect_client, send_channel_message};
 use crate::format::escape_markdown;
 
 const DIGEST_MAX_BYTES: usize = 3500;
-const LEASE_SECS: i64 = 45;
+const LEASE_SECS: i64 = 120;
+const LAST_EVENT_SETTING_KEY: &str = "notify.last_event_id";
 
 struct Bucket {
     tokens: f64,
@@ -30,10 +31,16 @@ pub struct NotifyDispatcher {
 
 impl NotifyDispatcher {
     pub fn new(storage: Arc<Storage>) -> Self {
+        let initial_last_id = storage
+            .get_setting(LAST_EVENT_SETTING_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0);
         Self {
             storage,
             client: build_no_redirect_client(),
-            last_event_id: AtomicI64::new(0),
+            last_event_id: AtomicI64::new(initial_last_id),
             buckets: DashMap::new(),
         }
     }
@@ -73,6 +80,8 @@ impl NotifyDispatcher {
         let Ok(channels) = self.storage.list_notify_channels() else {
             return;
         };
+        let active_ids: std::collections::HashSet<i64> = channels.iter().map(|c| c.id).collect();
+        self.buckets.retain(|k, _| active_ids.contains(k));
         for ch in channels {
             if !ch.enabled {
                 continue;
@@ -95,13 +104,30 @@ impl NotifyDispatcher {
             return;
         };
 
+        let mut max_id = after;
         for ev in events {
-            self.last_event_id.store(ev.id, Ordering::Relaxed);
+            max_id = max_id.max(ev.id);
+            self.last_event_id.store(max_id, Ordering::Relaxed);
             for ch in &channels {
                 if ch.enabled && event_matches_channel(&ev, ch) {
                     let _ = self.storage.insert_notify_delivery(ev.id, ch.id);
                 }
             }
+        }
+        if max_id > after {
+            let _ = self
+                .storage
+                .set_setting(LAST_EVENT_SETTING_KEY, &max_id.to_string());
+        }
+    }
+
+    fn refund_budget(&self, channel_id: i64, rate_per_min: i32, unused: usize) {
+        if rate_per_min <= 0 || unused == 0 {
+            return;
+        }
+        let cap = (rate_per_min as f64).max(1.0);
+        if let Some(mut entry) = self.buckets.get_mut(&channel_id) {
+            entry.tokens = (entry.tokens + unused as f64).min(cap);
         }
     }
 
@@ -139,6 +165,7 @@ impl NotifyDispatcher {
                 .claim_due_deliveries(ch.id, 30, LEASE_SECS)
                 .map_err(|e| e.to_string())?;
             if due.is_empty() {
+                self.refund_budget(ch.id, ch.rate_per_min, budget);
                 return Ok(());
             }
 
@@ -206,6 +233,9 @@ impl NotifyDispatcher {
                 .storage
                 .claim_due_deliveries(ch.id, budget, LEASE_SECS)
                 .map_err(|e| e.to_string())?;
+            if due.len() < budget {
+                self.refund_budget(ch.id, ch.rate_per_min, budget - due.len());
+            }
             for d in due {
                 let Ok(ev) = serde_json::from_str::<Value>(&d.event_payload) else {
                     let _ = self

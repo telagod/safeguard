@@ -460,25 +460,37 @@ impl Storage {
 
     pub fn task_total_tokens(&self, task_id: i64) -> Result<i64> {
         self.with_reader(|conn| {
-            conn.query_row(
+            let rec_sum: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM llm_call_records WHERE task_id = ?1",
+                [task_id],
+                |r| r.get(0),
+            )?;
+            let act_sum: i64 = conn.query_row(
                 "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM activity WHERE task_id = ?1",
                 [task_id],
                 |r| r.get(0),
-            )
-            .map_err(Into::into)
+            )?;
+            Ok(rec_sum.max(act_sum))
         })
     }
 
     pub fn today_total_tokens(&self) -> Result<i64> {
-        let now = Self::now_ts();
-        let day_start = now - (now % 86400);
         self.with_reader(|conn| {
-            conn.query_row(
-                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM activity WHERE created_at >= ?1",
-                [day_start],
+            let rec_sum: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0)
+                 FROM llm_call_records
+                 WHERE date(created_at, 'unixepoch', 'localtime') = date('now', 'localtime')",
+                [],
                 |r| r.get(0),
-            )
-            .map_err(Into::into)
+            )?;
+            let act_sum: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0)
+                 FROM activity
+                 WHERE date(created_at, 'unixepoch', 'localtime') = date('now', 'localtime')",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(rec_sum.max(act_sum))
         })
     }
 

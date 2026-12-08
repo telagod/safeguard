@@ -15,6 +15,7 @@ const GIB: u64 = 1024 * MIB;
 #[derive(Debug, Clone, Serialize)]
 pub struct SandboxStats {
     pub cgroup_v2_active: bool,
+    pub bwrap_active: bool,
     pub cgroup_root: Option<String>,
     pub active_execs: usize,
     pub active_shells: usize,
@@ -22,6 +23,115 @@ pub struct SandboxStats {
     pub total_reaped: u64,
     pub total_escaped_killed: u64,
     pub total_output_flood_killed: u64,
+}
+
+/// Detect once whether Linux `bwrap` (bubblewrap) unprivileged mount-namespace isolation works.
+pub fn bwrap_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var("SAFEGUARD_DISABLE_BWRAP").as_deref() == Ok("1") {
+            return false;
+        }
+        static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *PROBE.get_or_init(|| {
+            std::process::Command::new("bwrap")
+                .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Build a `sh -c <cmd>` command with scrubbed environment variables and (on Linux with `bwrap`)
+/// read-only host filesystem isolation that hides `data_dir` (`safeguard.db`, `jwt.key`, `ca.key`)
+/// while granting read-write access strictly to `ws_root`.
+pub fn build_sandboxed_shell_command(
+    shell_cmd: &str,
+    ws_root: &Path,
+    data_dir: Option<&Path>,
+    proxy_addr: Option<&str>,
+    ca_pem: Option<&Path>,
+    extra_envs: &[(String, String)],
+) -> Command {
+    let ws_canon = std::fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+    let ws_tmp = ws_canon.join(".tmp");
+    let _ = std::fs::create_dir_all(&ws_tmp);
+
+    let mut command = if bwrap_available() {
+        let mut c = Command::new("bwrap");
+        c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
+        c.args(["--tmpfs", "/tmp"]);
+        // Hide Safeguard's data directory (DB, jwt.key, ca.key) completely from child processes.
+        if let Some(dd) = data_dir {
+            let dd_canon = std::fs::canonicalize(dd).unwrap_or_else(|_| dd.to_path_buf());
+            c.arg("--tmpfs").arg(&dd_canon);
+        }
+        // Re-bind only the task workspace writable (and CA cert read-only if present inside data_dir).
+        c.arg("--bind").arg(&ws_canon).arg(&ws_canon);
+        if let Some(ca) = ca_pem
+            && let Ok(ca_canon) = std::fs::canonicalize(ca)
+        {
+            c.arg("--ro-bind").arg(&ca_canon).arg(&ca_canon);
+        }
+        // Hide user home dotfiles (~/.ssh, ~/.config, ~/.aws, etc.) when HOME != ws_canon.
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+            && !ws_canon.starts_with(&home)
+        {
+            c.arg("--tmpfs").arg(&home);
+        }
+        c.arg("--chdir").arg(&ws_canon);
+        c.arg("--die-with-parent");
+        c.args(["--", "sh", "-c", shell_cmd]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(shell_cmd).current_dir(&ws_canon);
+        c
+    };
+
+    // Scrub host environment to prevent leaking host API tokens/secrets.
+    command.env_clear();
+    let safe_path = std::env::var("PATH")
+        .unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into());
+    command
+        .env("PATH", safe_path)
+        .env("HOME", &ws_canon)
+        .env("TMPDIR", &ws_tmp)
+        .env("LANG", "C.UTF-8")
+        .env("TERM", "xterm-256color")
+        .env("NO_PROXY", "")
+        .env("no_proxy", "");
+
+    if let Some(proxy) = proxy_addr {
+        let p = if proxy.starts_with("http") {
+            proxy.to_string()
+        } else {
+            format!("http://{proxy}")
+        };
+        command
+            .env("HTTP_PROXY", &p)
+            .env("HTTPS_PROXY", &p)
+            .env("http_proxy", &p)
+            .env("https_proxy", &p);
+    }
+    if let Some(ca) = ca_pem {
+        command
+            .env("SSL_CERT_FILE", ca)
+            .env("REQUESTS_CA_BUNDLE", ca)
+            .env("CURL_CA_BUNDLE", ca)
+            .env("NODE_EXTRA_CA_CERTS", ca);
+    }
+    for (k, v) in extra_envs {
+        command.env(k, v);
+    }
+    command
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -435,7 +545,10 @@ impl ProcessSupervisor {
             cmd.pre_exec(move || {
                 libc::setsid();
                 if raw_fd >= 0 {
-                    let _ = libc::write(raw_fd, b"0\n".as_ptr().cast(), 2);
+                    let wr = libc::write(raw_fd, b"0\n".as_ptr().cast(), 2);
+                    if wr < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
                 }
                 Ok(())
             });
@@ -660,6 +773,7 @@ impl ProcessSupervisor {
 
         SandboxStats {
             cgroup_v2_active,
+            bwrap_active: bwrap_available(),
             cgroup_root,
             active_execs: self.active.len(),
             active_shells,

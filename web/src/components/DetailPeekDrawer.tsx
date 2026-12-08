@@ -1,4 +1,4 @@
-import { FormEvent, memo, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -88,21 +88,31 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
     return peek.intent ?? null;
   }, [peek, intents]);
 
+  const traceAbortRef = useRef<AbortController | null>(null);
+
   const fetchTrace = useCallback(async () => {
     if (peek.mode !== "worker") return;
+    traceAbortRef.current?.abort();
+    const ac = new AbortController();
+    traceAbortRef.current = ac;
     setLoadingTrace(true);
     try {
       const qs = peek.intentId
         ? `node_id=${peek.intentId}&brief=1&limit=120`
         : `worker=${encodeURIComponent(peek.workerName)}&brief=1&limit=120`;
       const res = await api.get<{ items: TaskActivityItem[] }>(
-        `/tasks/${taskId}/activity?${qs}`
+        `/tasks/${taskId}/activity?${qs}`,
+        ac.signal
       );
-      setTraceItems(res.items || []);
+      if (!ac.signal.aborted) {
+        setTraceItems(res.items || []);
+      }
     } catch {
-      // ignore
+      // ignore aborted or transient error
     } finally {
-      setLoadingTrace(false);
+      if (!ac.signal.aborted) {
+        setLoadingTrace(false);
+      }
     }
   }, [taskId, peek]);
 
@@ -111,6 +121,9 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
     if (peek.mode === "worker") {
       void fetchTrace();
     }
+    return () => {
+      traceAbortRef.current?.abort();
+    };
   }, [peek, fetchTrace]);
 
   // Live merge matching recent SSE activities from parent into focused trace
@@ -124,7 +137,7 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
         seenIds.add(a.id);
         map.set(`id:${a.id}`, a);
       } else {
-        map.set(`ts:${a.created_at}:${a.summary}`, a);
+        map.set(`ts:${a.created_at}:${a.worker}:${a.kind}:${a.summary}`, a);
       }
     };
     for (const a of allActivities) {
@@ -235,7 +248,7 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
             )}
 
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              {focusedIntent && (
+              {focusedIntent && focusedIntent.state === "running" && (
                 <button
                   type="button"
                   onClick={() =>

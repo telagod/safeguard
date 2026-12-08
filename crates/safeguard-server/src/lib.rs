@@ -9,30 +9,36 @@ pub mod shodan;
 pub mod state;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{delete, get, patch, post, put};
 use tower_http::cors::CorsLayer;
+use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::auth::require_auth;
+use crate::auth::{require_auth, security_headers};
 use crate::state::AppState;
+
+const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(routes::system::health))
         .route("/metrics", get(routes::system::metrics))
-        .route("/skills", get(routes::system::skills).post(routes::phase4::create_skill))
-        .route("/skills/missing", get(routes::phase4::list_missing_skills))
-        .route("/skills/{name}", delete(routes::phase4::delete_skill))
-        .route("/skills/{name}/files", get(routes::phase4::list_skill_files))
+        .route("/skills", get(routes::system::skills).post(routes::skills_tools::create_skill))
+        .route("/skills/missing", get(routes::skills_tools::list_missing_skills))
+        .route("/skills/{name}", delete(routes::skills_tools::delete_skill))
+        .route("/skills/{name}/files", get(routes::skills_tools::list_skill_files))
         .route(
             "/skills/{name}/files/{*file}",
-            get(routes::phase4::get_skill_file).put(routes::phase4::put_skill_file),
+            get(routes::skills_tools::get_skill_file).put(routes::skills_tools::put_skill_file),
         )
         // Auth
         .route("/auth/status", get(routes::auth::status))
         .route("/auth/init", post(routes::auth::init))
         .route("/auth/login", post(routes::auth::login))
         .route("/auth/change-password", post(routes::auth::change_password))
+        .route("/auth/logout", post(routes::auth::logout))
+        .route("/auth/sse-ticket", post(routes::auth::sse_ticket))
         // Assets, Companies & Collections
         .route("/assets", get(routes::assets::list_assets).delete(routes::assets::delete_assets))
         .route("/assets/counts", get(routes::assets::counts))
@@ -42,7 +48,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/assets/dispatch", post(routes::assets::dispatch_assets))
         .route("/assets/batch", post(routes::assets::batch_upsert))
         .route("/assets/enrich", post(routes::assets::enrich))
-        .route("/assets/drifts", get(routes::phase4::list_asset_drifts))
+        .route("/assets/drifts", get(routes::intel::list_asset_drifts))
         // Dashboard & Master Dispatch
         .route("/dashboard/summary", get(routes::agents_hub::dashboard_summary))
         .route("/dispatch", post(routes::agents_hub::dispatch_mission))
@@ -50,16 +56,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/companies/{id}/scope", post(routes::assets::add_company_scope))
         .route("/companies/reattribute", post(routes::assets::reattribute))
         .route("/collections", get(routes::assets::list_collections))
-        .route("/collections/{id}", delete(routes::phase4::delete_collection))
+        .route("/collections/{id}", delete(routes::intel::delete_collection))
         // FOFA, ScopeSentry & Shodan Sync
         .route("/sync/fofa/status", get(routes::fofa::status))
         .route("/sync/fofa/creds", post(routes::fofa::save_creds))
         .route("/sync/fofa/preview", post(routes::fofa::preview))
         .route("/sync/fofa/sync", post(routes::fofa::sync))
-        .route("/sync/scopesentry/status", get(routes::phase4::scopesentry_status))
-        .route("/sync/scopesentry/creds", post(routes::phase4::scopesentry_save_creds))
-        .route("/sync/scopesentry/projects", get(routes::phase4::scopesentry_projects))
-        .route("/sync/scopesentry/sync", post(routes::phase4::scopesentry_sync))
+        .route("/sync/scopesentry/status", get(routes::intel::scopesentry_status))
+        .route("/sync/scopesentry/creds", post(routes::intel::scopesentry_save_creds))
+        .route("/sync/scopesentry/projects", get(routes::intel::scopesentry_projects))
+        .route("/sync/scopesentry/sync", post(routes::intel::scopesentry_sync))
         .route("/sync/shodan/status", get(routes::shodan::status))
         .route("/sync/shodan/creds", post(routes::shodan::save_creds))
         .route("/sync/shodan/count", post(routes::shodan::count))
@@ -68,15 +74,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/sync/shodan/host", post(routes::shodan::host))
         // Tasks & Exploration
         .route("/tasks", get(routes::tasks::list_tasks).post(routes::tasks::create_task))
-        .route("/tasks/category/batch", post(routes::phase4::batch_set_category))
-        .route("/tasks/control/batch", post(routes::phase4::batch_control_tasks))
+        .route("/tasks/category/batch", post(routes::workflows::batch_set_category))
+        .route("/tasks/control/batch", post(routes::workflows::batch_control_tasks))
         .route(
             "/tasks/{id}",
             get(routes::tasks::get_task)
-                .patch(routes::phase4::patch_task)
+                .patch(routes::workflows::patch_task)
                 .delete(routes::tasks::delete_task),
         )
-        .route("/tasks/{id}/llm", put(routes::phase4::set_task_llm))
+        .route("/tasks/{id}/llm", put(routes::workflows::set_task_llm))
         .route("/tasks/{id}/control", post(routes::tasks::control_task))
         .route("/tasks/{id}/graph", get(routes::tasks::graph))
         .route("/tasks/{id}/coverage", get(routes::tasks::coverage))
@@ -84,27 +90,27 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/{id}/activity/{act_id}", get(routes::tasks::activity_one))
         .route(
             "/tasks/{id}/constraints",
-            get(routes::phase4::list_constraints).post(routes::tasks::add_constraint),
+            get(routes::workflows::list_constraints).post(routes::tasks::add_constraint),
         )
         .route(
             "/tasks/{id}/constraints/{cid}",
-            patch(routes::phase4::patch_constraint).delete(routes::phase4::delete_constraint),
+            patch(routes::workflows::patch_constraint).delete(routes::workflows::delete_constraint),
         )
         .route("/tasks/{id}/goals", get(routes::tasks::list_goals).post(routes::tasks::add_goal))
         .route(
             "/tasks/{id}/goals/{gid}",
-            patch(routes::phase4::patch_goal).delete(routes::tasks::delete_goal),
+            patch(routes::workflows::patch_goal).delete(routes::tasks::delete_goal),
         )
         .route(
             "/tasks/{id}/scope",
-            get(routes::phase4::list_task_scope).post(routes::phase4::add_task_scope),
+            get(routes::workflows::list_task_scope).post(routes::workflows::add_task_scope),
         )
-        .route("/tasks/{id}/scope/{sid}", delete(routes::phase4::delete_task_scope))
+        .route("/tasks/{id}/scope/{sid}", delete(routes::workflows::delete_task_scope))
         .route(
             "/tasks/{id}/assets",
-            get(routes::phase4::list_task_assets).post(routes::phase4::attach_task_assets),
+            get(routes::workflows::list_task_assets).post(routes::workflows::attach_task_assets),
         )
-        .route("/tasks/{id}/assets/{aid}", delete(routes::phase4::detach_task_asset))
+        .route("/tasks/{id}/assets/{aid}", delete(routes::workflows::detach_task_asset))
         .route("/tasks/{id}/ask", post(routes::tasks::ask))
         .route("/tasks/{id}/intents/{iid}/steer", post(routes::tasks::steer_intent))
         .route("/tasks/{id}/intents/{iid}/stop", post(routes::tasks::stop_intent))
@@ -114,9 +120,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/{id}/workspace", get(routes::tasks::workspace_get).post(routes::tasks::workspace_write))
         .route("/tasks/{id}/chat", post(routes::tasks::chat))
         .route("/tasks/{id}/continue", post(routes::tasks::continue_task))
-        .route("/tasks/{id}/conversation", post(routes::phase4::ensure_task_conversation))
+        .route("/tasks/{id}/conversation", post(routes::conversations::ensure_task_conversation))
         .route("/tasks/{id}/archive", post(routes::tasks::export_archive))
-        .route("/tasks/{id}/archive-save", post(routes::phase4::save_managed_archive))
+        .route("/tasks/{id}/archive-save", post(routes::workflows::save_managed_archive))
         .route("/tasks/restore", post(routes::tasks::restore_archive))
         .route("/tasks/{id}/guard/rules", get(routes::guard::list_task_rules).post(routes::guard::create_task_rule))
         .route("/tasks/{id}/guard/rules/{rid}", delete(routes::guard::delete_task_rule))
@@ -124,38 +130,38 @@ pub fn build_router(state: AppState) -> Router {
         // Task Categories, Templates, Managed Archives & Schedules
         .route(
             "/task-categories",
-            get(routes::phase4::list_categories).post(routes::phase4::create_category),
+            get(routes::workflows::list_categories).post(routes::workflows::create_category),
         )
         .route(
             "/task-categories/{id}",
-            patch(routes::phase4::update_category).delete(routes::phase4::delete_category),
+            patch(routes::workflows::update_category).delete(routes::workflows::delete_category),
         )
         .route(
             "/task-templates",
-            get(routes::phase4::list_templates).post(routes::phase4::create_template),
+            get(routes::workflows::list_templates).post(routes::workflows::create_template),
         )
         .route(
             "/task-templates/{id}",
-            patch(routes::phase4::update_template).delete(routes::phase4::delete_template),
+            patch(routes::workflows::update_template).delete(routes::workflows::delete_template),
         )
-        .route("/task-archives", get(routes::phase4::list_managed_archives))
-        .route("/task-archives/{id}", delete(routes::phase4::delete_managed_archive))
-        .route("/task-archives/{id}/restore", post(routes::phase4::restore_managed_archive))
+        .route("/task-archives", get(routes::workflows::list_managed_archives))
+        .route("/task-archives/{id}", delete(routes::workflows::delete_managed_archive))
+        .route("/task-archives/{id}/restore", post(routes::workflows::restore_managed_archive))
         .route(
             "/schedules",
-            get(routes::phase4::list_schedules).post(routes::phase4::create_schedule),
+            get(routes::workflows::list_schedules).post(routes::workflows::create_schedule),
         )
         .route(
             "/schedules/{id}",
-            patch(routes::phase4::update_schedule).delete(routes::phase4::delete_schedule),
+            patch(routes::workflows::update_schedule).delete(routes::workflows::delete_schedule),
         )
-        .route("/schedules/{id}/run", post(routes::phase4::run_schedule_now))
-        .route("/schedules/{id}/diff", get(routes::phase4::schedule_diff))
+        .route("/schedules/{id}/run", post(routes::workflows::run_schedule_now))
+        .route("/schedules/{id}/diff", get(routes::workflows::schedule_diff))
         // Findings
         .route("/findings", get(routes::findings::list))
         .route("/findings/export", get(routes::findings::export))
-        .route("/findings/groups", get(routes::phase4::finding_groups))
-        .route("/findings/asset-tree", get(routes::phase4::finding_asset_tree))
+        .route("/findings/groups", get(routes::finding_views::finding_groups))
+        .route("/findings/asset-tree", get(routes::finding_views::finding_asset_tree))
         .route(
             "/findings/{id}",
             get(routes::findings::get_one)
@@ -163,11 +169,12 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(routes::findings::delete_one),
         )
         .route("/findings/{id}/lineage", get(routes::findings::lineage))
-        .route("/findings/{id}/poc", get(routes::phase4::finding_poc))
+        .route("/findings/{id}/poc", get(routes::finding_views::finding_poc))
         .route("/findings/{id}/traffic", get(routes::findings::list_traffic).post(routes::findings::pin_traffic))
         .route(
             "/findings/{id}/traffic/{tid}",
-            patch(routes::phase4::patch_finding_traffic).delete(routes::phase4::unpin_finding_traffic),
+            patch(routes::finding_views::patch_finding_traffic)
+                .delete(routes::finding_views::unpin_finding_traffic),
         )
         .route("/findings/{id}/retests", get(routes::findings::list_retests).post(routes::findings::start_retest))
         .route("/findings/{id}/deepen", post(routes::findings::deepen))
@@ -176,20 +183,20 @@ pub fn build_router(state: AppState) -> Router {
         .route("/llm/profiles", get(routes::llm::list_profiles).post(routes::llm::save_profile))
         .route("/llm/profiles/{id}", delete(routes::llm::delete_profile))
         .route("/llm/profiles/{id}/activate", post(routes::llm::activate_profile))
-        .route("/llm/test", post(routes::phase4::test_llm))
-        .route("/llm/models", post(routes::phase4::list_remote_models))
+        .route("/llm/test", post(routes::llm_ops::test_llm))
+        .route("/llm/models", post(routes::llm_ops::list_remote_models))
         .route(
             "/llm/records",
-            get(routes::phase4::list_llm_records).delete(routes::phase4::delete_llm_records),
+            get(routes::llm_ops::list_llm_records).delete(routes::llm_ops::delete_llm_records),
         )
-        .route("/llm/records/{id}", get(routes::phase4::get_llm_record))
+        .route("/llm/records/{id}", get(routes::llm_ops::get_llm_record))
         .route("/llm/error-rules", post(routes::llm::save_global_error_rules))
         .route("/llm/health/reset", post(routes::llm::reset_health))
-        .route("/tokens/daily", get(routes::phase4::daily_tokens))
-        .route("/tokens/by-model", get(routes::phase4::tokens_by_model))
+        .route("/tokens/daily", get(routes::llm_ops::daily_tokens))
+        .route("/tokens/by-model", get(routes::llm_ops::tokens_by_model))
         .route(
             "/tokens/budget",
-            get(routes::phase4::get_token_budget).post(routes::phase4::set_token_budget),
+            get(routes::llm_ops::get_token_budget).post(routes::llm_ops::set_token_budget),
         )
         // Guard, Intercept & Global Asset Blacklist
         .route("/guard/rules", get(routes::guard::list_rules).post(routes::guard::create_rule))
@@ -201,32 +208,34 @@ pub fn build_router(state: AppState) -> Router {
         .route("/guard/judge", get(routes::guard::get_judge).post(routes::guard::set_judge))
         .route(
             "/asset-blacklist",
-            get(routes::phase4::list_blacklist).post(routes::phase4::create_blacklist),
+            get(routes::blacklist::list_blacklist).post(routes::blacklist::create_blacklist),
         )
-        .route("/asset-blacklist/test", post(routes::phase4::test_blacklist))
-        .route("/asset-blacklist/{id}/toggle", post(routes::phase4::toggle_blacklist))
-        .route("/asset-blacklist/{id}", delete(routes::phase4::delete_blacklist))
+        .route("/asset-blacklist/test", post(routes::blacklist::test_blacklist))
+        .route("/asset-blacklist/{id}/toggle", post(routes::blacklist::toggle_blacklist))
+        .route("/asset-blacklist/{id}", delete(routes::blacklist::delete_blacklist))
         // Cross-Task Command Audit & Server Logs
-        .route("/commands", get(routes::phase4::list_commands))
-        .route("/commands/stats", get(routes::phase4::tool_stats))
-        .route("/logs", get(routes::phase4::list_logs))
-        .route("/logs/stream", get(routes::phase4::stream_logs))
+        .route("/commands", get(routes::observability::list_commands))
+        .route("/commands/stats", get(routes::observability::tool_stats))
+        .route("/logs", get(routes::observability::list_logs))
+        .route("/logs/stream", get(routes::observability::stream_logs))
         // Persistent Conversations, Agents & Custom Tools
         .route(
             "/conversations",
-            get(routes::phase4::list_conversations).post(routes::phase4::create_conversation),
+            get(routes::conversations::list_conversations)
+                .post(routes::conversations::create_conversation),
         )
         .route(
             "/conversations/{id}",
-            patch(routes::phase4::update_conversation).delete(routes::phase4::delete_conversation),
+            patch(routes::conversations::update_conversation)
+                .delete(routes::conversations::delete_conversation),
         )
         .route(
             "/conversations/{id}/messages",
-            get(routes::phase4::list_conversation_messages)
-                .post(routes::phase4::send_conversation_message),
+            get(routes::conversations::list_conversation_messages)
+                .post(routes::conversations::send_conversation_message),
         )
-        .route("/chat/mentions", get(routes::phase4::chat_mentions))
-        .route("/chat/upload", post(routes::phase4::chat_upload))
+        .route("/chat/mentions", get(routes::conversations::chat_mentions))
+        .route("/chat/upload", post(routes::conversations::chat_upload))
         .route("/agents", get(routes::agents_hub::list_agents_full).post(routes::agents_hub::create_agent))
         .route("/agents/capabilities", get(routes::agents_hub::agent_capabilities))
         .route("/agents/builder/chat", post(routes::agents_hub::builder_chat))
@@ -236,9 +245,9 @@ pub fn build_router(state: AppState) -> Router {
                 .put(routes::agents_hub::update_agent)
                 .delete(routes::agents_hub::delete_agent),
         )
-        .route("/agents/{key}/prompt", put(routes::phase4::save_agent_prompt))
-        .route("/agents/{key}/prompt/reset", post(routes::phase4::reset_agent_prompt))
-        .route("/agents/{key}/versions", get(routes::phase4::list_agent_versions))
+        .route("/agents/{key}/prompt", put(routes::skills_tools::save_agent_prompt))
+        .route("/agents/{key}/prompt/reset", post(routes::skills_tools::reset_agent_prompt))
+        .route("/agents/{key}/versions", get(routes::skills_tools::list_agent_versions))
         // Action Reports & Self-Evolution
         .route("/reports", get(routes::agents_hub::list_reports))
         .route("/reports/generate", post(routes::agents_hub::generate_report))
@@ -254,10 +263,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/evolution/proposals/{id}/reject", post(routes::agents_hub::reject_evolution))
         .route(
             "/tools/custom",
-            get(routes::phase4::list_custom_tools).post(routes::phase4::save_custom_tool),
+            get(routes::skills_tools::list_custom_tools).post(routes::skills_tools::save_custom_tool),
         )
-        .route("/tools/custom/test", post(routes::phase4::test_custom_tool))
-        .route("/tools/custom/{key}", delete(routes::phase4::delete_custom_tool))
+        .route("/tools/custom/test", post(routes::skills_tools::test_custom_tool))
+        .route("/tools/custom/{key}", delete(routes::skills_tools::delete_custom_tool))
         // MCP Servers
         .route("/mcp/servers", get(routes::mcp::list_servers).post(routes::mcp::save_server))
         .route("/mcp/servers/{id}", delete(routes::mcp::delete_server))
@@ -286,7 +295,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/assets/{*path}", get(routes::system::console_asset))
         .route("/api/health", get(routes::system::health))
         .nest("/api/v1", api)
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+        .layer(RequestBodyLimitLayer::new(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        .layer(middleware::from_fn(security_headers))
         .layer(build_cors_layer())
         .with_state(state)
 }
@@ -497,7 +509,7 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-        let (st, _) = json_req(
+        let (st, chg_res) = json_req(
             &app,
             "POST",
             "/api/v1/auth/change-password",
@@ -509,6 +521,11 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
+        assert!(chg_res["token"].as_str().is_some());
+
+        // Old token MUST be invalidated after password change
+        let (st_old, _) = json_req(&app, "GET", "/api/v1/metrics", Some(&token), None).await;
+        assert_eq!(st_old, StatusCode::UNAUTHORIZED);
 
         let (st, login_ok) = json_req(
             &app,
@@ -522,7 +539,7 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        assert!(login_ok["token"].as_str().is_some());
+        let token = login_ok["token"].as_str().unwrap().to_string();
 
         // 9. Console HTML open without auth, SARIF export, Archive round-trip, Notify target-change guard
         let console_resp = app
@@ -2421,7 +2438,7 @@ mod tests {
         assert_eq!(st, StatusCode::BAD_REQUEST);
         assert!(bad_steer["error"].is_string());
 
-        let (st, stop_idle) = json_req(
+        let (st, stop_missing) = json_req(
             &app,
             "POST",
             &format!("/api/v1/tasks/{}/intents/999/stop", task.id),
@@ -2429,8 +2446,8 @@ mod tests {
             Some(json!({})),
         )
         .await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(stop_idle["stopped"], false);
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        assert!(stop_missing["error"].is_string());
 
         // Verify task & conversation archiving and archived filter via HTTP APIs
         let orig_task_upd = task.updated_at;
@@ -2510,6 +2527,205 @@ mod tests {
             .unwrap()
             .iter()
             .any(|c| c["id"].as_i64() == Some(conv_id)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn server_security_regressions_revocation_tickets_ssrf_and_isolation() {
+        let dir = temp_dir("sec_srv");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let app = build_router(state.clone());
+
+        let (st, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "InitialStrongPassword1" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let tok1 = init_res["token"].as_str().unwrap().to_string();
+
+        // 1. Query ?token= MUST be rejected on normal API endpoints
+        let (st, _) = json_req(&app, "GET", &format!("/api/v1/metrics?token={tok1}"), None, None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 2. Single-use SSE ticket rejected on non-SSE routes and consumed on first use
+        let (st, ticket_res) =
+            json_req(&app, "POST", "/api/v1/auth/sse-ticket", Some(&tok1), Some(json!({}))).await;
+        assert_eq!(st, StatusCode::OK);
+        let ticket = ticket_res["ticket"].as_str().unwrap().to_string();
+        let (st, _) =
+            json_req(&app, "GET", &format!("/api/v1/metrics?ticket={ticket}"), None, None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert!(state.consume_sse_ticket(&ticket));
+        assert!(!state.consume_sse_ticket(&ticket));
+
+        // 3. Security headers + HTML export sandbox CSP & Content-Disposition
+        let html_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/findings/export?format=html")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok1}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(html_resp.status(), StatusCode::OK);
+        assert_eq!(
+            html_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert!(
+            html_resp
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.contains("attachment"))
+        );
+        assert!(
+            html_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.contains("sandbox"))
+        );
+
+        // 4. Target-change secret exfiltration blocked for LLM profile, Shodan, and ScopeSentry
+        let (st, prof) = json_req(
+            &app,
+            "POST",
+            "/api/v1/llm/profiles",
+            Some(&tok1),
+            Some(json!({
+                "name": "sec-prof",
+                "format": "openai",
+                "base_url": "https://api.openai.com/v1",
+                "model": "gpt-4o-mini",
+                "api_key": "sk-real-secret-value-12345"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let pid = prof["id"].as_i64().unwrap();
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/llm/test",
+            Some(&tok1),
+            Some(json!({
+                "profile_id": pid,
+                "base_url": "https://evil.attacker.example/v1"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/llm/profiles",
+            Some(&tok1),
+            Some(json!({
+                "id": pid,
+                "name": "sec-prof",
+                "format": "openai",
+                "base_url": "https://evil.attacker.example/v1",
+                "model": "gpt-4o-mini",
+                "api_key": ""
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/shodan/creds",
+            Some(&tok1),
+            Some(json!({
+                "base_url": "https://api.shodan.io",
+                "api_key": "shodan-real-key"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/shodan/creds",
+            Some(&tok1),
+            Some(json!({
+                "base_url": "https://evil.attacker.example",
+                "api_key": ""
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/scopesentry/creds",
+            Some(&tok1),
+            Some(json!({
+                "base_url": "https://ss.corp.example",
+                "api_key": "ssk_real_secret"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/sync/scopesentry/creds",
+            Some(&tok1),
+            Some(json!({
+                "base_url": "https://evil.attacker.example",
+                "api_key": ""
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 5. Inline custom tool test runs ephemerally without mutating SQLite
+        let (st, dry) = json_req(
+            &app,
+            "POST",
+            "/api/v1/tools/custom/test",
+            Some(&tok1),
+            Some(json!({
+                "tool": {
+                    "key": "ephemeral_never_saved",
+                    "name": "Ephemeral",
+                    "language": "bash",
+                    "command_template": "echo hello_ephemeral"
+                },
+                "args": {}
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(dry["ok"], true);
+        assert!(state.storage.get_custom_tool("ephemeral_never_saved").unwrap().is_none());
+
+        // 6. Logout revokes JWT immediately
+        let (st, _) = json_req(&app, "POST", "/api/v1/auth/logout", Some(&tok1), Some(json!({}))).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = json_req(&app, "GET", "/api/v1/metrics", Some(&tok1), None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

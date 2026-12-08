@@ -63,10 +63,12 @@ interface CommandState {
   setWorkerFilter: (w: string) => void;
   setLiveStreamPaused: (v: boolean | ((p: boolean) => boolean)) => void;
   mergeLiveTickers: (incoming: Record<number, LiveTaskTicker>) => void;
+  pruneLiveTicker: (tid: number) => void;
   bumpScroll: () => void;
   selectTask: (tid: number, statusHint?: string) => void;
   selectGlobalConv: (conv: Conversation) => void;
   startNewGlobalChat: () => void;
+  reset: () => void;
 }
 
 /** Zustand store for Command Center layout, selection, filters, and live UI state. */
@@ -132,6 +134,13 @@ export const useCommandStore = create<CommandState>((set) => ({
     set((s) => ({
       liveTaskTicker: { ...s.liveTaskTicker, ...incoming },
     })),
+  pruneLiveTicker: (tid) =>
+    set((s) => {
+      if (!(tid in s.liveTaskTicker)) return s;
+      const next = { ...s.liveTaskTicker };
+      delete next[tid];
+      return { liveTaskTicker: next };
+    }),
   bumpScroll: () =>
     set((s) => ({ scrollTriggerToken: s.scrollTriggerToken + 1 })),
 
@@ -170,5 +179,27 @@ export const useCommandStore = create<CommandState>((set) => ({
       contextRef: null,
       mobileSidebarOpen: false,
       taskSendMode: "chat",
+    }),
+
+  reset: () =>
+    set({
+      mobileSidebarOpen: false,
+      peekDrawer: null,
+      feedTab: "all",
+      dispatchOpen: false,
+      tasksDrawerOpen: false,
+      threadSearch: "",
+      threadFilter: "all",
+      selectedTaskId: null,
+      activeConvId: null,
+      selectedAgentKey: "dispatcher",
+      activeConvAgent: "dispatcher",
+      taskSendMode: "continue",
+      steerTarget: null,
+      contextRef: null,
+      workerFilter: "all",
+      liveStreamPaused: false,
+      liveTaskTicker: {},
+      scrollTriggerToken: 0,
     }),
 }));

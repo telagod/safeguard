@@ -109,9 +109,46 @@ pub async fn save_profile(
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
     }
 
+    // Prevent target-change secret exfiltration: when updating an existing profile and reusing its
+    // stored api_key (empty or masked), forbid changing base_url or proxy unless a fresh api_key is provided.
+    let existing = if let Some(pid) = req.id {
+        state.storage.get_llm_profile(pid).ok().flatten()
+    } else if !req.name.trim().is_empty() {
+        state
+            .storage
+            .list_llm_profiles(true)
+            .ok()
+            .and_then(|list| list.into_iter().find(|p| p.name == req.name.trim()))
+    } else {
+        None
+    };
+    if let Some(prev) = existing {
+        let reusing_stored_key = !prev.api_key.trim().is_empty()
+            && (req.api_key.trim().is_empty() || req.api_key.contains("****"));
+        let prev_base = prev.base_url.trim().trim_end_matches('/');
+        let next_base = req.base_url.trim().trim_end_matches('/');
+        let prev_proxy = prev.proxy.trim();
+        let next_proxy_raw = req.proxy.trim();
+        let prev_proxy_masked = safeguard_storage::llm::mask_proxy_userinfo(prev_proxy);
+        if next_proxy_raw == prev_proxy_masked {
+            req.proxy = prev.proxy.clone();
+        }
+        let proxy_changed = req.proxy.trim() != prev_proxy;
+        if reusing_stored_key && (next_base != prev_base || proxy_changed) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "修改 LLM base_url 或 proxy 时必须重新填写 API Key（防止复用已存储密钥泄露至新目标）" })),
+            )
+                .into_response();
+        }
+    }
+
     match state.storage.save_llm_profile(&req) {
         Ok(mut p) => {
             p.api_key.clear();
+            p.proxy = safeguard_storage::llm::mask_proxy_userinfo(&p.proxy);
+            p.extra_headers_json =
+                safeguard_storage::llm::mask_secret_headers_json(&p.extra_headers_json);
             state.rebuild_llm_pool();
             Json(p).into_response()
         }

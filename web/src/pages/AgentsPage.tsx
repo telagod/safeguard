@@ -67,6 +67,7 @@ export function AgentsPage({
   const [scripts, setScripts] = useState<CustomScript[]>([]);
   const [missingSkills, setMissingSkills] = useState<MissingSkillRow[]>([]);
   const [proposals, setProposals] = useState<EvolutionProposal[]>([]);
+  const [pendingEvoCount, setPendingEvoCount] = useState<number>(0);
   const [evoFilter, setEvoFilter] = useState<string>("pending");
 
   // Agent Drawer Editor
@@ -100,7 +101,7 @@ export function AgentsPage({
 
   const loadAll = useCallback(async () => {
     try {
-      const [agRes, capRes, scRes, msRes, evoRes] = await Promise.all([
+      const [agRes, capRes, scRes, msRes, evoRes, pendingRes] = await Promise.all([
         api.get<{ items: AgentRecord[] }>("/agents"),
         api.get<CapabilitiesCatalog>("/agents/capabilities"),
         api.get<{ items: CustomScript[] }>("/tools/custom"),
@@ -108,12 +109,21 @@ export function AgentsPage({
         api.get<{ items: EvolutionProposal[] }>(
           `/evolution/proposals${evoFilter && evoFilter !== "all" ? `?status=${evoFilter}` : ""}`
         ),
+        evoFilter === "pending"
+          ? Promise.resolve(null)
+          : api.get<{ items: EvolutionProposal[] }>("/evolution/proposals?status=pending"),
       ]);
       setAgents(agRes.items || []);
       setCatalog(capRes);
       setScripts(scRes.items || []);
       setMissingSkills(msRes.items || []);
-      setProposals(evoRes.items || []);
+      const list = evoRes.items || [];
+      setProposals(list);
+      setPendingEvoCount(
+        evoFilter === "pending"
+          ? list.length
+          : (pendingRes?.items || []).length
+      );
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "加载 Agent 数据失败");
     }
@@ -126,7 +136,9 @@ export function AgentsPage({
   const openAgentEditor = async (ag: AgentRecord) => {
     setEditingAgent({ ...ag });
     try {
-      const v = await api.get<{ items: PromptVersion[] }>(`/agents/${ag.key}/versions`);
+      const v = await api.get<{ items: PromptVersion[] }>(
+        `/agents/${encodeURIComponent(ag.key)}/versions`
+      );
       setVersions(v.items || []);
     } catch {
       setVersions([]);
@@ -139,6 +151,18 @@ export function AgentsPage({
     if (idx >= 0) cur.splice(idx, 1);
     else cur.push(val);
     return cur;
+  };
+
+  const toggleWildcardArr = (
+    arr: string[] | undefined,
+    val: string,
+    allKeys: string[]
+  ): string[] => {
+    const cur = arr ?? [];
+    if (cur.includes("*")) {
+      return allKeys.filter((k) => k !== val);
+    }
+    return toggleArr(cur, val);
   };
 
   const handleSaveAgent = async (e: FormEvent) => {
@@ -182,6 +206,7 @@ export function AgentsPage({
   };
 
   const handleDeleteAgent = async (key: string) => {
+    if (!window.confirm(`确认删除自定义 Agent「${key}」？`)) return;
     try {
       await api.del(`/agents/${encodeURIComponent(key)}`);
       notify("success", `已删除 Agent ${key}`);
@@ -349,7 +374,7 @@ export function AgentsPage({
     { id: "skills", label: `Skills 技能 (${catalog?.skills.length ?? 0})` },
     {
       id: "evolution",
-      label: `自我进化 (${proposals.filter((p) => p.status === "pending").length})`,
+      label: `自我进化 (${pendingEvoCount})`,
     },
   ];
 
@@ -750,8 +775,14 @@ export function AgentsPage({
                     </button>
                     <button
                       onClick={async () => {
-                        await api.del(`/tools/custom/${encodeURIComponent(sc.key)}`);
-                        loadAll();
+                        if (!window.confirm(`确认删除复用脚本「${sc.name}」(${sc.key})？`)) return;
+                        try {
+                          await api.del(`/tools/custom/${encodeURIComponent(sc.key)}`);
+                          notify("success", `已删除脚本 ${sc.key}`);
+                          loadAll();
+                        } catch (err) {
+                          notify("error", err instanceof Error ? err.message : "删除脚本失败");
+                        }
                       }}
                       className="sg-btn-danger text-xs py-1 px-2"
                     >
@@ -812,8 +843,14 @@ export function AgentsPage({
                   </button>
                   <button
                     onClick={async () => {
-                      await api.del(`/skills/${encodeURIComponent(sk.name)}`);
-                      loadAll();
+                      if (!window.confirm(`确认删除 Skill「${sk.name}」及其所有文件？`)) return;
+                      try {
+                        await api.del(`/skills/${encodeURIComponent(sk.name)}`);
+                        notify("success", `已删除 Skill ${sk.name}`);
+                        loadAll();
+                      } catch (err) {
+                        notify("error", err instanceof Error ? err.message : "删除 Skill 失败");
+                      }
                     }}
                     className="sg-btn-danger text-xs py-1 px-2"
                   >
@@ -1105,9 +1142,10 @@ export function AgentsPage({
                         onChange={() =>
                           setEditingAgent({
                             ...editingAgent,
-                            scripts: toggleArr(
-                              (editingAgent.scripts || []).filter((x) => x !== "*"),
-                              s.key
+                            scripts: toggleWildcardArr(
+                              editingAgent.scripts,
+                              s.key,
+                              (catalog?.scripts ?? []).map((x) => x.key)
                             ),
                           })
                         }
@@ -1148,9 +1186,10 @@ export function AgentsPage({
                         onChange={() =>
                           setEditingAgent({
                             ...editingAgent,
-                            skills: toggleArr(
-                              (editingAgent.skills || []).filter((x) => x !== "*"),
-                              s.name
+                            skills: toggleWildcardArr(
+                              editingAgent.skills,
+                              s.name,
+                              (catalog?.skills ?? []).map((x) => x.name)
                             ),
                           })
                         }

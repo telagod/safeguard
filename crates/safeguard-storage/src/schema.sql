@@ -185,7 +185,6 @@ CREATE TABLE IF NOT EXISTS findings (
     updated_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id, severity, id DESC);
-CREATE INDEX IF NOT EXISTS idx_findings_dedup ON findings(task_id, dedup_hash);
 
 CREATE TABLE IF NOT EXISTS llm_profiles (
     id                 INTEGER PRIMARY KEY,

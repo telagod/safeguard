@@ -14,7 +14,10 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::format::{escape_html, escape_markdown, truncate_telegram_html};
-use crate::ssrf::{redact_error, validate_outbound_url};
+use crate::ssrf::{SsrfSafeResolver, redact_error, resolve_and_validate_host, validate_outbound_url};
+
+const SMTP_IO_TIMEOUT: Duration = Duration::from_secs(15);
+const SMTP_MAX_LINE_BYTES: usize = 16 * 1024;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -26,6 +29,7 @@ pub struct SendFailure {
 
 pub fn build_no_redirect_client() -> Client {
     Client::builder()
+        .dns_resolver(Arc::new(SsrfSafeResolver))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()
@@ -106,7 +110,9 @@ async fn send_dingtalk(
 ) -> Result<(), SendFailure> {
     let base_url = cfg
         .get("webhook_url")
+        .or_else(|| cfg.get("url"))
         .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| SendFailure {
             message: "dingtalk missing webhook_url".into(),
             permanent: true,
@@ -148,7 +154,9 @@ async fn send_feishu(
 ) -> Result<(), SendFailure> {
     let url = cfg
         .get("webhook_url")
+        .or_else(|| cfg.get("url"))
         .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| SendFailure {
             message: "feishu missing webhook_url".into(),
             permanent: true,
@@ -189,7 +197,9 @@ async fn send_wecom(
 ) -> Result<(), SendFailure> {
     let url = cfg
         .get("webhook_url")
+        .or_else(|| cfg.get("url"))
         .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| SendFailure {
             message: "wecom missing webhook_url".into(),
             permanent: true,
@@ -263,33 +273,42 @@ async fn send_email_smtp(cfg: &Value, title: &str, body: &str) -> Result<(), Sen
             message: "email missing smtp_host".into(),
             permanent: true,
         })?;
-    let port = cfg.get("smtp_port").and_then(|v| v.as_u64()).unwrap_or(587) as u16;
+    let port_u64 = cfg.get("smtp_port").and_then(|v| v.as_u64()).unwrap_or(587);
+    if !(1..=65535).contains(&port_u64) {
+        return Err(SendFailure {
+            message: format!("invalid smtp_port: {port_u64}"),
+            permanent: true,
+        });
+    }
+    let port = port_u64 as u16;
     let user = cfg.get("smtp_user").and_then(|v| v.as_str()).unwrap_or("");
     let pass = cfg.get("smtp_pass").and_then(|v| v.as_str()).unwrap_or("");
-    let from = cfg.get("from").and_then(|v| v.as_str()).unwrap_or(user);
-    let to = cfg
+    let from = sanitize_smtp_addr(cfg.get("from").and_then(|v| v.as_str()).unwrap_or(user))?;
+    let to_raw = cfg
         .get("to")
         .and_then(|v| v.as_str())
         .ok_or_else(|| SendFailure {
             message: "email missing recipient 'to'".into(),
             permanent: true,
         })?;
+    let to = sanitize_smtp_addr(to_raw)?;
     let use_tls = cfg.get("starttls").and_then(|v| v.as_bool()).unwrap_or(true);
 
-    if std::env::var("SAFEGUARD_NOTIFY_ALLOW_LOCAL").as_deref() != Ok("1")
-        && let Ok(ip) = host.parse()
-        && crate::ssrf::is_blocked_ip(ip)
-    {
-        return Err(SendFailure {
-            message: format!("SSRF blocked SMTP host {ip}"),
-            permanent: true,
-        });
-    }
-
-    let stream = TcpStream::connect((host, port))
+    let addrs = resolve_and_validate_host(host, port)
         .await
         .map_err(|e| SendFailure {
-            message: format!("smtp connect {host}:{port}: {e}"),
+            message: redact_error(&e),
+            permanent: true,
+        })?;
+
+    let stream = tokio::time::timeout(SMTP_IO_TIMEOUT, TcpStream::connect(addrs.as_slice()))
+        .await
+        .map_err(|_| SendFailure {
+            message: format!("smtp connect timeout ({host}:{port})"),
+            permanent: false,
+        })?
+        .map_err(|e| SendFailure {
+            message: redact_error(&format!("smtp connect {host}:{port}: {e}")),
             permanent: false,
         })?;
 
@@ -309,18 +328,63 @@ async fn send_email_smtp(cfg: &Value, title: &str, body: &str) -> Result<(), Sen
             message: format!("invalid smtp server name: {e}"),
             permanent: true,
         })?;
-        let tls_stream = connector
-            .connect(domain, reader.into_inner())
-            .await
-            .map_err(|e| SendFailure {
-                message: format!("smtp STARTTLS failed: {e}"),
-                permanent: false,
-            })?;
+        let tls_stream = tokio::time::timeout(
+            SMTP_IO_TIMEOUT,
+            connector.connect(domain, reader.into_inner()),
+        )
+        .await
+        .map_err(|_| SendFailure {
+            message: "smtp STARTTLS handshake timeout".into(),
+            permanent: false,
+        })?
+        .map_err(|e| SendFailure {
+            message: redact_error(&format!("smtp STARTTLS failed: {e}")),
+            permanent: false,
+        })?;
         let mut tls_reader = BufReader::new(tls_stream);
-        smtp_finish(&mut tls_reader, user, pass, from, to, title, body).await
+        // RFC 3207 requires re-issuing EHLO after STARTTLS
+        smtp_cmd(&mut tls_reader, "EHLO safeguard.local\r\n", 250).await?;
+        smtp_finish(&mut tls_reader, user, pass, &from, &to, title, body).await
     } else {
-        smtp_finish(&mut reader, user, pass, from, to, title, body).await
+        smtp_finish(&mut reader, user, pass, &from, &to, title, body).await
     }
+}
+
+fn sanitize_smtp_addr(raw: &str) -> Result<String, SendFailure> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['\r', '\n', '<', '>', '\0'])
+        || trimmed.len() > 254
+    {
+        return Err(SendFailure {
+            message: "invalid SMTP address".into(),
+            permanent: true,
+        });
+    }
+    Ok(trimmed.to_string())
+}
+
+fn sanitize_smtp_header(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if matches!(c, '\r' | '\n' | '\0') { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn dot_stuff_smtp_body(body: &str) -> String {
+    let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(normalized.len() + 32);
+    for (i, line) in normalized.split('\n').enumerate() {
+        if i > 0 {
+            out.push_str("\r\n");
+        }
+        if line.starts_with('.') {
+            out.push('.');
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 async fn smtp_finish<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
@@ -341,11 +405,13 @@ async fn smtp_finish<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     smtp_cmd(io, &format!("RCPT TO:<{to}>\r\n"), 250).await?;
     smtp_cmd(io, "DATA\r\n", 354).await?;
 
+    let safe_title = sanitize_smtp_header(title);
+    let safe_body = dot_stuff_smtp_body(body);
     let msg = format!(
-        "From: <{from}>\r\nTo: <{to}>\r\nSubject: {title}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n.\r\n"
+        "From: <{from}>\r\nTo: <{to}>\r\nSubject: {safe_title}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{safe_body}\r\n.\r\n"
     );
     smtp_cmd(io, &msg, 250).await?;
-    let _ = io.get_mut().write_all(b"QUIT\r\n").await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), io.get_mut().write_all(b"QUIT\r\n")).await;
     Ok(())
 }
 
@@ -354,11 +420,14 @@ async fn smtp_cmd<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     cmd: &str,
     expected_code: u16,
 ) -> Result<(), SendFailure> {
-    io.get_mut()
-        .write_all(cmd.as_bytes())
+    tokio::time::timeout(SMTP_IO_TIMEOUT, io.get_mut().write_all(cmd.as_bytes()))
         .await
+        .map_err(|_| SendFailure {
+            message: "smtp write timeout".into(),
+            permanent: false,
+        })?
         .map_err(|e| SendFailure {
-            message: format!("smtp write: {e}"),
+            message: redact_error(&format!("smtp write: {e}")),
             permanent: false,
         })?;
     smtp_expect(io, expected_code).await
@@ -368,19 +437,26 @@ async fn smtp_expect<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     io: &mut BufReader<S>,
     expected_code: u16,
 ) -> Result<(), SendFailure> {
-    let mut line = String::new();
+    let mut buf = Vec::with_capacity(256);
     loop {
-        line.clear();
-        let n = io.read_line(&mut line).await.map_err(|e| SendFailure {
-            message: format!("smtp read: {e}"),
-            permanent: false,
-        })?;
+        buf.clear();
+        let n = tokio::time::timeout(SMTP_IO_TIMEOUT, read_line_capped(io, &mut buf, SMTP_MAX_LINE_BYTES))
+            .await
+            .map_err(|_| SendFailure {
+                message: "smtp read timeout".into(),
+                permanent: false,
+            })?
+            .map_err(|e| SendFailure {
+                message: redact_error(&format!("smtp read: {e}")),
+                permanent: false,
+            })?;
         if n == 0 {
             return Err(SendFailure {
                 message: "smtp unexpected EOF".into(),
                 permanent: false,
             });
         }
+        let line = String::from_utf8_lossy(&buf);
         let code: u16 = line.get(..3).and_then(|s| s.parse().ok()).unwrap_or(0);
         if line.as_bytes().get(3) == Some(&b'-') {
             continue;
@@ -390,9 +466,39 @@ async fn smtp_expect<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         }
         // 4xx = temporary (grey-listing), 5xx = permanent failure
         return Err(SendFailure {
-            message: format!("smtp unexpected {code}: {}", line.trim()),
+            message: redact_error(&format!("smtp unexpected {code}: {}", line.trim())),
             permanent: code >= 500,
         });
+    }
+}
+
+async fn read_line_capped<S: tokio::io::AsyncRead + Unpin>(
+    io: &mut BufReader<S>,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<usize> {
+    let mut total = 0usize;
+    loop {
+        let avail = io.fill_buf().await?;
+        if avail.is_empty() {
+            return Ok(total);
+        }
+        let (take, done) = match avail.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (avail.len(), false),
+        };
+        if total + take > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "smtp response line exceeded cap",
+            ));
+        }
+        out.extend_from_slice(&avail[..take]);
+        io.consume(take);
+        total += take;
+        if done {
+            return Ok(total);
+        }
     }
 }
 

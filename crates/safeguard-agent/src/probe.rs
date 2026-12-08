@@ -31,6 +31,36 @@ pub async fn tcp_probe_host(
     if target.is_empty() {
         return Err("host is empty".into());
     }
+    // Resolve DNS once and enforce both global AssetBlacklistIndex and task_scopes allowlist.
+    let clean_host = target.trim_matches(|c| c == '[' || c == ']');
+    let mut resolved_ips = Vec::new();
+    if let Some(ip) = safeguard_core::scope::parse_ip_flexible(clean_host) {
+        resolved_ips.push(ip);
+    } else if let Ok(Ok(addrs)) =
+        tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((clean_host, 80))).await
+    {
+        for a in addrs {
+            resolved_ips.push(a.ip());
+        }
+    }
+    if let Some(hit) = storage
+        .blacklist_index()
+        .check_host_and_ips(clean_host, &resolved_ips, None)
+    {
+        return Err(format!(
+            "Blocked by Safeguard Asset Blacklist ({}): {}",
+            hit.name, hit.pattern
+        ));
+    }
+    if task_id > 0
+        && let Ok(scope_idx) = storage.build_task_scope_index(task_id)
+        && !scope_idx.is_allowed(clean_host, &resolved_ips)
+    {
+        return Err(format!(
+            "target '{target}' is outside authorized task scope (task #{task_id})"
+        ));
+    }
+
     let clean_ports: Vec<u16> = ports
         .iter()
         .copied()
@@ -42,15 +72,16 @@ pub async fn tcp_probe_host(
     }
 
     let per_port = Duration::from_millis(timeout_ms.clamp(100, 10_000));
-    let sem = Arc::new(Semaphore::new(64));
+    let sem = Arc::new(Semaphore::new(32));
     let mut futs = FuturesUnordered::new();
 
     for port in clean_ports {
         let sem_c = sem.clone();
         let h = target.to_string();
+        let ips_c = resolved_ips.clone();
         futs.push(tokio::spawn(async move {
             let _permit = sem_c.acquire().await.ok()?;
-            probe_port(&h, port, per_port).await
+            probe_port(&h, &ips_c, port, per_port).await
         }));
     }
 
@@ -96,11 +127,27 @@ pub async fn tcp_probe_host(
     Ok(open)
 }
 
-async fn probe_port(host: &str, port: u16, timeout: Duration) -> Option<OpenPortResult> {
-    let mut stream = tokio::time::timeout(timeout, TcpStream::connect((host, port)))
-        .await
-        .ok()?
-        .ok()?;
+async fn probe_port(
+    host: &str,
+    resolved_ips: &[std::net::IpAddr],
+    port: u16,
+    timeout: Duration,
+) -> Option<OpenPortResult> {
+    let mut stream = if !resolved_ips.is_empty() {
+        let addrs: Vec<std::net::SocketAddr> = resolved_ips
+            .iter()
+            .map(|&ip| std::net::SocketAddr::new(ip, port))
+            .collect();
+        tokio::time::timeout(timeout, TcpStream::connect(addrs.as_slice()))
+            .await
+            .ok()?
+            .ok()?
+    } else {
+        tokio::time::timeout(timeout, TcpStream::connect((host, port)))
+            .await
+            .ok()?
+            .ok()?
+    };
 
     let mut buf = [0u8; 512];
     let mut n = tokio::time::timeout(Duration::from_millis(350), stream.read(&mut buf))
@@ -115,7 +162,12 @@ async fn probe_port(host: &str, port: u16, timeout: Duration) -> Option<OpenPort
             1883 => &[0x10, 0x0c, 0x00, 0x04, b'M', b'Q', b'T', b'T', 0x04, 0x02, 0x00, 0x0a, 0x00, 0x00],
             _ => b"HEAD / HTTP/1.0\r\n\r\n",
         };
-        if stream.write_all(probe).await.is_ok() {
+        if tokio::time::timeout(Duration::from_millis(500), stream.write_all(probe))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .is_some()
+        {
             n = tokio::time::timeout(Duration::from_millis(350), stream.read(&mut buf))
                 .await
                 .ok()

@@ -74,7 +74,10 @@ impl Storage {
     }
 
     pub fn restore_task_archive_zst(&self, bundle_zst: &[u8]) -> Result<Task> {
-        let json_bytes = crate::blob::decompress_inline(bundle_zst)?;
+        let json_bytes = crate::blob::decompress_inline_capped(
+            bundle_zst,
+            crate::blob::MAX_ARCHIVE_DECOMPRESS_BYTES,
+        )?;
         let manifest: ArchiveManifest = serde_json::from_slice(&json_bytes)?;
         if manifest.version != 1 {
             return Err(StorageError::Corrupt(format!(
@@ -93,11 +96,42 @@ impl Storage {
         let p = manifest.payload;
         let now = Self::now_ts();
 
+        // Upsert linked assets first so restored task can re-link them cleanly.
+        let mut asset_id_map: HashMap<i64, i64> = HashMap::new();
+        if !p.linked_assets.is_empty() {
+            let inputs: Vec<safeguard_core::asset::AssetInput> = p
+                .linked_assets
+                .iter()
+                .map(|a| safeguard_core::asset::AssetInput {
+                    kind: a.kind,
+                    host: a.host.clone(),
+                    ip: a.ip.clone().unwrap_or_default(),
+                    port: a.port,
+                    proto_or_method: a.proto_or_method.clone(),
+                    path: a.path.clone(),
+                    status_code: a.status_code,
+                    title: a.title.clone(),
+                    company_id: a.company_id,
+                    props: a.props.clone(),
+                    category: Some(a.category),
+                    triage_status: Some(a.triage_status.clone()),
+                    tags: a.tags.clone(),
+                })
+                .collect();
+            if let Ok(res) =
+                self.upsert_assets_batch(&inputs, &crate::assets::BatchUpsertOptions::default())
+            {
+                for (orig, new_id) in p.linked_assets.iter().zip(res.asset_ids) {
+                    asset_id_map.insert(orig.id, new_id);
+                }
+            }
+        }
+
         self.with_writer(|conn| {
-            let tx = conn.transaction()?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute(
-                "INSERT INTO tasks(title, goal, description, status, round_no, max_workers, agent_key, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                "INSERT INTO tasks(title, goal, description, status, round_no, max_workers, agent_key, created_at, updated_at, last_active_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8)",
                 params![
                     format!("{} (Restored)", p.task.title),
                     p.task.goal,
@@ -111,6 +145,13 @@ impl Storage {
             )?;
             let new_task_id = tx.last_insert_rowid();
 
+            for &new_aid in asset_id_map.values() {
+                tx.execute(
+                    "INSERT INTO task_assets(task_id, asset_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+                    params![new_task_id, new_aid],
+                )?;
+            }
+
             for (kind, text) in &p.constraints {
                 tx.execute(
                     "INSERT INTO task_constraints(task_id, kind, text, created_at) VALUES (?1, ?2, ?3, ?4)",
@@ -123,9 +164,14 @@ impl Storage {
                  VALUES (?1, 'begin', 'open', 0, 'Task Root', 'system', ?2, ?2)",
                 params![new_task_id, now],
             )?;
+            let begin_id = tx.last_insert_rowid();
 
             let mut node_map: HashMap<i64, i64> = HashMap::with_capacity(p.nodes.len());
             for n in &p.nodes {
+                if n.kind == safeguard_core::exploration::NodeKind::Begin {
+                    node_map.insert(n.id, begin_id);
+                    continue;
+                }
                 let payload_zstd = if n.payload.is_null() {
                     None
                 } else {
@@ -172,19 +218,65 @@ impl Storage {
                     Some(compress_inline(&serde_json::to_vec(&f.evidence)?)?)
                 };
                 let mapped_node = f.node_id.and_then(|id| node_map.get(&id).copied());
+                let mapped_asset = f.asset_id.and_then(|id| asset_id_map.get(&id).copied());
+                let dedup = {
+                    let mut h = blake3::Hasher::new();
+                    h.update(&new_task_id.to_be_bytes());
+                    h.update(&mapped_asset.unwrap_or(0).to_be_bytes());
+                    h.update(f.vuln_type.trim().to_ascii_lowercase().as_bytes());
+                    h.update(&[0]);
+                    h.update(f.title.trim().to_ascii_lowercase().as_bytes());
+                    h.finalize().as_bytes()[..16].to_vec()
+                };
                 tx.execute(
-                    "INSERT INTO findings(task_id, node_id, asset_id, title, severity, vuln_type, status, summary, evidence_zstd, created_at, updated_at)
-                     VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                    "INSERT INTO findings(task_id, node_id, asset_id, title, severity, vuln_type, status, summary, evidence_zstd, report_md, dedup_hash, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
                     params![
                         new_task_id,
                         mapped_node,
+                        mapped_asset,
                         f.title,
                         Severity::as_str(f.severity),
                         f.vuln_type,
                         f.status,
                         f.summary,
                         ev_zstd.as_deref(),
+                        f.report_md,
+                        dedup,
                         now
+                    ],
+                )?;
+            }
+
+            for act in p.activities.iter().rev() {
+                let mapped_node = act.node_id.and_then(|id| node_map.get(&id).copied());
+                let detail_bytes = act.detail.as_bytes();
+                let (inline, blob_hash): (Option<&str>, Option<Vec<u8>>) =
+                    if detail_bytes.len() <= crate::blob::ACTIVITY_INLINE_MAX {
+                        (Some(&act.detail), None)
+                    } else {
+                        let stored = self.blobs.put_tx(&tx, detail_bytes, now)?;
+                        (None, Some(stored.hash.to_vec()))
+                    };
+                tx.execute(
+                    "INSERT INTO activity(
+                        task_id, node_id, worker, kind, tool, is_error, summary,
+                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        new_task_id,
+                        mapped_node,
+                        act.worker,
+                        act.kind,
+                        act.tool,
+                        if act.is_error { 1 } else { 0 },
+                        act.summary,
+                        inline,
+                        blob_hash.as_deref(),
+                        act.input_tokens,
+                        act.output_tokens,
+                        act.cache_read_tokens,
+                        act.created_at.max(1)
                     ],
                 )?;
             }

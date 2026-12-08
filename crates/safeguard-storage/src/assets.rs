@@ -55,6 +55,11 @@ impl Storage {
             ));
         }
         let nkey = normalize_company_nkey(trimmed);
+        if nkey.is_empty() {
+            return Err(StorageError::Core(
+                safeguard_core::CoreError::InvalidInput("company name has no valid characters".into()),
+            ));
+        }
         let now = Self::now_ts();
         self.with_writer(|conn| {
             conn.execute(
@@ -424,7 +429,7 @@ impl Storage {
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)
                  ON CONFLICT(kind, dedup_hash) DO UPDATE SET
                     last_seen       = excluded.last_seen,
-                    company_id      = COALESCE(CASE WHEN assets.company_src = 1 THEN assets.company_id ELSE excluded.company_id END, assets.company_id),
+                    company_id      = COALESCE(CASE WHEN excluded.company_src = 1 AND excluded.company_id IS NOT NULL THEN excluded.company_id WHEN assets.company_src = 1 THEN assets.company_id ELSE excluded.company_id END, assets.company_id),
                     company_src     = MAX(assets.company_src, excluded.company_src),
                     parent_id       = COALESCE(excluded.parent_id, assets.parent_id),
                     ip_bytes        = COALESCE(excluded.ip_bytes, assets.ip_bytes),
@@ -588,15 +593,24 @@ impl Storage {
             conds.push(format!("a.triage_status = ?{}", binds.len()));
         }
         if let Some(tag) = filter.tag.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            binds.push(Box::new(format!("%\"{tag}\"%")));
-            conds.push(format!("a.tags_json LIKE ?{}", binds.len()));
+            let escaped = tag
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+                .replace('"', "\\\"");
+            binds.push(Box::new(format!("%\"{escaped}\"%")));
+            conds.push(format!("a.tags_json LIKE ?{} ESCAPE '\\'", binds.len()));
         }
         if let Some(cid) = filter.company_id {
             binds.push(Box::new(cid));
             conds.push(format!("a.company_id = ?{}", binds.len()));
         }
         if let Some(q) = filter.query.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            let pat = format!("%{q}%");
+            let escaped = q
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pat = format!("%{escaped}%");
             binds.push(Box::new(pat.clone()));
             let p1 = binds.len();
             binds.push(Box::new(pat.clone()));
@@ -604,7 +618,7 @@ impl Storage {
             binds.push(Box::new(pat));
             let p3 = binds.len();
             conds.push(format!(
-                "(a.host LIKE ?{p1} OR a.title LIKE ?{p2} OR a.path LIKE ?{p3})"
+                "(a.host LIKE ?{p1} ESCAPE '\\' OR a.title LIKE ?{p2} ESCAPE '\\' OR a.path LIKE ?{p3} ESCAPE '\\')"
             ));
         }
         if let Some(cursor) = filter.cursor_id {

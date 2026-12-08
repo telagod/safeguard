@@ -94,12 +94,22 @@ function neutralize(txt, n) {
     process.env.HTTP_PROXY = cfg.proxy;
     process.env.HTTPS_PROXY = cfg.proxy;
   }
+  let fetchDispatcher;
+  if (cfg.proxy) {
+    try {
+      const { ProxyAgent } = require('undici');
+      fetchDispatcher = new ProxyAgent({ uri: cfg.proxy, connect: { rejectUnauthorized: false } });
+    } catch (e) {
+      console.warn('[warn] cfg.proxy is set but `undici` ProxyAgent is unavailable; install undici so forwarded fetch() uses proxy');
+    }
+  }
   const launchArgs = ['--no-sandbox', '--disable-dev-shm-usage', '--ignore-certificate-errors'];
   if (cfg.proxy) launchArgs.push(`--proxy-server=${cfg.proxy}`);
   const browser = await puppeteer.launch({
     executablePath: cfg.chromium, headless: cfg.headless ? 'new' : false,
     args: launchArgs
   });
+  try {
   const page = await browser.newPage();
 
   // ---- WebSocket frame capture via CDP (fetch/XHR interception can't see WS) ----
@@ -168,11 +178,27 @@ function neutralize(txt, n) {
     // forward real request, then rewrite the unauthorized code field
     try {
       const headers = Object.assign({}, req.headers());
-      if (cfg.cookies) headers.cookie = cfg.cookies.map(c => `${c.name}=${cookieValue(c.value)}`).join('; ');
-      const r = await fetch(u, { method: m, headers, body: (m !== 'GET' && m !== 'HEAD') ? req.postData() : undefined });
+      let sameOrigin = false;
+      try { sameOrigin = new URL(u).origin === origin; } catch (e) {}
+      if (sameOrigin && cfg.cookies) {
+        headers.cookie = cfg.cookies.map(c => `${c.name}=${cookieValue(c.value)}`).join('; ');
+      } else if (!sameOrigin) {
+        delete headers.cookie;
+        delete headers.authorization;
+      }
+      const fetchOpts = {
+        method: m,
+        headers,
+        body: (m !== 'GET' && m !== 'HEAD') ? req.postData() : undefined,
+      };
+      if (fetchDispatcher) fetchOpts.dispatcher = fetchDispatcher;
+      const r = await fetch(u, fetchOpts);
       const t = await r.text();
-      if (cfg.captureResponses) { entry.resp = t.slice(0, cfg.respMax); entry.ct = r.headers.get('content-type') || ''; }
-      req.respond({ status: 200, contentType: 'application/json', body: neutralize(t, cfg.neutralize) });
+      const ct = r.headers.get('content-type') || 'application/json';
+      if (cfg.captureResponses) { entry.resp = t.slice(0, cfg.respMax); entry.ct = ct; entry.status = r.status; }
+      const body = ct.includes('json') ? neutralize(t, cfg.neutralize) : t;
+      const outStatus = (r.status === 401 || r.status === 403) && ct.includes('json') ? 200 : r.status;
+      req.respond({ status: outStatus, contentType: ct, body });
     } catch (e) {
       req.respond({ status: 200, contentType: 'application/json', body: '{"response_code":0,"code":0,"data":{}}' });
     }
@@ -200,7 +226,10 @@ function neutralize(txt, n) {
   const perRoute = {};
   for (const rt of routes) {
     const before = rec.length;
-    try { await page.goto(origin + rt, { waitUntil: cfg.waitUntil, timeout: cfg.routeTimeout }); } catch (e) {}
+    let targetHref;
+    try { targetHref = new URL(rt, origin).href; } catch (e) { continue; }
+    if (new URL(targetHref).origin !== origin) continue;
+    try { await page.goto(targetHref, { waitUntil: cfg.waitUntil, timeout: cfg.routeTimeout }); } catch (e) {}
     await new Promise(r => setTimeout(r, cfg.perRouteMs));
     const fresh = [...new Set(rec.slice(before).map(r => r.m + ' ' + r.u))];
     perRoute[rt] = fresh;
@@ -224,5 +253,7 @@ function neutralize(txt, n) {
   if (cfg.captureResponses) console.log(`[+] response bodies captured for ${rec.filter(r => r.resp != null).length}/${rec.length} calls`);
   console.log(`[+] merged unique paths: ${merged.size}  -> api_merged.txt`);
   console.log(`[+] full detail -> runtime_api.json (per-route + bodies + ws frames + sse)`);
-  await browser.close();
+  } finally {
+    await browser.close();
+  }
 })();

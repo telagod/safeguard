@@ -230,4 +230,78 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn guard_blocks_task_allow_downgrade_key_shadowing_delete_json_and_abs_paths() {
+        let dir = temp_dir("hardening");
+        let st = Arc::new(Storage::open(&dir, 16, 16).unwrap());
+        let task = st.create_task("G", "Audit", "", 2, &[]).unwrap();
+
+        // Task-level allow MUST NOT weaken global deny
+        st.create_task_intercept_rule(
+            task.id,
+            &safeguard_storage::guard::SaveInterceptRule {
+                name: "try-allow-delete".into(),
+                enabled: true,
+                priority: 1,
+                match_target: "tool_input".into(),
+                match_type: "string".into(),
+                pattern: "delete".into(),
+                action: "allow".into(),
+                message: "attempt weaken".into(),
+                timeout_enabled: true,
+                timeout_seconds: 60,
+                timeout_action: "deny".into(),
+            },
+        )
+        .unwrap();
+
+        let guard = GuardEngine::new(st.clone(), None).unwrap();
+
+        // 1. Global deny wins over task allow
+        let r1 = guard
+            .check_tool_call(
+                Some(task.id),
+                "worker-1",
+                "Bash",
+                &json!({ "command": "curl -X DELETE https://target/api/user/delete" }),
+            )
+            .await;
+        assert!(matches!(r1, GuardOutcome::Deny { .. }));
+
+        // 2. Key-shadowing JSON payload (`command` benign, `cmd` malicious) MUST be denied
+        let r2 = guard
+            .check_tool_call(
+                Some(task.id),
+                "worker-1",
+                "Bash",
+                &json!({ "command": "echo ok", "cmd": "rm -rf /" }),
+            )
+            .await;
+        assert!(matches!(r2, GuardOutcome::Deny { .. }));
+
+        // 3. web_fetch JSON HTTP DELETE MUST be denied
+        let r3 = guard
+            .check_tool_call(
+                Some(task.id),
+                "worker-1",
+                "web_fetch",
+                &json!({ "method": "DELETE", "url": "https://target/api/v1/items/9" }),
+            )
+            .await;
+        assert!(matches!(r3, GuardOutcome::Deny { .. }));
+
+        // 4. Absolute binary path sandbox escape MUST be denied
+        let r4 = guard
+            .check_tool_call(
+                Some(task.id),
+                "worker-1",
+                "Bash",
+                &json!({ "command": "/usr/bin/docker run --privileged alpine" }),
+            )
+            .await;
+        assert!(matches!(r4, GuardOutcome::Deny { .. }));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

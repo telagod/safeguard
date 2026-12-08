@@ -4,14 +4,17 @@ import { api, setToken } from "../lib/api";
 
 export function AuthGate({
   initialized,
+  initTokenRequired = false,
   onSuccess,
 }: {
   initialized: boolean;
+  initTokenRequired?: boolean;
   onSuccess: () => void;
 }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [initToken, setInitToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -35,9 +38,13 @@ export function AuthGate({
     setBusy(true);
     try {
       const path = initialized ? "/auth/login" : "/auth/init";
+      const payload: Record<string, string> = { username: u, password };
+      if (!initialized && initToken.trim()) {
+        payload.init_token = initToken.trim();
+      }
       const res = await api.post<{ token: string }>(
         path,
-        { username: u, password },
+        payload,
         { skipAuthRedirect: true }
       );
       setToken(res.token);
@@ -105,23 +112,39 @@ export function AuthGate({
           </div>
 
           {!initialized && (
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                确认密码
-              </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                <input
-                  type="password"
-                  className="sg-input pl-9"
-                  placeholder="再次输入密码"
-                  value={confirm}
-                  onChange={(e) => setConfirm(e.target.value)}
-                  autoComplete="new-password"
-                  required
-                />
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                  确认密码
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="password"
+                    className="sg-input pl-9"
+                    placeholder="再次输入密码"
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                    autoComplete="new-password"
+                    required
+                  />
+                </div>
               </div>
-            </div>
+              {initTokenRequired && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                    初始化引导令牌 (查看服务端启动日志)
+                  </label>
+                  <input
+                    className="sg-input font-mono text-xs"
+                    placeholder="粘贴 SAFEGUARD_INIT_TOKEN 或启动日志中的 bootstrap token"
+                    value={initToken}
+                    onChange={(e) => setInitToken(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
+            </>
           )}
 
           {error && (

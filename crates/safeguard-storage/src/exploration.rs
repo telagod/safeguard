@@ -261,7 +261,14 @@ impl Storage {
             let n = conn.execute(
                 "UPDATE assets SET triage_status = 'done'
                  WHERE id IN (SELECT asset_id FROM task_assets WHERE task_id = ?1)
-                   AND triage_status IN ('unprocessed', 'processing')",
+                   AND triage_status IN ('unprocessed', 'processing')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM task_assets ta
+                       INNER JOIN tasks t ON t.id = ta.task_id
+                       WHERE ta.asset_id = assets.id
+                         AND ta.task_id != ?1
+                         AND t.status IN ('queued', 'running', 'paused', 'settling')
+                   )",
                 [task_id],
             )?;
             Ok(n)
@@ -305,7 +312,26 @@ impl Storage {
 
     pub fn delete_task(&self, task_id: i64) -> Result<bool> {
         self.with_writer(|conn| {
-            Ok(conn.execute("DELETE FROM tasks WHERE id = ?1", [task_id])? > 0)
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let blob_hashes: Vec<Vec<u8>> = {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT detail_blob FROM activity WHERE task_id = ?1 AND detail_blob IS NOT NULL",
+                )?;
+                let rows = stmt.query_map([task_id], |r| r.get(0))?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            let mut to_unlink = Vec::new();
+            for hash in blob_hashes {
+                if let Some(path) = self.blobs.release_tx(&tx, &hash)? {
+                    to_unlink.push(path);
+                }
+            }
+            let deleted = tx.execute("DELETE FROM tasks WHERE id = ?1", [task_id])? > 0;
+            tx.commit()?;
+            for path in to_unlink {
+                let _ = std::fs::remove_file(path);
+            }
+            Ok(deleted)
         })
     }
 
@@ -515,11 +541,15 @@ impl Storage {
         self.with_writer(|conn| {
             let tx = conn.transaction()?;
             if let Some(gid) = goal_id {
-                tx.execute(
+                let changed = tx.execute(
                     "UPDATE exploration_nodes SET state = 'met', updated_at = ?3
                      WHERE task_id = ?1 AND id = ?2 AND kind = 'goal' AND state = 'open'",
                     params![task_id, gid, now],
                 )?;
+                if changed == 0 {
+                    tx.commit()?;
+                    return Ok(false);
+                }
                 let mut edge_stmt = tx.prepare_cached(
                     "INSERT INTO exploration_edges(task_id, src_id, dst_id, rel)
                      VALUES (?1, ?2, ?3, 'proves') ON CONFLICT DO NOTHING",
@@ -845,23 +875,52 @@ impl Storage {
                 params![task_id, clean_kind, val],
             )?;
             if clean_kind == "domain" {
+                let escaped = val
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
                 tx.execute(
                     "INSERT INTO task_assets(task_id, asset_id)
-                     SELECT ?1, id FROM assets WHERE host = ?2 OR host LIKE ?3
+                     SELECT ?1, id FROM assets WHERE host = ?2 OR host LIKE ?3 ESCAPE '\\'
                      ON CONFLICT DO NOTHING",
-                    params![task_id, val, format!("%.{}", val)],
+                    params![task_id, val, format!("%.{}", escaped)],
                 )?;
             } else if clean_kind == "ip" {
-                tx.execute(
-                    "INSERT INTO task_assets(task_id, asset_id)
-                     SELECT ?1, id FROM assets WHERE host = ?2
-                     ON CONFLICT DO NOTHING",
-                    params![task_id, val],
-                )?;
+                let ip_bytes = safeguard_core::asset::parse_ip_bytes(&val);
+                if let Some(ref bytes) = ip_bytes {
+                    tx.execute(
+                        "INSERT INTO task_assets(task_id, asset_id)
+                         SELECT ?1, id FROM assets WHERE host = ?2 OR ip_bytes = ?3
+                         ON CONFLICT DO NOTHING",
+                        params![task_id, val, bytes.as_slice()],
+                    )?;
+                } else {
+                    tx.execute(
+                        "INSERT INTO task_assets(task_id, asset_id)
+                         SELECT ?1, id FROM assets WHERE host = ?2
+                         ON CONFLICT DO NOTHING",
+                        params![task_id, val],
+                    )?;
+                }
             }
             tx.commit()?;
             Ok(())
         })
+    }
+
+    pub fn build_task_scope_index(&self, task_id: i64) -> Result<safeguard_core::scope::TaskScopeIndex> {
+        let scopes = self.list_task_scopes(task_id)?;
+        let hosts: Vec<String> = self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT a.host FROM assets a
+                 INNER JOIN task_assets ta ON ta.asset_id = a.id
+                 WHERE ta.task_id = ?1 AND a.host != '' LIMIT 2000",
+            )?;
+            let rows = stmt.query_map([task_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })?;
+        Ok(safeguard_core::scope::TaskScopeIndex::build(&scopes, &hosts))
     }
 
     pub fn list_task_scopes(&self, task_id: i64) -> Result<Vec<(String, String)>> {
@@ -2169,9 +2228,14 @@ impl Storage {
                 Ok((ns, es))
             })?;
 
+            let mut rev_adj: std::collections::HashMap<i64, Vec<ExplorationEdge>> =
+                std::collections::HashMap::with_capacity(all_edges.len());
+            for e in all_edges {
+                rev_adj.entry(e.dst_id).or_default().push(e);
+            }
             while let Some(cur) = queue.pop_front() {
-                for e in &all_edges {
-                    if e.dst_id == cur {
+                if let Some(in_edges) = rev_adj.get(&cur) {
+                    for e in in_edges {
                         edges.push(e.clone());
                         if visited.insert(e.src_id) {
                             queue.push_back(e.src_id);

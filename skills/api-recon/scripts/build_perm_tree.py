@@ -1,56 +1,70 @@
 #!/usr/bin/env python3
 """
-build_perm_tree.py <JSDIR> <OUTDIR> [--config recon/config.json]
+build_perm_tree.py <JSDIR> <OUTDIR> [--config recon/config.json] [--roots ROOT1,ROOT2]
 
 Rebuild a permissive permission/menu stub from frontend auth modules.
 
-Typical consumer chain (TDP / enterprise admin SPAs):
+Typical consumer chain (enterprise admin SPAs):
   POST /api/web/user/role_permissions  -> { permissions: [...], role_type }
   POST /api/web/permissions/all        -> tree[{ code, position, children }]
   getResultTree(tree, permissions)     -> menu include lists
   userRouteAuth[code].url              -> frontend route path
 
 This script:
-  1. Locates userRouteAuth={MONITOR:{url:...},...} in js/
+  1. Locates userRouteAuth={...} in js/
   2. Resolves webpack alias refs (He=o.DASHBOARD) via route_map.json
-  3. Infers hierarchy from code prefixes (MONITOR_ -> MONITOR)
+  3. Infers hierarchy dynamically from code prefixes (e.g. FOO_BAR -> FOO), or --roots
   4. Writes permissions_tree.json, permissions_all_stub.json,
      role_permissions_stub.json, userRouteAuth.json
   5. Optionally patches config.json stubs (permissions/all + role_permissions)
-
-Adjust ROOTS / PREFIX_PARENT / EXTRA_PARENT per target if heuristics miss nodes.
 """
 import re, json, os, sys, glob, argparse
 
-DEFAULT_ROOTS = [
-    'MONITOR', 'THREAT', 'ASSETS_RISK', 'INVESTIGATION', 'MANAGEMENT',
-    'AGENT_EVIDENCE', 'MDR', 'PLATFORM',
-]
-DEFAULT_PREFIX_PARENT = {
-    'MONITOR_': 'MONITOR', 'THREAT_': 'THREAT', 'ASSETS_RISK_': 'ASSETS_RISK',
-    'INVESTIGATION_': 'INVESTIGATION', 'MANAGEMENT_': 'MANAGEMENT', 'MDR_': 'MDR',
-    'PLATFORM_': 'PLATFORM', 'CUSTOM_': 'PLATFORM', 'FALSE_': 'PLATFORM',
-}
-DEFAULT_EXTRA_PARENT = {
-    'LINKAGE_DISPOSAL': 'MANAGEMENT',
-    'ASSETS_RISK_API': 'ASSETS_RISK',
-    'ASSETS_RISK_WEAK_PWD': 'ASSETS_RISK',
-}
+
+def extract_balanced_object(txt, open_brace_idx):
+    """Extract balanced {...} object literal starting at open_brace_idx."""
+    if open_brace_idx < 0 or open_brace_idx >= len(txt) or txt[open_brace_idx] != '{':
+        return ''
+    depth = 0
+    in_str = None
+    esc = False
+    for i in range(open_brace_idx, min(len(txt), open_brace_idx + 200_000)):
+        ch = txt[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == in_str:
+                in_str = None
+            continue
+        if ch in ('"', "'", '`'):
+            in_str = ch
+        elif ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                return txt[open_brace_idx:i + 1]
+    return ''
 
 
 def find_auth_file(jsdir):
     best_fp, best_len = None, 0
     for fp in glob.glob(os.path.join(jsdir, '*.js')):
         try:
-            txt = open(fp, encoding='utf-8', errors='ignore').read()
+            with open(fp, encoding='utf-8', errors='ignore') as fh:
+                txt = fh.read()
         except Exception:
             continue
         if 'userRouteAuth' not in txt:
             continue
-        m = re.search(r'userRouteAuth=\{MONITOR:', txt)
-        if m and len(txt) > best_len:
-            best_fp, best_len = fp, len(m.group(0))
-        elif 'userRouteAuth' in txt and best_fp is None:
+        m = re.search(r'(?:\b\w+\.)?userRouteAuth\s*=\s*\{', txt)
+        if m:
+            obj = extract_balanced_object(txt, m.end() - 1)
+            if len(obj) > best_len:
+                best_fp, best_len = fp, len(obj)
+        elif best_fp is None:
             best_fp = fp
     return best_fp
 
@@ -65,7 +79,10 @@ def parse_aliases(chunk):
 def resolve_ref(token, aliases, route_map):
     token = token.strip()
     if token.startswith('"'):
-        return json.loads(token)
+        try:
+            return json.loads(token)
+        except Exception:
+            return token.strip('"')
     if token in aliases:
         key = aliases[token]
         return route_map.get(key, {}).get('link', key)
@@ -73,20 +90,15 @@ def resolve_ref(token, aliases, route_map):
 
 
 def parse_user_route_auth(txt, route_map):
-    m = re.search(r'(?:t\.)?userRouteAuth=(\{MONITOR:.*?\})\},', txt, re.S)
+    m = re.search(r'(?:\b\w+\.)?userRouteAuth\s*=\s*\{', txt)
     if not m:
-        m = re.search(r'userRouteAuth=(\{[A-Z_0-9]+:\{url:', txt)
-        if not m:
-            return None, {}
-        # greedy fallback — trim at next webpack module
-        body = m.group(1)
-        end = body.rfind('}')
-        obj_src = body[: end + 1] if end > 0 else body
-    else:
-        obj_src = m.group(1)
+        return None, {}
+    obj_src = extract_balanced_object(txt, m.end() - 1)
+    if not obj_src:
+        return None, {}
 
-    chunk_start = txt.find('userRouteAuth')
-    chunk = txt[chunk_start:chunk_start + 35000]
+    chunk_start = max(0, m.start() - 4000)
+    chunk = txt[chunk_start:m.start() + len(obj_src) + 4000]
     aliases = parse_aliases(chunk)
 
     entries = {}
@@ -104,21 +116,34 @@ def parse_user_route_auth(txt, route_map):
     return obj_src, entries
 
 
-def parent_of(code, roots, prefix_parent, extra_parent):
-    if code in extra_parent:
-        return extra_parent[code]
+def infer_roots(entries, explicit_roots):
+    if explicit_roots:
+        return explicit_roots
+    codes = sorted(entries.keys())
+    roots = []
+    for c in codes:
+        has_prefix_parent = any(
+            other != c and c.startswith(other + '_') for other in codes
+        )
+        if not has_prefix_parent:
+            roots.append(c)
+    return roots
+
+
+def parent_of(code, roots):
     if code in roots:
         return None
-    for pref, par in prefix_parent.items():
-        if code.startswith(pref):
-            return par
-    return None
+    best = None
+    for r in roots:
+        if code.startswith(r + '_') and (best is None or len(r) > len(best)):
+            best = r
+    return best
 
 
-def build_tree(entries, roots, prefix_parent, extra_parent):
+def build_tree(entries, roots):
     children_of = {k: [] for k in entries}
     for code in entries:
-        p = parent_of(code, roots, prefix_parent, extra_parent)
+        p = parent_of(code, roots)
         if p:
             children_of.setdefault(p, []).append(code)
 
@@ -134,7 +159,7 @@ def build_tree(entries, roots, prefix_parent, extra_parent):
         return node
 
     tree = [make_node(r) for r in roots if r in entries or children_of.get(r)]
-    orphans = [c for c in entries if parent_of(c, roots, prefix_parent, extra_parent) is None and c not in roots]
+    orphans = [c for c in entries if parent_of(c, roots) is None and c not in roots]
     for code in sorted(orphans):
         tree.append(make_node(code))
     return tree
@@ -148,12 +173,18 @@ def flat_codes(nodes):
     return out
 
 
+def write_json(path, obj):
+    with open(path, 'w', encoding='utf-8') as fh:
+        json.dump(obj, fh, ensure_ascii=False, indent=2)
+
+
 def main():
     ap = argparse.ArgumentParser(description='Build permission tree stubs from JS auth modules')
     ap.add_argument('jsdir')
     ap.add_argument('outdir')
     ap.add_argument('--config', help='patch stubs into config.json')
     ap.add_argument('--role', default='SUPER_ADMIN', help='role_type in role_permissions stub')
+    ap.add_argument('--roots', default='', help='comma-separated top-level root codes (optional)')
     args = ap.parse_args()
     os.makedirs(args.outdir, exist_ok=True)
 
@@ -162,20 +193,24 @@ def main():
         print('[*] route_map.json missing — run extract_route_map.py first')
         route_map = {}
     else:
-        route_map = json.load(open(route_map_path, encoding='utf-8'))
+        with open(route_map_path, encoding='utf-8') as fh:
+            route_map = json.load(fh)
 
     auth_fp = find_auth_file(args.jsdir)
     if not auth_fp:
         print('[!] userRouteAuth module not found in js/')
         sys.exit(1)
     print(f'[*] auth module: {os.path.basename(auth_fp)}')
-    txt = open(auth_fp, encoding='utf-8', errors='ignore').read()
+    with open(auth_fp, encoding='utf-8', errors='ignore') as fh:
+        txt = fh.read()
     _, entries = parse_user_route_auth(txt, route_map)
     if not entries:
         print('[!] failed to parse userRouteAuth object — adjust regex in script')
         sys.exit(1)
 
-    tree = build_tree(entries, DEFAULT_ROOTS, DEFAULT_PREFIX_PARENT, DEFAULT_EXTRA_PARENT)
+    explicit_roots = [r.strip() for r in args.roots.split(',') if r.strip()]
+    roots = infer_roots(entries, explicit_roots)
+    tree = build_tree(entries, roots)
     all_codes = sorted(set(flat_codes(tree) + [c for e in entries.values() for c in e.get('control', [])]))
 
     perm_all = {'response_code': 0, 'verbose_msg': 'ok', 'data': tree}
@@ -185,24 +220,26 @@ def main():
         'data': {'role_type': args.role, 'permissions': all_codes},
     }
 
-    json.dump(entries, open(os.path.join(args.outdir, 'userRouteAuth.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-    json.dump(tree, open(os.path.join(args.outdir, 'permissions_tree.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-    open(os.path.join(args.outdir, 'perm_codes_all.txt'), 'w', encoding='utf-8').write('\n'.join(all_codes))
-    json.dump(perm_all, open(os.path.join(args.outdir, 'permissions_all_stub.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-    json.dump(role_perm, open(os.path.join(args.outdir, 'role_permissions_stub.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    write_json(os.path.join(args.outdir, 'userRouteAuth.json'), entries)
+    write_json(os.path.join(args.outdir, 'permissions_tree.json'), tree)
+    with open(os.path.join(args.outdir, 'perm_codes_all.txt'), 'w', encoding='utf-8') as fh:
+        fh.write('\n'.join(all_codes))
+    write_json(os.path.join(args.outdir, 'permissions_all_stub.json'), perm_all)
+    write_json(os.path.join(args.outdir, 'role_permissions_stub.json'), role_perm)
 
     print(f'[+] entries={len(entries)} codes={len(all_codes)} tree_roots={len(tree)}')
 
     cfg_path = args.config or os.path.join(args.outdir, 'config.json')
     if os.path.exists(cfg_path):
-        cfg = json.load(open(cfg_path, encoding='utf-8'))
+        with open(cfg_path, encoding='utf-8') as fh:
+            cfg = json.load(fh)
         stubs = [s for s in cfg.get('stubs', []) if not re.search(r'permissions/all|role_permissions', s.get('match', ''))]
         stubs = [
             {'match': 'permissions/all', 'body': perm_all},
             {'match': 'role_permissions', 'body': role_perm},
         ] + stubs
         cfg['stubs'] = stubs
-        json.dump(cfg, open(cfg_path, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+        write_json(cfg_path, cfg)
         print(f'[+] patched stubs -> {cfg_path}')
 
 

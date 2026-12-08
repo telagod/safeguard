@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 arc-swap.workspace = true
+base64.workspace = true
 safeguard-core = { path = "../safeguard-core" }
 safeguard-storage = { path = "../safeguard-storage" }
 bytes.workspace = true

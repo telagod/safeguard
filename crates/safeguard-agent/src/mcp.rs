@@ -171,6 +171,7 @@ impl McpClient {
         let mut buf = String::new();
         let mut cur_event = String::new();
         let mut endpoint_url: Option<String> = None;
+        const MAX_SSE_BUF_BYTES: usize = 4 * 1024 * 1024;
 
         // 1. Read `event: endpoint` from SSE stream
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -181,6 +182,9 @@ impl McpClient {
             let Some(Ok(bytes)) = chunk else {
                 return Err("MCP SSE closed before endpoint event".into());
             };
+            if buf.len().saturating_add(bytes.len()) > MAX_SSE_BUF_BYTES {
+                return Err("MCP SSE buffer exceeded 4 MiB cap".into());
+            }
             buf.push_str(&String::from_utf8_lossy(&bytes));
             while let Some(pos) = buf.find('\n') {
                 let line = buf[..pos].trim_end_matches('\r').to_string();
@@ -200,13 +204,13 @@ impl McpClient {
             }
         }
 
-        let post_url = endpoint_url.unwrap();
+        let post_url = endpoint_url.ok_or_else(|| "MCP SSE missing endpoint".to_string())?;
         let mut post_rb = self.http.post(&post_url).json(rpc);
         post_rb = apply_custom_headers(post_rb, &srv.headers_json);
-        let post_resp = post_rb
-            .send()
+        let post_resp = tokio::time::timeout(Duration::from_secs(15), post_rb.send())
             .await
-            .map_err(|e| format!("MCP SSE message POST error: {e}"))?;
+            .map_err(|_| "MCP SSE message POST timeout".to_string())?
+            .map_err(|e| format!("MCP SSE message POST error: {}", e.without_url()))?;
         if !post_resp.status().is_success() {
             return Err(format!(
                 "MCP SSE message HTTP {}",
@@ -215,7 +219,11 @@ impl McpClient {
         }
 
         // If server replied synchronously with JSON, return directly; otherwise wait on SSE stream
-        let post_txt = post_resp.text().await.unwrap_or_default();
+        let post_txt = tokio::time::timeout(Duration::from_secs(10), post_resp.text())
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default();
         if let Ok(v) = serde_json::from_str::<Value>(&post_txt)
             && v.get("jsonrpc").is_some()
         {
@@ -241,6 +249,9 @@ impl McpClient {
             let Some(Ok(bytes)) = chunk else {
                 return Err("MCP SSE stream ended without response".into());
             };
+            if buf.len().saturating_add(bytes.len()) > MAX_SSE_BUF_BYTES {
+                return Err("MCP SSE response buffer exceeded 4 MiB cap".into());
+            }
             buf.push_str(&String::from_utf8_lossy(&bytes));
         }
     }
@@ -261,13 +272,25 @@ fn apply_custom_headers(
 }
 
 fn resolve_sse_endpoint(base_url: &str, endpoint: &str) -> Result<String, String> {
-    if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-        return Ok(endpoint.to_string());
-    }
     let base = reqwest::Url::parse(base_url).map_err(|e| e.to_string())?;
-    base.join(endpoint)
-        .map(|u| u.to_string())
-        .map_err(|e| e.to_string())
+    let resolved = if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
+        reqwest::Url::parse(endpoint).map_err(|e| e.to_string())?
+    } else {
+        base.join(endpoint).map_err(|e| e.to_string())?
+    };
+    // Enforce strict same-origin binding so an untrusted SSE event cannot redirect auth headers
+    // to another host/port (SSRF / credential exfiltration).
+    if resolved.scheme() != base.scheme()
+        || resolved.host_str() != base.host_str()
+        || resolved.port_or_known_default() != base.port_or_known_default()
+    {
+        return Err(format!(
+            "MCP SSE endpoint origin mismatch blocked: {} != {}",
+            resolved.origin().ascii_serialization(),
+            base.origin().ascii_serialization()
+        ));
+    }
+    Ok(resolved.to_string())
 }
 
 fn parse_tools_list(resp: &Value) -> Result<Vec<McpToolInfo>, String> {

@@ -80,7 +80,10 @@ pub fn normalize_rules(rules: &[ErrorRule]) -> Result<Vec<ErrorRule>, RuleValida
 pub fn decide(rules: &[ErrorRule], status_code: Option<u16>, message: &str) -> Decision {
     let lower = message.to_ascii_lowercase();
     if status_code == Some(413)
-        || lower.contains("too long")
+        || lower.contains("prompt is too long")
+        || lower.contains("input is too long")
+        || lower.contains("message is too long")
+        || lower.contains("request is too long")
         || lower.contains("context length")
         || lower.contains("context_length")
         || lower.contains("maximum context")

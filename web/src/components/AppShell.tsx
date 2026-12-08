@@ -12,6 +12,7 @@ import {
   Moon,
   RefreshCw,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -44,6 +45,8 @@ export function AppShell({
   onLogout,
   unreadReports,
   pendingEvolution,
+  pendingApprovals = 0,
+  onOpenApprovals,
   runningTasks,
   sseOnline,
   fullBleed = false,
@@ -57,6 +60,8 @@ export function AppShell({
   onLogout: () => void;
   unreadReports: number;
   pendingEvolution: number;
+  pendingApprovals?: number;
+  onOpenApprovals?: () => void;
   runningTasks: number;
   sseOnline: boolean;
   fullBleed?: boolean;
@@ -221,6 +226,36 @@ export function AppShell({
       </nav>
 
       <div className={`${compact ? "p-2 space-y-1.5" : "p-3 space-y-2"} border-t border-slate-200 dark:border-slate-800/80`}>
+        {pendingApprovals > 0 && onOpenApprovals && (
+          compact ? (
+            <button
+              type="button"
+              onClick={onOpenApprovals}
+              title={`有 ${pendingApprovals} 项高危动作等待人工审批`}
+              aria-label="打开待审批高危动作"
+              className="relative w-9 h-9 mx-auto rounded-lg border border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-300 flex items-center justify-center animate-pulse"
+            >
+              <ShieldAlert className="w-4 h-4" />
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[9.5px] font-bold bg-rose-600 text-white flex items-center justify-center">
+                {pendingApprovals}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenApprovals}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/40 hover:bg-rose-500/25 transition-colors"
+            >
+              <span className="flex items-center gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                <span>待审批高危动作</span>
+              </span>
+              <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px]">
+                {pendingApprovals}
+              </span>
+            </button>
+          )
+        )}
         {compact ? (
           <div className="flex flex-col items-center gap-1.5">
             {fullBleed && (
@@ -366,6 +401,15 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {pendingApprovals > 0 && onOpenApprovals && (
+              <button
+                onClick={onOpenApprovals}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/40 hover:bg-rose-500/25 transition-colors"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                <span>{pendingApprovals} 项待审批</span>
+              </button>
+            )}
             {pendingEvolution > 0 && (
               <button
                 onClick={() => onNavigate("agents")}

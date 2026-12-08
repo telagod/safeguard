@@ -96,19 +96,30 @@ pub async fn save_creds(
     Json(req): Json<ShodanCredsReq>,
 ) -> impl IntoResponse {
     let (old_base, old_key) = state.read_shodan_creds();
+    let effective_old_base = if old_base.trim().is_empty() {
+        DEFAULT_SHODAN_BASE.to_string()
+    } else {
+        old_base.trim().trim_end_matches('/').to_string()
+    };
     let next_base = if req.base_url.trim().is_empty() {
-        if old_base.trim().is_empty() {
-            DEFAULT_SHODAN_BASE.to_string()
-        } else {
-            old_base
-        }
+        effective_old_base.clone()
     } else {
         match normalize_base_url(&req.base_url) {
             Ok(b) => b,
             Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
         }
     };
-    let next_key = if req.api_key.trim().is_empty() || req.api_key.contains("****") {
+    let reusing_key = req.api_key.trim().is_empty() || req.api_key.contains("****");
+    if reusing_key
+        && !old_key.trim().is_empty()
+        && next_base.trim_end_matches('/') != effective_old_base
+    {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "修改 Shodan base_url 时必须重新提供 API Key（禁止向新目标复用已保存密钥）",
+        );
+    }
+    let next_key = if reusing_key {
         old_key
     } else {
         req.api_key.trim().to_string()

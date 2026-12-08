@@ -303,9 +303,31 @@ impl Storage {
                 })?;
             serde_json::to_string(&map).unwrap_or_else(|_| "{}".into())
         };
+        let rate_per_second = if p.rate_per_second.is_finite() && p.rate_per_second > 0.0 {
+            p.rate_per_second.clamp(0.01, 10_000.0)
+        } else {
+            0.0
+        };
+        let rate_per_minute = if p.rate_per_minute.is_finite() && p.rate_per_minute > 0.0 {
+            p.rate_per_minute.clamp(0.1, 600_000.0)
+        } else {
+            0.0
+        };
         let now = Self::now_ts();
         self.with_writer(|conn| {
-            let tx = conn.transaction()?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if let Some(id) = p.id {
+                let exists: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM llm_profiles WHERE id = ?1)",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(false);
+                if !exists {
+                    return Err(StorageError::NotFound(format!("llm profile {id} not found")));
+                }
+            }
             if p.is_default {
                 tx.execute("UPDATE llm_profiles SET is_default = 0", [])?;
             }
@@ -325,7 +347,7 @@ impl Storage {
                          WHERE id = ?1",
                         params![
                             id, name, fmt, p.base_url.trim(), p.proxy.trim(), model,
-                            p.rate_per_second, p.rate_per_minute, p.context_window_k,
+                            rate_per_second, rate_per_minute, p.context_window_k,
                             p.max_tokens, p.max_tokens_field.trim(), p.session_header_key.trim(),
                             p.priority, if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
                             if p.streaming { 1 } else { 0 }, p.error_rules_json,
@@ -348,7 +370,7 @@ impl Storage {
                          WHERE id = ?1",
                         params![
                             id, name, fmt, p.base_url.trim(), p.proxy.trim(), model,
-                            p.api_key.trim(), p.rate_per_second, p.rate_per_minute, p.context_window_k,
+                            p.api_key.trim(), rate_per_second, rate_per_minute, p.context_window_k,
                             p.max_tokens, p.max_tokens_field.trim(), p.session_header_key.trim(),
                             p.priority, if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
                             if p.streaming { 1 } else { 0 }, p.error_rules_json,
@@ -359,6 +381,11 @@ impl Storage {
                     )?;
                 }
             } else {
+                let effective_key = if p.api_key.contains("****") {
+                    ""
+                } else {
+                    p.api_key.trim()
+                };
                 tx.execute(
                     "INSERT INTO llm_profiles(
                         name, format, base_url, proxy, model, api_key,
@@ -385,8 +412,8 @@ impl Storage {
                         reasoning_efforts_json = excluded.reasoning_efforts_json,
                         updated_at = excluded.updated_at",
                     params![
-                        name, fmt, p.base_url.trim(), p.proxy.trim(), model, p.api_key.trim(),
-                        p.rate_per_second, p.rate_per_minute, p.context_window_k, p.max_tokens,
+                        name, fmt, p.base_url.trim(), p.proxy.trim(), model, effective_key,
+                        rate_per_second, rate_per_minute, p.context_window_k, p.max_tokens,
                         p.max_tokens_field.trim(), p.session_header_key.trim(), p.priority,
                         if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
                         if p.streaming { 1 } else { 0 }, p.error_rules_json,
@@ -429,6 +456,8 @@ impl Storage {
                 let mut prof = scan_llm_profile(r)?;
                 if !include_secrets {
                     prof.api_key.clear();
+                    prof.proxy = mask_proxy_userinfo(&prof.proxy);
+                    prof.extra_headers_json = mask_secret_headers_json(&prof.extra_headers_json);
                 }
                 Ok(prof)
             })?;
@@ -514,6 +543,51 @@ impl Storage {
             .map_err(Into::into)
         })
     }
+}
+
+pub fn mask_proxy_userinfo(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return trimmed.to_string();
+    };
+    let (auth, tail) = match rest.find('/') {
+        Some(pos) => (&rest[..pos], &rest[pos..]),
+        None => (rest, ""),
+    };
+    if let Some((_userinfo, hostport)) = auth.rsplit_once('@') {
+        return format!("{scheme}://****:****@{hostport}{tail}");
+    }
+    trimmed.to_string()
+}
+
+pub fn mask_secret_headers_json(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return "{}".to_string();
+    }
+    let Ok(mut map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed)
+    else {
+        return "{}".to_string();
+    };
+    for (k, v) in map.iter_mut() {
+        let kl = k.to_ascii_lowercase();
+        let is_sensitive = kl.contains("auth")
+            || kl.contains("key")
+            || kl.contains("token")
+            || kl.contains("secret")
+            || kl.contains("cookie")
+            || kl.contains("pass");
+        if is_sensitive
+            && let Some(s) = v.as_str()
+            && !s.trim().is_empty()
+        {
+            *v = serde_json::Value::String(mask_key(s));
+        }
+    }
+    serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string())
 }
 
 fn mask_key(raw: &str) -> String {

@@ -58,12 +58,19 @@ pub async fn dashboard_summary(
         val
     } else {
         let st = state.clone();
-        let computed = tokio::task::spawn_blocking(move || build_dashboard_summary_json(&st))
+        let computed = match tokio::task::spawn_blocking(move || build_dashboard_summary_json(&st))
             .await
-            .unwrap_or_else(|_| json!({ "error": "summary task panicked" }));
-        if let Ok(mut g) = state.summary_cache.lock() {
-            *g = Some((std::time::Instant::now(), computed.clone()));
-        }
+        {
+            Ok(v) => v,
+            Err(e) => {
+                return err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("summary task failed: {e}"),
+                );
+            }
+        };
+        let mut g = state.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
+        *g = Some((std::time::Instant::now(), computed.clone()));
         computed
     };
 
@@ -385,7 +392,16 @@ pub async fn dispatch_mission(
 pub async fn agent_capabilities(State(state): State<AppState>) -> impl IntoResponse {
     let scripts = state.storage.list_custom_tools().unwrap_or_default();
     let skills = load_skills(&state.cfg.skill_dir);
-    let mcp_servers = state.storage.list_mcp_servers().unwrap_or_default();
+    let mcp_servers: Vec<_> = state
+        .storage
+        .list_mcp_servers()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut s| {
+            s.headers_json = safeguard_storage::llm::mask_secret_headers_json(&s.headers_json);
+            s
+        })
+        .collect();
     let llm_profiles = state
         .storage
         .list_llm_profiles(false)

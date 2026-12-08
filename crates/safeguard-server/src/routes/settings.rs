@@ -6,31 +6,32 @@ use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use reqwest::Client;
+use safeguard_notify::ssrf::{SsrfSafeResolver, redact_error, validate_outbound_url};
+use safeguard_storage::llm::mask_proxy_userinfo;
 use safeguard_traffic::proxy::validate_proxy_url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::state::AppState;
 
-const SETTING_KEYS: [&str; 17] = [
-    "global_proxy",
-    "traffic_capture",
-    "agent_traffic_binding",
-    "workers",
-    "task_concurrency_enabled",
-    "task_concurrency_limit",
-    "llm_pool_enabled",
-    "llm_pool_bind_fallback",
-    "llm_record",
-    "constraints_inject_planner",
-    "constraints_inject_worker",
-    "python_interpreter",
-    "web_search_enabled",
-    "web_search_backend",
-    "web_search_proxy",
-    "notify_enabled",
-    "notify_public_base_url",
-];
+fn validate_python_interpreter(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > 256
+        || trimmed.contains(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    ';' | '&' | '|' | '$' | '`' | '>' | '<' | '\n' | '\r' | '\'' | '"' | '\0'
+                )
+        })
+    {
+        return Err("python_interpreter 包含非法空白或 Shell 元字符".into());
+    }
+    Ok(trimmed.to_string())
+}
 
 #[derive(Deserialize, Default)]
 pub struct PutSettingsReq {
@@ -95,7 +96,6 @@ fn read_usize(state: &AppState, key: &str, default: usize) -> usize {
 }
 
 fn settings_payload(state: &AppState) -> Value {
-    let _ = SETTING_KEYS;
     let (mitm_addr, ca_path) = state.engine.mitm_proxy_info();
     let brave_set = state
         .storage
@@ -154,7 +154,7 @@ fn settings_payload(state: &AppState) -> Value {
         || state.cfg.ca_dir().join("safeguard-ca.pem").exists();
 
     json!({
-        "global_proxy": state.effective_global_proxy(),
+        "global_proxy": mask_proxy_userinfo(&state.effective_global_proxy()),
         "proxy_addr": mitm_addr.or_else(|| state.cfg.proxy_addr.clone()).unwrap_or_default(),
         "proxy_ca_available": ca_available,
         "traffic_capture": state.get_bool_setting("traffic_capture", true),
@@ -174,7 +174,7 @@ fn settings_payload(state: &AppState) -> Value {
         "web_search_backend": backend,
         "brave_key_set": brave_set,
         "tavily_key_set": tavily_set,
-        "web_search_proxy": read_str(state, "web_search_proxy", "").trim(),
+        "web_search_proxy": mask_proxy_userinfo(read_str(state, "web_search_proxy", "").trim()),
         "notify_enabled": state.get_bool_setting("notify_enabled", true),
         "notify_public_base_url": read_str(state, "notify_public_base_url", "").trim(),
         "notify_digest_interval_min": digest_min,
@@ -313,30 +313,43 @@ pub async fn put_settings(
     State(state): State<AppState>,
     Json(req): Json<PutSettingsReq>,
 ) -> impl IntoResponse {
+    // Phase 1: Validate EVERY field upfront before writing any setting to SQLite.
+    let mut writes: Vec<(String, Option<String>)> = Vec::new();
+
     if let Some(ref raw) = req.global_proxy {
-        match validate_proxy_url(raw) {
-            Ok(clean) => {
-                if let Err(e) = state
-                    .storage
-                    .set_setting("global_proxy", clean.as_deref().unwrap_or(""))
-                {
-                    return bad_req(e.to_string());
-                }
+        let cur = state.effective_global_proxy();
+        let cur_masked = mask_proxy_userinfo(&cur);
+        if raw.trim() != cur_masked {
+            if raw.contains("****") {
+                return bad_req("修改 global_proxy 时请填写完整代理地址（不可混合使用打码凭据）");
             }
-            Err(e) => return bad_req(e),
+            match validate_proxy_url(raw) {
+                Ok(clean) => {
+                    writes.push((
+                        "global_proxy".into(),
+                        Some(clean.unwrap_or_default()),
+                    ));
+                }
+                Err(e) => return bad_req(e),
+            }
         }
     }
     if let Some(ref raw) = req.web_search_proxy {
-        match validate_proxy_url(raw) {
-            Ok(clean) => {
-                if let Err(e) = state
-                    .storage
-                    .set_setting("web_search_proxy", clean.as_deref().unwrap_or(""))
-                {
-                    return bad_req(e.to_string());
-                }
+        let cur = read_str(&state, "web_search_proxy", "");
+        let cur_masked = mask_proxy_userinfo(cur.trim());
+        if raw.trim() != cur_masked {
+            if raw.contains("****") {
+                return bad_req("修改 web_search_proxy 时请填写完整代理地址（不可混合使用打码凭据）");
             }
-            Err(e) => return bad_req(e),
+            match validate_proxy_url(raw) {
+                Ok(clean) => {
+                    writes.push((
+                        "web_search_proxy".into(),
+                        Some(clean.unwrap_or_default()),
+                    ));
+                }
+                Err(e) => return bad_req(e),
+            }
         }
     }
     if let Some(ref url) = req.notify_public_base_url {
@@ -344,65 +357,45 @@ pub async fn put_settings(
         if !base.is_empty() && !base.starts_with("http://") && !base.starts_with("https://") {
             return bad_req("notify_public_base_url 必须以 http:// 或 https:// 开头");
         }
-        if let Err(e) = state.storage.set_setting("notify_public_base_url", &base) {
-            return bad_req(e.to_string());
-        }
+        writes.push(("notify_public_base_url".into(), Some(base)));
     }
     if let Some(mins) = req.notify_digest_interval_min {
         if !(1..=1440).contains(&mins) {
             return bad_req("汇总周期需在 1 到 1440 分钟之间");
         }
-        if let Err(e) = state
-            .storage
-            .set_setting("notify_digest_interval_min", &mins.to_string())
-        {
-            return bad_req(e.to_string());
-        }
+        writes.push(("notify_digest_interval_min".into(), Some(mins.to_string())));
     }
     if let Some(w) = req.workers {
         if !(1..=64).contains(&w) {
             return bad_req("并发 Worker 数需在 1 到 64 之间");
         }
-        if let Err(e) = state.storage.set_setting("workers", &w.to_string()) {
-            return bad_req(e.to_string());
-        }
+        writes.push(("workers".into(), Some(w.to_string())));
     }
     if let Some(lim) = req.task_concurrency_limit {
         if !(1..=64).contains(&lim) {
             return bad_req("任务并发上限需在 1 到 64 之间");
         }
-        if let Err(e) = state
-            .storage
-            .set_setting("task_concurrency_limit", &lim.to_string())
-        {
-            return bad_req(e.to_string());
-        }
+        writes.push(("task_concurrency_limit".into(), Some(lim.to_string())));
     }
     if let Some(ref backend) = req.web_search_backend {
         let b = backend.trim().to_ascii_lowercase();
         if !matches!(b.as_str(), "ddgs" | "brave" | "tavily") {
             return bad_req("web_search_backend 仅支持 ddgs / brave / tavily");
         }
-        if let Err(e) = state.storage.set_setting("web_search_backend", &b) {
-            return bad_req(e.to_string());
+        writes.push(("web_search_backend".into(), Some(b)));
+    }
+    if let Some(ref py) = req.python_interpreter {
+        match validate_python_interpreter(py) {
+            Ok(clean) => writes.push(("python_interpreter".into(), Some(clean))),
+            Err(e) => return bad_req(e),
         }
     }
-    if let Some(ref py) = req.python_interpreter
-        && let Err(e) = state.storage.set_setting("python_interpreter", py.trim())
-    {
-        return bad_req(e.to_string());
+    if let Some(ref k) = req.brave_search_api_key {
+        writes.push(("web_search_brave_key".into(), Some(k.trim().to_string())));
     }
-    if let Some(ref k) = req.brave_search_api_key
-        && let Err(e) = state.storage.set_setting("web_search_brave_key", k.trim())
-    {
-        return bad_req(e.to_string());
+    if let Some(ref k) = req.tavily_search_api_key {
+        writes.push(("web_search_tavily_key".into(), Some(k.trim().to_string())));
     }
-    if let Some(ref k) = req.tavily_search_api_key
-        && let Err(e) = state.storage.set_setting("web_search_tavily_key", k.trim())
-    {
-        return bad_req(e.to_string());
-    }
-
     for (key, val_opt) in [
         ("traffic_capture", req.traffic_capture),
         ("agent_traffic_binding", req.agent_traffic_binding),
@@ -421,64 +414,38 @@ pub async fn put_settings(
         ("tool_output_distill", req.tool_output_distill),
         ("tool_dedup_enabled", req.tool_dedup_enabled),
     ] {
-        if let Some(v) = val_opt
-            && let Err(e) = state.set_bool_setting(key, v)
-        {
-            return bad_req(e);
+        if let Some(v) = val_opt {
+            writes.push((key.into(), Some(if v { "1" } else { "0" }.into())));
         }
     }
-
     if let Some(chars) = req.context_fold_chars {
         if !(12_000..=512_000).contains(&chars) {
             return bad_req("context_fold_chars 需在 12000 到 512000 之间");
         }
-        if let Err(e) = state
-            .storage
-            .set_setting("context_fold_chars", &chars.to_string())
-        {
-            return bad_req(e.to_string());
-        }
+        writes.push(("context_fold_chars".into(), Some(chars.to_string())));
     }
-
     if let Some(secs) = req.sandbox_cmd_timeout_secs {
         if !(5..=600).contains(&secs) {
             return bad_req("sandbox_cmd_timeout_secs 需在 5 到 600 秒之间");
         }
-        if let Err(e) = state
-            .storage
-            .set_setting("sandbox_cmd_timeout_secs", &secs.to_string())
-        {
-            return bad_req(e.to_string());
-        }
+        writes.push(("sandbox_cmd_timeout_secs".into(), Some(secs.to_string())));
     }
     if let Some(n) = req.llm_breaker_soft_trip_after {
         if !(1..=20).contains(&n) {
             return bad_req("llm_breaker_soft_trip_after 需在 1 到 20 之间");
         }
-        if let Err(e) = state
-            .storage
-            .set_setting("llm_breaker_soft_trip_after", &n.to_string())
-        {
-            return bad_req(e.to_string());
-        }
+        writes.push(("llm_breaker_soft_trip_after".into(), Some(n.to_string())));
     }
     if let Some(secs) = req.llm_breaker_cooldown_secs {
         if secs > 3600 {
             return bad_req("llm_breaker_cooldown_secs 需在 0 到 3600 秒之间");
         }
-        if let Err(e) = state
-            .storage
-            .set_setting("llm_breaker_cooldown_secs", &secs.to_string())
-        {
-            return bad_req(e.to_string());
-        }
+        writes.push(("llm_breaker_cooldown_secs".into(), Some(secs.to_string())));
     }
     if let Some(ref ak) = req.default_agent_key {
         let clean = ak.trim();
-        if !clean.is_empty()
-            && let Err(e) = state.storage.set_setting("default_agent_key", clean)
-        {
-            return bad_req(e.to_string());
+        if !clean.is_empty() {
+            writes.push(("default_agent_key".into(), Some(clean.to_string())));
         }
     }
     if let Some(ref ext_map) = req.ext {
@@ -494,18 +461,29 @@ pub async fn put_settings(
             }
             let full_key = format!("ext.{clean}");
             if val.is_null() {
-                if let Err(e) = state.storage.delete_setting(&full_key) {
-                    return bad_req(e.to_string());
-                }
+                writes.push((full_key, None));
             } else {
                 let s = match val {
                     Value::String(st) => st.clone(),
                     other => other.to_string(),
                 };
-                if let Err(e) = state.storage.set_setting(&full_key, &s) {
-                    return bad_req(e.to_string());
-                }
+                writes.push((full_key, Some(s)));
             }
+        }
+    }
+
+    // Phase 2: Commit validated settings.
+    for (k, v_opt) in writes {
+        let res = match v_opt {
+            Some(v) => state.storage.set_setting(&k, &v),
+            None => state.storage.delete_setting(&k).map(|_| ()),
+        };
+        if let Err(e) = res {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
         }
     }
 
@@ -517,24 +495,27 @@ pub async fn put_settings(
 }
 
 pub async fn detect_python(State(state): State<AppState>) -> impl IntoResponse {
-    let mut detected = String::new();
-    for cand in ["python3", "python"] {
-        if let Ok(out) = Command::new("which").arg(cand).output()
-            && out.status.success()
-        {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
-                detected = p;
-                break;
+    let detected = tokio::task::spawn_blocking(|| {
+        for cand in ["python3", "python"] {
+            if let Ok(out) = Command::new("which").arg(cand).output()
+                && out.status.success()
+            {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !p.is_empty() {
+                    return p;
+                }
+            }
+            if let Ok(out) = Command::new(cand).arg("--version").output()
+                && out.status.success()
+            {
+                return cand.to_string();
             }
         }
-        if let Ok(out) = Command::new(cand).arg("--version").output()
-            && out.status.success()
-        {
-            detected = cand.to_string();
-            break;
-        }
-    }
+        String::new()
+    })
+    .await
+    .unwrap_or_default();
+
     if detected.is_empty() {
         return (
             StatusCode::NOT_FOUND,
@@ -550,9 +531,13 @@ pub async fn test_proxy(
     State(state): State<AppState>,
     Json(req): Json<ProxyTestReq>,
 ) -> impl IntoResponse {
-    let raw_proxy = req
-        .proxy_url
-        .unwrap_or_else(|| state.effective_global_proxy());
+    let stored_proxy = state.effective_global_proxy();
+    let stored_masked = mask_proxy_userinfo(&stored_proxy);
+    let raw_proxy = match req.proxy_url {
+        Some(ref p) if p.trim() == stored_masked => stored_proxy.clone(),
+        Some(p) => p,
+        None => stored_proxy.clone(),
+    };
     let clean_proxy = match validate_proxy_url(&raw_proxy) {
         Ok(v) => v,
         Err(e) => return bad_req(e),
@@ -564,35 +549,42 @@ pub async fn test_proxy(
         .filter(|s| !s.is_empty())
         .unwrap_or("https://cp.cloudflare.com/generate_204")
         .to_string();
-    if !target.starts_with("http://") && !target.starts_with("https://") {
-        return bad_req("测试目标 URL 需以 http:// 或 https:// 开头");
+    if let Err(e) = validate_outbound_url(&target).await {
+        return bad_req(format!("测试目标 URL 被 SSRF 防护拦截: {e}"));
     }
 
     let mut builder = Client::builder()
-        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(8));
     if let Some(ref p) = clean_proxy {
         match reqwest::Proxy::all(p) {
             Ok(px) => builder = builder.proxy(px),
             Err(e) => return bad_req(format!("代理配置无效: {e}")),
         }
+    } else {
+        builder = builder.dns_resolver(std::sync::Arc::new(SsrfSafeResolver));
     }
     let client = match builder.build() {
         Ok(c) => c,
         Err(e) => return bad_req(format!("构建客户端失败: {e}")),
     };
 
+    let masked_proxy = clean_proxy
+        .as_deref()
+        .map(mask_proxy_userinfo)
+        .unwrap_or_default();
     let t0 = Instant::now();
     match client.get(&target).send().await {
         Ok(resp) => Json(json!({
             "ok": true,
-            "proxy_url": clean_proxy.unwrap_or_default(),
+            "proxy_url": masked_proxy,
             "target_url": target,
             "status_code": resp.status().as_u16(),
             "latency_ms": t0.elapsed().as_millis() as u64,
         }))
         .into_response(),
         Err(e) => {
+            let e = e.without_url();
             let mut chain = vec![e.to_string()];
             let mut cur: Option<&(dyn std::error::Error + 'static)> =
                 std::error::Error::source(&e);
@@ -603,14 +595,15 @@ pub async fn test_proxy(
                 }
                 cur = src.source();
             }
+            let safe_err = redact_error(&chain.join(" -> "));
             (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({
                     "ok": false,
-                    "proxy_url": clean_proxy.unwrap_or_default(),
+                    "proxy_url": masked_proxy,
                     "target_url": target,
                     "latency_ms": t0.elapsed().as_millis() as u64,
-                    "error": chain.join(" -> "),
+                    "error": safe_err,
                 })),
             )
                 .into_response()

@@ -310,6 +310,7 @@ impl HttpLlmProvider {
         });
         let client = if cfg.proxy.trim().is_empty() {
             Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(timeout)
                 .build()
                 .map_err(|e| LlmError::transport(format!("client build: {e}")))?
@@ -317,18 +318,21 @@ impl HttpLlmProvider {
             let proxy = reqwest::Proxy::all(cfg.proxy.trim())
                 .map_err(|e| LlmError::transport(format!("invalid proxy: {e}")))?;
             Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .proxy(proxy)
                 .timeout(timeout)
                 .build()
                 .map_err(|e| LlmError::transport(format!("client build: {e}")))?
         };
-        let min_interval = if cfg.rate_per_second > 0.0 {
-            Some(Duration::from_secs_f64(1.0 / cfg.rate_per_second))
+        let min_interval = if cfg.rate_per_second.is_finite() && cfg.rate_per_second > 0.0 {
+            let clamped = cfg.rate_per_second.clamp(0.01, 10_000.0);
+            Some(Duration::from_secs_f64(1.0 / clamped))
         } else {
             None
         };
-        let rpm_limit = if cfg.rate_per_minute > 0.0 {
-            Some((cfg.rate_per_minute.floor() as usize).max(1))
+        let rpm_limit = if cfg.rate_per_minute.is_finite() && cfg.rate_per_minute > 0.0 {
+            let clamped = cfg.rate_per_minute.clamp(1.0, 600_000.0);
+            Some((clamped.floor() as usize).max(1))
         } else {
             None
         };
@@ -530,7 +534,7 @@ impl HttpLlmProvider {
         {
             body.insert("prompt_cache_key".into(), json!(cache_key));
         }
-        self.merge_extra_body(&mut body, &["model", "messages"]);
+        self.merge_extra_body(&mut body, &["model", "messages", "stream"]);
 
         Value::Object(body)
     }
@@ -617,7 +621,22 @@ impl HttpLlmProvider {
                     }
                     msgs.push(Value::Object(obj));
                 }
-                Role::Tool => {}
+                Role::Tool => {
+                    for b in &m.blocks {
+                        if let ContentBlock::ToolResult {
+                            tool_use_id,
+                            content,
+                            ..
+                        } = b
+                        {
+                            msgs.push(json!({
+                                "role": "tool",
+                                "tool_call_id": tool_use_id,
+                                "content": content
+                            }));
+                        }
+                    }
+                }
             }
         }
         msgs
@@ -762,7 +781,7 @@ impl HttpLlmProvider {
         let mut max_tok = Self::resolve_max_tokens(req.max_tokens, self.cfg.max_tokens).unwrap_or(4096);
         let thinking_budget = self.anthropic_thinking_budget();
         if let Some(budget) = thinking_budget {
-            max_tok = max_tok.max(budget + 1024);
+            max_tok = max_tok.max(budget.saturating_add(1024));
         }
 
         let mut body = serde_json::Map::new();
@@ -809,7 +828,7 @@ impl HttpLlmProvider {
             }
             body.insert("tools".into(), Value::Array(tools));
         }
-        self.merge_extra_body(&mut body, &["model", "messages"]);
+        self.merge_extra_body(&mut body, &["model", "messages", "stream"]);
 
         Value::Object(body)
     }
@@ -854,11 +873,12 @@ impl HttpLlmProvider {
             Err(e) if use_cache && e.status == Some(400) => {
                 let low = e.message.to_ascii_lowercase();
                 if low.contains("cache_control")
-                    || low.contains("system")
-                    || low.contains("unexpected")
-                    || low.contains("unsupported")
+                    || low.contains("ephemeral")
+                    || low.contains("prompt caching")
+                    || low.contains("prompt_caching")
                 {
                     self.anthropic_cache_ok.store(false, Ordering::Relaxed);
+                    self.wait_rate_limit().await;
                     return self.send_anthropic(&url, req, false).await;
                 }
                 Err(e)
@@ -1223,7 +1243,13 @@ pub fn parse_openai_json(v: &Value) -> Result<LlmResponse, LlmError> {
                 .and_then(|f| f.get("arguments"))
                 .and_then(|x| x.as_str())
                 .unwrap_or("{}");
-            let input = serde_json::from_str(args_raw).unwrap_or(json!({}));
+            let input = if args_raw.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(args_raw).map_err(|e| {
+                    LlmError::transport(format!("malformed tool_call JSON for '{name}': {e}"))
+                })?
+            };
             blocks.push(ContentBlock::ToolUse { id, name, input });
         }
     }
@@ -1255,6 +1281,9 @@ pub fn parse_openai_json(v: &Value) -> Result<LlmResponse, LlmError> {
     })
 }
 
+const MAX_SSE_TOOL_CALLS: usize = 256;
+const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Default)]
 struct OpenAiSseAccumulator {
     buf: Vec<u8>,
@@ -1263,15 +1292,28 @@ struct OpenAiSseAccumulator {
     tool_acc: Vec<(String, String, String)>,
     usage: Usage,
     stop_reason: Option<String>,
+    stream_error: Option<String>,
+    saw_done: bool,
 }
 
 impl OpenAiSseAccumulator {
     fn push_bytes(&mut self, bytes: &[u8]) {
+        if self.stream_error.is_some() {
+            return;
+        }
+        if self.buf.len().saturating_add(bytes.len()) > MAX_SSE_BUFFER_BYTES {
+            self.stream_error = Some("SSE line buffer exceeded 4 MiB limit".into());
+            self.buf.clear();
+            return;
+        }
         self.buf.extend_from_slice(bytes);
         while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
             let line_bytes: Vec<u8> = self.buf.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&line_bytes);
             self.process_line(line.trim());
+            if self.stream_error.is_some() {
+                break;
+            }
         }
     }
 
@@ -1280,12 +1322,27 @@ impl OpenAiSseAccumulator {
             return;
         };
         let data = data.trim();
-        if data == "[DONE]" || data.is_empty() {
+        if data == "[DONE]" {
+            self.saw_done = true;
+            return;
+        }
+        if data.is_empty() {
             return;
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             return;
         };
+        if let Some(err) = v.get("error")
+            && !err.is_null()
+        {
+            let msg = err
+                .get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| err.to_string());
+            self.stream_error = Some(format!("upstream SSE error: {msg}"));
+            return;
+        }
         if let Some(u) = v.get("usage") {
             self.usage.input_tokens = u
                 .get("prompt_tokens")
@@ -1305,19 +1362,29 @@ impl OpenAiSseAccumulator {
                 self.stop_reason = Some(fr.to_string());
             }
             if let Some(delta) = ch.get("delta") {
-                if let Some(c) = delta.get("content").and_then(|x| x.as_str()) {
+                if let Some(c) = delta.get("content").and_then(|x| x.as_str())
+                    && self.text_acc.len().saturating_add(c.len()) <= MAX_SSE_BUFFER_BYTES
+                {
                     self.text_acc.push_str(c);
                 }
                 if let Some(rc) = delta
                     .get("reasoning_content")
                     .or_else(|| delta.get("reasoning"))
                     .and_then(|x| x.as_str())
+                    && self.reasoning_acc.len().saturating_add(rc.len()) <= MAX_SSE_BUFFER_BYTES
                 {
                     self.reasoning_acc.push_str(rc);
                 }
                 if let Some(tcs) = delta.get("tool_calls").and_then(|x| x.as_array()) {
                     for tc in tcs {
-                        let idx = tc.get("index").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                        let raw_idx = tc.get("index").and_then(|x| x.as_u64()).unwrap_or(0);
+                        if raw_idx >= MAX_SSE_TOOL_CALLS as u64 {
+                            self.stream_error = Some(format!(
+                                "SSE tool_calls index {raw_idx} exceeds safety cap ({MAX_SSE_TOOL_CALLS})"
+                            ));
+                            return;
+                        }
+                        let idx = raw_idx as usize;
                         while self.tool_acc.len() <= idx {
                             self.tool_acc
                                 .push((String::new(), String::new(), String::new()));
@@ -1329,7 +1396,10 @@ impl OpenAiSseAccumulator {
                             if let Some(n) = f.get("name").and_then(|x| x.as_str()) {
                                 self.tool_acc[idx].1.push_str(n);
                             }
-                            if let Some(a) = f.get("arguments").and_then(|x| x.as_str()) {
+                            if let Some(a) = f.get("arguments").and_then(|x| x.as_str())
+                                && self.tool_acc[idx].2.len().saturating_add(a.len())
+                                    <= MAX_SSE_BUFFER_BYTES
+                            {
                                 self.tool_acc[idx].2.push_str(a);
                             }
                         }
@@ -1340,12 +1410,23 @@ impl OpenAiSseAccumulator {
     }
 
     fn finish(mut self) -> Result<LlmResponse, LlmError> {
+        if let Some(err) = self.stream_error {
+            return Err(LlmError::transport(err));
+        }
         if !self.buf.is_empty() {
             let tail = String::from_utf8_lossy(&self.buf).trim().to_string();
             self.buf.clear();
             if !tail.is_empty() {
                 self.process_line(&tail);
+                if let Some(err) = self.stream_error {
+                    return Err(LlmError::transport(err));
+                }
             }
+        }
+        if !self.saw_done && self.stop_reason.is_none() && !self.tool_acc.is_empty() {
+            return Err(LlmError::transport(
+                "SSE stream terminated prematurely before finish_reason/[DONE]",
+            ));
         }
         let stop_reason = self.stop_reason.unwrap_or_else(|| "stop".to_string());
         let mut blocks = Vec::new();
@@ -1356,7 +1437,15 @@ impl OpenAiSseAccumulator {
         }
         for (id, name, args) in self.tool_acc {
             if !name.is_empty() {
-                let input = serde_json::from_str(&args).unwrap_or(json!({}));
+                let input = if args.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(&args).map_err(|e| {
+                        LlmError::transport(format!(
+                            "malformed streamed tool_call JSON for '{name}': {e}"
+                        ))
+                    })?
+                };
                 blocks.push(ContentBlock::ToolUse { id, name, input });
             }
         }
@@ -1566,6 +1655,7 @@ pub async fn fetch_remote_models(cfg: &ProfileConfig) -> Result<Vec<String>, Str
     });
     let client = if cfg.proxy.trim().is_empty() {
         Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(timeout)
             .build()
             .map_err(|e| format!("http client: {e}"))?
@@ -1573,6 +1663,7 @@ pub async fn fetch_remote_models(cfg: &ProfileConfig) -> Result<Vec<String>, Str
         let proxy = reqwest::Proxy::all(cfg.proxy.trim())
             .map_err(|e| format!("invalid proxy: {e}"))?;
         Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .proxy(proxy)
             .timeout(timeout)
             .build()
@@ -1580,7 +1671,14 @@ pub async fn fetch_remote_models(cfg: &ProfileConfig) -> Result<Vec<String>, Str
     };
 
     let fmt = cfg.format.trim().to_ascii_lowercase();
-    let base_raw = cfg.base_url.trim().trim_end_matches('/');
+    let base_raw = cfg
+        .base_url
+        .trim()
+        .trim_end_matches('/')
+        .trim_end_matches("/chat/completions")
+        .trim_end_matches("/responses")
+        .trim_end_matches("/messages")
+        .trim_end_matches('/');
     let url = if fmt == "anthropic" {
         let b = if base_raw.is_empty() {
             "https://api.anthropic.com"
@@ -1618,14 +1716,15 @@ pub async fn fetch_remote_models(cfg: &ProfileConfig) -> Result<Vec<String>, Str
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("request {url}: {e}"))?;
+        .map_err(|e| format!("request failed: {}", e.without_url()))?;
     let status = resp.status();
     let body: Value = resp
         .json()
         .await
         .map_err(|e| format!("parse models JSON ({status}): {e}"))?;
     if !status.is_success() {
-        return Err(format!("models HTTP {status}: {body}"));
+        let preview: String = body.to_string().chars().take(400).collect();
+        return Err(format!("models HTTP {status}: {preview}"));
     }
 
     let mut ids: Vec<String> = body

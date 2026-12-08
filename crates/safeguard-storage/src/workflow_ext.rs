@@ -605,8 +605,8 @@ impl Storage {
 
     pub fn create_scheduled_job(&self, req: &SaveScheduledJob) -> Result<ScheduledJob> {
         let now = Self::now_ts();
-        let interval = req.interval_minutes.max(1);
-        let next_run = now + interval * 60;
+        let interval = req.interval_minutes.clamp(1, 525_600);
+        let next_run = now.saturating_add(interval.saturating_mul(60));
         self.with_writer(|conn| {
             conn.execute(
                 "INSERT INTO scheduled_jobs(
@@ -642,12 +642,15 @@ impl Storage {
 
     pub fn update_scheduled_job(&self, id: i64, req: &SaveScheduledJob) -> Result<Option<ScheduledJob>> {
         let now = Self::now_ts();
-        let interval = req.interval_minutes.max(1);
+        let interval = req.interval_minutes.clamp(1, 525_600);
+        let next_run = now.saturating_add(interval.saturating_mul(60));
         self.with_writer(|conn| {
             let n = conn.execute(
                 "UPDATE scheduled_jobs SET name = ?2, enabled = ?3, interval_minutes = ?4,
                     collection_id = ?5, title = ?6, goal = ?7, description = ?8,
-                    max_workers = ?9, timeout_seconds = ?10, updated_at = ?11
+                    max_workers = ?9, timeout_seconds = ?10,
+                    next_run_at = CASE WHEN interval_minutes != ?4 THEN ?11 ELSE next_run_at END,
+                    updated_at = ?12
                  WHERE id = ?1",
                 params![
                     id,
@@ -660,6 +663,7 @@ impl Storage {
                     req.description.trim(),
                     req.max_workers.clamp(1, 32),
                     req.timeout_seconds.max(0),
+                    next_run,
                     now
                 ],
             )?;
@@ -705,7 +709,7 @@ impl Storage {
         self.with_writer(|conn| {
             conn.execute(
                 "UPDATE scheduled_jobs SET last_task_id = ?2, last_run_at = ?3,
-                    next_run_at = ?3 + interval_minutes * 60, updated_at = ?3
+                    next_run_at = ?3 + MIN(MAX(interval_minutes, 1), 525600) * 60, updated_at = ?3
                  WHERE id = ?1",
                 params![job_id, task_id, now],
             )?;
@@ -714,10 +718,10 @@ impl Storage {
     }
 
     pub fn compute_finding_diff(&self, cur_task_id: i64, prev_task_id: Option<i64>) -> Result<FindingDiff> {
-        let cur = self.list_findings(Some(cur_task_id), 200)?;
+        let cur = self.list_findings(Some(cur_task_id), 2000)?;
         let prev_titles: std::collections::HashSet<String> = match prev_task_id {
             Some(pid) => self
-                .list_findings(Some(pid), 200)?
+                .list_findings(Some(pid), 2000)?
                 .into_iter()
                 .map(|f| format!("{}::{}", f.vuln_type, f.title))
                 .collect(),

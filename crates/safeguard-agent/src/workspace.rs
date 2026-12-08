@@ -1,3 +1,4 @@
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
@@ -40,12 +41,40 @@ fn resolve_jailed(root: &Path, rel: &str, must_exist: bool) -> Result<PathBuf, S
         return Ok(canon);
     }
 
+    // Walk existing ancestor chain BEFORE creating any directories to prevent mkdir through symlinks.
     if let Some(parent) = joined.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
-        let canon_parent = std::fs::canonicalize(parent).map_err(|e| format!("canon parent: {e}"))?;
+        let mut cur = canon_root.clone();
+        if let Ok(rel_parent) = parent.strip_prefix(&canon_root) {
+            for comp in rel_parent.components() {
+                if let Component::Normal(seg) = comp {
+                    cur.push(seg);
+                    if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                        if meta.file_type().is_symlink() {
+                            return Err("symlink escape blocked in parent directory".into());
+                        }
+                        let canon_cur =
+                            std::fs::canonicalize(&cur).map_err(|e| format!("canon parent: {e}"))?;
+                        if !canon_cur.starts_with(&canon_root) {
+                            return Err("symlink escape blocked".into());
+                        }
+                    } else {
+                        std::fs::create_dir(&cur).map_err(|e| format!("mkdir: {e}"))?;
+                    }
+                }
+            }
+        }
+        let canon_parent =
+            std::fs::canonicalize(parent).map_err(|e| format!("canon parent: {e}"))?;
         if !canon_parent.starts_with(&canon_root) {
             return Err("symlink escape blocked".into());
         }
+    }
+
+    // Reject writing through an existing symlink (including dangling symlinks).
+    if let Ok(meta) = std::fs::symlink_metadata(&joined)
+        && meta.file_type().is_symlink()
+    {
+        return Err("refusing to write through symlink inside workspace".into());
     }
     Ok(joined)
 }
@@ -73,12 +102,22 @@ pub fn list_dir(root: &Path, rel: &str) -> Result<Vec<WorkspaceEntry>, String> {
 
 pub fn read_file(root: &Path, rel: &str, offset: usize, limit: usize) -> Result<(String, usize, bool), String> {
     let path = resolve_jailed(root, rel, true)?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("read file: {e}"))?;
-    let total = bytes.len();
+    let meta = std::fs::metadata(&path).map_err(|e| format!("stat file: {e}"))?;
+    if !meta.is_file() {
+        return Err("workspace_read only supports regular files".into());
+    }
+    let total = meta.len() as usize;
     let start = offset.min(total);
     let cap = limit.clamp(1, MAX_READ_BYTES);
-    let end = (start + cap).min(total);
-    let chunk = String::from_utf8_lossy(&bytes[start..end]).into_owned();
+    let mut file = std::fs::File::open(&path).map_err(|e| format!("open file: {e}"))?;
+    file.seek(SeekFrom::Start(start as u64))
+        .map_err(|e| format!("seek file: {e}"))?;
+    let mut buf = Vec::with_capacity(cap.min(total.saturating_sub(start)));
+    file.take(cap as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read file: {e}"))?;
+    let end = start + buf.len();
+    let chunk = String::from_utf8_lossy(&buf).into_owned();
     Ok((chunk, total, end < total))
 }
 
@@ -87,6 +126,23 @@ pub fn write_file(root: &Path, rel: &str, content: &str) -> Result<usize, String
         return Err(format!("write exceeds {MAX_WRITE_BYTES} bytes cap"));
     }
     let path = resolve_jailed(root, rel, false)?;
-    std::fs::write(&path, content.as_bytes()).map_err(|e| format!("write file: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+            .map_err(|e| format!("write file: {e}"))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("write file: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&path, content.as_bytes()).map_err(|e| format!("write file: {e}"))?;
+    }
     Ok(content.len())
 }

@@ -42,10 +42,20 @@ impl Storage {
     pub fn open(data_dir: impl AsRef<Path>, cache_mb: u64, max_traffic_mb: u64) -> Result<Self> {
         let data_dir = data_dir.as_ref();
         std::fs::create_dir_all(data_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700));
+        }
         let db_path = data_dir.join("safeguard.db");
         let blobs = BlobStore::new(data_dir.join("blobs"))?;
 
         let writer = open_rw_conn(&db_path, cache_mb)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600));
+        }
         writer.execute_batch(SCHEMA_SQL)?;
         apply_column_migrations(&writer)?;
         let has_stat1: i64 = writer
@@ -95,7 +105,9 @@ impl Storage {
         F: FnOnce(&Connection) -> Result<T>,
     {
         let idx = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
-        let guard = self.readers[idx].lock().expect("reader lock poisoned");
+        let guard = self.readers[idx]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         f(&guard)
     }
 
@@ -103,7 +115,7 @@ impl Storage {
     where
         F: FnOnce(&mut Connection) -> Result<T>,
     {
-        let mut guard = self.writer.lock().expect("writer lock poisoned");
+        let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut guard)
     }
 
@@ -291,7 +303,8 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("conversations", "archived", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_col("conversations", "archived_at", "INTEGER")?;
     conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_assets_category ON assets(category, id DESC);
+        "CREATE INDEX IF NOT EXISTS idx_findings_dedup ON findings(task_id, dedup_hash);
+         CREATE INDEX IF NOT EXISTS idx_assets_category ON assets(category, id DESC);
          CREATE INDEX IF NOT EXISTS idx_assets_triage ON assets(triage_status, id DESC);
          CREATE INDEX IF NOT EXISTS idx_activity_created ON activity(created_at DESC);
          CREATE INDEX IF NOT EXISTS idx_activity_task_worker ON activity(task_id, worker, id DESC);
@@ -382,6 +395,7 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_task_intercept_rules_tid ON task_intercept_rules(task_id, enabled);
          COMMIT;",
     )?;
+    let _ = conn.execute_batch("PRAGMA user_version = 4;");
     Ok(())
 }
 

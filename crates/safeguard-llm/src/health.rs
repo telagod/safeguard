@@ -114,10 +114,10 @@ impl HealthRegistry {
     pub fn trip(&self, profile_id: i64, err_msg: &str, hard: bool) -> bool {
         let now = now_secs();
         let policy = self.policy.load();
-        let soft_limit = if policy.soft_trip_after == 0 {
+        let soft_limit = if policy.soft_trip_after <= 0 {
             DEFAULT_SOFT_TRIP_AFTER
         } else {
-            policy.soft_trip_after.max(0)
+            policy.soft_trip_after
         };
 
         let mut tripped = false;
@@ -133,7 +133,7 @@ impl HealthRegistry {
                     DEFAULT_LADDER_SECS
                         .get(idx)
                         .copied()
-                        .unwrap_or(*DEFAULT_LADDER_SECS.last().unwrap())
+                        .unwrap_or(1800)
                 });
                 entry.open_until = now + cool;
                 entry.fails = 0;

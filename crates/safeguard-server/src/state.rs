@@ -1,7 +1,9 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use dashmap::DashMap;
 use reqwest::Client;
 use safeguard_core::asset::{AssetInput, AssetKind, AssetProps, Collection};
 use safeguard_core::config::AppConfig;
@@ -19,18 +21,21 @@ use safeguard_storage::llm::LlmHealthRow;
 use safeguard_agent::ExplorationEngine;
 use safeguard_notify::NotifyDispatcher;
 use safeguard_traffic::TrafficProxyHandle;
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 
-use crate::auth::load_or_create_jwt_key;
+use crate::auth::{AUTH_EPOCH_KEY, AUTH_PASS_KEY, generate_random_token, load_or_create_jwt_key};
 use crate::logs::LogHub;
 
 pub const SETTING_GLOBAL_RETRY_RULES: &str = "llm.global_error_rules";
 
 const LOGIN_WINDOW_SECS: i64 = 300;
 const LOGIN_MAX_FAILURES: usize = 10;
+const LOGIN_MAX_TRACKED_KEYS: usize = 4096;
+const SSE_TICKET_TTL_SECS: u64 = 60;
+const SSE_TICKET_MAX_PENDING: usize = 1024;
 
 pub struct LoginRateLimiter {
-    failures: Mutex<VecDeque<i64>>,
+    failures: Mutex<HashMap<String, VecDeque<i64>>>,
 }
 
 impl Default for LoginRateLimiter {
@@ -42,7 +47,7 @@ impl Default for LoginRateLimiter {
 impl LoginRateLimiter {
     pub fn new() -> Self {
         Self {
-            failures: Mutex::new(VecDeque::new()),
+            failures: Mutex::new(HashMap::new()),
         }
     }
 
@@ -53,31 +58,66 @@ impl LoginRateLimiter {
             .unwrap_or(0)
     }
 
-    fn prune(q: &mut VecDeque<i64>, now: i64) {
+    fn prune_queue(q: &mut VecDeque<i64>, now: i64) {
         let cutoff = now - LOGIN_WINDOW_SECS;
         while q.front().is_some_and(|&ts| ts < cutoff) {
             q.pop_front();
         }
     }
 
-    pub fn check_allowed(&self) -> bool {
-        let now = Self::now_secs();
-        let mut q = self.failures.lock().expect("login limiter lock");
-        Self::prune(&mut q, now);
-        q.len() < LOGIN_MAX_FAILURES
+    fn prune_map(map: &mut HashMap<String, VecDeque<i64>>, now: i64) {
+        map.retain(|_, q| {
+            Self::prune_queue(q, now);
+            !q.is_empty()
+        });
+        if map.len() > LOGIN_MAX_TRACKED_KEYS {
+            let overflow = map.len() - LOGIN_MAX_TRACKED_KEYS;
+            let keys: Vec<String> = map.keys().take(overflow).cloned().collect();
+            for k in keys {
+                map.remove(&k);
+            }
+        }
     }
 
-    pub fn record_failure(&self) {
+    pub fn check_allowed(&self, key: &str) -> bool {
         let now = Self::now_secs();
-        let mut q = self.failures.lock().expect("login limiter lock");
-        Self::prune(&mut q, now);
+        let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(q) = map.get_mut(key) {
+            Self::prune_queue(q, now);
+            q.len() < LOGIN_MAX_FAILURES
+        } else {
+            true
+        }
+    }
+
+    pub fn record_failure(&self, key: &str) {
+        let now = Self::now_secs();
+        let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= LOGIN_MAX_TRACKED_KEYS {
+            Self::prune_map(&mut map, now);
+        }
+        let q = map.entry(key.to_string()).or_default();
+        Self::prune_queue(q, now);
         q.push_back(now);
     }
 
-    pub fn reset(&self) {
-        let mut q = self.failures.lock().expect("login limiter lock");
-        q.clear();
+    pub fn reset(&self, key: &str) {
+        let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(key);
     }
+}
+
+fn is_loopback_listen_addr(addr: &str) -> bool {
+    let trimmed = addr.trim();
+    if let Ok(sock) = trimmed.parse::<std::net::SocketAddr>() {
+        return sock.ip().is_loopback();
+    }
+    let host = trimmed
+        .rsplit_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(trimmed)
+        .trim_matches(|c| c == '[' || c == ']');
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
 #[derive(Clone)]
@@ -93,6 +133,11 @@ pub struct AppState {
     pub http_client: Client,
     pub proxy_handle: Arc<Mutex<Option<Arc<TrafficProxyHandle>>>>,
     pub jwt_key: Arc<Vec<u8>>,
+    pub token_epoch: Arc<AtomicU64>,
+    pub sse_tickets: Arc<DashMap<String, Instant>>,
+    pub argon2_sem: Arc<Semaphore>,
+    pub init_bootstrap_token: Option<String>,
+    pub scheduled_job_locks: Arc<DashMap<i64, ()>>,
     pub events: broadcast::Sender<ServerEvent>,
     pub summary_cache: Arc<Mutex<Option<(Instant, serde_json::Value)>>>,
 }
@@ -108,6 +153,33 @@ impl AppState {
             load_or_create_jwt_key(&cfg.data_dir)
                 .map_err(|e| format!("jwt key: {e}"))?,
         );
+        let initial_epoch = storage
+            .get_setting(AUTH_EPOCH_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let token_epoch = Arc::new(AtomicU64::new(initial_epoch));
+
+        let admin_initialized = storage
+            .get_setting(AUTH_PASS_KEY)
+            .ok()
+            .flatten()
+            .is_some_and(|s| !s.is_empty());
+        let env_init_token = std::env::var("SAFEGUARD_INIT_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let allow_open_init = std::env::var("SAFEGUARD_ALLOW_OPEN_INIT")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        let init_bootstrap_token = if let Some(tok) = env_init_token {
+            Some(tok)
+        } else if !admin_initialized && !is_loopback_listen_addr(&cfg.addr) && !allow_open_init {
+            generate_random_token(24).ok()
+        } else {
+            None
+        };
 
         let (events, _) = broadcast::channel(512);
         let guard = Arc::new(
@@ -156,7 +228,7 @@ impl AppState {
         engine.bind_weak();
 
         let http_client = Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
+            .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("http client: {e}"))?;
 
@@ -176,6 +248,11 @@ impl AppState {
             http_client,
             proxy_handle: Arc::new(Mutex::new(None)),
             jwt_key,
+            token_epoch,
+            sse_tickets: Arc::new(DashMap::new()),
+            argon2_sem: Arc::new(Semaphore::new(4)),
+            init_bootstrap_token,
+            scheduled_job_locks: Arc::new(DashMap::new()),
             events,
             summary_cache: Arc::new(Mutex::new(None)),
         };
@@ -185,14 +262,48 @@ impl AppState {
         Ok(state)
     }
 
-    pub fn invalidate_summary_cache(&self) {
-        if let Ok(mut g) = self.summary_cache.lock() {
-            *g = None;
+    pub fn current_token_epoch(&self) -> u64 {
+        self.token_epoch.load(Ordering::Acquire)
+    }
+
+    pub fn bump_token_epoch(&self) -> Result<u64, String> {
+        let next = self.token_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        self.storage
+            .set_setting(AUTH_EPOCH_KEY, &next.to_string())
+            .map_err(|e| e.to_string())?;
+        self.sse_tickets.clear();
+        Ok(next)
+    }
+
+    pub fn issue_sse_ticket(&self) -> Result<String, String> {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(SSE_TICKET_TTL_SECS);
+        if self.sse_tickets.len() >= SSE_TICKET_MAX_PENDING {
+            self.sse_tickets
+                .retain(|_, issued_at| now.saturating_duration_since(*issued_at) < ttl);
+            if self.sse_tickets.len() >= SSE_TICKET_MAX_PENDING {
+                return Err("too many active SSE tickets".into());
+            }
         }
+        let ticket = generate_random_token(24)?;
+        self.sse_tickets.insert(ticket.clone(), now);
+        Ok(ticket)
+    }
+
+    pub fn consume_sse_ticket(&self, ticket: &str) -> bool {
+        let Some((_, issued_at)) = self.sse_tickets.remove(ticket) else {
+            return false;
+        };
+        issued_at.elapsed() <= Duration::from_secs(SSE_TICKET_TTL_SECS)
+    }
+
+    pub fn invalidate_summary_cache(&self) {
+        let mut g = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
+        *g = None;
     }
 
     pub fn attach_proxy_handle(&self, handle: Arc<TrafficProxyHandle>) {
-        *self.proxy_handle.lock().expect("proxy handle lock") = Some(handle);
+        *self.proxy_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         let _ = self.apply_runtime_settings();
     }
 
@@ -295,7 +406,11 @@ impl AppState {
             });
         }
 
-        let handle_opt = self.proxy_handle.lock().expect("proxy handle lock").clone();
+        let handle_opt = self
+            .proxy_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(h) = handle_opt {
             h.set_upstream_proxy(Some(&gp))?;
             h.set_capture_enabled(cap);

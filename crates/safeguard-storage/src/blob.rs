@@ -1,4 +1,6 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -6,7 +8,10 @@ use crate::error::{Result, StorageError};
 
 pub const ACTIVITY_INLINE_MAX: usize = 2048;
 pub const TRAFFIC_INLINE_MAX: usize = 4096;
+pub const MAX_BLOB_DECOMPRESS_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_ARCHIVE_DECOMPRESS_BYTES: usize = 64 * 1024 * 1024;
 const ZSTD_LEVEL: i32 = 3;
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
 pub struct BlobStore {
@@ -63,9 +68,13 @@ impl BlobStore {
             std::fs::create_dir_all(parent)?;
         }
         if !path.exists() {
-            let tmp = path.with_extension("zst.tmp");
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = path.with_extension(format!("zst.{}.{}.tmp", std::process::id(), seq));
             std::fs::write(&tmp, &compressed)?;
-            std::fs::rename(&tmp, &path)?;
+            if let Err(e) = std::fs::rename(&tmp, &path) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
         }
 
         tx.execute(
@@ -81,6 +90,10 @@ impl BlobStore {
     }
 
     pub fn get(&self, hash: &[u8]) -> Result<Vec<u8>> {
+        self.get_capped(hash, MAX_BLOB_DECOMPRESS_BYTES)
+    }
+
+    pub fn get_capped(&self, hash: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
         if hash.len() != 32 {
             return Err(StorageError::Corrupt(format!(
                 "invalid blob hash length: {}",
@@ -91,8 +104,7 @@ impl BlobStore {
         arr.copy_from_slice(hash);
         let path = self.shard_path(&arr);
         let compressed = std::fs::read(path)?;
-        zstd::stream::decode_all(std::io::Cursor::new(&compressed))
-            .map_err(|e| StorageError::Compression(e.to_string()))
+        decompress_inline_capped(&compressed, max_bytes)
     }
 
     /// Decrement ref_count in SQLite and return file paths whose ref_count reached 0.
@@ -142,8 +154,25 @@ pub fn compress_inline(raw: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub fn decompress_inline(data: &[u8]) -> Result<Vec<u8>> {
-    zstd::stream::decode_all(std::io::Cursor::new(data))
-        .map_err(|e| StorageError::Compression(e.to_string()))
+    decompress_inline_capped(data, MAX_BLOB_DECOMPRESS_BYTES)
+}
+
+pub fn decompress_inline_capped(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    let mut decoder = zstd::stream::Decoder::new(std::io::Cursor::new(data))
+        .map_err(|e| StorageError::Compression(e.to_string()))?;
+    let mut out = Vec::new();
+    let limit = max_bytes as u64;
+    decoder
+        .by_ref()
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| StorageError::Compression(e.to_string()))?;
+    if out.len() > max_bytes {
+        return Err(StorageError::Compression(format!(
+            "zstd decompressed payload exceeds {max_bytes} byte safety limit"
+        )));
+    }
+    Ok(out)
 }
 
 pub fn encode_hex(bytes: &[u8]) -> String {

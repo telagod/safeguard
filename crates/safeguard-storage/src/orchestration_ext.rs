@@ -273,18 +273,7 @@ impl Storage {
         title: &str,
         agent_key: &str,
     ) -> Result<Conversation> {
-        let existing = self.with_reader(|conn| {
-            let sql = format!(
-                "SELECT {CONV_SELECT_COLS}
-                 FROM conversations WHERE task_id = ?1 ORDER BY updated_at DESC, id DESC LIMIT 1"
-            );
-            conn.query_row(&sql, [task_id], scan_conv_row)
-                .optional()
-                .map_err(Into::into)
-        })?;
-        if let Some(conv) = existing {
-            return Ok(conv);
-        }
+        let now = Self::now_ts();
         let eff_title = if title.trim().is_empty() {
             format!("任务 #{task_id} 对话")
         } else {
@@ -295,7 +284,27 @@ impl Storage {
         } else {
             agent_key.trim()
         };
-        self.create_conversation_for_agent(&eff_title, None, Some(task_id), eff_ak)
+        self.with_writer(|conn| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let sql = format!(
+                "SELECT {CONV_SELECT_COLS}
+                 FROM conversations WHERE task_id = ?1 ORDER BY updated_at DESC, id DESC LIMIT 1"
+            );
+            if let Some(conv) = tx.query_row(&sql, [task_id], scan_conv_row).optional()? {
+                tx.commit()?;
+                return Ok(conv);
+            }
+            tx.execute(
+                "INSERT INTO conversations(title, profile_id, task_id, agent_key, created_at, updated_at)
+                 VALUES (?1, NULL, ?2, ?3, ?4, ?4)",
+                params![eff_title, task_id, eff_ak, now],
+            )?;
+            let id = tx.last_insert_rowid();
+            let sel = format!("SELECT {CONV_SELECT_COLS} FROM conversations WHERE id = ?1");
+            let conv = tx.query_row(&sel, [id], scan_conv_row)?;
+            tx.commit()?;
+            Ok(conv)
+        })
     }
 
     pub fn create_conversation(
@@ -1077,6 +1086,15 @@ impl Storage {
                     cfg_json,
                     now
                 ],
+            )?;
+            tx.execute(
+                "INSERT INTO agent_configs(agent_key, system_prompt, wrapup_prompt, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(agent_key) DO UPDATE SET
+                   system_prompt = excluded.system_prompt,
+                   wrapup_prompt = excluded.wrapup_prompt,
+                   updated_at = excluded.updated_at",
+                params![key, req.system_prompt, req.wrapup_prompt, now],
             )?;
             let prompt_changed = existing_prompt.as_deref() != Some(req.system_prompt.as_str())
                 && (!req.system_prompt.trim().is_empty() || !req.note.trim().is_empty());

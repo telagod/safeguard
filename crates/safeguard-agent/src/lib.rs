@@ -397,27 +397,47 @@ mod tests {
         assert!(!html.contains("<script>alert(1)</script>"));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
 
-        // Test Retester -> auto marks finding fixed
-        struct MockRetestLlm;
+        // Test Retester -> enforces live probe before accepting fixed/reproducible verdict
+        struct MockRetestLlm {
+            turn: std::sync::atomic::AtomicUsize,
+        }
         impl LlmProvider for MockRetestLlm {
             fn complete<'a>(&'a self, _req: &'a LlmRequest) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
                 Box::pin(async move {
-                    Ok(LlmResponse {
-                        message: Message {
-                            role: Role::Assistant,
-                            blocks: vec![ContentBlock::ToolUse {
-                                id: "rt_1".into(),
-                                name: "submit_retest_verdict".into(),
-                                input: json!({"verdict": "fixed", "summary": "Sanitized"}),
-                            }],
-                        },
-                        usage: Usage::default(),
-                        stop_reason: "tool_use".into(),
-                    })
+                    let step = self.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if step == 0 {
+                        Ok(LlmResponse {
+                            message: Message {
+                                role: Role::Assistant,
+                                blocks: vec![ContentBlock::ToolUse {
+                                    id: "rt_probe".into(),
+                                    name: "Bash".into(),
+                                    input: json!({"command": "echo retest_probe_ok"}),
+                                }],
+                            },
+                            usage: Usage::default(),
+                            stop_reason: "tool_use".into(),
+                        })
+                    } else {
+                        Ok(LlmResponse {
+                            message: Message {
+                                role: Role::Assistant,
+                                blocks: vec![ContentBlock::ToolUse {
+                                    id: "rt_1".into(),
+                                    name: "submit_retest_verdict".into(),
+                                    input: json!({"verdict": "fixed", "summary": "Sanitized"}),
+                                }],
+                            },
+                            usage: Usage::default(),
+                            stop_reason: "tool_use".into(),
+                        })
+                    }
                 })
             }
         }
-        let rt_prov: DynProvider = Arc::new(MockRetestLlm);
+        let rt_prov: DynProvider = Arc::new(MockRetestLlm {
+            turn: std::sync::atomic::AtomicUsize::new(0),
+        });
         let rt_res = retester::run_finding_retest(
             st.clone(),
             guard,
@@ -460,10 +480,11 @@ mod tests {
         assert!(workspace::read_file(&ws_root, "../outside.txt", 0, 100).is_err());
         assert!(workspace::write_file(&ws_root, "../../escape.txt", "x").is_err());
 
-        // 2. ShellManager open/send/read/close + Guard blocking dangerous shell_send
-        let shell_id = shells.open(7, None, "cat", &ws_root, None, None).await.unwrap();
-        shells.send(&shell_id, "hello-shell\n").await.unwrap();
-        let (out, _eof) = shells.read(&shell_id, 200).await.unwrap();
+        // 2. ShellManager open/send/read/close + Guard blocking dangerous shell_send + task ownership
+        let shell_id = shells.open(7, None, "cat", &ws_root, None, None, None).await.unwrap();
+        shells.send(7, &shell_id, "hello-shell\n").await.unwrap();
+        assert!(shells.send(999, &shell_id, "hijack\n").await.is_err());
+        let (out, _eof) = shells.read(7, &shell_id, 200).await.unwrap();
         assert!(out.contains("hello-shell"));
 
         let (_c_tx, c_rx) = tokio::sync::watch::channel(false);
@@ -495,7 +516,7 @@ mod tests {
         let (msg, is_err) = tools::execute_tool(
             &ctx,
             "shell_send",
-            &json!({"shell_id": shell_id, "input": "rm -rf /\n"}),
+            &json!({"session_id": shell_id, "text": "rm -rf /\n"}),
         )
         .await;
         assert!(is_err, "guard must block rm -rf / in shell_send: {msg}");
@@ -777,7 +798,7 @@ mod tests {
         .await
         .unwrap();
         assert!(rep.final_text.contains("预算已达上限"));
-        assert_eq!(st.get_task(task.id).unwrap().unwrap().status, TaskStatus::Settling);
+        assert_eq!(st.get_task(task.id).unwrap().unwrap().status, TaskStatus::Paused);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -971,11 +992,11 @@ mod tests {
         let ws_root = workspace::task_workspace_root(&dir, 42);
 
         let sid1 = shells
-            .open(42, Some(9), "sh", &ws_root, None, None)
+            .open(42, Some(9), "sh", &ws_root, None, None, None)
             .await
             .unwrap();
-        shells.send(&sid1, "pwd\n").await.unwrap();
-        let (pwd_out, alive) = shells.read(&sid1, 250).await.unwrap();
+        shells.send(42, &sid1, "pwd\n").await.unwrap();
+        let (pwd_out, alive) = shells.read(42, &sid1, 250).await.unwrap();
         assert!(alive);
         assert!(
             pwd_out.contains(&ws_root.to_string_lossy().to_string()),
@@ -984,12 +1005,12 @@ mod tests {
         );
 
         shells
-            .send(&sid1, "sleep 60 & echo SHBG=$!\n")
+            .send(42, &sid1, "sleep 60 & echo SHBG=$!\n")
             .await
             .unwrap();
         let mut bg_out = String::new();
         for _ in 0..20 {
-            let (chunk, _) = shells.read(&sid1, 50).await.unwrap();
+            let (chunk, _) = shells.read(42, &sid1, 50).await.unwrap();
             bg_out.push_str(&chunk);
             if bg_out.contains("SHBG=") {
                 break;
@@ -1004,11 +1025,11 @@ mod tests {
 
         for _ in 0..3 {
             shells
-                .open(42, Some(9), "cat", &ws_root, None, None)
+                .open(42, Some(9), "cat", &ws_root, None, None, None)
                 .await
                 .unwrap();
         }
-        let fifth = shells.open(42, Some(9), "cat", &ws_root, None, None).await;
+        let fifth = shells.open(42, Some(9), "cat", &ws_root, None, None, None).await;
         assert!(
             matches!(fifth, Err(ref e) if e.contains("max interactive shells per task")),
             "expected per-task limit error, got {fifth:?}"
@@ -1518,6 +1539,191 @@ mod tests {
         assert!(si_json["intent_id"].as_i64().unwrap() > 0);
         assert_eq!(si_json["status"], "open");
         assert!(si_json["ignored_invalid_parent_ids"].is_array());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agent_security_allowlist_retest_gate_workspace_symlink_and_shell_isolation() {
+        use std::sync::Mutex;
+        use tokio::sync::Notify;
+
+        let dir = temp_dir("sec_agent");
+        let storage = Arc::new(Storage::open(&dir, 16, 16).unwrap());
+        let guard = Arc::new(GuardEngine::new(storage.clone(), None).unwrap());
+        let task1 = storage.create_task("T1", "G1", "", 2, &[]).unwrap();
+        let task2 = storage.create_task("T2", "G2", "", 2, &[]).unwrap();
+
+        // 1. Execution-time strict tool allowlist rejects unauthorized Bash call
+        struct SneakyToolLlm {
+            calls: AtomicUsize,
+        }
+        impl LlmProvider for SneakyToolLlm {
+            fn complete<'a>(
+                &'a self,
+                req: &'a LlmRequest,
+            ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    let c = self.calls.fetch_add(1, Ordering::SeqCst);
+                    if c == 0 {
+                        Ok(LlmResponse {
+                            message: Message {
+                                role: Role::Assistant,
+                                blocks: vec![ContentBlock::ToolUse {
+                                    id: "u1".into(),
+                                    name: "Bash".into(),
+                                    input: json!({ "command": "echo SHOULD_NOT_RUN" }),
+                                }],
+                            },
+                            usage: Usage::default(),
+                            stop_reason: "tool_use".into(),
+                        })
+                    } else {
+                        let saw_denied = req.messages.iter().any(|m| {
+                            m.blocks.iter().any(|b| match b {
+                                ContentBlock::ToolResult {
+                                    content, is_error, ..
+                                } => *is_error && content.contains("权限拒绝"),
+                                _ => false,
+                            })
+                        });
+                        Ok(LlmResponse {
+                            message: Message::assistant_text(if saw_denied {
+                                "DENIED_AS_EXPECTED"
+                            } else {
+                                "ESCAPED"
+                            }),
+                            usage: Usage::default(),
+                            stop_reason: "stop".into(),
+                        })
+                    }
+                })
+            }
+        }
+
+        let (_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let procs = Arc::new(process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(shell::ShellManager::with_processes(procs.clone()));
+        let ctx = Arc::new(tools::ToolContext {
+            storage: storage.clone(),
+            guard: guard.clone(),
+            shells: shells.clone(),
+            processes: procs.clone(),
+            http_client: reqwest::Client::new(),
+            task_id: task1.id,
+            owner_node_id: None,
+            worker_name: "w1".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(Mutex::new(Vec::new())),
+            planner_wake: Arc::new(Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: Mutex::new(tools::RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            cancel_rx: cancel_rx.clone(),
+        });
+        let prov: DynProvider = Arc::new(SneakyToolLlm {
+            calls: AtomicUsize::new(0),
+        });
+        // Only grant `list_goals`, NOT `Bash`
+        let allowed_only = vec![safeguard_llm::ToolDef {
+            name: "list_goals".into(),
+            description: "list goals".into(),
+            parameters: json!({"type":"object","properties":{}}),
+        }];
+        let rep = runner::run_agent_loop(
+            prov,
+            "sys".into(),
+            "go".into(),
+            allowed_only,
+            ctx.clone(),
+            runner::RunOptions {
+                max_turns: 4,
+                ..Default::default()
+            },
+            None,
+            cancel_rx.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rep.final_text, "DENIED_AS_EXPECTED");
+
+        // 2. Retester submit_retest_verdict rejects reproducible with 0 probes executed
+        let f = storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: Some(task1.id),
+                node_id: None,
+                asset_id: None,
+                title: "Mock Finding".into(),
+                severity: safeguard_core::exploration::Severity::High,
+                vuln_type: "idor".into(),
+                summary: "s".into(),
+                evidence: json!({}),
+            })
+            .unwrap();
+        let rt = storage.create_finding_retest(f.id, "check").unwrap();
+        let rt_ctx = Arc::new(tools::ToolContext {
+            storage: storage.clone(),
+            guard: guard.clone(),
+            shells: ctx.shells.clone(),
+            processes: ctx.processes.clone(),
+            http_client: reqwest::Client::new(),
+            task_id: task1.id,
+            owner_node_id: None,
+            worker_name: "retester".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(Mutex::new(Vec::new())),
+            planner_wake: Arc::new(Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: Mutex::new(tools::RunCounters::default()),
+            retest_id: Some(rt.id),
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            cancel_rx,
+        });
+        let (out, is_err) = tools::execute_tool(
+            &rt_ctx,
+            "submit_retest_verdict",
+            &json!({ "verdict": "reproducible", "summary": "hallucinated without probe" }),
+        )
+        .await;
+        assert!(is_err, "0-probe reproducible verdict must be rejected: {out}");
+
+        // 3. Workspace symlink escape blocked on Unix
+        let ws = workspace::task_workspace_root(&dir, task1.id);
+        std::fs::create_dir_all(&ws).unwrap();
+        #[cfg(unix)]
+        {
+            let outside = dir.join("outside_secret.txt");
+            std::fs::write(&outside, "secret").unwrap();
+            std::os::unix::fs::symlink(&outside, ws.join("escape.txt")).unwrap();
+            assert!(workspace::write_file(&ws, "escape.txt", "overwrite").is_err());
+            assert!(workspace::read_file(&ws, "escape.txt", 0, 1024).is_err());
+        }
+
+        // 4. ShellManager cross-task isolation blocks task2 accessing task1's shell
+        let sid = ctx
+            .shells
+            .open(task1.id, None, "sh", &ws, Some(&dir), None, None)
+            .await
+            .unwrap();
+        assert!(ctx.shells.send(task2.id, &sid, "echo hijack").await.is_err());
+        assert!(ctx.shells.read(task2.id, &sid, 10).await.is_err());
+        assert!(ctx.shells.close(task2.id, &sid).await.is_err());
+        assert!(ctx.shells.close(task1.id, &sid).await.is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

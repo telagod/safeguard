@@ -100,15 +100,17 @@ pub async fn enrich_assets(
             .map_err(|e| e.to_string())?
     };
 
-    let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 128)));
+    let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 32)));
+    let bl = storage.blacklist_index().clone();
     let mut futs = FuturesUnordered::new();
 
     for asset in targets {
         let sem_c = sem.clone();
         let http_c = http.clone();
+        let bl_c = bl.clone();
         futs.push(tokio::spawn(async move {
             let _permit = sem_c.acquire().await.ok()?;
-            probe_one(http_c, asset).await
+            probe_one(http_c, bl_c, asset).await
         }));
     }
 
@@ -138,26 +140,61 @@ pub async fn enrich_assets(
     Ok(report)
 }
 
+async fn read_capped_body(mut resp: reqwest::Response, cap: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remain = cap.saturating_sub(out.len());
+        if remain == 0 {
+            break;
+        }
+        let take = chunk.len().min(remain);
+        out.extend_from_slice(&chunk[..take]);
+        if out.len() >= cap {
+            break;
+        }
+    }
+    Some(out)
+}
+
 async fn probe_one(
     http: Client,
+    blacklist: Arc<safeguard_core::scope::AssetBlacklistIndex>,
     asset: safeguard_core::asset::Asset,
 ) -> Option<(AssetInput, bool, bool)> {
-    let host = asset.host.clone();
-    if host.is_empty() {
+    let host = asset.host.trim().to_string();
+    if host.is_empty() || host.contains('@') || host.contains('/') || host.contains(char::is_whitespace) {
+        return None;
+    }
+    if blacklist.check_target(&host, None).is_some() {
         return None;
     }
 
     let mut ip = asset.ip.clone().unwrap_or_default();
     let mut dns_ok = false;
+    let mut resolved_ips = Vec::new();
+    if let Some(parsed) = safeguard_core::scope::parse_ip_flexible(&host) {
+        resolved_ips.push(parsed);
+    } else if !ip.is_empty()
+        && let Some(parsed) = safeguard_core::scope::parse_ip_flexible(&ip)
+    {
+        resolved_ips.push(parsed);
+    }
     if ip.is_empty() && matches!(asset.kind, AssetKind::RootDomain | AssetKind::Subdomain | AssetKind::Service) {
         let lookup_port = if asset.port > 0 { asset.port } else { 80 };
-        if let Ok(Ok(mut addrs)) =
+        if let Ok(Ok(addrs)) =
             tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((host.as_str(), lookup_port))).await
-            && let Some(first) = addrs.next()
         {
-            ip = first.ip().to_string();
-            dns_ok = true;
+            for addr in addrs {
+                resolved_ips.push(addr.ip());
+            }
+            if let Some(&first_ip) = resolved_ips.first() {
+                ip = first_ip.to_string();
+                dns_ok = true;
+            }
         }
+    }
+    if blacklist.check_host_and_ips(&host, &resolved_ips, None).is_some() {
+        return None;
     }
 
     let mut status_code = asset.status_code;
@@ -173,6 +210,11 @@ async fn probe_one(
         } else {
             "http"
         };
+        let host_fmt = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.clone()
+        };
         let port_suffix = if (scheme == "http" && asset.port == 80)
             || (scheme == "https" && asset.port == 443)
             || asset.port == 0
@@ -181,8 +223,17 @@ async fn probe_one(
         } else {
             format!(":{}", asset.port)
         };
-        let path = if asset.path.is_empty() { "/" } else { &asset.path };
-        let url = format!("{scheme}://{host}{port_suffix}{path}");
+        let clean_path = if asset.path.is_empty() {
+            "/".to_string()
+        } else if asset.path.starts_with('/') {
+            asset.path.clone()
+        } else {
+            format!("/{}", asset.path)
+        };
+        let url = format!("{scheme}://{host_fmt}{port_suffix}{clean_path}");
+        if blacklist.check_target(&host, Some(&url)).is_some() {
+            return None;
+        }
 
         if let Ok(Ok(resp)) =
             tokio::time::timeout(Duration::from_secs(8), http.get(&url).send()).await
@@ -200,9 +251,11 @@ async fn probe_one(
             {
                 techs.push(xpb.to_string());
             }
-            if let Ok(bytes) = resp.bytes().await {
+            if let Ok(Some(bytes)) =
+                tokio::time::timeout(Duration::from_secs(6), read_capped_body(resp, 64 * 1024)).await
+            {
                 props.content_length = Some(bytes.len() as i64);
-                let snippet = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]);
+                let snippet = String::from_utf8_lossy(&bytes);
                 if let Some(t) = extract_html_title(&snippet) {
                     title = t;
                 }
@@ -211,13 +264,16 @@ async fn probe_one(
             props.technologies = techs;
 
             // Fetch /favicon.ico for MMH3 fingerprint
-            let fav_url = format!("{scheme}://{host}{port_suffix}/favicon.ico");
+            let fav_url = format!("{scheme}://{host_fmt}{port_suffix}/favicon.ico");
             if let Ok(Ok(fav_resp)) =
                 tokio::time::timeout(Duration::from_secs(4), http.get(&fav_url).send()).await
                 && fav_resp.status().is_success()
-                && let Ok(fav_bytes) = fav_resp.bytes().await
+                && let Ok(Some(fav_bytes)) = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    read_capped_body(fav_resp, 512 * 1024),
+                )
+                .await
                 && !fav_bytes.is_empty()
-                && fav_bytes.len() <= 512 * 1024
             {
                 props.favicon_mmh3 = favicon_mmh3(&fav_bytes);
             }
@@ -225,23 +281,7 @@ async fn probe_one(
     }
 
     if !dns_ok && !http_ok {
-        return Some((
-            AssetInput {
-                kind: asset.kind,
-                host,
-                ip,
-                port: asset.port,
-                proto_or_method: asset.proto_or_method,
-                path: asset.path,
-                status_code,
-                title,
-                company_id: asset.company_id,
-                props,
-                ..Default::default()
-            },
-            false,
-            false,
-        ));
+        return None;
     }
 
     Some((

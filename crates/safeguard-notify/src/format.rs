@@ -1,7 +1,15 @@
 use serde_json::{Map, Value};
 
 const SECRET_KEYS: &[&str] = &["secret", "webhook_url", "bot_token", "smtp_pass", "headers"];
-const TARGET_KEYS: &[&str] = &["webhook_url", "url", "smtp_host", "chat_id"];
+const TARGET_KEYS: &[&str] = &[
+    "webhook_url",
+    "url",
+    "api_base",
+    "smtp_host",
+    "smtp_port",
+    "starttls",
+    "chat_id",
+];
 
 /// Collapse to single line and escape markdown link/image/formatting metacharacters at render exit.
 pub fn escape_markdown(raw: &str) -> String {
@@ -58,7 +66,50 @@ pub fn truncate_telegram_html(html: &str, max_bytes: usize) -> String {
     {
         cut = amp;
     }
-    html[..cut].to_string()
+    let mut out = html[..cut].to_string();
+    // Track open Telegram HTML tags in a LIFO stack so closing tags are properly nested.
+    let mut stack: Vec<&'static str> = Vec::new();
+    let bytes = out.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<'
+            && let Some(rel_end) = out[i..].find('>')
+        {
+            let tag_body = out[i + 1..i + rel_end].trim();
+            if let Some(closing) = tag_body.strip_prefix('/') {
+                let name = closing.trim().to_ascii_lowercase();
+                if let Some(pos) = stack.iter().rposition(|t| *t == name) {
+                    stack.truncate(pos);
+                }
+            } else if !tag_body.ends_with('/') {
+                let name = tag_body
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let tracked = match name.as_str() {
+                    "pre" => Some("pre"),
+                    "code" => Some("code"),
+                    "b" => Some("b"),
+                    "i" => Some("i"),
+                    "a" => Some("a"),
+                    _ => None,
+                };
+                if let Some(t) = tracked {
+                    stack.push(t);
+                }
+            }
+            i += rel_end + 1;
+            continue;
+        }
+        i += 1;
+    }
+    while let Some(tag) = stack.pop() {
+        out.push_str("</");
+        out.push_str(tag);
+        out.push('>');
+    }
+    out
 }
 
 pub fn mask_secret(val: &str) -> String {
@@ -85,6 +136,13 @@ pub fn mask_channel_config(cfg: &Value) -> Value {
         } else if SECRET_KEYS.contains(&k.as_str()) {
             let s = v.as_str().unwrap_or_default();
             out.insert(k.clone(), Value::String(mask_secret(s)));
+        } else if k == "url" {
+            let s = v.as_str().unwrap_or_default();
+            if s.contains('?') || s.contains('@') {
+                out.insert(k.clone(), Value::String(mask_secret(s)));
+            } else {
+                out.insert(k.clone(), v.clone());
+            }
         } else {
             out.insert(k.clone(), v.clone());
         }
@@ -117,10 +175,36 @@ pub fn merge_channel_config_safe(old_cfg: &Value, new_cfg: &Value) -> Result<Val
     }
 
     let target_changed = TARGET_KEYS.iter().any(|tk| {
-        let old_v = old_map.get(*tk).and_then(|v| v.as_str()).unwrap_or("");
-        let new_v = new_map.get(*tk).and_then(|v| v.as_str()).unwrap_or(old_v);
-        !old_v.is_empty() && !new_v.is_empty() && old_v != new_v && !new_v.contains("****")
+        let is_secret_target = SECRET_KEYS.contains(tk);
+        let old_val = old_map.get(*tk);
+        let Some(new_val) = new_map.get(*tk) else {
+            return false;
+        };
+        // Only secret target fields (`webhook_url`) may carry a masked placeholder when unchanged.
+        if is_secret_target && new_val.as_str().is_some_and(|s| s.contains("****")) {
+            return false;
+        }
+        // Empty -> non-empty addition (e.g. adding `webhook_url` over existing `url`) also changes target!
+        let old_norm = old_val.map(normalize_target_val).unwrap_or_default();
+        let new_norm = normalize_target_val(new_val);
+        if new_norm.is_empty() {
+            return false;
+        }
+        old_norm != new_norm
     });
+
+    // Reject masked sentinel strings on non-secret target fields to prevent confusion.
+    for tk in TARGET_KEYS {
+        if !SECRET_KEYS.contains(tk)
+            && *tk != "url"
+            && new_map
+                .get(*tk)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.contains("****"))
+        {
+            return Err(format!("目标字段 '{tk}' 不能包含脱敏占位符"));
+        }
+    }
 
     let mut merged = Map::new();
     for (k, v) in new_map {
@@ -155,4 +239,12 @@ pub fn merge_channel_config_safe(old_cfg: &Value, new_cfg: &Value) -> Result<Val
     }
 
     Ok(Value::Object(merged))
+}
+
+fn normalize_target_val(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.trim().to_string(),
+        other => other.to_string(),
+    }
 }

@@ -662,7 +662,8 @@ pub fn extract_deterministic_loot_items(
             verify_cmd = pick_evidence_field(&f.evidence, &["verify_cmd", "command", "curl", "poc"]);
         }
         if verify_cmd.is_empty() && !target.is_empty() {
-            verify_cmd = format!("curl -isk '{target}'");
+            let safe_target = target.replace('\'', "'\"'\"'").replace(['\r', '\n'], "");
+            verify_cmd = format!("curl -isk '{safe_target}'");
         }
 
         let mut capability = pick_evidence_field(rt_ev, &["capability", "impact"]);
@@ -677,8 +678,7 @@ pub fn extract_deterministic_loot_items(
 
         let verify_status = if rt_ok {
             "retest_verified"
-        } else if f.status == "confirmed" || matches!(f.severity, Severity::Critical | Severity::High)
-        {
+        } else if f.status == "confirmed" {
             "observed_usable"
         } else {
             "unverified"
@@ -820,20 +820,23 @@ fn build_deterministic_plain_report(
     }
     if how_lines.is_empty() {
         for f in findings.iter().take(4) {
+            let safe_title = f.title.replace(['\r', '\n'], " ");
             if let Some(url) = f
                 .evidence
                 .get("url")
                 .or_else(|| f.evidence.get("endpoint"))
                 .and_then(|v| v.as_str())
             {
-                how_lines.push(format!("# 复现 #{}: {}\ncurl -isk '{}'", f.id, f.title, url));
+                let safe_url = url.replace('\'', "'\"'\"'").replace(['\r', '\n'], "");
+                how_lines.push(format!("# 复现 #{}: {safe_title}\ncurl -isk '{safe_url}'", f.id));
             } else if let Some(cmd) = f.evidence.get("command").and_then(|v| v.as_str()) {
-                how_lines.push(format!("# 复现 #{}: {}\n{}", f.id, f.title, cmd));
+                how_lines.push(format!("# 复现 #{}: {safe_title}\n{}", f.id, cmd));
             }
         }
     }
     if how_lines.is_empty() {
         for a in assets.iter().take(4) {
+            let safe_host = a.host.replace('\'', "'\"'\"'").replace(['\r', '\n'], "");
             if matches!(a.proto_or_method.as_str(), "http" | "https" | "GET" | "POST")
                 || matches!(a.port, 80 | 443 | 8080 | 8443)
             {
@@ -843,17 +846,15 @@ fn build_deterministic_plain_report(
                     "http"
                 };
                 let p = if a.path.is_empty() { "/" } else { &a.path };
+                let safe_p = p.replace('\'', "'\"'\"'").replace(['\r', '\n'], "");
                 how_lines.push(format!(
-                    "curl -iskL '{}://{}:{}{}' | head -n 30",
-                    scheme,
-                    a.host,
+                    "curl -iskL '{scheme}://{safe_host}:{}{safe_p}' | head -n 30",
                     a.port.max(80),
-                    p
                 ));
             } else if a.port == 6379 {
-                how_lines.push(format!("redis-cli -h {} -p {} INFO", a.host, a.port));
+                how_lines.push(format!("redis-cli -h '{safe_host}' -p {} INFO", a.port));
             } else if a.port > 0 {
-                how_lines.push(format!("nc -vz {} {}", a.host, a.port));
+                how_lines.push(format!("nc -vz '{safe_host}' {}", a.port));
             }
         }
     }

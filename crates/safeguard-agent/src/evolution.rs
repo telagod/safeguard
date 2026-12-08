@@ -304,8 +304,19 @@ pub fn apply_evolution_proposal(
             } else {
                 prop.target_key.trim()
             };
+            let existing_wrapup = storage
+                .get_agent(key)
+                .ok()
+                .flatten()
+                .map(|a| a.wrapup_prompt)
+                .unwrap_or_default();
             storage
-                .save_agent_prompt(key, &prop.after_text, "", &format!("evo#{}: {}", prop.id, prop.title))
+                .save_agent_prompt(
+                    key,
+                    &prop.after_text,
+                    &existing_wrapup,
+                    &format!("evo#{}: {}", prop.id, prop.title),
+                )
                 .map_err(|e| e.to_string())?;
         }
         "script_create" | "script_improve" => {

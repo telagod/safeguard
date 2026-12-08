@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use arc_swap::ArcSwapOption;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use dashmap::DashMap;
 use futures_util::future::BoxFuture;
 use reqwest::Client;
@@ -65,7 +65,7 @@ pub struct ExplorationEngine {
     data_dir: PathBuf,
     provider: ArcSwapOption<DynProvider>,
     profile_providers: DashMap<i64, DynProvider>,
-    http_client: Client,
+    http_client: Arc<ArcSwap<Client>>,
     skill_dir: PathBuf,
     proxy_addr: Arc<Mutex<Option<String>>>,
     ca_pem_path: Arc<Mutex<Option<PathBuf>>>,
@@ -73,6 +73,7 @@ pub struct ExplorationEngine {
     traffic_capture: AtomicBool,
     events: Option<broadcast::Sender<ServerEvent>>,
     runtimes: Arc<DashMap<i64, TaskRuntime>>,
+    starting_tasks: DashMap<i64, ()>,
     queued_tasks: Mutex<VecDeque<i64>>,
     max_concurrent_tasks: AtomicUsize,
     intent_steer: DashMap<i64, mpsc::Sender<String>>,
@@ -107,10 +108,7 @@ impl ExplorationEngine {
             data_dir,
             provider: ArcSwapOption::empty(),
             profile_providers: DashMap::new(),
-            http_client: Client::builder()
-                .timeout(Duration::from_secs(30))
-                .build()
-                .expect("http client"),
+            http_client: Arc::new(ArcSwap::from_pointee(build_agent_http_client(None, None))),
             skill_dir,
             proxy_addr: Arc::new(Mutex::new(None)),
             ca_pem_path: Arc::new(Mutex::new(None)),
@@ -118,6 +116,7 @@ impl ExplorationEngine {
             traffic_capture: AtomicBool::new(true),
             events,
             runtimes: Arc::new(DashMap::new()),
+            starting_tasks: DashMap::new(),
             queued_tasks: Mutex::new(VecDeque::new()),
             max_concurrent_tasks: AtomicUsize::new(4),
             intent_steer: DashMap::new(),
@@ -153,7 +152,7 @@ impl ExplorationEngine {
             return;
         };
         let storage = self.storage.clone();
-        let http = self.http_client.clone();
+        let http_swap = self.http_client.clone();
         let runtimes = self.runtimes.clone();
         tokio::spawn(async move {
             while let Some(first) = rx.recv().await {
@@ -173,8 +172,9 @@ impl ExplorationEngine {
                     continue;
                 }
                 let batch: Vec<i64> = ids.into_iter().collect();
+                let http = (*http_swap.load_full()).clone();
                 if let Err(e) =
-                    crate::enrich::enrich_assets(storage.clone(), http.clone(), Some(batch), 64, 8)
+                    crate::enrich::enrich_assets(storage.clone(), http, Some(batch), 64, 8)
                         .await
                 {
                     warn!(error = %e, "background auto-enrich batch failed");
@@ -264,13 +264,25 @@ impl ExplorationEngine {
         (None, None)
     }
 
+    pub fn current_http_client(&self) -> Client {
+        (*self.http_client.load_full()).clone()
+    }
+
+    fn rebuild_http_client(&self) {
+        let (proxy_addr, ca_pem) = self.proxy_settings();
+        let client = build_agent_http_client(proxy_addr.as_deref(), ca_pem.as_deref());
+        self.http_client.store(Arc::new(client));
+    }
+
     pub fn set_global_proxy(&self, proxy: Option<String>) {
-        *self.global_proxy.lock().expect("global proxy lock") =
+        *self.global_proxy.lock().unwrap_or_else(|e| e.into_inner()) =
             proxy.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.rebuild_http_client();
     }
 
     pub fn set_traffic_capture(&self, enabled: bool) {
         self.traffic_capture.store(enabled, Ordering::Relaxed);
+        self.rebuild_http_client();
     }
 
     pub fn skill_dir(&self) -> &PathBuf {
@@ -278,7 +290,14 @@ impl ExplorationEngine {
     }
 
     pub fn queued_len(&self) -> usize {
-        self.queued_tasks.lock().expect("queue lock").len()
+        self.queued_tasks.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn enqueue_persisted_task(&self, task_id: i64) {
+        let mut q = self.queued_tasks.lock().unwrap_or_else(|e| e.into_inner());
+        if !q.contains(&task_id) {
+            q.push_back(task_id);
+        }
     }
 
     pub fn set_provider(&self, provider: Option<DynProvider>) {
@@ -293,8 +312,9 @@ impl ExplorationEngine {
     }
 
     pub fn set_proxy(&self, addr: Option<String>, ca_pem: Option<PathBuf>) {
-        *self.proxy_addr.lock().expect("proxy lock") = addr;
-        *self.ca_pem_path.lock().expect("ca lock") = ca_pem;
+        *self.proxy_addr.lock().unwrap_or_else(|e| e.into_inner()) = addr;
+        *self.ca_pem_path.lock().unwrap_or_else(|e| e.into_inner()) = ca_pem;
+        self.rebuild_http_client();
     }
 
     pub fn wake_planner(&self, task_id: i64) {
@@ -304,11 +324,26 @@ impl ExplorationEngine {
     }
 
     pub async fn start_task(self: &Arc<Self>, task_id: i64) -> safeguard_storage::Result<()> {
-        *self.self_weak.lock().expect("weak lock") = Some(Arc::downgrade(self));
+        *self.self_weak.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(self));
         self.ensure_enricher_started();
         if self.deleting_tasks.contains_key(&task_id) {
             return Ok(());
         }
+        if self.runtimes.contains_key(&task_id) {
+            self.wake_planner(task_id);
+            return Ok(());
+        }
+        // Atomic per-task reservation prevents duplicate concurrent runtime launches.
+        if self.starting_tasks.insert(task_id, ()).is_some() {
+            return Ok(());
+        }
+        struct StartGuard<'a>(&'a DashMap<i64, ()>, i64);
+        impl Drop for StartGuard<'_> {
+            fn drop(&mut self) {
+                self.0.remove(&self.1);
+            }
+        }
+        let _start_guard = StartGuard(&self.starting_tasks, task_id);
         if self.runtimes.contains_key(&task_id) {
             self.wake_planner(task_id);
             return Ok(());
@@ -326,7 +361,7 @@ impl ExplorationEngine {
         if self.runtimes.len() >= cap {
             self.storage
                 .update_task_status(task_id, TaskStatus::Queued)?;
-            let mut q = self.queued_tasks.lock().expect("queue lock");
+            let mut q = self.queued_tasks.lock().unwrap_or_else(|e| e.into_inner());
             if !q.contains(&task_id) {
                 q.push_back(task_id);
             }
@@ -555,6 +590,7 @@ impl ExplorationEngine {
         }
         self.processes.reap_task(task_id).await;
         self.processes.remove_task_cgroup(task_id);
+        self.decomposed_tasks.remove(&task_id);
         let _ = self.storage.reset_running_intents(task_id);
         self.promote_queued().await;
         Ok(())
@@ -571,7 +607,11 @@ impl ExplorationEngine {
             let fallback = format!("继续深化验证：{}", task.goal);
             let _ = self.storage.reopen_latest_goal_or_create(task_id, &fallback);
         }
-        let _ = self.storage.reset_running_intents(task_id);
+        // Only reset running intents when no live runtime owns them; resetting while workers are
+        // actively executing causes double-claiming and intent DashMap collisions.
+        if !self.runtimes.contains_key(&task_id) {
+            let _ = self.storage.reset_running_intents(task_id);
+        }
         self.storage
             .update_task_status(task_id, TaskStatus::Running)?;
         if let Some(bus) = &self.events {
@@ -1123,6 +1163,7 @@ impl ExplorationEngine {
         mut paused_rx: watch::Receiver<bool>,
     ) {
         let mut last_fp: Option<u64> = None;
+        let mut last_directives: Option<(usize, usize)> = None;
         let mut planner_messages: Vec<Message> = Vec::new();
         let mut planner_epoch_rounds: usize = 0;
         let mut planner_prefix_fp: u64 = 0;
@@ -1164,8 +1205,11 @@ impl ExplorationEngine {
             // or graph fingerprint has not changed since last planning round.
             let mut skip_round = false;
             if let Ok(snap) = self.storage.planner_state_snapshot(task_id) {
-                if self.token_opt.planner_idle_skip() && task.round_no > 0 {
-                    let backlog_full = snap.open_intents >= task.max_workers.saturating_mul(2).max(4);
+                let cur_directives = (snap.hints_count, snap.goals_open);
+                let directives_changed = last_directives.is_some_and(|prev| prev != cur_directives);
+                if self.token_opt.planner_idle_skip() && task.round_no > 0 && !directives_changed {
+                    let backlog_full =
+                        snap.open_intents >= task.max_workers.saturating_mul(2).max(4);
                     let unchanged_with_work = Some(snap.fingerprint) == last_fp
                         && (snap.open_intents > 0 || snap.running_intents > 0);
                     if backlog_full || unchanged_with_work {
@@ -1174,6 +1218,7 @@ impl ExplorationEngine {
                     }
                 }
                 last_fp = Some(snap.fingerprint);
+                last_directives = Some(cur_directives);
             }
 
             if !skip_round {
@@ -1353,7 +1398,7 @@ impl ExplorationEngine {
                                             eng_cleanup.storage.clone(),
                                             eng_cleanup.guard.clone(),
                                             eng_cleanup.processes.clone(),
-                                            eng_cleanup.http_client.clone(),
+                                            eng_cleanup.current_http_client(),
                                             p.clone(),
                                             Some(task_id),
                                             3,
@@ -1621,6 +1666,26 @@ impl ExplorationEngine {
                 }
             });
 
+            // RAII drop guard guarantees DashMap cleanup & forwarder abort even if worker_loop is aborted.
+            struct IntentCleanupGuard<'a> {
+                eng: &'a ExplorationEngine,
+                intent_id: i64,
+                fwd_abort: tokio::task::AbortHandle,
+            }
+            impl Drop for IntentCleanupGuard<'_> {
+                fn drop(&mut self) {
+                    self.fwd_abort.abort();
+                    self.eng.running_workers.remove(&self.intent_id);
+                    self.eng.intent_steer.remove(&self.intent_id);
+                    self.eng.intent_cancel.remove(&self.intent_id);
+                }
+            }
+            let _intent_guard = IntentCleanupGuard {
+                eng: &self,
+                intent_id: intent.id,
+                fwd_abort: fwd_handle.abort_handle(),
+            };
+
             let mut steer_opt = Some(steer_rx);
             let mut last_res = None;
             for attempt in 0..3u64 {
@@ -1677,10 +1742,7 @@ impl ExplorationEngine {
                 }
             }
 
-            fwd_handle.abort();
-            self.running_workers.remove(&intent.id);
-            self.intent_steer.remove(&intent.id);
-            self.intent_cancel.remove(&intent.id);
+            drop(_intent_guard);
             self.shells.close_for_intent(intent.id).await;
             self.processes.reap_intent(intent.id).await;
 
@@ -1740,7 +1802,7 @@ impl ExplorationEngine {
             guard: self.guard.clone(),
             shells: self.shells.clone(),
             processes: self.processes.clone(),
-            http_client: self.http_client.clone(),
+            http_client: self.current_http_client(),
             task_id,
             owner_node_id,
             worker_name: worker_name.to_string(),
@@ -1905,4 +1967,37 @@ fn compute_prefix_fp(sys: &str, tools: &[ToolDef]) -> u64 {
         t.parameters.to_string().hash(&mut h);
     }
     h.finish()
+}
+
+fn build_agent_http_client(proxy: Option<&str>, ca_pem: Option<&std::path::Path>) -> Client {
+    let mut builder = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30));
+    if let Some(p) = proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        let proxy_url = if p.starts_with("http://")
+            || p.starts_with("https://")
+            || p.starts_with("socks5://")
+            || p.starts_with("socks5h://")
+        {
+            p.to_string()
+        } else {
+            format!("http://{p}")
+        };
+        if let Ok(rp) = reqwest::Proxy::all(&proxy_url) {
+            builder = builder.proxy(rp);
+        }
+    }
+    if let Some(ca) = ca_pem
+        && let Ok(pem) = std::fs::read(ca)
+        && let Ok(cert) = reqwest::Certificate::from_pem(&pem)
+    {
+        builder = builder.add_root_certificate(cert);
+    }
+    builder.build().unwrap_or_else(|_| {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("fallback http client")
+    })
 }

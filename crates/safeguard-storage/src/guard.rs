@@ -112,7 +112,7 @@ impl Storage {
                     priority: 80,
                     match_target: "tool_input",
                     match_type: "regex",
-                    pattern: r#"(?i)(?:-X\s*['"]?DELETE\b|requests\.delete\(|method\s*[:=]\s*['"]DELETE['"])"#,
+                    pattern: r#"(?i)(?:(?:-X|--request)\s*['"]?DELETE\b|requests\.delete\(|['"]?method['"]?\s*[:=]\s*['"]DELETE['"])"#,
                     action: "deny",
                     message: "禁止调用 HTTP DELETE 破坏性方法",
                 },
@@ -159,7 +159,7 @@ impl Storage {
                     priority: 95,
                     match_target: "shell_command",
                     match_type: "regex",
-                    pattern: r#"(?i)(?:^|[\s;&|(`"'])(?:(?:docker|podman|nerdctl)\s+(?:run|exec|compose|start)\b|qemu-system-[a-z0-9_]+|emulator\b[^\n]*-avd\b|virsh\s+start\b|vboxmanage\s+startvm\b|systemd-run\b|crontab\b|at\s+(?:now|\d|midnight|noon|teatime))"#,
+                    pattern: r#"(?i)(?:^|[\s;&|(`"'/])(?:(?:docker|podman|nerdctl)\s+(?:run|exec|compose|start)\b|qemu-system-[a-z0-9_]+|emulator\b[^\n]*-avd\b|virsh\s+start\b|vboxmanage\s+startvm\b|systemd-run\b|crontab\b|at\s+(?:now|\d|midnight|noon|teatime))"#,
                     action: "deny",
                     message: "禁止启动逃逸进程沙箱边界的外部容器、虚拟机或系统计划任务",
                 },
@@ -169,13 +169,42 @@ impl Storage {
                     priority: 85,
                     match_target: "shell_command",
                     match_type: "regex",
-                    pattern: r#"(?i)(?:^|[\s;&|(`"'])(?:nohup|setsid|disown|screen\s+-[a-z]*d|tmux\s+(?:new|new-session|start-server))(?:\s|$)"#,
+                    pattern: r#"(?i)(?:^|[\s;&|(`"'/])(?:nohup|setsid|disown|screen\s+-[a-z]*d|tmux\s+(?:new|new-session|start-server))(?:\s|$)"#,
                     action: "deny",
                     message: "禁止使用 nohup/setsid/disown/screen/tmux 脱离沙箱托管后台进程",
                 },
             ];
             self.insert_builtin_rules(&builtins_v2)?;
             self.set_setting("intercept_rules_seeded_v2", "done")?;
+        }
+
+        if self.get_setting("intercept_rules_hardened_v3")?.as_deref() != Some("done") {
+            let now = Self::now_ts();
+            self.with_writer(|conn| {
+                let _ = conn.execute(
+                    "UPDATE intercept_rules SET pattern = ?1, updated_at = ?2 WHERE name = '[内置] HTTP DELETE 方法'",
+                    params![
+                        r#"(?i)(?:(?:-X|--request)\s*['"]?DELETE\b|requests\.delete\(|['"]?method['"]?\s*[:=]\s*['"]DELETE['"])"#,
+                        now
+                    ],
+                );
+                let _ = conn.execute(
+                    "UPDATE intercept_rules SET pattern = ?1, updated_at = ?2 WHERE name = '[内置] 逃逸隔离边界（容器/虚拟机/计划任务）'",
+                    params![
+                        r#"(?i)(?:^|[\s;&|(`"'/])(?:(?:docker|podman|nerdctl)\s+(?:run|exec|compose|start)\b|qemu-system-[a-z0-9_]+|emulator\b[^\n]*-avd\b|virsh\s+start\b|vboxmanage\s+startvm\b|systemd-run\b|crontab\b|at\s+(?:now|\d|midnight|noon|teatime))"#,
+                        now
+                    ],
+                );
+                let _ = conn.execute(
+                    "UPDATE intercept_rules SET pattern = ?1, updated_at = ?2 WHERE name = '[内置] 后台脱管进程原语（nohup/setsid/screen/tmux）'",
+                    params![
+                        r#"(?i)(?:^|[\s;&|(`"'/])(?:nohup|setsid|disown|screen\s+-[a-z]*d|tmux\s+(?:new|new-session|start-server))(?:\s|$)"#,
+                        now
+                    ],
+                );
+                Ok(())
+            })?;
+            self.set_setting("intercept_rules_hardened_v3", "done")?;
         }
 
         Ok(())
@@ -315,6 +344,13 @@ impl Storage {
     }
 
     pub fn decide_intercept_approval(&self, id: i64, status: &str) -> Result<bool> {
+        if !matches!(status, "allowed" | "denied" | "timeout") {
+            return Err(crate::error::StorageError::Core(
+                safeguard_core::CoreError::InvalidInput(format!(
+                    "invalid approval decision status: {status}"
+                )),
+            ));
+        }
         let now = Self::now_ts();
         self.with_writer(|conn| {
             Ok(conn.execute(

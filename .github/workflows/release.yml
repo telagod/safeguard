@@ -2,83 +2,112 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write # 创建 Release 需要
+  contents: write
 
 jobs:
-  # ① 前端静态导出（一次），产物给交叉编译各平台复用
-  frontend:
+  # ① Build & verify embedded React/Vite/Bun Web Console once
+  console:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
+      - name: Install web dependencies
         working-directory: web
-      - run: npm run build:static
+        run: bun install --frozen-lockfile
+      - name: Typecheck console
         working-directory: web
+        run: bun run typecheck
+      - name: Build and embed console assets
+        run: node web/build.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: web-dist
-          path: web/out
+          name: console-assets
+          path: |
+            crates/safeguard-server/console_dist
+            crates/safeguard-server/src/console_assets.rs
 
-  # ② 五平台交叉编译（内嵌前端）+ 打 zip
-  binaries:
-    needs: frontend
+  # ② Workspace verification (clippy + tests)
+  verify:
+    needs: console
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - { goos: linux, goarch: amd64 }
-          - { goos: linux, goarch: arm64 }
-          - { goos: darwin, goarch: amd64 }
-          - { goos: darwin, goarch: arm64 }
-          - { goos: windows, goarch: amd64 }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version: "1.26"
-          cache: true
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v4
         with:
-          name: web-dist
-          path: server/webui/dist
-      - name: Build and package with build.sh
+          name: console-assets
+          path: .
+      - name: Run cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run workspace tests
         env:
-          ARTEX_TARGET_OS: ${{ matrix.goos }}
-          ARTEX_TARGET_ARCH: ${{ matrix.goarch }}
-          ARTEX_BUILD_VERSION: ${{ github.ref_name }}
-          ARTEX_SKIP_FRONTEND: "1"
-          ARTEX_SKIP_NPM_CI: "1"
-          # UPX 自解压 ELF 在部分 Linux 内核、虚拟化和安全策略下会崩溃。
-          # Release 使用 Go linker 裁剪和 zip 压缩，优先保证可移植性。
-          ARTEX_COMPRESS: "0"
-          ARTEX_PACKAGE: "1"
-          ARTEX_PACKAGE_DIR: dist
+          NO_PROXY: 127.0.0.1,localhost
+          no_proxy: 127.0.0.1,localhost
+        run: cargo test --workspace
+
+  # ③ Build native release binaries across platforms
+  binaries:
+    needs: [console, verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: linux-amd64, ext: "" }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: darwin-arm64, ext: "" }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-amd64, ext: ".exe" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: console-assets
+          path: .
+      - name: Build release binary
+        run: cargo build --release --bin safeguard --target ${{ matrix.target }}
+      - name: Package release archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
-          ./build.sh --target "${ARTEX_TARGET_OS}/${ARTEX_TARGET_ARCH}"
-      - name: Smoke test Linux amd64 binary
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        run: dist/artex-linux-amd64/artex -h
+          mkdir -p dist/safeguard-${{ matrix.name }}
+          cp target/${{ matrix.target }}/release/safeguard dist/safeguard-${{ matrix.name }}/
+          cp -r skills dist/safeguard-${{ matrix.name }}/
+          cp README.md LICENSE dist/safeguard-${{ matrix.name }}/ 2>/dev/null || true
+          dist/safeguard-${{ matrix.name }}/safeguard --help
+          (cd dist && tar -czf safeguard-${{ matrix.name }}.tar.gz safeguard-${{ matrix.name }})
+      - name: Package release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/safeguard-${{ matrix.name }} | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/safeguard.exe dist/safeguard-${{ matrix.name }}/
+          Copy-Item -Recurse skills dist/safeguard-${{ matrix.name }}/
+          Compress-Archive -Path dist/safeguard-${{ matrix.name }} -DestinationPath dist/safeguard-${{ matrix.name }}.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: pkg-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: "dist/*.zip"
-      # Linux 生二进制单独上传，供 docker job 复用（免在镜像里重编前端+Go）
-      - if: matrix.goos == 'linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: bin-linux-${{ matrix.goarch }}
-          path: dist/artex-linux-${{ matrix.goarch }}/artex
+          name: pkg-${{ matrix.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
 
-  # ③ 汇总所有 zip → 创建 GitHub Release
+  # ④ Publish GitHub Release with SHA256SUMS
   release:
     needs: binaries
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -86,50 +115,13 @@ jobs:
           pattern: pkg-*
           merge-multiple: true
           path: dist
-      - name: Generate checksums
+      - name: Generate SHA256SUMS
         working-directory: dist
-        run: sha256sum *.zip > SHA256SUMS
+        run: sha256sum *.tar.gz *.zip > SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: |
+            dist/*.tar.gz
             dist/*.zip
             dist/SHA256SUMS
           generate_release_notes: true
-
-  # ④ 多架构镜像 → 推 Docker Hub（复用 binaries 编好的 Linux 二进制，
-  #    镜像里只装工具 + 放二进制；arm64 仅需模拟 apt 层，构建快很多）
-  docker:
-    needs: binaries
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4 # 取 Dockerfile 与 skills/
-      - uses: actions/download-artifact@v4
-        with:
-          name: bin-linux-amd64
-          path: dist/amd64
-      - uses: actions/download-artifact@v4
-        with:
-          name: bin-linux-arm64
-          path: dist/arm64
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: autumn27/artex
-          tags: |
-            type=ref,event=tag
-            type=raw,value=latest
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max

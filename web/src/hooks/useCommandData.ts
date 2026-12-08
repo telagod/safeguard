@@ -403,12 +403,27 @@ export function useCommandSseSync({
       const evType = String(ev.type || "");
       const curTid = selectedTaskIdRef.current;
 
+      if (evType === "resync") {
+        void queryClient.invalidateQueries({ queryKey: qk.tasks });
+        if (curTid) {
+          void queryClient.invalidateQueries({ queryKey: qk.taskOverview(curTid) });
+          void queryClient.invalidateQueries({ queryKey: qk.taskLoot(curTid) });
+          void refreshTaskActivityIncremental(curTid);
+        }
+        return;
+      }
+
       if (evType === "task_status") {
         const tid = Number(ev.task_id || 0);
         const st = String(ev.status || "");
         const ts = Number(ev.ts || Math.floor(Date.now() / 1000));
         if (tid && st) {
           const wakesTask = st === "running" || st === "queued";
+          const isTerminal =
+            st === "completed" || st === "stopped" || st === "failed" || st === "timeout";
+          if (isTerminal) {
+            useCommandStore.getState().pruneLiveTicker(tid);
+          }
           queryClient.setQueryData<Task[]>(qk.tasks, (prev = []) =>
             prev.map((t) =>
               t.id === tid
@@ -432,7 +447,8 @@ export function useCommandSseSync({
         const iid = Number(ev.intent_id || 0);
         if (!tid || !iid || curTid !== tid) return;
         const state = String(ev.state || "open");
-        const owner = String(ev.owner || "");
+        const hasOwnerField = Object.prototype.hasOwnProperty.call(ev, "owner");
+        const owner = String(ev.owner ?? "");
         const summaryText = String(ev.summary || "");
         const ts = Number(ev.ts || Math.floor(Date.now() / 1000));
         queryClient.setQueryData<TaskGraphOverview>(
@@ -447,7 +463,7 @@ export function useCommandSseSync({
                   ? {
                       ...it,
                       state,
-                      owner: owner || it.owner,
+                      owner: hasOwnerField ? owner : it.owner,
                       summary: summaryText || it.summary,
                     }
                   : it
@@ -472,7 +488,7 @@ export function useCommandSseSync({
         return;
       }
 
-      if (evType === "finding_created" || evType === "finding_added") {
+      if (evType === "finding_created") {
         const evTid = ev.task_id ? Number(ev.task_id) : null;
         if (curTid && (!evTid || evTid === curTid)) {
           const fid = Number(ev.finding_id || 0);
@@ -480,20 +496,14 @@ export function useCommandSseSync({
           const severity = String(ev.severity || "medium");
           const ts = Number(ev.ts || Math.floor(Date.now() / 1000));
           onMilestoneRef.current({ finding_id: fid, title, severity, ts });
-          if (feedTabRef.current === "loot") {
-            void queryClient.invalidateQueries({ queryKey: qk.taskLoot(curTid) });
-          }
+          void queryClient.invalidateQueries({ queryKey: qk.taskLoot(curTid) });
         }
         return;
       }
 
       if (evType === "report_generated") {
         const evTid = ev.task_id ? Number(ev.task_id) : null;
-        if (
-          curTid &&
-          feedTabRef.current === "loot" &&
-          (!evTid || evTid === curTid)
-        ) {
+        if (curTid && (!evTid || evTid === curTid)) {
           void queryClient.invalidateQueries({ queryKey: qk.taskLoot(curTid) });
         }
         return;

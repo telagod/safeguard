@@ -23,6 +23,8 @@ UA = "Mozilla/5.0 (spa-api-recon spider)"
 SKIP_EXT = re.compile(r'\.(css|png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|zip|mp4|webp|js)(\?|$)', re.I)
 API_HINT = re.compile(r'/(?:api|rest|service|ajax|action|do|rpc|graphql|v\d|admin|backend)\b', re.I)
 
+MAX_BODY_BYTES = 5 * 1024 * 1024
+
 def fetch(url, cookie):
     h = {"User-Agent": UA}
     if cookie: h["Cookie"] = cookie
@@ -30,9 +32,13 @@ def fetch(url, cookie):
         with urllib.request.urlopen(urllib.request.Request(url, headers=h), context=CTX, timeout=20) as r:
             ct = r.headers.get("Content-Type", "")
             if "html" not in ct and "xml" not in ct: return "", ct
-            return r.read().decode("utf-8", "ignore"), ct
+            return r.read(MAX_BODY_BYTES).decode("utf-8", "ignore"), ct
     except Exception:
         return "", ""
+
+def is_same_origin(url, origin_scheme, origin_netloc):
+    p = urllib.parse.urlparse(url)
+    return p.scheme.lower() == origin_scheme and p.netloc.lower() == origin_netloc
 
 class Page(HTMLParser):
     def __init__(self):
@@ -73,7 +79,10 @@ def main():
     args = ap.parse_args()
     base = args.base if args.base.startswith("http") else "https://" + args.base
     os.makedirs(args.outdir, exist_ok=True)
-    origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlparse(base))
+    parsed_base = urllib.parse.urlparse(base)
+    origin_scheme = parsed_base.scheme.lower()
+    origin_netloc = parsed_base.netloc.lower()
+    origin = f"{parsed_base.scheme}://{parsed_base.netloc}"
     inc = re.compile(args.include) if args.include else None
     exc = re.compile(args.exclude, re.I) if args.exclude else None
 
@@ -91,6 +100,7 @@ def main():
         links.add(url.replace(origin, "") or "/")
         for f in p.forms:
             act = urllib.parse.urljoin(url, f["action"] or url)
+            if not is_same_origin(act, origin_scheme, origin_netloc): continue
             key = f["method"] + " " + act.replace(origin, "")
             forms.setdefault(key, set()).update(f["params"])
         for s in p.inline: inline.add(s)
@@ -98,19 +108,21 @@ def main():
             for href in p.links:
                 if href.startswith(("mailto:", "tel:", "javascript:", "#")): continue
                 nxt = urllib.parse.urljoin(url, href).split("#")[0]
-                if not nxt.startswith(origin): continue
+                if not is_same_origin(nxt, origin_scheme, origin_netloc): continue
                 if SKIP_EXT.search(nxt): continue
                 if exc and exc.search(nxt): continue
                 if inc and not inc.search(nxt): continue
                 if nxt not in seen:
                     seen.add(nxt); q.append((nxt, d + 1))
 
-    with open(os.path.join(args.outdir, "forms.txt"), "w") as fh:
+    with open(os.path.join(args.outdir, "forms.txt"), "w", encoding="utf-8") as fh:
         for k in sorted(forms):
             ps = ", ".join(sorted(forms[k]))
             fh.write(f"{k}  [{ps}]\n")
-    open(os.path.join(args.outdir, "links.txt"), "w").write("\n".join(sorted(links)))
-    open(os.path.join(args.outdir, "api_inline.txt"), "w").write("\n".join(sorted(inline)))
+    with open(os.path.join(args.outdir, "links.txt"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(sorted(links)))
+    with open(os.path.join(args.outdir, "api_inline.txt"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(sorted(inline)))
 
     print(f"[+] crawled {n} pages (cap {args.max}, depth {args.depth})")
     print(f"[+] forms (endpoints): {len(forms)}  -> forms.txt")

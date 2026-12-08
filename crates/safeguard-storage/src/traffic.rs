@@ -282,7 +282,6 @@ impl Storage {
             return Ok(0);
         }
         let fts_enabled = self.fts_enabled;
-        let mut to_unlink: Vec<PathBuf> = Vec::new();
         let mut deleted_rows = 0usize;
 
         self.with_writer(|conn| {
@@ -291,14 +290,16 @@ impl Storage {
                 return Ok(0);
             }
 
-            let tx = conn.transaction()?;
+            let mut to_unlink: Vec<PathBuf> = Vec::new();
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mut current_bytes = stored;
 
             let candidates: Vec<PruneCandidate> = {
                 let mut stmt = tx.prepare(
                     "SELECT id, req_body_blob, resp_body_blob
                      FROM traffic_exchanges
-                     WHERE id NOT IN (SELECT traffic_id FROM finding_traffic_links)
+                     WHERE (req_body_blob IS NOT NULL OR resp_body_blob IS NOT NULL)
+                       AND id NOT IN (SELECT traffic_id FROM finding_traffic_links)
                      ORDER BY ts ASC, id ASC LIMIT 5000",
                 )?;
                 let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
@@ -331,8 +332,10 @@ impl Storage {
                     }
                 }
                 del_stmt.execute([id])?;
-                if let Some(fts) = del_fts.as_mut() {
-                    let _ = fts.execute([id]);
+                if let Some(fts) = del_fts.as_mut()
+                    && let Err(e) = fts.execute([id])
+                {
+                    eprintln!("safeguard-storage: failed to delete traffic_fts rowid {id}: {e}");
                 }
                 deleted_rows += 1;
             }
@@ -341,15 +344,17 @@ impl Storage {
             drop(del_fts);
             tx.commit()?;
 
+            // Unlink unreferenced shards while still holding the writer mutex so no concurrent
+            // put_tx can observe a stale shard file before unlink completes.
+            for path in to_unlink {
+                let _ = std::fs::remove_file(path);
+            }
+
             if deleted_rows > 0 {
                 let _ = conn.execute_batch("PRAGMA incremental_vacuum(256);");
             }
             Ok(deleted_rows)
         })?;
-
-        for path in to_unlink {
-            let _ = std::fs::remove_file(path);
-        }
 
         Ok(deleted_rows)
     }

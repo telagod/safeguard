@@ -37,7 +37,7 @@ impl TaskStatus {
             "stopped" => Self::Stopped,
             "failed" => Self::Failed,
             "timeout" => Self::Timeout,
-            _ => Self::Running,
+            _ => Self::Stopped,
         }
     }
 

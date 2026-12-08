@@ -274,24 +274,36 @@ impl Storage {
         let now = Self::now_ts();
         let lease_until = now + lease_secs.max(10);
         self.with_writer(|conn| {
-            let tx = conn.transaction()?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            // Fail any expired 'sending' rows that have already exhausted retry attempts.
+            tx.execute(
+                "UPDATE notification_deliveries
+                 SET status = 'failed', last_error = CASE WHEN last_error = '' THEN 'delivery lease expired repeatedly' ELSE last_error END
+                 WHERE channel_id = ?1 AND status = 'sending' AND next_attempt_at <= ?2 AND attempts >= 3",
+                params![channel_id, now],
+            )?;
             let ids: Vec<i64> = {
                 let mut stmt = tx.prepare_cached(
                     "SELECT id FROM notification_deliveries
                      WHERE channel_id = ?1
                        AND ((status = 'pending' AND next_attempt_at <= ?2)
-                            OR (status = 'sending' AND next_attempt_at <= ?2))
+                            OR (status = 'sending' AND next_attempt_at <= ?2 AND attempts < 3))
                      ORDER BY id ASC LIMIT ?3",
                 )?;
                 let rows = stmt.query_map(params![channel_id, now, limit as i64], |r| r.get(0))?;
                 rows.collect::<std::result::Result<Vec<_>, _>>()?
             };
             if ids.is_empty() {
+                tx.commit()?;
                 return Ok(Vec::new());
             }
             {
                 let mut upd = tx.prepare_cached(
-                    "UPDATE notification_deliveries SET status = 'sending', next_attempt_at = ?2 WHERE id = ?1",
+                    "UPDATE notification_deliveries
+                     SET attempts = CASE WHEN status = 'sending' THEN attempts + 1 ELSE attempts END,
+                         status = 'sending',
+                         next_attempt_at = ?2
+                     WHERE id = ?1",
                 )?;
                 for id in &ids {
                     upd.execute(params![id, lease_until])?;
@@ -320,7 +332,8 @@ impl Storage {
         let now = Self::now_ts();
         self.with_writer(|conn| {
             conn.execute(
-                "UPDATE notification_deliveries SET status = 'sent', sent_at = ?2, last_error = '' WHERE id = ?1",
+                "UPDATE notification_deliveries SET status = 'sent', sent_at = ?2, last_error = ''
+                 WHERE id = ?1 AND status = 'sending'",
                 params![id, now],
             )?;
             Ok(())
@@ -331,7 +344,8 @@ impl Storage {
         let now = Self::now_ts();
         self.with_writer(|conn| {
             conn.execute(
-                "UPDATE notification_deliveries SET status = 'pending', next_attempt_at = ?2 WHERE id = ?1",
+                "UPDATE notification_deliveries SET status = 'pending', next_attempt_at = ?2
+                 WHERE id = ?1 AND status = 'sending'",
                 params![id, now + 5],
             )?;
             Ok(())
@@ -353,7 +367,8 @@ impl Storage {
             let status = if final_fail { "failed" } else { "pending" };
             let next_at = now + (15 * (1i64 << attempts.min(5)));
             conn.execute(
-                "UPDATE notification_deliveries SET status = ?2, attempts = ?3, next_attempt_at = ?4, last_error = ?5 WHERE id = ?1",
+                "UPDATE notification_deliveries SET status = ?2, attempts = ?3, next_attempt_at = ?4, last_error = ?5
+                 WHERE id = ?1 AND status = 'sending'",
                 params![id, status, attempts, next_at, err_msg],
             )?;
             Ok(())

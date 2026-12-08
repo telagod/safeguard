@@ -475,27 +475,38 @@ pub fn normalize_service_parts(
     path: &str,
 ) -> (String, String, u16, String) {
     let mut proto = proto_or_method.trim().to_ascii_lowercase();
-    let mut h = normalize_host(host);
+    let raw_host = host.trim();
+    let mut h = normalize_host(raw_host);
     let mut p = port;
     let mut clean_path = path.trim().to_string();
 
-    if (h.starts_with("http://") || h.starts_with("https://"))
-        && let Some((scheme, rest)) = h.split_once("://")
-    {
-        if proto.is_empty() {
-            proto = scheme.to_string();
-        }
-        let (authority, path_part) = rest.split_once('/').unwrap_or((rest, ""));
-        if clean_path.is_empty() && !path_part.is_empty() {
-            clean_path = format!("/{path_part}");
-        }
-        if let Some((hp_host, hp_port)) = split_host_port(authority) {
-            h = hp_host;
-            if p == 0 {
-                p = hp_port;
+    if let Some((scheme_raw, rest)) = raw_host.split_once("://") {
+        let scheme = scheme_raw.trim().to_ascii_lowercase();
+        if scheme == "http" || scheme == "https" {
+            if proto.is_empty() || (proto == "http" && scheme == "https") {
+                proto = scheme;
             }
-        } else {
-            h = normalize_host(authority);
+            let (auth_raw, tail) = match rest.find(['/', '?', '#']) {
+                Some(idx) => (&rest[..idx], &rest[idx..]),
+                None => (rest, ""),
+            };
+            let auth_no_user = auth_raw.rsplit_once('@').map(|(_, a)| a).unwrap_or(auth_raw);
+            if clean_path.is_empty() && !tail.is_empty() {
+                let path_only = tail.split('#').next().unwrap_or(tail);
+                if path_only.starts_with('/') {
+                    clean_path = path_only.to_string();
+                } else {
+                    clean_path = format!("/{path_only}");
+                }
+            }
+            if let Some((hp_host, hp_port)) = split_host_port(auth_no_user) {
+                h = hp_host;
+                if p == 0 {
+                    p = hp_port;
+                }
+            } else {
+                h = normalize_host(auth_no_user);
+            }
         }
     }
 
@@ -782,6 +793,10 @@ pub fn classify_asset(
     let hay = format!("{host_l} {path_l} {title_l} {proto_l} {svc_l} {tech_l} {extra_l}");
 
     let has_any = |kws: &[&str]| kws.iter().any(|k| hay.contains(k));
+    let has_word = |words: &[&str]| {
+        hay.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| !tok.is_empty() && words.contains(&tok))
+    };
 
     // 1. IoT, mobile, client apps & industrial protocols
     if kind == AssetKind::App
@@ -792,6 +807,7 @@ pub fn classify_asset(
             proto_l.as_str(),
             "mqtt" | "mqtts" | "rtsp" | "modbus" | "coap" | "bacnet" | "s7" | "dnp3"
         )
+        || has_word(&["iot", "ios", "coap", "dnp3"])
         || has_any(&[
             "mqtt",
             "rtsp",
@@ -801,11 +817,9 @@ pub fn classify_asset(
             "onvif",
             "scada",
             "bacnet",
-            "iot",
             "miniapp",
             "satcom",
             "android",
-            "ios",
             "firmware",
             "webcam",
             "ipcam",

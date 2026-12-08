@@ -22,7 +22,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { ModelSettingsSection } from "../components/ModelSettingsSection";
-import { api, getToken } from "../lib/api";
+import { api, downloadBlob, setToken } from "../lib/api";
 import { formatBytes, formatDateTime } from "../lib/format";
 import {
   AgentRecord,
@@ -115,6 +115,15 @@ interface MetricsData {
   rss_bytes?: number | null;
 }
 
+const NOTIFY_CONFIG_TEMPLATES: Record<string, string> = {
+  webhook: '{"webhook_url":"https://..."}',
+  feishu: '{"webhook_url":"https://open.feishu.cn/open-apis/bot/v2/hook/..."}',
+  dingtalk: '{"webhook_url":"https://oapi.dingtalk.com/robot/send?access_token=...","secret":""}',
+  wecom: '{"webhook_url":"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."}',
+  telegram: '{"bot_token":"123456:ABC...","chat_id":"-1001234567890"}',
+  email: '{"smtp_host":"smtp.example.com","smtp_port":587,"username":"","password":"","from":"safeguard@example.com","to":"sec@example.com","starttls":true}',
+};
+
 export function SettingsPage({
   onRefreshGlobal,
   onLogout,
@@ -164,11 +173,12 @@ export function SettingsPage({
     match_type: "regex",
     pattern: "",
     action: "ask",
+    priority: 100,
     message: "",
   });
   const [newBlack, setNewBlack] = useState({
     name: "",
-    kind: "domain_suffix",
+    kind: "domain",
     pattern: "",
     reason: "",
   });
@@ -190,7 +200,7 @@ export function SettingsPage({
     kind: "webhook",
     mode: "realtime",
     min_severity: "medium",
-    config_json: '{"url":""}',
+    config_json: NOTIFY_CONFIG_TEMPLATES.webhook,
   });
 
   // Advanced: Intel creds
@@ -399,20 +409,7 @@ export function SettingsPage({
 
   const handleDownloadCa = async () => {
     try {
-      const tok = getToken();
-      const resp = await fetch("/api/v1/proxy/ca.pem", {
-        headers: tok ? { Authorization: `Bearer ${tok}` } : {},
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "safeguard-ca.pem";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      await downloadBlob("/proxy/ca.pem", "safeguard-ca.pem");
       notify("success", "已下载 MITM CA 证书");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "证书下载失败");
@@ -423,14 +420,21 @@ export function SettingsPage({
     e.preventDefault();
     setAuthBusy(true);
     try {
-      await api.post("/auth/change-password", {
-        old_password: oldPassword,
-        new_username: newUsername.trim() || undefined,
-        new_password: newPassword || undefined,
-      });
+      const res = await api.post<{ ok: boolean; token?: string | null }>(
+        "/auth/change-password",
+        {
+          old_password: oldPassword,
+          new_username: newUsername.trim() || undefined,
+          new_password: newPassword || undefined,
+        },
+        { skipAuthRedirect: true }
+      );
+      if (res?.token) {
+        setToken(res.token);
+      }
       setOldPassword("");
       setNewPassword("");
-      notify("success", "管理员凭据已更新");
+      notify("success", "管理员凭据已更新（旧会话已自动失效）");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "更新失败");
     } finally {
@@ -1000,40 +1004,57 @@ export function SettingsPage({
                     {approvals.map((ap) => (
                       <div
                         key={ap.id}
-                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] space-y-2"
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            {ap.agent_name} · <span className="font-mono">{ap.tool_name}</span>
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              #{ap.id} · {ap.agent_name} · <span className="font-mono">{ap.tool_name}</span>
+                            </div>
+                            {ap.reason && (
+                              <div className="text-[11px] text-amber-600 dark:text-amber-300 mt-0.5 break-words">
+                                原因：{ap.reason}
+                              </div>
+                            )}
                           </div>
-                          <pre className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-1">
-                            {JSON.stringify(ap.tool_input)}
-                          </pre>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await api.post(`/guard/approvals/${ap.id}/decide`, { allow: true });
+                                  notify("success", "已放行该操作");
+                                  loadAdvancedData("guard");
+                                } catch (err) {
+                                  notify("error", err instanceof Error ? err.message : "放行失败");
+                                }
+                              }}
+                              className="sg-btn-primary text-xs px-2.5 py-1"
+                            >
+                              放行
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await api.post(`/guard/approvals/${ap.id}/decide`, { allow: false });
+                                  notify("info", "已拒绝该操作");
+                                  loadAdvancedData("guard");
+                                } catch (err) {
+                                  notify("error", err instanceof Error ? err.message : "拒绝失败");
+                                }
+                              }}
+                              className="sg-btn-danger text-xs px-2.5 py-1"
+                            >
+                              拒绝
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.post(`/guard/approvals/${ap.id}/decide`, { allow: true });
-                              notify("success", "已放行该操作");
-                              loadAdvancedData("guard");
-                            }}
-                            className="sg-btn-primary text-xs px-2.5 py-1"
-                          >
-                            放行
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.post(`/guard/approvals/${ap.id}/decide`, { allow: false });
-                              notify("info", "已拒绝该操作");
-                              loadAdvancedData("guard");
-                            }}
-                            className="sg-btn-danger text-xs px-2.5 py-1"
-                          >
-                            拒绝
-                          </button>
-                        </div>
+                        <pre className="p-2 rounded-lg bg-[#161513] text-[#F2EFE9] border border-[#2C2924] text-[11px] font-mono whitespace-pre-wrap break-all overflow-x-auto max-h-48">
+                          {typeof ap.tool_input === "string"
+                            ? ap.tool_input
+                            : JSON.stringify(ap.tool_input, null, 2)}
+                        </pre>
                       </div>
                     ))}
                   </div>
@@ -1072,8 +1093,15 @@ export function SettingsPage({
                     >
                       <option value="shell_command">shell_command</option>
                       <option value="tool_name">tool_name</option>
-                      <option value="url">url</option>
-                      <option value="http_method">http_method</option>
+                      <option value="tool_input">tool_input</option>
+                    </select>
+                    <select
+                      className="sg-input text-xs sm:col-span-1"
+                      value={newRule.match_type}
+                      onChange={(e) => setNewRule({ ...newRule, match_type: e.target.value })}
+                    >
+                      <option value="regex">正则 (regex)</option>
+                      <option value="string">子串 (string)</option>
                     </select>
                     <select
                       className="sg-input text-xs sm:col-span-1"
@@ -1085,7 +1113,7 @@ export function SettingsPage({
                       <option value="allow">显式放行 (allow)</option>
                     </select>
                     <input
-                      className="sg-input text-xs sm:col-span-2 font-mono"
+                      className="sg-input text-xs sm:col-span-1 font-mono"
                       placeholder="正则 / 关键词匹配模式"
                       value={newRule.pattern}
                       onChange={(e) => setNewRule({ ...newRule, pattern: e.target.value })}
@@ -1119,8 +1147,12 @@ export function SettingsPage({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.post(`/guard/rules/${r.id}/toggle`, { enabled: !r.enabled });
-                              loadAdvancedData("guard");
+                              try {
+                                await api.post(`/guard/rules/${r.id}/toggle`, { enabled: !r.enabled });
+                                loadAdvancedData("guard");
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "切换规则失败");
+                              }
                             }}
                             className={`px-2 py-1 rounded text-[11px] border ${
                               r.enabled
@@ -1133,8 +1165,13 @@ export function SettingsPage({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.del(`/guard/rules/${r.id}`);
-                              loadAdvancedData("guard");
+                              if (!window.confirm(`确认删除拦截规则「${r.name}」？`)) return;
+                              try {
+                                await api.del(`/guard/rules/${r.id}`);
+                                loadAdvancedData("guard");
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "删除规则失败");
+                              }
                             }}
                             className="p-1 text-slate-400 hover:text-rose-500"
                           >
@@ -1156,7 +1193,7 @@ export function SettingsPage({
                       e.preventDefault();
                       try {
                         await api.post("/asset-blacklist", newBlack);
-                        setNewBlack({ name: "", kind: "domain_suffix", pattern: "", reason: "" });
+                        setNewBlack({ name: "", kind: "domain", pattern: "", reason: "" });
                         notify("success", "已添加黑名单规则");
                         loadAdvancedData("guard");
                       } catch (err) {
@@ -1177,14 +1214,14 @@ export function SettingsPage({
                       value={newBlack.kind}
                       onChange={(e) => setNewBlack({ ...newBlack, kind: e.target.value })}
                     >
-                      <option value="domain_suffix">域名后缀 (domain_suffix)</option>
+                      <option value="domain">域名 / 后缀 (domain)</option>
+                      <option value="ip">精确 IP (ip)</option>
                       <option value="cidr">网段 (cidr)</option>
-                      <option value="exact_host">精确主机 (exact_host)</option>
-                      <option value="regex">正则 (regex)</option>
+                      <option value="url">URL 前缀 (url)</option>
                     </select>
                     <input
                       className="sg-input text-xs font-mono sm:col-span-2"
-                      placeholder="例: .gov.cn 或 10.0.0.0/8"
+                      placeholder="例: gov.cn / *.internal.corp / 10.0.0.0/8 / https://admin.example.com/pay"
                       value={newBlack.pattern}
                       onChange={(e) => setNewBlack({ ...newBlack, pattern: e.target.value })}
                       required
@@ -1208,8 +1245,12 @@ export function SettingsPage({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.post(`/asset-blacklist/${b.id}/toggle`, { enabled: !b.enabled });
-                              loadAdvancedData("guard");
+                              try {
+                                await api.post(`/asset-blacklist/${b.id}/toggle`, { enabled: !b.enabled });
+                                loadAdvancedData("guard");
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "切换失败");
+                              }
                             }}
                             className="text-xs underline text-slate-500"
                           >
@@ -1218,8 +1259,13 @@ export function SettingsPage({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.del(`/asset-blacklist/${b.id}`);
-                              loadAdvancedData("guard");
+                              if (!window.confirm(`确认删除黑名单规则「${b.name}」？`)) return;
+                              try {
+                                await api.del(`/asset-blacklist/${b.id}`);
+                                loadAdvancedData("guard");
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "删除失败");
+                              }
                             }}
                             className="text-rose-500"
                           >
@@ -1328,8 +1374,13 @@ export function SettingsPage({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.del(`/mcp/servers/${s.id}`);
-                              loadAdvancedData("mcp");
+                              if (!window.confirm(`确认删除 MCP 服务「${s.name}」？`)) return;
+                              try {
+                                await api.del(`/mcp/servers/${s.id}`);
+                                loadAdvancedData("mcp");
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "删除失败");
+                              }
                             }}
                             className="sg-btn-danger text-xs px-2 py-1"
                           >
@@ -1351,7 +1402,7 @@ export function SettingsPage({
                     消息通知渠道 ({channels.length})
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    支持 Webhook / 飞书 / 钉钉 / 企业微信 / Telegram 告警推送。
+                    支持 Webhook / 飞书 / 钉钉 / 企业微信 / Telegram / Email 告警推送。
                   </p>
                 </div>
 
@@ -1360,7 +1411,11 @@ export function SettingsPage({
                     e.preventDefault();
                     try {
                       await api.post("/notify/channels", newChannel);
-                      setNewChannel({ ...newChannel, name: "", config_json: '{"url":""}' });
+                      setNewChannel((prev) => ({
+                        ...prev,
+                        name: "",
+                        config_json: NOTIFY_CONFIG_TEMPLATES[prev.kind] || NOTIFY_CONFIG_TEMPLATES.webhook,
+                      }));
                       notify("success", "已新增通知渠道");
                       loadAdvancedData("notify");
                     } catch (err) {
@@ -1379,13 +1434,21 @@ export function SettingsPage({
                   <select
                     className="sg-input text-xs sm:col-span-1"
                     value={newChannel.kind}
-                    onChange={(e) => setNewChannel({ ...newChannel, kind: e.target.value })}
+                    onChange={(e) => {
+                      const nextKind = e.target.value;
+                      setNewChannel({
+                        ...newChannel,
+                        kind: nextKind,
+                        config_json: NOTIFY_CONFIG_TEMPLATES[nextKind] || NOTIFY_CONFIG_TEMPLATES.webhook,
+                      });
+                    }}
                   >
                     <option value="webhook">webhook</option>
                     <option value="feishu">feishu</option>
                     <option value="dingtalk">dingtalk</option>
                     <option value="wecom">wecom</option>
                     <option value="telegram">telegram</option>
+                    <option value="email">email</option>
                   </select>
                   <select
                     className="sg-input text-xs sm:col-span-1"
@@ -1400,7 +1463,7 @@ export function SettingsPage({
                   </select>
                   <input
                     className="sg-input text-xs font-mono sm:col-span-2"
-                    placeholder='{"url":"https://..."}'
+                    placeholder={NOTIFY_CONFIG_TEMPLATES[newChannel.kind] || '{"webhook_url":"https://..."}'}
                     value={newChannel.config_json}
                     onChange={(e) => setNewChannel({ ...newChannel, config_json: e.target.value })}
                     required
@@ -1445,8 +1508,13 @@ export function SettingsPage({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.del(`/notify/channels/${ch.id}`);
-                              loadAdvancedData("notify");
+                              if (!window.confirm(`确认删除通知渠道「${ch.name}」？`)) return;
+                              try {
+                                await api.del(`/notify/channels/${ch.id}`);
+                                loadAdvancedData("notify");
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "删除失败");
+                              }
                             }}
                             className="sg-btn-danger text-xs px-2 py-1"
                           >
@@ -1491,12 +1559,17 @@ export function SettingsPage({
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.post("/sync/fofa/creds", {
-                          email: fofaCreds.email,
-                          key: fofaCreds.key,
-                        });
-                        notify("success", "FOFA 凭证已保存");
-                        loadAdvancedData("intel");
+                        try {
+                          await api.post("/sync/fofa/creds", {
+                            email: fofaCreds.email,
+                            key: fofaCreds.key,
+                          });
+                          setFofaCreds((prev) => ({ ...prev, key: "" }));
+                          notify("success", "FOFA 凭证已保存");
+                          loadAdvancedData("intel");
+                        } catch (err) {
+                          notify("error", err instanceof Error ? err.message : "保存 FOFA 凭证失败");
+                        }
                       }}
                       className="sg-btn-primary text-xs"
                     >
@@ -1531,12 +1604,17 @@ export function SettingsPage({
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.post("/sync/shodan/creds", {
-                          base_url: shodanCreds.base_url,
-                          api_key: shodanCreds.api_key,
-                        });
-                        notify("success", "Shodan 凭证已保存");
-                        loadAdvancedData("intel");
+                        try {
+                          await api.post("/sync/shodan/creds", {
+                            base_url: shodanCreds.base_url,
+                            api_key: shodanCreds.api_key,
+                          });
+                          setShodanCreds((prev) => ({ ...prev, api_key: "" }));
+                          notify("success", "Shodan 凭证已保存");
+                          loadAdvancedData("intel");
+                        } catch (err) {
+                          notify("error", err instanceof Error ? err.message : "保存 Shodan 凭证失败");
+                        }
                       }}
                       className="sg-btn-primary text-xs"
                     >
@@ -1571,12 +1649,17 @@ export function SettingsPage({
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.post("/sync/scopesentry/creds", {
-                          base_url: ssCreds.base_url,
-                          api_key: ssCreds.api_key,
-                        });
-                        notify("success", "ScopeSentry 凭证已保存");
-                        loadAdvancedData("intel");
+                        try {
+                          await api.post("/sync/scopesentry/creds", {
+                            base_url: ssCreds.base_url,
+                            api_key: ssCreds.api_key,
+                          });
+                          setSsCreds((prev) => ({ ...prev, api_key: "" }));
+                          notify("success", "ScopeSentry 凭证已保存");
+                          loadAdvancedData("intel");
+                        } catch (err) {
+                          notify("error", err instanceof Error ? err.message : "保存 ScopeSentry 凭证失败");
+                        }
                       }}
                       className="sg-btn-primary text-xs"
                     >
@@ -1630,10 +1713,14 @@ export function SettingsPage({
                   <form
                     onSubmit={async (e) => {
                       e.preventDefault();
-                      await api.post("/schedules", newSchedule);
-                      setNewSchedule({ name: "", title: "", goal: "", interval_minutes: 60 });
-                      notify("success", "已创建定时巡检");
-                      loadAdvancedData("ops");
+                      try {
+                        await api.post("/schedules", newSchedule);
+                        setNewSchedule({ name: "", title: "", goal: "", interval_minutes: 60 });
+                        notify("success", "已创建定时巡检");
+                        loadAdvancedData("ops");
+                      } catch (err) {
+                        notify("error", err instanceof Error ? err.message : "创建定时巡检失败");
+                      }
                     }}
                     className="grid grid-cols-1 sm:grid-cols-6 gap-2"
                   >
@@ -1690,9 +1777,13 @@ export function SettingsPage({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.post(`/schedules/${sc.id}/run`, {});
-                              notify("success", "已触发立即执行");
-                              loadAdvancedData("ops");
+                              try {
+                                await api.post(`/schedules/${sc.id}/run`, {});
+                                notify("success", "已触发立即执行");
+                                loadAdvancedData("ops");
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "触发运行失败");
+                              }
                             }}
                             className="sg-btn-secondary text-xs px-2 py-1"
                           >
@@ -1702,8 +1793,13 @@ export function SettingsPage({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.del(`/schedules/${sc.id}`);
-                              loadAdvancedData("ops");
+                              if (!window.confirm(`确认删除定时巡检计划「${sc.name}」？`)) return;
+                              try {
+                                await api.del(`/schedules/${sc.id}`);
+                                loadAdvancedData("ops");
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "删除失败");
+                              }
                             }}
                             className="text-rose-500 p-1"
                           >

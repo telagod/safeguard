@@ -11,8 +11,25 @@ use serde_json::json;
 
 pub fn run_benchmarks(asset_count: usize, keep_dir: Option<PathBuf>) -> Result<()> {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let dir = keep_dir.unwrap_or_else(|| std::env::temp_dir().join(format!("safeguard_bench_{nanos}")));
-    let _ = std::fs::remove_dir_all(&dir);
+    let user_supplied_dir = keep_dir.is_some();
+    let dir = match keep_dir {
+        Some(d) => {
+            if d.exists() {
+                let mut entries = std::fs::read_dir(&d)?;
+                if entries.next().is_some() {
+                    anyhow::bail!(
+                        "Refusing to run benchmark in non-empty directory '{}' to prevent data loss; pass an empty or non-existent directory.",
+                        d.display()
+                    );
+                }
+            }
+            d
+        }
+        None => std::env::temp_dir().join(format!("safeguard_bench_{nanos}")),
+    };
+    if !user_supplied_dir {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     let storage = std::sync::Arc::new(Storage::open(&dir, 64, 64)?);
 
@@ -158,7 +175,11 @@ pub fn run_benchmarks(asset_count: usize, keep_dir: Option<PathBuf>) -> Result<(
         guard_ns
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    if !user_supplied_dir {
+        let _ = std::fs::remove_dir_all(&dir);
+    } else {
+        println!("Benchmark artifacts kept at: {}", dir.display());
+    }
     Ok(())
 }
 

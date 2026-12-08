@@ -6,6 +6,11 @@ allowed-tools: Bash(playwright-cli:*) Bash(npx:*) Bash(npm:*)
 
 # Browser Automation with playwright-cli
 
+> **Safeguard Execution Note**: Safeguard's process supervisor reaps the entire process group / cgroup when a single `Bash` command finishes. Therefore:
+> - **Prefer chaining a complete browser sequence inside one `Bash` command** (e.g. `playwright-cli open ... && playwright-cli snapshot && playwright-cli close`), OR
+> - **Use `shell_open` / `shell_send` / `shell_read` / `shell_close`** when you need a persistent multi-turn browser session across turns.
+> - To read detailed topic docs under `references/` below, call `list_skill_files` / `read_skill_file` with `skill: "playwright-cli"`.
+
 ## Quick start
 
 ```bash

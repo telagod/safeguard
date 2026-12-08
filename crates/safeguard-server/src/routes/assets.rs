@@ -58,11 +58,32 @@ pub async fn list_assets(
     State(state): State<AppState>,
     Query(q): Query<AssetQuery>,
 ) -> impl IntoResponse {
-    let kind = q.kind.as_deref().and_then(|s| AssetKind::parse_str(s).ok());
-    let category = q
-        .category
-        .as_deref()
-        .and_then(|s| AssetCategory::parse_str(s).ok());
+    let kind = match q.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match AssetKind::parse_str(raw) {
+            Ok(k) => Some(k),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
+    let category = match q.category.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match AssetCategory::parse_str(raw) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
     let filter = AssetFilter {
         kind,
         category,
@@ -372,11 +393,12 @@ pub async fn dispatch_assets(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("worker");
+    let max_workers = req.max_workers.clamp(1, 64);
     match state.storage.create_task_full(
         &title,
         goal,
         "",
-        req.max_workers,
+        max_workers,
         &[],
         &req.asset_ids,
         0,

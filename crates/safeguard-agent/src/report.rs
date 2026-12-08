@@ -42,22 +42,28 @@ pub fn export_findings_report(
 }
 
 fn render_sarif(findings: &[Finding]) -> String {
-    let rules: Vec<serde_json::Value> = findings
-        .iter()
-        .map(|f| {
-            let rule_id = if f.vuln_type.is_empty() {
-                format!("SG-{}", f.id)
-            } else {
-                f.vuln_type.clone()
-            };
-            json!({
-                "id": rule_id,
-                "name": f.title,
-                "shortDescription": { "text": f.title },
-                "properties": { "severity": f.severity.as_str() }
-            })
-        })
-        .collect();
+    let mut seen_rules = std::collections::HashSet::new();
+    let mut rules: Vec<serde_json::Value> = Vec::new();
+    for f in findings {
+        let rule_id = if f.vuln_type.trim().is_empty() {
+            format!("SG-{}", f.id)
+        } else {
+            f.vuln_type.trim().to_string()
+        };
+        if !seen_rules.insert(rule_id.clone()) {
+            continue;
+        }
+        let rule_name: String = rule_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        rules.push(json!({
+            "id": rule_id,
+            "name": rule_name,
+            "shortDescription": { "text": f.title },
+            "properties": { "severity": f.severity.as_str() }
+        }));
+    }
 
     let results: Vec<serde_json::Value> = findings
         .iter()
@@ -67,17 +73,31 @@ fn render_sarif(findings: &[Finding]) -> String {
                 Severity::Medium => "warning",
                 Severity::Low | Severity::Info => "note",
             };
-            let rule_id = if f.vuln_type.is_empty() {
+            let rule_id = if f.vuln_type.trim().is_empty() {
                 format!("SG-{}", f.id)
             } else {
-                f.vuln_type.clone()
+                f.vuln_type.trim().to_string()
             };
+            let uri = f
+                .evidence
+                .get("url")
+                .or_else(|| f.evidence.get("target"))
+                .or_else(|| f.evidence.get("endpoint"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("asset://{}", f.asset_id.unwrap_or(f.id)));
             json!({
                 "ruleId": rule_id,
                 "level": level,
                 "message": {
                     "text": format!("[{}] {}: {}", f.severity.as_str().to_uppercase(), f.title, f.summary)
                 },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": uri }
+                    }
+                }],
                 "properties": {
                     "finding_id": f.id,
                     "task_id": f.task_id,

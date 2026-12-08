@@ -69,6 +69,11 @@ enum Commands {
         #[command(subcommand)]
         action: GuardCmd,
     },
+    /// Offline administrator authentication recovery
+    Auth {
+        #[command(subcommand)]
+        action: AuthCmd,
+    },
     /// Run built-in storage, dedup, Zstd blob, and RegexSet benchmarks
     Bench {
         #[arg(long, default_value_t = 100_000)]
@@ -115,9 +120,9 @@ enum AssetCmd {
 #[derive(Subcommand)]
 enum FofaCmd {
     Config {
-        #[arg(long)]
+        #[arg(long, env = "FOFA_EMAIL")]
         email: String,
-        #[arg(long)]
+        #[arg(long, env = "FOFA_KEY", hide_env_values = true)]
         key: String,
     },
     Sync {
@@ -135,7 +140,7 @@ enum FofaCmd {
 #[derive(Subcommand)]
 enum ShodanCmd {
     Config {
-        #[arg(long)]
+        #[arg(long, env = "SHODAN_API_KEY", hide_env_values = true)]
         key: String,
         #[arg(long)]
         base_url: Option<String>,
@@ -174,6 +179,12 @@ enum TaskCmd {
         goal: String,
         #[arg(long)]
         collection_id: Option<i64>,
+        #[arg(long, default_value_t = 3)]
+        max_workers: usize,
+        #[arg(long, default_value = "worker")]
+        agent_key: String,
+        #[arg(long, default_value_t = 0)]
+        timeout_seconds: i64,
     },
     List,
     Control {
@@ -181,6 +192,10 @@ enum TaskCmd {
         id: i64,
         #[arg(long)]
         action: String,
+        #[arg(long, env = "SAFEGUARD_API_URL")]
+        api_url: Option<String>,
+        #[arg(long, env = "SAFEGUARD_API_TOKEN", hide_env_values = true)]
+        token: Option<String>,
     },
     Archive {
         #[arg(long)]
@@ -191,6 +206,17 @@ enum TaskCmd {
     Restore {
         #[arg(long)]
         file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuthCmd {
+    /// Reset administrator password offline and revoke all existing JWT sessions
+    ResetPassword {
+        #[arg(long)]
+        username: Option<String>,
+        #[arg(long, env = "SAFEGUARD_NEW_PASSWORD", hide_env_values = true)]
+        password: String,
     },
 }
 
@@ -260,6 +286,7 @@ async fn main() -> Result<()> {
         Commands::Task { action } => handle_task(cfg, action).await,
         Commands::Report { action } => handle_report(cfg, action),
         Commands::Guard { action } => handle_guard(cfg, action),
+        Commands::Auth { action } => handle_auth(cfg, action),
         Commands::MigratePgJson { file } => {
             let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
             let rep = migrate::run_pg_json_migration(&state.storage, &file)?;
@@ -279,9 +306,15 @@ async fn serve(cfg: AppConfig) -> Result<()> {
     let sb = state.engine.sandbox_stats();
     info!(
         cgroup_v2_active = sb.cgroup_v2_active,
+        bwrap_active = sb.bwrap_active,
         cgroup_root = ?sb.cgroup_root,
         "sandbox runtime initialized"
     );
+    if let Some(ref boot_tok) = state.init_bootstrap_token {
+        warn!(
+            "Non-loopback uninitialized boot detected: pass init_token or X-Safeguard-Init-Token header to POST /api/v1/auth/init (bootstrap token: {boot_tok})"
+        );
+    }
 
     let proxy_handle = if let Some(p_addr) = proxy_addr {
         match safeguard_traffic::start_proxy(&p_addr, ca_dir, state.storage.clone()).await {
@@ -310,18 +343,26 @@ async fn serve(cfg: AppConfig) -> Result<()> {
 
     // Start background notification dispatcher & recurring task scheduler
     let notify_stop = state.notify.clone().spawn();
-    let sched_stop = safeguard_server::scheduler::spawn_scheduler(state.clone());
+    let (sched_stop, sched_handle) = safeguard_server::scheduler::spawn_scheduler(state.clone());
 
-    // Resume only actively running/settling tasks on boot (never wake Paused/Queued tasks)
+    // Resume actively running/settling tasks on boot and re-enqueue persisted queued tasks
     if let Ok(tasks) = state.storage.list_tasks() {
+        let mut has_queued = false;
         for t in tasks {
-            if matches!(
-                t.status,
+            match t.status {
                 safeguard_core::exploration::TaskStatus::Running
-                    | safeguard_core::exploration::TaskStatus::Settling
-            ) {
-                let _ = state.engine.start_task(t.id).await;
+                | safeguard_core::exploration::TaskStatus::Settling => {
+                    let _ = state.engine.start_task(t.id).await;
+                }
+                safeguard_core::exploration::TaskStatus::Queued => {
+                    state.engine.enqueue_persisted_task(t.id);
+                    has_queued = true;
+                }
+                _ => {}
             }
+        }
+        if has_queued {
+            state.engine.promote_queued().await;
         }
     }
 
@@ -350,12 +391,14 @@ async fn serve(cfg: AppConfig) -> Result<()> {
 
     let _ = sched_stop.send(true);
     let _ = notify_stop.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(2), sched_handle).await;
     state.engine.shutdown_all().await;
     if let Some(h) = proxy_handle {
-        h.shutdown();
+        h.shutdown_and_flush().await;
     }
-    let _ = tokio::time::timeout(Duration::from_secs(2), async {
-        let _ = state.storage.checkpoint_wal();
+    let storage_ckpt = state.storage.clone();
+    let _ = tokio::time::timeout(Duration::from_secs(3), async move {
+        let _ = tokio::task::spawn_blocking(move || storage_ckpt.checkpoint_wal()).await;
     })
     .await;
     info!("safeguard shutdown complete");
@@ -573,23 +616,61 @@ async fn handle_task(cfg: AppConfig, action: TaskCmd) -> Result<()> {
             title,
             goal,
             collection_id,
+            max_workers,
+            agent_key,
+            timeout_seconds,
         } => {
             let cols: Vec<i64> = collection_id.into_iter().collect();
-            let t = state.storage.create_task(&title, &goal, "", 3, &cols)?;
+            let t = state.storage.create_task_full(
+                &title,
+                &goal,
+                "",
+                max_workers.clamp(1, 64),
+                &cols,
+                &[],
+                timeout_seconds,
+                agent_key.trim(),
+            )?;
             println!("{}", serde_json::to_string_pretty(&t)?);
         }
         TaskCmd::List => {
             let list = state.storage.list_tasks()?;
             println!("{}", serde_json::to_string_pretty(&list)?);
         }
-        TaskCmd::Control { id, action } => {
-            match action.as_str() {
-                "pause" => state.engine.pause_task(id).await?,
-                "resume" => state.engine.resume_task(id).await?,
-                "stop" => state.engine.stop_task(id).await?,
-                other => anyhow::bail!("unknown action: {other}"),
+        TaskCmd::Control {
+            id,
+            action,
+            api_url,
+            token,
+        } => {
+            if let Some(base) = api_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let url = format!("{}/api/v1/tasks/{id}/control", base.trim_end_matches('/'));
+                let mut req = state
+                    .http_client
+                    .post(&url)
+                    .json(&serde_json::json!({ "action": action }));
+                if let Some(tok) = token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    req = req.bearer_auth(tok);
+                }
+                let resp = req.send().await?;
+                if !resp.status().is_success() {
+                    let st = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("API control failed ({st}): {body}");
+                }
+                println!("ok");
+            } else {
+                warn!(
+                    "Running task control in offline DB-only mode; pass --api-url (or SAFEGUARD_API_URL) + --token to signal a live `safeguard serve` process"
+                );
+                match action.as_str() {
+                    "pause" => state.engine.pause_task(id).await?,
+                    "resume" => state.engine.resume_task(id).await?,
+                    "stop" => state.engine.stop_task(id).await?,
+                    other => anyhow::bail!("unknown action: {other}"),
+                }
+                println!("ok (offline DB state updated)");
             }
-            println!("ok");
         }
         TaskCmd::Archive { id, output } => {
             let bytes = state.storage.export_task_archive_zst(id)?;
@@ -649,6 +730,30 @@ fn handle_guard(cfg: AppConfig, action: GuardCmd) -> Result<()> {
                     );
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+fn handle_auth(cfg: AppConfig, action: AuthCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        AuthCmd::ResetPassword { username, password } => {
+            if password.chars().count() < 8 {
+                anyhow::bail!("new password must be at least 8 characters");
+            }
+            let hash = safeguard_server::auth::hash_password(&password)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            state
+                .storage
+                .set_setting(safeguard_server::auth::AUTH_PASS_KEY, &hash)?;
+            if let Some(u) = username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                state
+                    .storage
+                    .set_setting(safeguard_server::auth::AUTH_USER_KEY, u)?;
+            }
+            let epoch = state.bump_token_epoch().map_err(|e| anyhow::anyhow!(e))?;
+            println!("Administrator password reset successfully (token_epoch={epoch}; all prior tokens revoked).");
         }
     }
     Ok(())

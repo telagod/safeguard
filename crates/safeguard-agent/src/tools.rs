@@ -10,7 +10,7 @@ use safeguard_core::asset::{
     AssetCategory, AssetFilter, AssetInput, AssetKind, AssetTriageStatus, ScopeKind,
 };
 use safeguard_core::exploration::{EdgeRel, NodeKind, ServerEvent, Severity};
-use safeguard_core::skills::read_skill_body;
+use safeguard_core::skills::{list_skill_files, read_skill_body, read_skill_file};
 use safeguard_core::text::truncate_utf8;
 use safeguard_guard::{GuardEngine, GuardOutcome};
 use safeguard_llm::{DynProvider, ToolDef};
@@ -49,6 +49,7 @@ pub struct RunCounters {
     pub assets_written: usize,
     pub findings_written: usize,
     pub intents_spawned: usize,
+    pub probes_executed: usize,
     pub goal_met: bool,
     pub goal_met_reason: String,
 }
@@ -186,6 +187,8 @@ pub fn planner_tool_defs() -> Vec<ToolDef> {
         tool_def("todo_read", "读取 Planner 跨唤醒共享待办清单。", json!({"type":"object","properties":{}})),
         tool_def("todo_write", "更新 Planner 跨唤醒共享待办清单。", json!({"type":"object","required":["items"],"properties":{"items":{"type":"array","items":{"type":"object","required":["id","content","status"],"properties":{"id":{"type":"string"},"content":{"type":"string"},"status":{"type":"string"}}}}}})),
         tool_def("read_skill", "读取内置安全测试 Skill 指导手册（SKILL.md）。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
+        tool_def("list_skill_files", "列出指定 Skill 目录下的附属参考文档与脚本文件。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
+        tool_def("read_skill_file", "读取指定 Skill 目录内的附属文档或脚本（如 reference.md、scripts/harvest_static.py）。", json!({"type":"object","required":["name","path"],"properties":{"name":{"type":"string"},"path":{"type":"string"}}})),
         tool_def("shodan_host_lookup", "被动测绘查询指定 IP 的 Shodan 开放端口、服务指纹、组件及历史 CVE（不向目标发包）。", json!({"type":"object","required":["ip"],"properties":{"ip":{"type":"string"}}})),
     ]
 }
@@ -212,6 +215,8 @@ pub fn worker_tool_defs() -> Vec<ToolDef> {
         tool_def("search_worker_traces", "检索同任务其他 Worker 执行轨迹关键字（自动排除当前意图）。", json!({"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"integer"}}})),
         tool_def("get_worker_trace", "读取指定意图的完整 Worker 执行轨迹。", json!({"type":"object","required":["intent_id"],"properties":{"intent_id":{"type":"integer"}}})),
         tool_def("read_skill", "读取内置安全测试 Skill 指导手册（SKILL.md）。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
+        tool_def("list_skill_files", "列出指定 Skill 目录下的附属参考文档与脚本文件。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
+        tool_def("read_skill_file", "读取指定 Skill 目录内的附属文档或脚本（如 reference.md、scripts/harvest_static.py）。", json!({"type":"object","required":["name","path"],"properties":{"name":{"type":"string"},"path":{"type":"string"}}})),
         tool_def("shodan_host_lookup", "被动测绘查询指定 IP 的 Shodan 开放端口、服务指纹、组件及历史 CVE（不向目标发包）。", json!({"type":"object","required":["ip"],"properties":{"ip":{"type":"string"}}})),
     ]
 }
@@ -229,6 +234,8 @@ pub fn main_agent_tool_defs() -> Vec<ToolDef> {
         tool_def("traffic_search", "检索已录制代理流量。", json!({"type":"object","properties":{"host":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer"}}})),
         tool_def("traffic_get", "读取单条录制流量详情。", json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}})),
         tool_def("read_skill", "读取内置 Skill。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
+        tool_def("list_skill_files", "列出指定 Skill 目录下的附属文件。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
+        tool_def("read_skill_file", "读取指定 Skill 目录内的附属文档或脚本。", json!({"type":"object","required":["name","path"],"properties":{"name":{"type":"string"},"path":{"type":"string"}}})),
     ]
 }
 
@@ -240,29 +247,17 @@ fn tool_def(name: &str, description: &str, parameters: Value) -> ToolDef {
     }
 }
 
-fn is_read_cacheable_tool(name: &str, input: &Value) -> bool {
-    match name {
+fn is_read_cacheable_tool(name: &str, _input: &Value) -> bool {
+    // Do NOT cache `web_fetch` so multi-step pentest verification (GET -> exploit -> GET) never reads stale state.
+    matches!(
+        name,
         "query_assets"
-        | "list_findings"
-        | "list_untested_assets"
-        | "traffic_search"
-        | "list_scripts"
-        | "list_goals" => true,
-        "web_fetch" => {
-            let method = input
-                .get("method")
-                .and_then(|v| v.as_str())
-                .unwrap_or("GET")
-                .trim()
-                .to_ascii_uppercase();
-            let has_body = input
-                .get("body")
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| !s.is_empty());
-            matches!(method.as_str(), "" | "GET" | "HEAD") && !has_body
-        }
-        _ => false,
-    }
+            | "list_findings"
+            | "list_untested_assets"
+            | "traffic_search"
+            | "list_scripts"
+            | "list_goals"
+    )
 }
 
 fn is_mutating_tool(name: &str) -> bool {
@@ -276,6 +271,9 @@ fn is_mutating_tool(name: &str) -> bool {
             | "prove_goal"
             | "spawn_intent"
             | "add_task_scope"
+            | "add_company_scope"
+            | "set_goals"
+            | "retest_finding"
     )
 }
 
@@ -326,9 +324,9 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
         "shell_close" => exec_shell_close(ctx, input).await,
         "web_fetch" => exec_web_fetch(ctx, input).await,
         "tcp_probe" => exec_tcp_probe(ctx, input).await,
-        "workspace_list" => exec_ws_list(ctx, input),
-        "workspace_read" => exec_ws_read(ctx, input),
-        "workspace_write" => exec_ws_write(ctx, input),
+        "workspace_list" => exec_ws_list(ctx, input).await,
+        "workspace_read" => exec_ws_read(ctx, input).await,
+        "workspace_write" => exec_ws_write(ctx, input).await,
         "traffic_search" => exec_traffic_search(ctx, input),
         "traffic_get" => exec_traffic_get(ctx, input),
         "traffic_blob" => exec_traffic_blob(ctx, input),
@@ -359,6 +357,8 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
         "get_worker_trace" => exec_get_trace(ctx, input),
         "add_hint" => exec_add_hint(ctx, input),
         "read_skill" => exec_read_skill(ctx, input),
+        "list_skill_files" => exec_list_skill_files(ctx, input),
+        "read_skill_file" => exec_read_skill_file(ctx, input),
         "shodan_host_lookup" => exec_shodan_host_lookup(ctx, input).await,
         "submit_retest_verdict" => exec_submit_retest(ctx, input),
         "list_tasks" => exec_list_tasks(ctx, input),
@@ -404,6 +404,9 @@ async fn exec_bash(ctx: &ToolContext, input: &Value) -> (String, bool) {
         .and_then(|v| v.as_u64())
         .unwrap_or(120)
         .clamp(1, 600);
+    if let Ok(mut c) = ctx.counters.lock() {
+        c.probes_executed += 1;
+    }
     run_shell_cmd(ctx, cmd, timeout_secs, &[]).await
 }
 
@@ -494,29 +497,19 @@ async fn run_shell_cmd(
         return (format!("create workspace failed: {e}"), true);
     }
 
-    let mut command = tokio::process::Command::new("sh");
+    let mut command = crate::process::build_sandboxed_shell_command(
+        cmd,
+        &ws_root,
+        Some(&ctx.data_dir),
+        ctx.proxy_addr.as_deref(),
+        ctx.ca_pem_path.as_deref(),
+        extra_envs,
+    );
     command
-        .arg("-c")
-        .arg(cmd)
-        .current_dir(&ws_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(proxy) = &ctx.proxy_addr {
-        let p = if proxy.starts_with("http") {
-            proxy.clone()
-        } else {
-            format!("http://{proxy}")
-        };
-        command.env("HTTP_PROXY", &p).env("HTTPS_PROXY", &p);
-    }
-    if let Some(ca) = &ctx.ca_pem_path {
-        command.env("SSL_CERT_FILE", ca);
-    }
-    for (k, v) in extra_envs {
-        command.env(k, v);
-    }
 
     let (mut child, exec_handle) = match ctx.processes.spawn_managed(
         &mut command,
@@ -669,6 +662,7 @@ async fn exec_shell_open(ctx: &ToolContext, input: &Value) -> (String, bool) {
             ctx.owner_node_id,
             cmd,
             &ws_root,
+            Some(&ctx.data_dir),
             ctx.proxy_addr.as_deref(),
             ctx.ca_pem_path.as_deref(),
         )
@@ -686,7 +680,7 @@ async fn exec_shell_send(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let Some(text) = input.get("text").and_then(|v| v.as_str()) else {
         return ("missing text".into(), true);
     };
-    match ctx.shells.send(sid, text).await {
+    match ctx.shells.send(ctx.task_id, sid, text).await {
         Ok(()) => (json!({"ok": true}).to_string(), false),
         Err(e) => (e, true),
     }
@@ -697,7 +691,7 @@ async fn exec_shell_read(ctx: &ToolContext, input: &Value) -> (String, bool) {
         return ("missing session_id".into(), true);
     };
     let wait_ms = input.get("wait_ms").and_then(|v| v.as_u64()).unwrap_or(200);
-    match ctx.shells.read(sid, wait_ms).await {
+    match ctx.shells.read(ctx.task_id, sid, wait_ms).await {
         Ok((output, alive)) => (json!({"output": output, "alive": alive}).to_string(), false),
         Err(e) => (e, true),
     }
@@ -707,10 +701,51 @@ async fn exec_shell_close(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let Some(sid) = input.get("session_id").and_then(|v| v.as_str()) else {
         return ("missing session_id".into(), true);
     };
-    match ctx.shells.close(sid).await {
+    match ctx.shells.close(ctx.task_id, sid).await {
         Ok(()) => (json!({"closed": true}).to_string(), false),
         Err(e) => (e, true),
     }
+}
+
+async fn validate_web_target(ctx: &ToolContext, raw_url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(raw_url.trim()).map_err(|e| format!("invalid url: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!("unsupported url scheme: {}", parsed.scheme()));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "url missing host".to_string())?;
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let mut resolved_ips = Vec::new();
+    if let Some(ip) = safeguard_core::scope::parse_ip_flexible(host) {
+        resolved_ips.push(ip);
+    } else if let Ok(Ok(addrs)) =
+        tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((host, port))).await
+    {
+        for a in addrs {
+            resolved_ips.push(a.ip());
+        }
+    }
+    if let Some(hit) = ctx
+        .storage
+        .blacklist_index()
+        .check_host_and_ips(host, &resolved_ips, Some(parsed.as_str()))
+    {
+        return Err(format!(
+            "Blocked by Safeguard Asset Blacklist ({}): {}",
+            hit.name, hit.pattern
+        ));
+    }
+    if ctx.task_id > 0
+        && let Ok(scope_idx) = ctx.storage.build_task_scope_index(ctx.task_id)
+        && !scope_idx.is_allowed(host, &resolved_ips)
+    {
+        return Err(format!(
+            "url host '{host}' is outside authorized task scope (task #{})",
+            ctx.task_id
+        ));
+    }
+    Ok(parsed)
 }
 
 async fn exec_web_fetch(ctx: &ToolContext, input: &Value) -> (String, bool) {
@@ -724,23 +759,79 @@ async fn exec_web_fetch(ctx: &ToolContext, input: &Value) -> (String, bool) {
         .to_ascii_uppercase();
     let method = reqwest::Method::from_bytes(method_str.as_bytes()).unwrap_or(reqwest::Method::GET);
 
-    let mut rb = ctx.http_client.request(method, url);
-    if let Some(b) = input.get("body").and_then(|v| v.as_str()) {
-        rb = rb.body(b.to_string());
+    let mut cur_url = match validate_web_target(ctx, url).await {
+        Ok(u) => u,
+        Err(msg) => return (msg, true),
+    };
+    if let Ok(mut c) = ctx.counters.lock() {
+        c.probes_executed += 1;
     }
-    match rb.send().await {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            let mut hdrs = String::new();
-            for (k, v) in resp.headers() {
-                hdrs.push_str(&format!("{k}: {}\n", String::from_utf8_lossy(v.as_bytes())));
-            }
-            let body = resp.text().await.unwrap_or_default();
-            let truncated = truncate_utf8(&body, WEBFETCH_BODY_CAP);
-            (format!("HTTP {status}\n{hdrs}\n{truncated}"), status >= 500)
+
+    let req_body = input
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    // Manually follow up to 5 redirects, validating every hop against Blacklist & TaskScope.
+    let mut cur_method = method;
+    let mut cur_body = req_body;
+    for hop in 0..=5 {
+        let mut rb = ctx.http_client.request(cur_method.clone(), cur_url.clone());
+        if let Some(ref b) = cur_body {
+            rb = rb.body(b.clone());
         }
-        Err(e) => (format!("request error: {e}"), true),
+        let mut resp = match rb.send().await {
+            Ok(r) => r,
+            Err(e) => return (format!("request error: {}", e.without_url()), true),
+        };
+        let status = resp.status();
+        if status.is_redirection()
+            && hop < 5
+            && let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            && let Ok(next_url) = cur_url.join(loc)
+        {
+            match validate_web_target(ctx, next_url.as_str()).await {
+                Ok(valid_next) => {
+                    cur_url = valid_next;
+                    if matches!(status.as_u16(), 301..=303) {
+                        cur_method = reqwest::Method::GET;
+                        cur_body = None;
+                    }
+                    continue;
+                }
+                Err(msg) => return (format!("redirect blocked: {msg}"), true),
+            }
+        }
+        let code = status.as_u16();
+        let mut hdrs = String::new();
+        for (k, v) in resp.headers() {
+            hdrs.push_str(&format!("{k}: {}\n", String::from_utf8_lossy(v.as_bytes())));
+        }
+        let mut buf = Vec::new();
+        let mut truncated = false;
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            let remain = WEBFETCH_BODY_CAP.saturating_sub(buf.len());
+            if remain == 0 {
+                truncated = true;
+                break;
+            }
+            let take = chunk.len().min(remain);
+            buf.extend_from_slice(&chunk[..take]);
+            if take < chunk.len() {
+                truncated = true;
+                break;
+            }
+        }
+        let mut body = String::from_utf8_lossy(&buf).into_owned();
+        if truncated {
+            body.push_str("\n...[response body truncated at 32KiB]");
+        }
+        return (format!("HTTP {code}\n{hdrs}\n{body}"), code >= 500);
     }
+    ("too many redirects".into(), true)
 }
 
 async fn exec_tcp_probe(ctx: &ToolContext, input: &Value) -> (String, bool) {
@@ -759,39 +850,53 @@ async fn exec_tcp_probe(ctx: &ToolContext, input: &Value) -> (String, bool) {
     }
 }
 
-fn exec_ws_list(ctx: &ToolContext, input: &Value) -> (String, bool) {
+async fn exec_ws_list(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let root = task_workspace_root(&ctx.data_dir, ctx.task_id);
-    let rel = input.get("path").and_then(|v| v.as_str()).unwrap_or("");
-    match list_dir(&root, rel) {
-        Ok(list) => (serde_json::to_string(&list).unwrap_or_default(), false),
-        Err(e) => (e, true),
+    let rel = input
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    match tokio::task::spawn_blocking(move || list_dir(&root, &rel)).await {
+        Ok(Ok(list)) => (serde_json::to_string(&list).unwrap_or_default(), false),
+        Ok(Err(e)) => (e, true),
+        Err(e) => (format!("workspace task failed: {e}"), true),
     }
 }
 
-fn exec_ws_read(ctx: &ToolContext, input: &Value) -> (String, bool) {
-    let Some(rel) = input.get("path").and_then(|v| v.as_str()) else {
+async fn exec_ws_read(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(rel) = input.get("path").and_then(|v| v.as_str()).map(str::to_string) else {
         return ("missing path".into(), true);
     };
     let offset = input.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let limit = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(8192) as usize;
     let root = task_workspace_root(&ctx.data_dir, ctx.task_id);
-    match ws_read(&root, rel, offset, limit) {
-        Ok((content, total, has_more)) => (json!({"content": content, "total_bytes": total, "has_more": has_more}).to_string(), false),
-        Err(e) => (e, true),
+    match tokio::task::spawn_blocking(move || ws_read(&root, &rel, offset, limit)).await {
+        Ok(Ok((content, total, has_more))) => (
+            json!({"content": content, "total_bytes": total, "has_more": has_more}).to_string(),
+            false,
+        ),
+        Ok(Err(e)) => (e, true),
+        Err(e) => (format!("workspace task failed: {e}"), true),
     }
 }
 
-fn exec_ws_write(ctx: &ToolContext, input: &Value) -> (String, bool) {
-    let Some(rel) = input.get("path").and_then(|v| v.as_str()) else {
+async fn exec_ws_write(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(rel) = input.get("path").and_then(|v| v.as_str()).map(str::to_string) else {
         return ("missing path".into(), true);
     };
-    let Some(content) = input.get("content").and_then(|v| v.as_str()) else {
+    let Some(content) = input
+        .get("content")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    else {
         return ("missing content".into(), true);
     };
     let root = task_workspace_root(&ctx.data_dir, ctx.task_id);
-    match ws_write(&root, rel, content) {
-        Ok(written) => (json!({"written_bytes": written}).to_string(), false),
-        Err(e) => (e, true),
+    match tokio::task::spawn_blocking(move || ws_write(&root, &rel, &content)).await {
+        Ok(Ok(written)) => (json!({"written_bytes": written}).to_string(), false),
+        Ok(Err(e)) => (e, true),
+        Err(e) => (format!("workspace task failed: {e}"), true),
     }
 }
 
@@ -1039,6 +1144,26 @@ fn exec_add_task_scope(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let Some(val) = input.get("value").and_then(|v| v.as_str()) else {
         return ("missing value".into(), true);
     };
+    let k_norm = ks.trim().to_ascii_lowercase();
+    let v_norm = val.trim().to_ascii_lowercase();
+    if v_norm.is_empty() || v_norm == "*" || v_norm == "*.*" {
+        return ("refused overly broad wildcard task scope".into(), true);
+    }
+    if k_norm == "cidr"
+        && let Some((ip_part, pfx_str)) = v_norm.split_once('/')
+        && let Ok(pfx) = pfx_str.parse::<u8>()
+    {
+        let is_v6 = ip_part.contains(':');
+        if (!is_v6 && pfx < 16) || (is_v6 && pfx < 48) {
+            return (
+                format!("refused overly broad CIDR scope '{v_norm}' (min /16 IPv4, /48 IPv6)"),
+                true,
+            );
+        }
+    }
+    if k_norm == "domain" && !v_norm.contains('.') {
+        return (format!("refused bare TLD domain scope '{v_norm}'"), true);
+    }
     match ctx.storage.add_task_scope(ctx.task_id, ks, val) {
         Ok(()) => (json!({"added": true, "kind": ks, "value": val}).to_string(), false),
         Err(e) => (e.to_string(), true),
@@ -1349,6 +1474,33 @@ fn exec_report_finding(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let asset_id = input.get("asset_id").and_then(|v| v.as_i64());
     let evidence = input.get("evidence").cloned().unwrap_or(Value::Null);
 
+    // Check for duplicate finding BEFORE creating an exploration graph node to avoid orphan nodes.
+    let existing = ctx
+        .storage
+        .list_findings(Some(ctx.task_id), 500)
+        .ok()
+        .and_then(|list| {
+            let t_low = title.trim().to_ascii_lowercase();
+            let v_low = vuln_type.trim().to_ascii_lowercase();
+            list.into_iter().find(|f| {
+                f.asset_id == asset_id
+                    && f.vuln_type.trim().to_ascii_lowercase() == v_low
+                    && f.title.trim().to_ascii_lowercase() == t_low
+            })
+        });
+    if let Some(dup) = existing {
+        return (
+            json!({
+                "finding_id": dup.id,
+                "finding_node_id": dup.node_id,
+                "severity": dup.severity.as_str(),
+                "deduplicated": true
+            })
+            .to_string(),
+            false,
+        );
+    }
+
     let parents: Vec<i64> = ctx.owner_node_id.into_iter().collect();
     let anchors: Vec<i64> = asset_id.into_iter().collect();
     let node_id = ctx
@@ -1466,6 +1618,29 @@ fn exec_read_skill(ctx: &ToolContext, input: &Value) -> (String, bool) {
     }
 }
 
+fn exec_list_skill_files(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(name) = input.get("name").and_then(|v| v.as_str()) else {
+        return ("missing name".into(), true);
+    };
+    match list_skill_files(&ctx.skill_dir, name) {
+        Ok(files) => (serde_json::to_string(&files).unwrap_or_default(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_read_skill_file(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(name) = input.get("name").and_then(|v| v.as_str()) else {
+        return ("missing name".into(), true);
+    };
+    let Some(path) = input.get("path").and_then(|v| v.as_str()) else {
+        return ("missing path".into(), true);
+    };
+    match read_skill_file(&ctx.skill_dir, name, path) {
+        Ok(content) => (truncate_utf8(&content, 32 * 1024).to_string(), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
 async fn exec_shodan_host_lookup(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let Some(ip_raw) = input.get("ip").and_then(|v| v.as_str()) else {
         return ("missing ip parameter".into(), true);
@@ -1570,13 +1745,49 @@ pub async fn run_custom_tool_dry(ctx: &ToolContext, key: &str, input: &Value) ->
     exec_custom_tool(ctx, key, input).await
 }
 
+pub async fn run_custom_tool_ephemeral(
+    ctx: &ToolContext,
+    tool: &safeguard_storage::orchestration_ext::CustomTool,
+    input: &Value,
+) -> (String, bool) {
+    let tool_name = format!("custom__{}", sanitize_mcp_part(&tool.key));
+    let outcome = ctx
+        .guard
+        .check_tool_call(Some(ctx.task_id), &ctx.worker_name, &tool_name, input)
+        .await;
+    if let GuardOutcome::Deny { model_message, .. } = outcome {
+        return (model_message, true);
+    }
+    exec_custom_tool_record(ctx, tool, input, false).await
+}
+
 async fn exec_custom_tool(ctx: &ToolContext, key: &str, input: &Value) -> (String, bool) {
-    let Ok(Some(tool)) = ctx.storage.get_custom_tool(key) else {
-        return (format!("custom tool '{key}' not found"), true);
+    let tool = match ctx.storage.get_custom_tool(key) {
+        Ok(Some(t)) => t,
+        _ => {
+            let found = ctx
+                .storage
+                .list_custom_tools()
+                .ok()
+                .and_then(|list| list.into_iter().find(|t| sanitize_mcp_part(&t.key) == key));
+            let Some(t) = found else {
+                return (format!("custom tool '{key}' not found"), true);
+            };
+            t
+        }
     };
     if !tool.enabled {
         return (format!("custom tool '{key}' is disabled"), true);
     }
+    exec_custom_tool_record(ctx, &tool, input, true).await
+}
+
+async fn exec_custom_tool_record(
+    ctx: &ToolContext,
+    tool: &safeguard_storage::orchestration_ext::CustomTool,
+    input: &Value,
+    record_stats: bool,
+) -> (String, bool) {
     let mut cmd = if tool.command_template.trim().is_empty() {
         "{{script}}".to_string()
     } else {
@@ -1600,6 +1811,9 @@ async fn exec_custom_tool(ctx: &ToolContext, key: &str, input: &Value) -> (Strin
                 );
             }
             let quoted = shell_quote_single(&raw_val);
+            // Safely replace pre-quoted placeholders (`'{{k}}'` / `"{{k}}"`) first so single-quoting never unquotes.
+            cmd = cmd.replace(&format!("'{{{{{k}}}}}'"), &quoted);
+            cmd = cmd.replace(&format!("\"{{{{{k}}}}}\""), &quoted);
             cmd = cmd.replace(&format!("{{{{{k}}}}}"), &quoted);
             let env_k: String = k
                 .chars()
@@ -1616,13 +1830,37 @@ async fn exec_custom_tool(ctx: &ToolContext, key: &str, input: &Value) -> (Strin
     }
 
     if !tool.script_body.trim().is_empty() {
+        if let Some(hit) = bl.scan_text(&tool.script_body) {
+            return (
+                format!(
+                    "Blocked by Safeguard Asset Blacklist in script_body ({}): {}",
+                    hit.name, hit.pattern
+                ),
+                true,
+            );
+        }
+        // Inspect script_body through Guard as a shell command before staging/execution.
+        let script_guard = ctx
+            .guard
+            .check_tool_call(
+                Some(ctx.task_id),
+                &ctx.worker_name,
+                "Bash",
+                &json!({"command": tool.script_body}),
+            )
+            .await;
+        if let GuardOutcome::Deny { model_message, .. } = script_guard {
+            return (model_message, true);
+        }
+
         let ws = task_workspace_root(&ctx.data_dir, ctx.task_id);
         let ext = if tool.language.eq_ignore_ascii_case("python") {
             "py"
         } else {
             "sh"
         };
-        let rel = format!(".scripts/{key}.{ext}");
+        let safe_key = sanitize_mcp_part(&tool.key);
+        let rel = format!(".scripts/{safe_key}.{ext}");
         if let Err(e) = ws_write(&ws, &rel, &tool.script_body) {
             return (format!("failed to stage script body: {e}"), true);
         }
@@ -1635,12 +1873,24 @@ async fn exec_custom_tool(ctx: &ToolContext, key: &str, input: &Value) -> (Strin
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "python3".to_string());
+        if py_bin.contains(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '&' | '|' | '$' | '`' | '>' | '<' | '\n' | '\r' | '\'' | '"')
+        }) {
+            return (
+                "invalid python_interpreter setting: contains shell metacharacters".into(),
+                true,
+            );
+        }
         let runner = match tool.language.trim().to_ascii_lowercase().as_str() {
             "python" | "py" => py_bin,
             "sh" => "sh".to_string(),
             _ => "bash".to_string(),
         };
-        let run_expr = format!("{} {}", runner, shell_quote_single(&abs.display().to_string()));
+        let run_expr = format!(
+            "{} {}",
+            shell_quote_single(&runner),
+            shell_quote_single(&abs.display().to_string())
+        );
         if cmd.contains("{{script}}") {
             cmd = cmd.replace("{{script}}", &run_expr);
         } else {
@@ -1657,10 +1907,26 @@ async fn exec_custom_tool(ctx: &ToolContext, key: &str, input: &Value) -> (Strin
             true,
         );
     }
+    let rendered_guard = ctx
+        .guard
+        .check_tool_call(
+            Some(ctx.task_id),
+            &ctx.worker_name,
+            "Bash",
+            &json!({"command": cmd}),
+        )
+        .await;
+    if let GuardOutcome::Deny { model_message, .. } = rendered_guard {
+        return (model_message, true);
+    }
+
     let t0 = std::time::Instant::now();
-    let (out, is_err) = run_shell_cmd(ctx, &cmd, tool.timeout_seconds.max(1) as u64, &envs).await;
+    let (out, is_err) =
+        run_shell_cmd(ctx, &cmd, tool.timeout_seconds.clamp(1, 600) as u64, &envs).await;
     let elapsed_ms = t0.elapsed().as_millis() as i64;
-    let _ = ctx.storage.record_script_run(key, !is_err, elapsed_ms);
+    if record_stats {
+        let _ = ctx.storage.record_script_run(&tool.key, !is_err, elapsed_ms);
+    }
     (out, is_err)
 }
 
@@ -1947,7 +2213,8 @@ fn exec_save_reusable_script(ctx: &ToolContext, input: &Value) -> (String, bool)
         timeout_seconds: input
             .get("timeout_seconds")
             .and_then(|v| v.as_i64())
-            .unwrap_or(45) as i32,
+            .unwrap_or(45)
+            .clamp(1, 600) as i32,
         category: input
             .get("category")
             .and_then(|v| v.as_str())
@@ -1990,16 +2257,40 @@ fn exec_save_skill(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let Some(content) = input.get("content").and_then(|v| v.as_str()) else {
         return ("missing content".into(), true);
     };
+    if content.len() > 256 * 1024 {
+        return ("skill content exceeds 256 KiB cap".into(), true);
+    }
     let dir = ctx.skill_dir.join(name);
+    let skill_md = dir.join("SKILL.md");
+    let allow_overwrite = input
+        .get("overwrite")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if skill_md.exists() && !allow_overwrite {
+        return (
+            format!("skill '{name}' already exists; pass overwrite=true or use evolution proposal"),
+            true,
+        );
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&dir)
+        && meta.file_type().is_symlink()
+    {
+        return ("refusing to write through skill directory symlink".into(), true);
+    }
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return (format!("create skill dir: {e}"), true);
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&skill_md)
+        && meta.file_type().is_symlink()
+    {
+        return ("refusing to write through SKILL.md symlink".into(), true);
     }
     let body = if content.trim_start().starts_with("---") {
         content.to_string()
     } else {
         format!("---\nname: {name}\ndescription: {name}\n---\n\n{content}")
     };
-    match std::fs::write(dir.join("SKILL.md"), body) {
+    match std::fs::write(&skill_md, body) {
         Ok(()) => (json!({ "saved": true, "name": name }).to_string(), false),
         Err(e) => (format!("write SKILL.md: {e}"), true),
     }
@@ -2263,15 +2554,38 @@ fn exec_submit_retest(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let verdict = input
         .get("verdict")
         .and_then(|v| v.as_str())
-        .unwrap_or("inconclusive");
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(verdict.as_str(), "reproducible" | "fixed" | "inconclusive") {
+        return (
+            format!("invalid verdict '{verdict}': must be reproducible, fixed, or inconclusive"),
+            true,
+        );
+    }
+    let probes = ctx
+        .counters
+        .lock()
+        .map(|c| c.probes_executed)
+        .unwrap_or(0);
+    if matches!(verdict.as_str(), "reproducible" | "fixed") && probes == 0 {
+        return (
+            "拒绝提交空口复测结论：在提交 reproducible 或 fixed 前，必须先调用 Bash 或 web_fetch 执行至少一次真实复现验证探针。".into(),
+            true,
+        );
+    }
     let summary = input
         .get("summary")
         .and_then(|v| v.as_str())
-        .unwrap_or("");
+        .unwrap_or("")
+        .trim();
+    if summary.is_empty() {
+        return ("missing non-empty summary for retest verdict".into(), true);
+    }
     let evidence = input.get("evidence").cloned().unwrap_or(Value::Null);
     match ctx
         .storage
-        .complete_finding_retest(rid, "completed", verdict, summary, &evidence)
+        .complete_finding_retest(rid, "completed", &verdict, summary, &evidence)
     {
         Ok(Some(r)) => (
             json!({"retest_id": r.id, "verdict": r.verdict, "status": r.status}).to_string(),

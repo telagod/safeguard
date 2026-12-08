@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dashmap::DashMap;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::process::{ActiveExec, ExecLimits, ProcessSupervisor};
@@ -179,12 +179,14 @@ impl ShellManager {
         closed
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn open(
         &self,
         task_id: i64,
         intent_id: Option<i64>,
         command: &str,
         work_dir: &Path,
+        data_dir: Option<&Path>,
         proxy_addr: Option<&str>,
         ca_pem: Option<&Path>,
     ) -> Result<String, String> {
@@ -208,25 +210,18 @@ impl ShellManager {
         std::fs::create_dir_all(work_dir)
             .map_err(|e| format!("create shell work_dir: {e}"))?;
 
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg(command)
-            .current_dir(work_dir)
-            .stdin(Stdio::piped())
+        let mut cmd = crate::process::build_sandboxed_shell_command(
+            command,
+            work_dir,
+            data_dir,
+            proxy_addr,
+            ca_pem,
+            &[],
+        );
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(proxy) = proxy_addr {
-            let p = if proxy.starts_with("http") {
-                proxy.to_string()
-            } else {
-                format!("http://{proxy}")
-            };
-            cmd.env("HTTP_PROXY", &p).env("HTTPS_PROXY", &p);
-        }
-        if let Some(ca) = ca_pem {
-            cmd.env("SSL_CERT_FILE", ca);
-        }
 
         let (mut child, exec_handle) = self
             .processes
@@ -265,12 +260,17 @@ impl ShellManager {
         Ok(sid)
     }
 
-    pub async fn send(&self, session_id: &str, text: &str) -> Result<(), String> {
+    pub async fn send(&self, task_id: i64, session_id: &str, text: &str) -> Result<(), String> {
         let sess = self
             .sessions
             .get(session_id)
             .map(|e| e.value().clone())
             .ok_or_else(|| format!("shell session '{session_id}' not found"))?;
+        if sess.task_id != task_id {
+            return Err(format!(
+                "shell session '{session_id}' does not belong to task {task_id}"
+            ));
+        }
         sess.last_active.store(now_secs(), Ordering::Relaxed);
         let mut stdin = sess.stdin.lock().await;
         stdin
@@ -284,18 +284,28 @@ impl ShellManager {
         Ok(())
     }
 
-    pub async fn read(&self, session_id: &str, wait_ms: u64) -> Result<(String, bool), String> {
+    pub async fn read(
+        &self,
+        task_id: i64,
+        session_id: &str,
+        wait_ms: u64,
+    ) -> Result<(String, bool), String> {
         let sess = self
             .sessions
             .get(session_id)
             .map(|e| e.value().clone())
             .ok_or_else(|| format!("shell session '{session_id}' not found"))?;
+        if sess.task_id != task_id {
+            return Err(format!(
+                "shell session '{session_id}' does not belong to task {task_id}"
+            ));
+        }
         sess.last_active.store(now_secs(), Ordering::Relaxed);
         if wait_ms > 0 {
             tokio::time::sleep(Duration::from_millis(wait_ms.min(5000))).await;
         }
         let drained = {
-            let mut guard = sess.output_buf.lock().expect("buf lock");
+            let mut guard = sess.output_buf.lock().unwrap_or_else(|e| e.into_inner());
             let bytes: Vec<u8> = guard.drain(..).collect();
             String::from_utf8_lossy(&bytes).into_owned()
         };
@@ -309,7 +319,20 @@ impl ShellManager {
         Ok((drained, is_alive))
     }
 
-    pub async fn close(&self, session_id: &str) -> Result<(), String> {
+    pub async fn close(&self, task_id: i64, session_id: &str) -> Result<(), String> {
+        let belongs = self
+            .sessions
+            .get(session_id)
+            .map(|e| e.value().task_id == task_id);
+        match belongs {
+            None => return Err(format!("shell session '{session_id}' not found")),
+            Some(false) => {
+                return Err(format!(
+                    "shell session '{session_id}' does not belong to task {task_id}"
+                ));
+            }
+            Some(true) => {}
+        }
         let Some((_, sess)) = self.sessions.remove(session_id) else {
             return Err(format!("shell session '{session_id}' not found"));
         };
@@ -335,7 +358,7 @@ fn spawn_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
                     break;
                 }
                 Ok(n) => {
-                    let mut guard = buf.lock().expect("buf lock");
+                    let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
                     for &b in &tmp[..n] {
                         if guard.len() >= RING_BUF_CAP {
                             guard.pop_front();

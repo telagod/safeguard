@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   Building2,
   CheckSquare,
@@ -54,10 +54,14 @@ export function AssetsPage({
   const [kindFilter, setKindFilter] = useState<string>("all");
   const [collectionFilter, setCollectionFilter] = useState<string>("");
   const [search, setSearch] = useState<string>("");
+  const [debouncedSearch, setDebouncedSearch] = useState<string>("");
 
   const [assets, setAssets] = useState<Asset[]>([]);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const fetchAbortRef = useRef<AbortController | null>(null);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -106,31 +110,84 @@ export function AssetsPage({
     }
   }, []);
 
-  const loadAssets = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      params.set("limit", "200");
-      if (selectedCat !== "all") params.set("category", selectedCat);
-      if (triageFilter !== "all") params.set("triage_status", triageFilter);
-      if (kindFilter !== "all") params.set("kind", kindFilter);
-      if (collectionFilter) params.set("collection_id", collectionFilter);
-      if (search.trim()) params.set("q", search.trim());
-      const res = await api.get<{ items: Asset[] }>(`/assets?${params.toString()}`);
-      setAssets(res.items || []);
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "加载资产列表失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedCat, triageFilter, kindFilter, collectionFilter, search, notify]);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(search), 250);
+    return () => window.clearTimeout(t);
+  }, [search]);
+
+  // Clear stale selection whenever filters or search change
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [selectedCat, triageFilter, kindFilter, collectionFilter, debouncedSearch]);
+
+  const loadAssets = useCallback(
+    async (cursorId?: number) => {
+      const PAGE_SIZE = 200;
+      const isAppend = typeof cursorId === "number";
+      if (!isAppend) {
+        fetchAbortRef.current?.abort();
+        const ac = new AbortController();
+        fetchAbortRef.current = ac;
+        setLoading(true);
+        try {
+          const params = new URLSearchParams();
+          params.set("limit", String(PAGE_SIZE));
+          if (selectedCat !== "all") params.set("category", selectedCat);
+          if (triageFilter !== "all") params.set("triage_status", triageFilter);
+          if (kindFilter !== "all") params.set("kind", kindFilter);
+          if (collectionFilter) params.set("collection_id", collectionFilter);
+          if (debouncedSearch.trim()) params.set("q", debouncedSearch.trim());
+          const res = await api.get<{ items: Asset[] }>(
+            `/assets?${params.toString()}`,
+            ac.signal
+          );
+          if (ac.signal.aborted) return;
+          const items = res.items || [];
+          setAssets(items);
+          setHasMore(items.length >= PAGE_SIZE);
+        } catch (err) {
+          if (ac.signal.aborted) return;
+          notify("error", err instanceof Error ? err.message : "加载资产列表失败");
+        } finally {
+          if (!ac.signal.aborted) setLoading(false);
+        }
+      } else {
+        setLoadingMore(true);
+        try {
+          const params = new URLSearchParams();
+          params.set("limit", String(PAGE_SIZE));
+          params.set("cursor_id", String(cursorId));
+          if (selectedCat !== "all") params.set("category", selectedCat);
+          if (triageFilter !== "all") params.set("triage_status", triageFilter);
+          if (kindFilter !== "all") params.set("kind", kindFilter);
+          if (collectionFilter) params.set("collection_id", collectionFilter);
+          if (debouncedSearch.trim()) params.set("q", debouncedSearch.trim());
+          const res = await api.get<{ items: Asset[] }>(`/assets?${params.toString()}`);
+          const nextItems = res.items || [];
+          setAssets((prev) => {
+            const seen = new Set(prev.map((a) => a.id));
+            return [...prev, ...nextItems.filter((a) => !seen.has(a.id))];
+          });
+          setHasMore(nextItems.length >= PAGE_SIZE);
+        } catch (err) {
+          notify("error", err instanceof Error ? err.message : "加载更多资产失败");
+        } finally {
+          setLoadingMore(false);
+        }
+      }
+    },
+    [selectedCat, triageFilter, kindFilter, collectionFilter, debouncedSearch, notify]
+  );
 
   useEffect(() => {
     loadMeta();
   }, [loadMeta]);
 
   useEffect(() => {
-    loadAssets();
+    void loadAssets();
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
   }, [loadAssets]);
 
   const toggleSelect = (id: number) => {
@@ -151,9 +208,9 @@ export function AssetsPage({
     category?: string;
     triage_status?: string;
     ids?: number[];
-  }) => {
+  }): Promise<boolean> => {
     const ids = opts.ids ?? selectedIds;
-    if (ids.length === 0) return;
+    if (ids.length === 0) return false;
     try {
       await api.patch("/assets/triage", {
         asset_ids: ids,
@@ -164,13 +221,16 @@ export function AssetsPage({
       if (!opts.ids) setSelectedIds([]);
       await Promise.all([loadMeta(), loadAssets()]);
       onRefreshGlobal();
+      return true;
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "批量更新失败");
+      return false;
     }
   };
 
   const handleDeleteSelected = async () => {
     if (selectedIds.length === 0) return;
+    if (!window.confirm(`确认永久删除选中的 ${selectedIds.length} 项资产？`)) return;
     try {
       await api.del("/assets", { ids: selectedIds });
       notify("success", `已删除 ${selectedIds.length} 项资产`);
@@ -234,12 +294,12 @@ export function AssetsPage({
 
   const handleEnrich = async () => {
     try {
-      const res = await api.post<{ enriched: number }>("/assets/enrich", {
+      const res = await api.post<{ updated_assets?: number; probed?: number }>("/assets/enrich", {
         asset_ids: selectedIds.length > 0 ? selectedIds : undefined,
         limit: 100,
       });
-      notify("success", `已完成 ${res.enriched ?? 0} 项资产探测补全`);
-      loadAssets();
+      notify("success", `已完成 ${res.updated_assets ?? res.probed ?? 0} 项资产探测补全`);
+      void loadAssets();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "补全失败");
     }
@@ -263,12 +323,14 @@ export function AssetsPage({
           let host = line;
           let port = 0;
           let proto = "";
+          let path = "/";
           if (line.startsWith("http://") || line.startsWith("https://")) {
             try {
               const u = new URL(line);
               host = u.hostname;
               proto = u.protocol.replace(":", "");
               port = u.port ? Number(u.port) : proto === "https" ? 443 : 80;
+              path = `${u.pathname || "/"}${u.search || ""}`;
             } catch {
               // ignore
             }
@@ -279,7 +341,7 @@ export function AssetsPage({
             ip: manualKind === "ip" ? host : "",
             port,
             proto_or_method: proto,
-            path: "/",
+            path,
           };
         });
         const res = await api.post<{ inserted: number; updated: number }>(
@@ -619,6 +681,18 @@ export function AssetsPage({
               </tbody>
             </table>
           </div>
+          {hasMore && assets.length > 0 && (
+            <div className="p-3 border-t border-slate-100 dark:border-slate-800 flex justify-center">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => void loadAssets(assets[assets.length - 1].id)}
+                className="sg-btn-secondary text-xs px-4 py-1.5"
+              >
+                {loadingMore ? "加载中..." : "加载更多资产"}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -664,8 +738,10 @@ export function AssetsPage({
                   value={detailAsset.category}
                   onChange={async (e) => {
                     const cat = e.target.value;
-                    await handleBatchTriage({ ids: [detailAsset.id], category: cat });
-                    setDetailAsset({ ...detailAsset, category: cat, category_locked: true });
+                    const ok = await handleBatchTriage({ ids: [detailAsset.id], category: cat });
+                    if (ok) {
+                      setDetailAsset({ ...detailAsset, category: cat, category_locked: true });
+                    }
                   }}
                 >
                   {Object.entries(CATEGORY_LABELS).map(([k, lbl]) => (
@@ -682,8 +758,10 @@ export function AssetsPage({
                   value={detailAsset.triage_status}
                   onChange={async (e) => {
                     const st = e.target.value;
-                    await handleBatchTriage({ ids: [detailAsset.id], triage_status: st });
-                    setDetailAsset({ ...detailAsset, triage_status: st });
+                    const ok = await handleBatchTriage({ ids: [detailAsset.id], triage_status: st });
+                    if (ok) {
+                      setDetailAsset({ ...detailAsset, triage_status: st });
+                    }
                   }}
                 >
                   <option value="unprocessed">待处理</option>
@@ -897,9 +975,14 @@ export function AssetsPage({
               <button
                 onClick={async () => {
                   if (!newCompanyName.trim()) return;
-                  await api.post("/companies", { name: newCompanyName.trim() });
-                  setNewCompanyName("");
-                  loadMeta();
+                  try {
+                    await api.post("/companies", { name: newCompanyName.trim() });
+                    setNewCompanyName("");
+                    notify("success", "已添加企业");
+                    loadMeta();
+                  } catch (err) {
+                    notify("error", err instanceof Error ? err.message : "添加企业失败");
+                  }
                 }}
                 className="sg-btn-primary text-xs"
               >
@@ -955,14 +1038,18 @@ export function AssetsPage({
               <button
                 onClick={async () => {
                   if (!scopeCompanyId || !scopeVal.trim()) return;
-                  await api.post(`/companies/${scopeCompanyId}/scope`, {
-                    kind: scopeKind,
-                    value: scopeVal.trim(),
-                  });
-                  await api.post("/companies/reattribute", {});
-                  setScopeVal("");
-                  notify("success", "已添加范围并重算资产归属");
-                  loadAssets();
+                  try {
+                    await api.post(`/companies/${scopeCompanyId}/scope`, {
+                      kind: scopeKind,
+                      value: scopeVal.trim(),
+                    });
+                    await api.post("/companies/reattribute", {});
+                    setScopeVal("");
+                    notify("success", "已添加范围并重算资产归属");
+                    void loadAssets();
+                  } catch (err) {
+                    notify("error", err instanceof Error ? err.message : "绑定范围失败");
+                  }
                 }}
                 className="sg-btn-secondary text-xs"
               >
@@ -990,8 +1077,14 @@ export function AssetsPage({
                   </div>
                   <button
                     onClick={async () => {
-                      await api.del(`/collections/${c.id}`);
-                      loadMeta();
+                      if (!window.confirm(`确认删除资产合集「${c.name}」？`)) return;
+                      try {
+                        await api.del(`/collections/${c.id}`);
+                        notify("success", `已删除合集「${c.name}」`);
+                        loadMeta();
+                      } catch (err) {
+                        notify("error", err instanceof Error ? err.message : "删除合集失败");
+                      }
                     }}
                     className="sg-btn-danger text-xs py-1 px-2"
                   >

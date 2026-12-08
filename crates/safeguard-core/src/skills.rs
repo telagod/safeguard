@@ -1,8 +1,11 @@
-use std::path::Path;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
+
+const MAX_SKILL_READ_BYTES: u64 = 512 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillMeta {
@@ -11,9 +14,58 @@ pub struct SkillMeta {
     pub path: String,
 }
 
+fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<String> {
+    let f = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    f.take(max_bytes + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(CoreError::InvalidInput(format!(
+            "skill file exceeds {} byte limit",
+            max_bytes
+        )));
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn resolve_skill_dir(dir: &Path, name: &str) -> Result<PathBuf> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err(CoreError::InvalidInput("invalid skill name".into()));
+    }
+    let canon_root = std::fs::canonicalize(dir)?;
+    let direct = dir.join(trimmed);
+    if direct.is_dir() {
+        let canon = std::fs::canonicalize(&direct)?;
+        if !canon.starts_with(&canon_root) || canon == canon_root {
+            return Err(CoreError::InvalidInput("skill path escapes skill dir".into()));
+        }
+        return Ok(canon);
+    }
+    for meta in load_skills(dir) {
+        if meta.name == trimmed
+            && let Some(parent) = Path::new(&meta.path).parent()
+        {
+            let canon = std::fs::canonicalize(parent)?;
+            if canon.starts_with(&canon_root) && canon != canon_root {
+                return Ok(canon);
+            }
+        }
+    }
+    Err(CoreError::NotFound(format!("skill '{trimmed}' not found")))
+}
+
 /// Scan `<dir>/*/SKILL.md` and extract YAML frontmatter `name` & `description`.
 pub fn load_skills(dir: &Path) -> Vec<SkillMeta> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(canon_root) = std::fs::canonicalize(dir) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&canon_root) else {
         return Vec::new();
     };
     let mut skills = Vec::new();
@@ -22,8 +74,20 @@ pub fn load_skills(dir: &Path) -> Vec<SkillMeta> {
         if !p.is_dir() {
             continue;
         }
-        let skill_md = p.join("SKILL.md");
-        let Ok(content) = std::fs::read_to_string(&skill_md) else {
+        let Ok(canon_p) = std::fs::canonicalize(&p) else {
+            continue;
+        };
+        if !canon_p.starts_with(&canon_root) {
+            continue;
+        }
+        let skill_md = canon_p.join("SKILL.md");
+        let Ok(canon_md) = std::fs::canonicalize(&skill_md) else {
+            continue;
+        };
+        if !canon_md.starts_with(&canon_p) {
+            continue;
+        }
+        let Ok(content) = read_bounded_utf8(&canon_md, MAX_SKILL_READ_BYTES) else {
             continue;
         };
         let dir_name = p
@@ -35,37 +99,78 @@ pub fn load_skills(dir: &Path) -> Vec<SkillMeta> {
         skills.push(SkillMeta {
             name,
             description,
-            path: skill_md.display().to_string(),
+            path: canon_md.display().to_string(),
         });
     }
     skills.sort_by(|a, b| a.name.cmp(&b.name));
     skills
 }
 
-/// Read the body of a named skill directory (`<dir>/<name>/SKILL.md`), rejecting path traversal.
+/// Read the body of a named skill directory (`<dir>/<name>/SKILL.md`), rejecting path traversal and symlink escapes.
 pub fn read_skill_body(dir: &Path, name: &str) -> Result<String> {
-    let trimmed = name.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains("..")
-    {
-        return Err(CoreError::InvalidInput("invalid skill name".into()));
+    let skill_dir = resolve_skill_dir(dir, name)?;
+    let md_path = skill_dir.join("SKILL.md");
+    let canon_md = std::fs::canonicalize(&md_path)?;
+    if !canon_md.starts_with(&skill_dir) {
+        return Err(CoreError::InvalidInput("symlink escape blocked".into()));
     }
+    read_bounded_utf8(&canon_md, MAX_SKILL_READ_BYTES)
+}
 
-    // Match either directory name or frontmatter `name`.
-    let direct = dir.join(trimmed).join("SKILL.md");
-    if direct.is_file() {
-        return Ok(std::fs::read_to_string(direct)?);
-    }
+/// List all files inside a skill directory (relative paths), skipping symlinks escaping the skill directory.
+pub fn list_skill_files(dir: &Path, name: &str) -> Result<Vec<String>> {
+    let skill_dir = resolve_skill_dir(dir, name)?;
+    let mut out = Vec::new();
+    collect_skill_files(&skill_dir, &skill_dir, &mut out);
+    out.sort();
+    Ok(out)
+}
 
-    for meta in load_skills(dir) {
-        if meta.name == trimmed {
-            return Ok(std::fs::read_to_string(meta.path)?);
+fn collect_skill_files(root: &Path, cur: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(cur) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.file_name().and_then(|s| s.to_str()).is_some_and(|n| n == "node_modules" || n == ".git") {
+            continue;
+        }
+        let Ok(canon) = std::fs::canonicalize(&p) else {
+            continue;
+        };
+        if !canon.starts_with(root) {
+            continue;
+        }
+        if canon.is_dir() {
+            collect_skill_files(root, &canon, out);
+        } else if let Ok(rel) = canon.strip_prefix(root) {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
+}
 
-    Err(CoreError::NotFound(format!("skill '{trimmed}' not found")))
+/// Read a companion file inside a skill directory (e.g. `reference.md`, `scripts/harvest_static.py`).
+pub fn read_skill_file(dir: &Path, name: &str, rel_path: &str) -> Result<String> {
+    let skill_dir = resolve_skill_dir(dir, name)?;
+    let mut clean_rel = PathBuf::new();
+    for comp in Path::new(rel_path.trim()).components() {
+        match comp {
+            Component::Normal(p) => clean_rel.push(p),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(CoreError::InvalidInput("path traversal blocked".into()));
+            }
+        }
+    }
+    if clean_rel.as_os_str().is_empty() {
+        return Err(CoreError::InvalidInput("empty file path".into()));
+    }
+    let full = skill_dir.join(&clean_rel);
+    let canon = std::fs::canonicalize(&full)?;
+    if !canon.starts_with(&skill_dir) || !canon.is_file() {
+        return Err(CoreError::InvalidInput("symlink escape or non-file blocked".into()));
+    }
+    read_bounded_utf8(&canon, MAX_SKILL_READ_BYTES)
 }
 
 fn parse_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {
@@ -75,10 +180,22 @@ fn parse_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {
     if lines.first().map(|s| s.trim()) != Some("---") {
         return (name, description);
     }
-    for line in lines.iter().skip(1) {
+    // Require a closing `---` within the first 40 lines; otherwise treat as malformed frontmatter.
+    let closing = lines
+        .iter()
+        .enumerate()
+        .skip(1)
+        .take(40)
+        .find(|(_, l)| l.trim() == "---")
+        .map(|(i, _)| i);
+    let end = match closing {
+        Some(idx) => idx,
+        None => lines.len().min(12),
+    };
+    for line in &lines[1..end] {
         let trimmed = line.trim();
-        if trimmed == "---" {
-            break;
+        if trimmed.starts_with('#') {
+            continue;
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             let key = k.trim();

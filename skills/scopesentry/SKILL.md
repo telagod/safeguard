@@ -1,11 +1,11 @@
 ---
-
-## name: scopesentry-mcp
+name: scopesentry-mcp
 description: 通过 ScopeSentry MCP 管理安全扫描平台（项目、任务、模板、资产、节点）。在用户提到 ScopeSentry、MCP、API Key、扫描任务、资产查询时使用。
+---
 
 # ScopeSentry MCP 使用指南
 
-面向**已部署 ScopeSentry 实例**的用户。通过 Cursor（或其他 MCP 客户端）连接平台，无需本地源码。
+面向**已部署 ScopeSentry 实例**的用户。在 Safeguard 中挂载 ScopeSentry MCP 服务（或配置资产同步凭证）即可直接调用平台能力，无需本地源码。
 
 ## 1. 准备工作
 
@@ -20,26 +20,24 @@ description: 通过 ScopeSentry MCP 管理安全扫描平台（项目、任务�
 2. 进入 **API Key** 管理页创建密钥（或通过管理员提供的接口创建）
 3. 保存返回的 `ssk_...` 字符串（**仅显示一次**）
 
-### 1.3 配置 Cursor MCP
+### 1.3 在 Safeguard 中接入 ScopeSentry MCP
 
-Cursor → Settings → MCP → 添加服务器：
+打开 Safeguard 控制台 → **系统设置 → 高级配置与扩展 → MCP 外部工具服务**，点击新增服务（或调用 `POST /api/v1/mcp/servers`）：
 
 ```json
 {
-  "mcpServers": {
-    "scopesentry": {
-      "url": "http://<你的主机>:8082/mcp",
-      "headers": {
-        "X-API-Key": "ssk_你的密钥"
-      }
-    }
-  }
+  "name": "scopesentry",
+  "transport": "http",
+  "url": "http://<你的主机>:8082/mcp",
+  "headers_json": "{\"X-API-Key\":\"ssk_你的密钥\"}"
 }
 ```
 
-也可使用：`Authorization: Bearer ssk_你的密钥`
+也可使用：`{"Authorization":"Bearer ssk_你的密钥"}`。
 
-配置完成后重启 MCP 或重载 Cursor，确认工具列表中出现 `list_projects`、`list_assets` 等。
+保存后点击**「发现工具」**（`POST /api/v1/mcp/servers/{id}/discover`），确认发现 `mcp__scopesentry__list_projects`、`mcp__scopesentry__list_assets` 等工具，并在 **Agent 管理** 中为目标 Agent 勾选挂载。
+
+> 如仅需批量同步项目资产到 Safeguard 资产库，也可以在 **系统设置 → 高级配置 → 情报测绘源凭证** 中配置 ScopeSentry `base_url` 与 `API Key`。
 
 ---
 

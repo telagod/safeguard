@@ -52,4 +52,38 @@ mod tests {
         let truncated = truncate_telegram_html("<b>Hello &amp; World</b>", 13);
         assert!(!truncated.ends_with("&am"));
     }
+
+    #[tokio::test]
+    async fn ssrf_blocks_private_cgnat_mapped_v6_and_html_truncation_closes_tags() {
+        for blocked_url in [
+            "http://[::ffff:127.0.0.1]/hook",
+            "http://10.0.0.5/hook",
+            "http://192.168.1.10/hook",
+            "http://100.64.0.1/hook",
+            "http://0.0.0.0/hook",
+            "http://[fc00::1]/hook",
+        ] {
+            assert!(
+                validate_outbound_url(blocked_url).await.is_err(),
+                "expected SSRF block for {blocked_url}"
+            );
+        }
+
+        // Swapping api_base with masked bot_token MUST fail
+        let old_tg = json!({
+            "api_base": "https://api.telegram.org",
+            "bot_token": "123456:REAL_SECRET_TOKEN",
+            "chat_id": "999"
+        });
+        let swap_base = json!({
+            "api_base": "https://evil.attacker.example",
+            "bot_token": "****OKEN",
+            "chat_id": "999"
+        });
+        assert!(merge_channel_config_safe(&old_tg, &swap_base).is_err());
+
+        // Truncating inside <pre><b>... MUST close open HTML tags in LIFO order
+        let t = truncate_telegram_html("<pre><b>Long payload text here</b></pre>", 18);
+        assert!(t.contains("</b></pre>"), "expected balanced closing tags, got: {t}");
+    }
 }

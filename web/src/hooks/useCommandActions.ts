@@ -42,6 +42,7 @@ interface CommandActionsArgs {
   setFeedTab: (t: MissionFeedTab) => void;
   bumpScroll: () => void;
   selectedTaskIdRef: MutableRefObject<number | null>;
+  activeConvIdRef: MutableRefObject<number | null>;
   selectedTaskRef: MutableRefObject<Task | null>;
   activeGlobalConvRef: MutableRefObject<Conversation | null>;
   skipNextConvMsgFetchRef: MutableRefObject<number | null>;
@@ -89,6 +90,7 @@ export function useCommandActions(args: CommandActionsArgs) {
     setFeedTab,
     bumpScroll,
     selectedTaskIdRef,
+    activeConvIdRef,
     selectedTaskRef,
     activeGlobalConvRef,
     skipNextConvMsgFetchRef,
@@ -140,7 +142,7 @@ export function useCommandActions(args: CommandActionsArgs) {
   );
 
   const handleContinueTask = useCallback(
-    async (tid: number, messageText?: string) => {
+    async (tid: number, messageText?: string, clearComposer = false) => {
       if (continuingTask || sending) return;
       setContinuingTask(true);
       setShowMentions(false);
@@ -155,7 +157,7 @@ export function useCommandActions(args: CommandActionsArgs) {
           agent_key: activeConvAgent,
           conversation_id: activeConvId,
         });
-        if (messageText !== undefined && messageText.trim() === chatInput.trim()) {
+        if (clearComposer || (messageText !== undefined && messageText.trim() === chatInput.trim())) {
           setChatInput("");
         }
         setContextRef(null);
@@ -520,13 +522,15 @@ export function useCommandActions(args: CommandActionsArgs) {
     ]
   );
 
-  const sendMessage = async (textOverride?: string) => {
+  const sendMessage = async (textOverride?: string, clearComposer = false): Promise<boolean> => {
     const content = (textOverride ?? chatInput).trim();
-    if (!content || sending || continuingTask) return;
+    if (!content || sending || continuingTask) return false;
     setSending(true);
     setShowMentions(false);
 
+    const prevInput = chatInput;
     let convId = activeConvId;
+    let optimisticUserId: number | null = null;
     try {
       if (!convId) {
         if (selectedTaskId) {
@@ -535,6 +539,7 @@ export function useCommandActions(args: CommandActionsArgs) {
             { agent_key: activeConvAgent }
           );
           convId = ens.conversation.id;
+          activeConvIdRef.current = convId;
           setActiveConvId(convId);
         } else {
           const conv = await api.post<Conversation>("/conversations", {
@@ -543,6 +548,7 @@ export function useCommandActions(args: CommandActionsArgs) {
           });
           convId = conv.id;
           skipNextConvMsgFetchRef.current = convId;
+          activeConvIdRef.current = convId;
           setActiveConvId(convId);
         }
       }
@@ -552,14 +558,17 @@ export function useCommandActions(args: CommandActionsArgs) {
 
       const optNow = Math.floor(Date.now() / 1000);
       const optimisticUser: ConversationMessage = {
-        id: Date.now(),
+        id: -Date.now(),
         conversation_id: convId,
         role: "user",
         content,
         created_at: optNow,
       };
-      setMessages((prev) => [...prev, optimisticUser]);
-      if (!textOverride) setChatInput("");
+      optimisticUserId = optimisticUser.id;
+      if (activeConvIdRef.current === convId) {
+        setMessages((prev) => [...prev, optimisticUser]);
+      }
+      if (!textOverride || clearComposer) setChatInput("");
       setContextRef(null);
       if (selectedTaskId && (feedTab === "loot" || feedTab === "stream")) {
         setFeedTab("chat");
@@ -603,15 +612,18 @@ export function useCommandActions(args: CommandActionsArgs) {
         tool_calls?: ToolTraceEntry[];
       }>(`/conversations/${convId}/messages`, { content });
 
-      setMessages((prev) => [
-        ...prev.filter((m) => m.id !== optimisticUser.id),
-        res.user_message,
-        {
-          ...res.assistant_message,
-          tool_calls: res.tool_calls || res.assistant_message.tool_calls || [],
-        },
-      ]);
-      bumpScroll();
+      // Only mutate visible messages if the user is still viewing this conversation
+      if (activeConvIdRef.current === convId) {
+        setMessages((prev) => [
+          ...prev.filter((m) => m.id !== optimisticUser.id),
+          res.user_message,
+          {
+            ...res.assistant_message,
+            tool_calls: res.tool_calls || res.assistant_message.tool_calls || [],
+          },
+        ]);
+        bumpScroll();
+      }
       if (selectedTaskId) {
         void queryClient.invalidateQueries({ queryKey: qk.tasks });
         void refreshTaskActivityIncremental(selectedTaskId);
@@ -619,8 +631,16 @@ export function useCommandActions(args: CommandActionsArgs) {
         void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
       }
       onRefresh();
+      return true;
     } catch (err) {
+      if (optimisticUserId !== null && activeConvIdRef.current === convId) {
+        setMessages((prev) => prev.filter((m) => m.id !== optimisticUserId));
+      }
+      if (!textOverride || clearComposer) {
+        setChatInput(prevInput);
+      }
       notify("error", err instanceof Error ? err.message : "发送失败");
+      return false;
     } finally {
       if (inFlightSendConvRef.current === convId) {
         inFlightSendConvRef.current = null;
@@ -646,12 +666,11 @@ export function useCommandActions(args: CommandActionsArgs) {
     }
 
     if (selectedTask && taskSendMode === "continue") {
-      await handleContinueTask(selectedTask.id, fullPayload);
+      await handleContinueTask(selectedTask.id, fullPayload, true);
       return;
     }
 
-    await sendMessage(fullPayload);
-    if (!steerTarget) setChatInput("");
+    await sendMessage(fullPayload, true);
   };
 
   return {

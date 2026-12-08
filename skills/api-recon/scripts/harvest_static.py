@@ -16,17 +16,18 @@ Static SPA bundle harvester. Framework-agnostic; tuned for webpack + Vite.
 
 Stdlib only. TLS verification is disabled (recon against self-signed/internal hosts).
 """
-import sys, os, re, ssl, json, urllib.request, urllib.parse
+import sys, os, re, ssl, json, hashlib, threading, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
 UA = "Mozilla/5.0 (spa-api-recon)"
+MAX_FETCH_BYTES = 16 * 1024 * 1024
 
 def fetch(url, binary=False):
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, context=CTX, timeout=25) as r:
-            data = r.read()
+            data = r.read(MAX_FETCH_BYTES)
             return (data if binary else data.decode("utf-8", "ignore")), r.status
     except Exception as e:
         code = getattr(e, "code", 0)
@@ -34,7 +35,7 @@ def fetch(url, binary=False):
 
 def origin_of(u):
     p = urllib.parse.urlparse(u)
-    return f"{p.scheme}://{p.netloc}"
+    return f"{p.scheme.lower()}://{p.netloc.lower()}"
 
 # ---- chunk manifest parsing -------------------------------------------------
 def matched_block(s, end_brace_idx):
@@ -120,26 +121,39 @@ def main():
 
     print(f"[*] entry: {base}")
     html, status = fetch(base)
-    open(os.path.join(outdir, "index.html"), "w").write(html)
+    with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as fh:
+        fh.write(html)
     origin = origin_of(base)
+    allow_cross = "--allow-cross-origin" in sys.argv[3:]
 
     # initial scripts from HTML
     srcs = set(re.findall(r'<script[^>]+src="([^"]+\.js[^"]*)"', html))
     srcs |= set(re.findall(r'(?:src|href)="([^"]*\.js)"', html))
     seed = set()
     for s in srcs:
-        seed.add(s if s.startswith("http") else urllib.parse.urljoin(base, s))
+        full = s if s.startswith("http") else urllib.parse.urljoin(base, s)
+        if allow_cross or origin_of(full) == origin:
+            seed.add(full)
     print(f"[*] {len(seed)} scripts referenced in HTML")
 
     have = {}  # url -> local path
+    have_lock = threading.Lock()
     def dl(url):
+        if not allow_cross and origin_of(url) != origin:
+            return None
         fn = os.path.basename(urllib.parse.urlparse(url).path)
         if not fn.endswith(".js"): return None
-        lp = os.path.join(jsdir, fn)
-        if url in have: return have[url]
+        with have_lock:
+            if url in have: return have[url]
+        h = hashlib.sha1(url.encode("utf-8")).hexdigest()[:8]
+        lp = os.path.join(jsdir, f"{h}_{fn}")
         data, st = fetch(url, binary=True)
         if st == 200 and data and not data[:15].lstrip().startswith(b"<"):
-            open(lp, "wb").write(data); have[url] = lp; return lp
+            with open(lp, "wb") as fh:
+                fh.write(data)
+            with have_lock:
+                have[url] = lp
+            return lp
         return None
 
     with ThreadPoolExecutor(max_workers=20) as ex:
@@ -152,10 +166,14 @@ def main():
         rounds += 1
         new_urls = set()
         for lp in frontier:
-            try: txt = open(lp, encoding="utf-8", errors="ignore").read()
-            except: continue
+            try:
+                with open(lp, encoding="utf-8", errors="ignore") as fh:
+                    txt = fh.read()
+            except Exception:
+                continue
             for cu in chunk_urls(base, txt):
-                if cu not in seen_urls: new_urls.add(cu)
+                if cu not in seen_urls and (allow_cross or origin_of(cu) == origin):
+                    new_urls.add(cu)
         seen_urls |= new_urls
         if not new_urls: break
         print(f"[*] round {rounds}: {len(new_urls)} new chunk urls from manifest")
@@ -167,9 +185,12 @@ def main():
     # retry-once any manifest chunk that 404'd (transient failures are real)
     all_manifest = set()
     for lp in list(have.values()):
-        try: all_manifest |= chunk_urls(base, open(lp, encoding="utf-8", errors="ignore").read())
-        except: pass
-    missing = [u for u in all_manifest if u not in have]
+        try:
+            with open(lp, encoding="utf-8", errors="ignore") as fh:
+                all_manifest |= chunk_urls(base, fh.read())
+        except Exception:
+            pass
+    missing = [u for u in all_manifest if u not in have and (allow_cross or origin_of(u) == origin)]
     if missing:
         with ThreadPoolExecutor(max_workers=24) as ex:
             list(ex.map(dl, missing))
@@ -182,14 +203,18 @@ def main():
     # extract from everything
     api, other, routes = set(), set(), set()
     for lp in have.values():
-        try: txt = open(lp, encoding="utf-8", errors="ignore").read()
-        except: continue
+        try:
+            with open(lp, encoding="utf-8", errors="ignore") as fh:
+                txt = fh.read()
+        except Exception:
+            continue
         a, o = extract_endpoints(txt); api |= a; other |= o
         routes |= extract_routes(txt)
 
     def dump(name, items):
         path = os.path.join(outdir, name)
-        open(path, "w").write("\n".join(sorted(items)))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(sorted(items)))
         return path
     dump("api_static.txt", api)
     dump("paths_other.txt", other)

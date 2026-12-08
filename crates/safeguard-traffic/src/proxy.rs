@@ -1,17 +1,16 @@
-use std::collections::HashSet;
-use std::net::SocketAddr;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
-
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -21,14 +20,19 @@ use safeguard_storage::Storage;
 use safeguard_storage::traffic::CapturedTraffic;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
 
 use crate::ca::CertAuthority;
 
-const CAPTURE_CHANNEL_CAP: usize = 1024;
-const MAX_CAPTURE_BODY_BYTES: usize = 8 * 1024 * 1024;
+const CAPTURE_CHANNEL_CAP: usize = 512;
+const MAX_CAPTURE_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PROXY_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CONCURRENT_CONNS: usize = 256;
+const MAX_FAILED_MITM_HOSTS: usize = 128;
+const FAILED_MITM_TTL: Duration = Duration::from_secs(600);
 const BATCH_WRITE_SIZE: usize = 64;
 
 pub struct TrafficProxyHandle {
@@ -36,12 +40,39 @@ pub struct TrafficProxyHandle {
     pub ca_pem_path: PathBuf,
     upstream: Arc<ArcSwap<Client>>,
     capture_enabled: Arc<AtomicBool>,
+    dropped_captures: Arc<AtomicU64>,
     shutdown_tx: watch::Sender<bool>,
+    accept_handle: Mutex<Option<JoinHandle<()>>>,
+    writer_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl TrafficProxyHandle {
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
+    }
+
+    pub async fn shutdown_and_flush(&self) {
+        let _ = self.shutdown_tx.send(true);
+        let ah = self
+            .accept_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(h) = ah {
+            let _ = tokio::time::timeout(Duration::from_secs(2), h).await;
+        }
+        let wh = self
+            .writer_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(h) = wh {
+            let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
+        }
+    }
+
+    pub fn dropped_captures(&self) -> u64 {
+        self.dropped_captures.load(Ordering::Relaxed)
     }
 
     pub fn set_upstream_proxy(&self, proxy: Option<&str>) -> Result<(), String> {
@@ -81,8 +112,9 @@ pub fn validate_proxy_url(raw: &str) -> Result<Option<String>, String> {
 }
 
 pub fn build_upstream_client(global_proxy: Option<&str>) -> Result<Client, String> {
+    let verify_tls = std::env::var("SAFEGUARD_PROXY_VERIFY_TLS").as_deref() == Ok("1");
     let mut builder = Client::builder()
-        .danger_accept_invalid_certs(true)
+        .danger_accept_invalid_certs(!verify_tls)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(60));
     if let Some(p) = global_proxy.map(str::trim).filter(|s| !s.is_empty()) {
@@ -94,19 +126,24 @@ pub fn build_upstream_client(global_proxy: Option<&str>) -> Result<Client, Strin
 
 struct ProxyFilterState {
     bypass_hosts: Vec<String>,
-    failed_mitm: Mutex<HashSet<String>>,
+    failed_mitm: Mutex<HashMap<String, Instant>>,
+    auth_token: Option<String>,
 }
 
 fn should_bypass(state: &ProxyFilterState, host: &str, authority: &str) -> bool {
     let h_lower = host.trim().to_ascii_lowercase();
     let a_lower = authority.trim().to_ascii_lowercase();
-    if state
-        .failed_mitm
-        .lock()
-        .expect("failed_mitm lock")
-        .contains(&h_lower)
     {
-        return true;
+        let mut failed = state
+            .failed_mitm
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(&ts) = failed.get(&h_lower) {
+            if ts.elapsed() < FAILED_MITM_TTL {
+                return true;
+            }
+            failed.remove(&h_lower);
+        }
     }
     for pat in &state.bypass_hosts {
         let p = pat.trim().to_ascii_lowercase();
@@ -127,6 +164,24 @@ fn should_bypass(state: &ProxyFilterState, host: &str, authority: &str) -> bool 
         }
     }
     false
+}
+
+fn record_failed_mitm(state: &ProxyFilterState, host: &str) {
+    let mut failed = state
+        .failed_mitm
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    failed.retain(|_, ts| now.saturating_duration_since(*ts) < FAILED_MITM_TTL);
+    if failed.len() >= MAX_FAILED_MITM_HOSTS
+        && let Some(oldest_key) = failed
+            .iter()
+            .min_by_key(|(_, ts)| *ts)
+            .map(|(k, _)| k.clone())
+    {
+        failed.remove(&oldest_key);
+    }
+    failed.insert(host.to_ascii_lowercase(), now);
 }
 
 struct PrefixedIo<T> {
@@ -203,9 +258,14 @@ pub async fn start_proxy_with_bypass(
 ) -> Result<TrafficProxyHandle, String> {
     let ca = Arc::new(CertAuthority::load_or_create(&ca_dir)?);
     let ca_pem_path = ca.ca_pem_path().to_path_buf();
+    let auth_token = std::env::var("SAFEGUARD_PROXY_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let filter = Arc::new(ProxyFilterState {
         bypass_hosts,
-        failed_mitm: Mutex::new(HashSet::new()),
+        failed_mitm: Mutex::new(HashMap::new()),
+        auth_token,
     });
 
     let listener = TcpListener::bind(bind_addr)
@@ -214,23 +274,32 @@ pub async fn start_proxy_with_bypass(
     let listen_addr = listener
         .local_addr()
         .map_err(|e| format!("local_addr: {e}"))?;
+    if !listen_addr.ip().is_loopback() && filter.auth_token.is_none() {
+        warn!(
+            addr = %listen_addr,
+            "traffic proxy bound to non-loopback address without SAFEGUARD_PROXY_TOKEN"
+        );
+    }
 
     let upstream = Arc::new(ArcSwap::from_pointee(build_upstream_client(None)?));
     let capture_enabled = Arc::new(AtomicBool::new(true));
+    let dropped_captures = Arc::new(AtomicU64::new(0));
+    let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
 
     let (tx, rx) = mpsc::channel::<CapturedTraffic>(CAPTURE_CHANNEL_CAP);
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
     // Background storage batcher + quota pruner
     let st_bg = storage.clone();
-    tokio::spawn(async move {
+    let writer_handle = tokio::spawn(async move {
         run_capture_writer(st_bg, rx).await;
     });
 
     let storage_loop = storage.clone();
     let upstream_loop = upstream.clone();
     let cap_loop = capture_enabled.clone();
-    tokio::spawn(async move {
+    let drop_loop = dropped_captures.clone();
+    let accept_handle = tokio::spawn(async move {
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -241,14 +310,21 @@ pub async fn start_proxy_with_bypass(
                 accept_res = listener.accept() => {
                     match accept_res {
                         Ok((stream, _)) => {
+                            let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
+                                warn!("traffic proxy connection limit reached; rejecting connection");
+                                drop(stream);
+                                continue;
+                            };
                             let ca_c = ca.clone();
                             let up_c = upstream_loop.clone();
                             let cap_c = cap_loop.clone();
                             let tx_c = tx.clone();
                             let flt_c = filter.clone();
                             let st_c = storage_loop.clone();
+                            let dr_c = drop_loop.clone();
                             tokio::spawn(async move {
-                                if let Err(e) = serve_connection(stream, ca_c, flt_c, st_c, up_c, cap_c, tx_c).await {
+                                let _permit = permit;
+                                if let Err(e) = serve_connection(stream, ca_c, flt_c, st_c, up_c, cap_c, tx_c, dr_c).await {
                                     debug!("proxy conn closed: {e}");
                                 }
                             });
@@ -268,7 +344,10 @@ pub async fn start_proxy_with_bypass(
         ca_pem_path,
         upstream,
         capture_enabled,
+        dropped_captures,
         shutdown_tx,
+        accept_handle: Mutex::new(Some(accept_handle)),
+        writer_handle: Mutex::new(Some(writer_handle)),
     })
 }
 
@@ -308,6 +387,7 @@ async fn run_capture_writer(storage: Arc<Storage>, mut rx: mpsc::Receiver<Captur
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_connection(
     stream: TcpStream,
     ca: Arc<CertAuthority>,
@@ -316,6 +396,7 @@ async fn serve_connection(
     upstream: Arc<ArcSwap<Client>>,
     capture_enabled: Arc<AtomicBool>,
     tx: mpsc::Sender<CapturedTraffic>,
+    dropped: Arc<AtomicU64>,
 ) -> Result<(), String> {
     let io = TokioIo::new(stream);
     let svc = service_fn(move |req: Request<Incoming>| {
@@ -325,16 +406,27 @@ async fn serve_connection(
         let up_c = upstream.clone();
         let cap_c = capture_enabled.clone();
         let tx_c = tx.clone();
+        let dr_c = dropped.clone();
         async move {
+            if let Some(ref expected) = flt_c.auth_token
+                && !verify_proxy_auth(req.headers(), expected)
+            {
+                return Ok(text_response(
+                    StatusCode::PROXY_AUTHENTICATION_REQUIRED,
+                    "Proxy authentication required",
+                ));
+            }
             if req.method() == Method::CONNECT {
-                handle_connect(req, ca_c, flt_c, st_c, up_c, cap_c, tx_c).await
+                handle_connect(req, ca_c, flt_c, st_c, up_c, cap_c, tx_c, dr_c).await
             } else {
-                handle_http(req, "http", None, st_c, up_c, cap_c, tx_c).await
+                handle_http(req, "http", None, st_c, up_c, cap_c, tx_c, dr_c).await
             }
         }
     });
 
     http1::Builder::new()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(30))
         .preserve_header_case(true)
         .title_case_headers(true)
         .serve_connection(io, svc)
@@ -343,6 +435,74 @@ async fn serve_connection(
         .map_err(|e| e.to_string())
 }
 
+fn verify_proxy_auth(headers: &HeaderMap, expected: &str) -> bool {
+    let Some(raw) = headers
+        .get(http::header::PROXY_AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    if let Some(tok) = raw.strip_prefix("Bearer ") {
+        return tok.trim() == expected;
+    }
+    if let Some(b64) = raw.strip_prefix("Basic ") {
+        use base64::Engine;
+        if let Ok(dec) = base64::engine::general_purpose::STANDARD.decode(b64.trim())
+            && let Ok(s) = std::str::from_utf8(&dec)
+        {
+            let pass = s.split_once(':').map(|(_, p)| p).unwrap_or(s);
+            return pass == expected || s == expected;
+        }
+    }
+    false
+}
+
+fn text_response(status: StatusCode, body: impl Into<Bytes>) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(status)
+        .body(Full::new(body.into()))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+}
+
+async fn resolve_target_ips(host: &str, port: u16) -> Vec<IpAddr> {
+    let clean = host.trim().trim_matches(|c| c == '[' || c == ']');
+    if let Some(ip) = safeguard_core::scope::parse_ip_flexible(clean) {
+        return vec![ip];
+    }
+    match tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((clean, port))).await
+    {
+        Ok(Ok(iter)) => iter.map(|sa| sa.ip()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_connect_authority(raw: &str) -> Option<(String, u16, String)> {
+    let trimmed = raw.trim();
+    let without_user = trimmed
+        .rsplit_once('@')
+        .map(|(_, after)| after)
+        .unwrap_or(trimmed);
+    if let Some(rest) = without_user.strip_prefix('[') {
+        let (ip, after) = rest.split_once(']')?;
+        let port = after
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(443);
+        if ip.is_empty() || port == 0 {
+            return None;
+        }
+        Some((ip.to_string(), port, format!("[{ip}]:{port}")))
+    } else {
+        let (host, port_str) = without_user.rsplit_once(':')?;
+        let port = port_str.parse::<u16>().ok()?;
+        if host.is_empty() || port == 0 {
+            return None;
+        }
+        Some((host.to_string(), port, format!("{host}:{port}")))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_connect(
     req: Request<Incoming>,
     ca: Arc<CertAuthority>,
@@ -351,26 +511,29 @@ async fn handle_connect(
     upstream: Arc<ArcSwap<Client>>,
     capture_enabled: Arc<AtomicBool>,
     tx: mpsc::Sender<CapturedTraffic>,
+    dropped: Arc<AtomicU64>,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
-    let authority = req.uri().authority().map(|a| a.as_str()).unwrap_or_default().to_string();
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        rest.split(']').next().unwrap_or(&authority).to_string()
-    } else {
-        authority
-            .rsplit_once(':')
-            .map(|(h, _)| h)
-            .unwrap_or(&authority)
-            .to_string()
+    let raw_authority = req
+        .uri()
+        .authority()
+        .map(|a| a.as_str())
+        .unwrap_or_default();
+    let Some((host, port, authority)) = parse_connect_authority(raw_authority) else {
+        return Ok(text_response(StatusCode::BAD_REQUEST, "Invalid CONNECT authority"));
     };
 
-    if let Some(hit) = storage.blacklist_index().check_target(&host, None) {
-        return Ok(Response::builder()
-            .status(StatusCode::FORBIDDEN)
-            .body(Full::new(Bytes::from(format!(
+    let resolved_ips = resolve_target_ips(&host, port).await;
+    if let Some(hit) = storage
+        .blacklist_index()
+        .check_host_and_ips(&host, &resolved_ips, None)
+    {
+        return Ok(text_response(
+            StatusCode::FORBIDDEN,
+            format!(
                 "Blocked by Safeguard Asset Blacklist ({}): {}",
                 hit.name, hit.pattern
-            ))))
-            .unwrap());
+            ),
+        ));
     }
 
     if should_bypass(&filter, &host, &authority) {
@@ -379,14 +542,13 @@ async fn handle_connect(
                 return;
             };
             let mut io = TokioIo::new(upgraded);
-            if let Ok(mut up) = TcpStream::connect(&authority).await {
+            if let Ok(Ok(mut up)) =
+                tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&authority)).await
+            {
                 let _ = tokio::io::copy_bidirectional(&mut io, &mut up).await;
             }
         });
-        return Ok(Response::builder()
-            .status(StatusCode::OK)
-            .body(Full::new(Bytes::new()))
-            .unwrap());
+        return Ok(text_response(StatusCode::OK, Bytes::new()));
     }
 
     let tls_cfg_res = ca.server_config_for(&host);
@@ -404,7 +566,8 @@ async fn handle_connect(
 
         // Sniff non-TLS protocol bytes (e.g. raw TCP/SSH/Redis/SOCKS) -> direct passthrough
         if peek_buf[0] != 0x16 {
-            if let Ok(mut up) = TcpStream::connect(&authority).await
+            if let Ok(Ok(mut up)) =
+                tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&authority)).await
                 && up.write_all(&peek_buf[..n]).await.is_ok()
             {
                 let _ = tokio::io::copy_bidirectional(&mut io, &mut up).await;
@@ -413,7 +576,8 @@ async fn handle_connect(
         }
 
         let Ok(tls_cfg) = tls_cfg_res else {
-            if let Ok(mut up) = TcpStream::connect(&authority).await
+            if let Ok(Ok(mut up)) =
+                tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&authority)).await
                 && up.write_all(&peek_buf[..n]).await.is_ok()
             {
                 let _ = tokio::io::copy_bidirectional(&mut io, &mut up).await;
@@ -423,15 +587,15 @@ async fn handle_connect(
 
         let prefixed = PrefixedIo::new(io, peek_buf[..n].to_vec());
         let acceptor = TlsAcceptor::from(tls_cfg);
-        let tls_stream = match acceptor.accept(prefixed).await {
-            Ok(s) => s,
-            Err(e) => {
-                debug!("tls mitm handshake failed for {host}: {e}; recording bypass");
-                filter
-                    .failed_mitm
-                    .lock()
-                    .expect("failed_mitm lock")
-                    .insert(host.to_ascii_lowercase());
+        let tls_stream = match tokio::time::timeout(Duration::from_secs(10), acceptor.accept(prefixed)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                debug!("tls mitm handshake failed for {host}: {e}; recording temporary bypass");
+                record_failed_mitm(&filter, &host);
+                return;
+            }
+            Err(_) => {
+                debug!("tls mitm handshake timed out for {host}");
                 return;
             }
         };
@@ -447,19 +611,20 @@ async fn handle_connect(
                 upstream.clone(),
                 capture_enabled.clone(),
                 tx.clone(),
+                dropped.clone(),
             )
         });
         let _ = http1::Builder::new()
+            .timer(hyper_util::rt::TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(30))
             .serve_connection(tls_io, svc)
             .await;
     });
 
-    Ok(Response::builder()
-        .status(StatusCode::OK)
-        .body(Full::new(Bytes::new()))
-        .unwrap())
+    Ok(text_response(StatusCode::OK, Bytes::new()))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_http(
     req: Request<Incoming>,
     scheme: &str,
@@ -468,6 +633,7 @@ async fn handle_http(
     upstream: Arc<ArcSwap<Client>>,
     capture_enabled: Arc<AtomicBool>,
     tx: mpsc::Sender<CapturedTraffic>,
+    dropped: Arc<AtomicU64>,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     let method = req.method().clone();
     let uri = req.uri().clone();
@@ -478,15 +644,25 @@ async fn handle_http(
         .and_then(|h| h.to_str().ok())
         .map(str::to_string);
 
-    let full_url = if uri.scheme().is_some() {
+    // Inside a CONNECT TLS tunnel (`default_authority` is Some), strictly bind target authority & scheme
+    // to the CONNECT tunnel so inner requests cannot hijack host or downgrade https -> http.
+    let full_url = if let Some(pinned_auth) = default_authority {
+        let pq = uri
+            .path_and_query()
+            .map(|p| p.as_str())
+            .unwrap_or("/");
+        format!("{scheme}://{pinned_auth}{pq}")
+    } else if uri.scheme().is_some() {
         uri.to_string()
     } else {
-        let auth = uri
+        let Some(auth) = uri
             .authority()
             .map(|a| a.as_str().to_string())
             .or(host_header)
-            .or(default_authority)
-            .unwrap_or_else(|| "localhost".to_string());
+            .filter(|a| !a.trim().is_empty())
+        else {
+            return Ok(text_response(StatusCode::BAD_REQUEST, "Missing Host header"));
+        };
         let pq = uri
             .path_and_query()
             .map(|p| p.as_str())
@@ -494,33 +670,52 @@ async fn handle_http(
         format!("{scheme}://{auth}{pq}")
     };
 
-    let host = reqwest::Url::parse(&full_url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_default();
+    let parsed_url = match reqwest::Url::parse(&full_url) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => u,
+        _ => return Ok(text_response(StatusCode::BAD_REQUEST, "Invalid target URL")),
+    };
+    let host = parsed_url.host_str().unwrap_or_default().to_string();
+    let port = parsed_url.port_or_known_default().unwrap_or(80);
+    let resolved_ips = resolve_target_ips(&host, port).await;
 
-    if let Some(hit) = storage.blacklist_index().check_target(&host, Some(&full_url)) {
-        return Ok(Response::builder()
-            .status(StatusCode::FORBIDDEN)
-            .body(Full::new(Bytes::from(format!(
+    if let Some(hit) = storage
+        .blacklist_index()
+        .check_host_and_ips(&host, &resolved_ips, Some(&full_url))
+    {
+        return Ok(text_response(
+            StatusCode::FORBIDDEN,
+            format!(
                 "Blocked by Safeguard Asset Blacklist ({}): {}",
                 hit.name, hit.pattern
-            ))))
-            .unwrap());
+            ),
+        ));
     }
 
     let req_head = format_headers(&req_headers);
-    let body_bytes = match req.into_body().collect().await {
+    let body_bytes = match Limited::new(req.into_body(), MAX_PROXY_BODY_BYTES)
+        .collect()
+        .await
+    {
         Ok(c) => c.to_bytes(),
-        Err(_) => Bytes::new(),
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if msg.contains("length limit exceeded") {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return Ok(text_response(status, "Invalid or oversized request body"));
+        }
     };
 
     let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
         .unwrap_or(reqwest::Method::GET);
     let client = upstream.load_full();
     let mut rb = client.request(req_method, &full_url);
+    let req_conn_hops = parse_connection_hop_headers(&req_headers);
     for (k, v) in &req_headers {
-        if is_hop_header(k.as_str()) || k == http::header::HOST {
+        let kl = k.as_str().to_ascii_lowercase();
+        if is_hop_header(&kl) || req_conn_hops.contains(&kl) || k == http::header::HOST {
             continue;
         }
         rb = rb.header(k.as_str(), v.as_bytes());
@@ -529,13 +724,14 @@ async fn handle_http(
         rb = rb.body(body_bytes.clone());
     }
 
-    let resp = match rb.send().await {
+    let mut resp = match rb.send().await {
         Ok(r) => r,
         Err(e) => {
-            return Ok(Response::builder()
-                .status(StatusCode::BAD_GATEWAY)
-                .body(Full::new(Bytes::from(format!("proxy upstream error: {e}"))))
-                .unwrap());
+            debug!(error = %e, "proxy upstream request failed");
+            return Ok(text_response(
+                StatusCode::BAD_GATEWAY,
+                "proxy upstream request failed",
+            ));
         }
     };
 
@@ -547,7 +743,18 @@ async fn handle_http(
         .unwrap_or("")
         .to_string();
     let resp_head = format_headers(&resp_headers);
-    let resp_bytes = resp.bytes().await.unwrap_or_default();
+
+    let mut resp_buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if resp_buf.len().saturating_add(chunk.len()) > MAX_PROXY_BODY_BYTES {
+            return Ok(text_response(
+                StatusCode::BAD_GATEWAY,
+                "upstream response exceeded proxy size cap",
+            ));
+        }
+        resp_buf.extend_from_slice(&chunk);
+    }
+    let resp_bytes = Bytes::from(resp_buf);
 
     if capture_enabled.load(Ordering::Relaxed) {
         let cap_req = if body_bytes.len() > MAX_CAPTURE_BODY_BYTES {
@@ -561,23 +768,37 @@ async fn handle_http(
             resp_bytes.to_vec()
         };
 
-        let _ = tx.try_send(CapturedTraffic {
-            ts: Storage::now_ts(),
-            host,
-            method: method.to_string(),
-            url: full_url,
-            status: status.as_u16(),
-            content_type,
-            req_head,
-            req_body: cap_req,
-            resp_head,
-            resp_body: cap_resp,
-        });
+        if tx
+            .try_send(CapturedTraffic {
+                ts: Storage::now_ts(),
+                host,
+                method: method.to_string(),
+                url: full_url,
+                status: status.as_u16(),
+                content_type,
+                req_head,
+                req_body: cap_req,
+                resp_head,
+                resp_body: cap_resp,
+            })
+            .is_err()
+        {
+            let total_dropped = dropped.fetch_add(1, Ordering::Relaxed) + 1;
+            if total_dropped == 1 || total_dropped.is_multiple_of(100) {
+                warn!(total_dropped, "traffic capture channel full; dropping records");
+            }
+        }
     }
 
+    let resp_conn_hops = parse_connection_hop_headers(&resp_headers);
     let mut out = Response::builder().status(status);
     for (k, v) in &resp_headers {
-        if is_hop_header(k.as_str()) {
+        let kl = k.as_str().to_ascii_lowercase();
+        if is_hop_header(&kl)
+            || resp_conn_hops.contains(&kl)
+            || kl == "content-length"
+            || kl == "content-encoding"
+        {
             continue;
         }
         if let (Ok(hn), Ok(hv)) = (
@@ -587,7 +808,21 @@ async fn handle_http(
             out = out.header(hn, hv);
         }
     }
-    Ok(out.body(Full::new(resp_bytes)).unwrap())
+    Ok(out
+        .body(Full::new(resp_bytes))
+        .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "response build error")))
+}
+
+fn parse_connection_hop_headers(headers: &HeaderMap) -> HashSet<String> {
+    let mut set = HashSet::new();
+    for val in headers.get_all(http::header::CONNECTION) {
+        if let Ok(s) = val.to_str() {
+            for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                set.insert(name.to_ascii_lowercase());
+            }
+        }
+    }
+    set
 }
 
 fn format_headers(headers: &HeaderMap) -> String {
@@ -603,7 +838,7 @@ fn format_headers(headers: &HeaderMap) -> String {
 
 fn is_hop_header(name: &str) -> bool {
     matches!(
-        name.to_ascii_lowercase().as_str(),
+        name,
         "connection"
             | "proxy-connection"
             | "keep-alive"

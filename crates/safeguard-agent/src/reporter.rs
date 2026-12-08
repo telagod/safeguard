@@ -206,8 +206,23 @@ fn render_poc_from_traffic(
         }
     }
 
+    let safe_title: String = title
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n' | '\0') { ' ' } else { c })
+        .collect();
+    let safe_method: String = method
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let safe_method = if safe_method.is_empty() {
+        "GET".to_string()
+    } else {
+        safe_method
+    };
+
     if lang.eq_ignore_ascii_case("python") {
-        let mut out = format!("# PoC for: {title}\nimport requests\n\nurl = {url:?}\n");
+        let mut out = format!("# PoC for: {safe_title}\nimport requests\n\nurl = {url:?}\n");
         if !headers.is_empty() {
             out.push_str("headers = {\n");
             for (k, v) in &headers {
@@ -220,18 +235,18 @@ fn render_poc_from_traffic(
         if !req_body.trim().is_empty() {
             out.push_str(&format!("data = {req_body:?}\n"));
             out.push_str(&format!(
-                "resp = requests.request({method:?}, url, headers=headers, data=data, verify=False, timeout=15)\n"
+                "resp = requests.request({safe_method:?}, url, headers=headers, data=data, verify=False, timeout=15)\n"
             ));
         } else {
             out.push_str(&format!(
-                "resp = requests.request({method:?}, url, headers=headers, verify=False, timeout=15)\n"
+                "resp = requests.request({safe_method:?}, url, headers=headers, verify=False, timeout=15)\n"
             ));
         }
         out.push_str("print(resp.status_code, resp.text[:500])\n");
         return out;
     }
 
-    let mut out = format!("# PoC for: {title}\ncurl -isk -X {method}");
+    let mut out = format!("# PoC for: {safe_title}\ncurl -isk -X {safe_method}");
     for (k, v) in &headers {
         let clean = format!("{k}: {v}").replace('\'', "'\"'\"'");
         out.push_str(&format!(" \\\n  -H '{clean}'"));

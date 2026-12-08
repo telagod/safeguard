@@ -127,9 +127,13 @@
       const app = (el && el.__vue_app__) || window.__VUE__;
       if (!app) return;
       const router = app.config && app.config.globalProperties && app.config.globalProperties.$router;
-      if (!router) return;
-      router.beforeEach(function (to, from, next) { next(); });
-      if (router.beforeResolve) router.beforeResolve(function (to, from, next) { next(); });
+      if (!router || router.__apiReconPatched) return;
+      router.__apiReconPatched = true;
+      // Clear already-registered auth redirect guards (Vue Router 3/4) before wrapping nav methods
+      if (Array.isArray(router.beforeHooks)) router.beforeHooks.length = 0;
+      if (Array.isArray(router.resolveHooks)) router.resolveHooks.length = 0;
+      router.beforeEach = function () { return function () {}; };
+      if (router.beforeResolve) router.beforeResolve = function () { return function () {}; };
       function wrapNav(fn) {
         return function (loc) {
           const path = typeof loc === 'string' ? loc : (loc && (loc.path || loc.fullPath)) || '';
@@ -252,10 +256,13 @@
     const reqHeaders = (init && init.headers) || {};
     const reqBody = init && init.body ? trunc(init.body) : null;
 
-    const mock = matchMock(url);
-    if (mock && !CONFIG.forward) {
-      recordApiDetail({ method: method, url: url, reqHeaders: reqHeaders, reqBody: reqBody, status: 200, responseBody: JSON.stringify(mock), source: 'mock' });
-      return new Response(JSON.stringify(mock), {
+    // Explicit L1 stubs always win (even in forward=true mode) so permission/menu forgery works
+    const preciseStub = lookupPrecise(url);
+    const mock = preciseStub || matchMock(url);
+    if (preciseStub || (mock && !CONFIG.forward)) {
+      const payload = JSON.stringify(preciseStub || mock);
+      recordApiDetail({ method: method, url: url, reqHeaders: reqHeaders, reqBody: reqBody, status: 200, responseBody: payload, source: 'mock' });
+      return new Response(payload, {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -309,40 +316,58 @@
     const xhr = this;
     const url = xhr.__apiReconUrl || '';
     const method = (xhr.__apiReconMethod || 'GET').toUpperCase();
-    const mock = matchMock(url);
+    const preciseStub = lookupPrecise(url);
+    const mock = preciseStub || matchMock(url);
 
-    if (mock && !CONFIG.forward) {
-      const bodyStr = JSON.stringify(mock);
+    if (preciseStub || (mock && !CONFIG.forward)) {
+      const bodyStr = JSON.stringify(preciseStub || mock);
+      const parsedVal = xhr.responseType === 'json' ? (preciseStub || mock) : bodyStr;
       recordApiDetail({ method: method, url: url, reqHeaders: xhr.__apiReconHeaders, reqBody: trunc(body), status: 200, responseBody: bodyStr, source: 'mock' });
       setTimeout(function () {
         Object.defineProperty(xhr, 'readyState', { configurable: true, get: function () { return 4; } });
         Object.defineProperty(xhr, 'status', { configurable: true, get: function () { return 200; } });
         Object.defineProperty(xhr, 'responseText', { configurable: true, get: function () { return bodyStr; } });
-        xhr.onreadystatechange && xhr.onreadystatechange();
-        xhr.onload && xhr.onload();
+        Object.defineProperty(xhr, 'response', { configurable: true, get: function () { return parsedVal; } });
+        xhr.dispatchEvent && xhr.dispatchEvent(new Event('readystatechange'));
+        xhr.dispatchEvent && xhr.dispatchEvent(new Event('load'));
+        xhr.dispatchEvent && xhr.dispatchEvent(new Event('loadend'));
       }, 0);
       return;
     }
 
-    const orig = xhr.onreadystatechange;
-    xhr.onreadystatechange = function () {
-      if (xhr.readyState === 4) {
-        recordApiDetail({
-          method: method, url: url, reqHeaders: xhr.__apiReconHeaders,
-          reqBody: trunc(body), status: xhr.status,
-          responseBody: trunc(xhr.responseText), source: 'xhr',
-        });
-        if (tier.includes('L2') && xhr.responseText) {
-          try {
-            const patched = patchJsonBody(xhr.responseText);
-            if (patched !== xhr.responseText) {
-              Object.defineProperty(xhr, 'responseText', { configurable: true, get: function () { return patched; } });
-            }
-          } catch (e) { /* ignore */ }
-        }
+    let handled = false;
+    function onDone() {
+      if (handled || xhr.readyState !== 4) return;
+      handled = true;
+      let rawText = '';
+      try {
+        rawText = (!xhr.responseType || xhr.responseType === 'text') ? xhr.responseText : (typeof xhr.response === 'string' ? xhr.response : JSON.stringify(xhr.response || ''));
+      } catch (e) { /* ignore */ }
+      recordApiDetail({
+        method: method, url: url, reqHeaders: xhr.__apiReconHeaders,
+        reqBody: trunc(body), status: xhr.status,
+        responseBody: trunc(rawText), source: 'xhr',
+      });
+      if (tier.includes('L2') && rawText) {
+        try {
+          const patched = patchJsonBody(rawText);
+          if (patched !== rawText) {
+            Object.defineProperty(xhr, 'responseText', { configurable: true, get: function () { return patched; } });
+            Object.defineProperty(xhr, 'response', {
+              configurable: true,
+              get: function () {
+                if (xhr.responseType === 'json') {
+                  try { return JSON.parse(patched); } catch (e) { return patched; }
+                }
+                return patched;
+              },
+            });
+          }
+        } catch (e) { /* ignore */ }
       }
-      orig && orig.apply(this, arguments);
-    };
+    }
+    xhr.addEventListener('readystatechange', onDone);
+    xhr.addEventListener('load', onDone);
     return rawSend.apply(this, arguments);
   };
 })();

@@ -255,8 +255,13 @@ pub async fn graph(
     .await;
     match res {
         Ok(Ok(ov)) => Json(ov).into_response(),
-        Ok(Err(e)) => (
+        Ok(Err(safeguard_storage::StorageError::NotFound(m))) => (
             StatusCode::NOT_FOUND,
+            Json(json!({ "error": m })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
@@ -372,18 +377,22 @@ pub async fn steer_intent(
         )
             .into_response();
     }
+    let Some(node) = state.storage.get_node_detail(task_id, iid).ok().flatten() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "intent not found in task" })),
+        )
+            .into_response();
+    };
     let sent = state.engine.steer_intent(iid, trimmed.clone());
     if !sent {
         return Json(json!({ "delivered": false })).into_response();
     }
-    let owner = state
-        .storage
-        .get_node_detail(task_id, iid)
-        .ok()
-        .flatten()
-        .map(|n| n.owner)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "worker".to_string());
+    let owner = if !node.owner.is_empty() {
+        node.owner
+    } else {
+        "worker".to_string()
+    };
     let act_id = state
         .storage
         .record_activity(&safeguard_storage::exploration::NewActivity {
@@ -425,18 +434,21 @@ pub async fn stop_intent(
     State(state): State<AppState>,
     Path((task_id, iid)): Path<(i64, i64)>,
 ) -> impl IntoResponse {
+    let Some(node) = state.storage.get_node_detail(task_id, iid).ok().flatten() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "intent not found in task" })),
+        )
+            .into_response();
+    };
     let stopped = state.engine.stop_intent(iid);
     if stopped {
-        let node = state.storage.get_node_detail(task_id, iid).ok().flatten();
-        let owner = node
-            .as_ref()
-            .map(|n| n.owner.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "worker".to_string());
-        let summary = node
-            .as_ref()
-            .map(|n| n.summary.clone())
-            .unwrap_or_default();
+        let owner = if !node.owner.is_empty() {
+            node.owner
+        } else {
+            "worker".to_string()
+        };
+        let summary = node.summary;
         let msg = format!("手动终止运行中意图 #{iid}");
         let act_id = state
             .storage
@@ -705,14 +717,25 @@ pub async fn export_archive(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
-    match state.storage.export_task_archive_zst(id) {
-        Ok(bytes) => (
+    let storage = state.storage.clone();
+    match tokio::task::spawn_blocking(move || storage.export_task_archive_zst(id)).await {
+        Ok(Ok(bytes)) => (
             [(axum::http::header::CONTENT_TYPE, "application/zstd")],
             bytes,
         )
             .into_response(),
-        Err(e) => (
+        Ok(Err(safeguard_storage::StorageError::NotFound(m))) => (
             StatusCode::NOT_FOUND,
+            Json(json!({ "error": m })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
@@ -723,10 +746,19 @@ pub async fn restore_archive(
     State(state): State<AppState>,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
-    match state.storage.restore_task_archive_zst(&body) {
-        Ok(task) => (StatusCode::CREATED, Json(task)).into_response(),
-        Err(e) => (
+    let storage = state.storage.clone();
+    match tokio::task::spawn_blocking(move || storage.restore_task_archive_zst(&body)).await {
+        Ok(Ok(task)) => {
+            state.invalidate_summary_cache();
+            (StatusCode::CREATED, Json(task)).into_response()
+        }
+        Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
@@ -745,15 +777,16 @@ fn async_stream_events(
     rx: tokio::sync::broadcast::Receiver<safeguard_core::exploration::ServerEvent>,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     futures_util::stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    let data = serde_json::to_string(&ev).unwrap_or_default();
-                    return Some((Ok(Event::default().data(data)), rx));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+        match rx.recv().await {
+            Ok(ev) => {
+                let data = serde_json::to_string(&ev).unwrap_or_default();
+                Some((Ok(Event::default().data(data)), rx))
             }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(dropped)) => {
+                let payload = json!({ "type": "resync", "dropped": dropped }).to_string();
+                Some((Ok(Event::default().event("resync").data(payload)), rx))
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
         }
     })
 }
@@ -896,6 +929,13 @@ pub async fn delete_intent(
     Path((id, iid)): Path<(i64, i64)>,
     Query(q): Query<DeleteIntentQuery>,
 ) -> impl IntoResponse {
+    if state.storage.get_node_detail(id, iid).ok().flatten().is_none() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "intent not found in task" })),
+        )
+            .into_response();
+    }
     let _ = state.engine.stop_intent(iid);
     let reason = if q.reason.trim().is_empty() {
         "deleted via API"
@@ -917,49 +957,44 @@ pub async fn workspace_get(
     Path(id): Path<i64>,
     Query(q): Query<WorkspaceQuery>,
 ) -> impl IntoResponse {
-    let root = safeguard_agent::workspace::task_workspace_root(&state.cfg.data_dir, id);
-    let rel = q.path.trim();
-    if rel.is_empty() || rel.ends_with('/') {
-        return match safeguard_agent::workspace::list_dir(&root, rel) {
-            Ok(entries) => Json(json!({ "kind": "dir", "entries": entries })).into_response(),
-            Err(e) => (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": e })),
-            )
-                .into_response(),
-        };
+    if id <= 0 || state.storage.get_task(id).ok().flatten().is_none() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        )
+            .into_response();
     }
-    match safeguard_agent::workspace::is_dir(&root, rel) {
-        Ok(true) => match safeguard_agent::workspace::list_dir(&root, rel) {
-            Ok(entries) => Json(json!({ "kind": "dir", "entries": entries })).into_response(),
-            Err(e) => (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": e })),
+    let root = safeguard_agent::workspace::task_workspace_root(&state.cfg.data_dir, id);
+    let rel = q.path.trim().to_string();
+    let offset = q.offset;
+    let limit = q.limit.unwrap_or(16384);
+    let res = tokio::task::spawn_blocking(move || {
+        if rel.is_empty() || rel.ends_with('/') {
+            safeguard_agent::workspace::list_dir(&root, &rel)
+                .map(|entries| json!({ "kind": "dir", "entries": entries }))
+        } else if safeguard_agent::workspace::is_dir(&root, &rel)? {
+            safeguard_agent::workspace::list_dir(&root, &rel)
+                .map(|entries| json!({ "kind": "dir", "entries": entries }))
+        } else {
+            safeguard_agent::workspace::read_file(&root, &rel, offset, limit).map(
+                |(content, total_bytes, truncated)| {
+                    json!({
+                        "kind": "file",
+                        "content": content,
+                        "total_bytes": total_bytes,
+                        "truncated": truncated,
+                    })
+                },
             )
-                .into_response(),
-        },
-        Ok(false) => match safeguard_agent::workspace::read_file(
-            &root,
-            rel,
-            q.offset,
-            q.limit.unwrap_or(16384),
-        ) {
-            Ok((content, total_bytes, truncated)) => Json(json!({
-                "kind": "file",
-                "content": content,
-                "total_bytes": total_bytes,
-                "truncated": truncated,
-            }))
-            .into_response(),
-            Err(e) => (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": e })),
-            )
-                .into_response(),
-        },
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
         Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": e })),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
     }
@@ -970,12 +1005,26 @@ pub async fn workspace_write(
     Path(id): Path<i64>,
     Json(req): Json<WorkspaceWriteReq>,
 ) -> impl IntoResponse {
+    if id <= 0 || state.storage.get_task(id).ok().flatten().is_none() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        )
+            .into_response();
+    }
     let root = safeguard_agent::workspace::task_workspace_root(&state.cfg.data_dir, id);
-    match safeguard_agent::workspace::write_file(&root, &req.path, &req.content) {
-        Ok(n) => (StatusCode::CREATED, Json(json!({ "written": n }))).into_response(),
+    let path = req.path;
+    let content = req.content;
+    match tokio::task::spawn_blocking(move || {
+        safeguard_agent::workspace::write_file(&root, &path, &content)
+    })
+    .await
+    {
+        Ok(Ok(n)) => (StatusCode::CREATED, Json(json!({ "written": n }))).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
         Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": e })),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
     }

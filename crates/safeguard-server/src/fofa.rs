@@ -35,7 +35,7 @@ pub async fn probe_fofa(client: &Client, email: &str, key: &str) -> Result<(), S
         .query(&[("email", email), ("key", key)])
         .send()
         .await
-        .map_err(|e| format!("FOFA request failed: {e}"))?;
+        .map_err(|e| format!("FOFA request failed: {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!("FOFA HTTP {}", resp.status().as_u16()));
     }
@@ -76,7 +76,7 @@ pub async fn fetch_fofa_results(
             ])
             .send()
             .await
-            .map_err(|e| format!("FOFA search failed: {e}"))?;
+            .map_err(|e| format!("FOFA search failed: {}", e.without_url()))?;
         if !resp.status().is_success() {
             return Err(format!("FOFA HTTP {}", resp.status().as_u16()));
         }

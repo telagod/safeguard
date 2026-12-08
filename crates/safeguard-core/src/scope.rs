@@ -28,7 +28,7 @@ impl ScopeIndex {
             }
             match s.kind {
                 ScopeKind::Domain => {
-                    let dom = normalize_host(val);
+                    let dom = normalize_domain_pattern(val);
                     if !dom.is_empty() {
                         idx.domains.entry(dom).or_insert(s.company_id);
                     }
@@ -92,12 +92,25 @@ impl ScopeIndex {
                         }
                     }
                 }
-                16 if !self.v6_cidrs.is_empty() => {
+                16 => {
                     let arr: [u8; 16] = bytes.try_into().ok()?;
-                    let ip_u128 = u128::from_be_bytes(arr);
-                    for &(net, mask, _, cid) in &self.v6_cidrs {
-                        if (ip_u128 & mask) == net {
-                            return Some(cid);
+                    let v6 = Ipv6Addr::from(arr);
+                    if let Some(v4) = v6.to_ipv4_mapped()
+                        && !self.v4_cidrs.is_empty()
+                    {
+                        let ip_u32 = u32::from(v4);
+                        for &(net, mask, _, cid) in &self.v4_cidrs {
+                            if (ip_u32 & mask) == net {
+                                return Some(cid);
+                            }
+                        }
+                    }
+                    if !self.v6_cidrs.is_empty() {
+                        let ip_u128 = u128::from_be_bytes(arr);
+                        for &(net, mask, _, cid) in &self.v6_cidrs {
+                            if (ip_u128 & mask) == net {
+                                return Some(cid);
+                            }
                         }
                     }
                 }
@@ -323,16 +336,27 @@ impl AssetBlacklistIndex {
             let rule_idx = idx.rules.len();
             idx.rules.push(rule.clone());
             match rule.kind.trim().to_ascii_lowercase().as_str() {
-                "url" => idx.urls.push((pat.to_ascii_lowercase(), rule_idx)),
+                "url" => idx.urls.push((normalize_url_for_match(pat), rule_idx)),
                 "ip" | "cidr" => {
                     if let Some((net, mask, _)) = parse_v4_cidr(pat) {
                         idx.v4_cidrs.push((net, mask, rule_idx));
                     } else if let Some((net, mask, _)) = parse_v6_cidr(pat) {
                         idx.v6_cidrs.push((net, mask, rule_idx));
+                    } else if let Some(ip) = parse_ip_flexible(pat) {
+                        match ip {
+                            IpAddr::V4(v4) => idx.v4_cidrs.push((u32::from(v4), !0u32, rule_idx)),
+                            IpAddr::V6(v6) => {
+                                if let Some(v4) = v6.to_ipv4_mapped() {
+                                    idx.v4_cidrs.push((u32::from(v4), !0u32, rule_idx));
+                                } else {
+                                    idx.v6_cidrs.push((u128::from(v6), !0u128, rule_idx));
+                                }
+                            }
+                        }
                     }
                 }
                 _ => {
-                    let dom = normalize_host(pat);
+                    let dom = normalize_domain_pattern(pat);
                     if !dom.is_empty() {
                         idx.domains.entry(dom).or_insert(rule_idx);
                     }
@@ -350,6 +374,56 @@ impl AssetBlacklistIndex {
         self.rules.len()
     }
 
+    pub fn check_ip(&self, ip: IpAddr) -> Option<&AssetBlockRule> {
+        if self.rules.is_empty() {
+            return None;
+        }
+        match ip {
+            IpAddr::V4(v4) => {
+                let ip_u32 = u32::from(v4);
+                for &(net, mask, idx) in &self.v4_cidrs {
+                    if (ip_u32 & mask) == net {
+                        return self.rules.get(idx);
+                    }
+                }
+            }
+            IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    let ip_u32 = u32::from(v4);
+                    for &(net, mask, idx) in &self.v4_cidrs {
+                        if (ip_u32 & mask) == net {
+                            return self.rules.get(idx);
+                        }
+                    }
+                }
+                let ip_u128 = u128::from(v6);
+                for &(net, mask, idx) in &self.v6_cidrs {
+                    if (ip_u128 & mask) == net {
+                        return self.rules.get(idx);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn check_host_and_ips(
+        &self,
+        host: &str,
+        ips: &[IpAddr],
+        url: Option<&str>,
+    ) -> Option<&AssetBlockRule> {
+        if let Some(hit) = self.check_target(host, url) {
+            return Some(hit);
+        }
+        for &ip in ips {
+            if let Some(hit) = self.check_ip(ip) {
+                return Some(hit);
+            }
+        }
+        None
+    }
+
     pub fn check_target(&self, host: &str, url: Option<&str>) -> Option<&AssetBlockRule> {
         if self.rules.is_empty() {
             return None;
@@ -357,7 +431,7 @@ impl AssetBlacklistIndex {
         if let Some(u) = url
             && !self.urls.is_empty()
         {
-            let ul = u.trim().to_ascii_lowercase();
+            let ul = normalize_url_for_match(u);
             for (pat, idx) in &self.urls {
                 if ul.contains(pat) {
                     return self.rules.get(*idx);
@@ -380,24 +454,18 @@ impl AssetBlacklistIndex {
                 }
             }
         }
+        if let Some(ip) = parse_ip_flexible(&h) {
+            return self.check_ip(ip);
+        }
         if let Some(bytes) = parse_ip_bytes(&h) {
             match bytes.len() {
-                4 if !self.v4_cidrs.is_empty() => {
-                    let ip_u32 = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                    for &(net, mask, idx) in &self.v4_cidrs {
-                        if (ip_u32 & mask) == net {
-                            return self.rules.get(idx);
-                        }
-                    }
+                4 => {
+                    let ip = IpAddr::V4(Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]));
+                    return self.check_ip(ip);
                 }
-                16 if !self.v6_cidrs.is_empty() => {
+                16 => {
                     if let Ok(arr) = <[u8; 16]>::try_from(bytes.as_slice()) {
-                        let ip_u128 = u128::from_be_bytes(arr);
-                        for &(net, mask, idx) in &self.v6_cidrs {
-                            if (ip_u128 & mask) == net {
-                                return self.rules.get(idx);
-                            }
-                        }
+                        return self.check_ip(IpAddr::V6(Ipv6Addr::from(arr)));
                     }
                 }
                 _ => {}
@@ -411,7 +479,7 @@ impl AssetBlacklistIndex {
             return None;
         }
         if !self.urls.is_empty() {
-            let lower = text.to_ascii_lowercase();
+            let lower = normalize_url_for_match(text);
             for (pat, idx) in &self.urls {
                 if lower.contains(pat) {
                     return self.rules.get(*idx);
@@ -419,23 +487,37 @@ impl AssetBlacklistIndex {
             }
         }
         for tok in text.split(|c: char| {
-            c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '{' | '}' | '<' | '>')
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | ',' | ';' | '(' | ')' | '{' | '}' | '<' | '>' | '=' | '|' | '`'
+                )
         }) {
+            let tok = tok.trim();
             if tok.is_empty() {
                 continue;
             }
-            if let Some(after_scheme) = tok
-                .strip_prefix("http://")
-                .or_else(|| tok.strip_prefix("https://"))
-            {
-                let host_part = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-                if let Some(r) = self.check_target(host_part, Some(tok)) {
+            // Handle any case-insensitive scheme://authority/path (http, https, ftp, ssh, tcp, ws, etc.)
+            if let Some(pos) = tok.find("://") {
+                let after_scheme = &tok[pos + 3..];
+                let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+                if let Some(r) = self.check_target(authority, Some(tok)) {
                     return Some(r);
                 }
-            } else {
-                let candidate = tok.split(['/', '?', '#']).next().unwrap_or(tok);
-                if let Some(r) = self.check_target(candidate, None) {
-                    return Some(r);
+                continue;
+            }
+            let candidate = tok.split(['/', '?', '#']).next().unwrap_or(tok);
+            if let Some(r) = self.check_target(candidate, None) {
+                return Some(r);
+            }
+            // Handle flag-glued values like --connect-to=a:b:host:port or host:port inside colon-delimited tokens
+            if candidate.contains(':') && !candidate.starts_with('[') && candidate.matches(':').count() >= 2 {
+                for seg in candidate.split(':') {
+                    if !seg.is_empty()
+                        && let Some(r) = self.check_target(seg, None)
+                    {
+                        return Some(r);
+                    }
                 }
             }
         }
@@ -443,17 +525,387 @@ impl AssetBlacklistIndex {
     }
 }
 
-fn strip_host_port(raw: &str) -> String {
-    let t = raw.trim();
+/// Execution-time allowlist index built from `task_scopes`.
+/// When empty, no scope restriction is enforced; when non-empty, outbound targets must match.
+#[derive(Debug, Clone, Default)]
+pub struct TaskScopeIndex {
+    domains: HashMap<String, ()>,
+    v4_cidrs: Vec<(u32, u32)>,
+    v6_cidrs: Vec<(u128, u128)>,
+    rule_count: usize,
+}
+
+impl TaskScopeIndex {
+    pub fn build(scopes: &[(String, String)], extra_hosts: &[String]) -> Self {
+        let mut idx = Self::default();
+        for (kind, raw) in scopes {
+            let val = raw.trim();
+            if val.is_empty() {
+                continue;
+            }
+            match kind.trim().to_ascii_lowercase().as_str() {
+                "domain" => {
+                    let dom = normalize_domain_pattern(val);
+                    if !dom.is_empty() {
+                        idx.domains.insert(dom, ());
+                        idx.rule_count += 1;
+                    }
+                }
+                "ip" | "cidr" => {
+                    if let Some((net, mask, _)) = parse_v4_cidr(val) {
+                        idx.v4_cidrs.push((net, mask));
+                        idx.rule_count += 1;
+                    } else if let Some((net, mask, _)) = parse_v6_cidr(val) {
+                        idx.v6_cidrs.push((net, mask));
+                        idx.rule_count += 1;
+                    } else if let Some(ip) = parse_ip_flexible(val) {
+                        match ip {
+                            IpAddr::V4(v4) => {
+                                idx.v4_cidrs.push((u32::from(v4), !0u32));
+                                idx.rule_count += 1;
+                            }
+                            IpAddr::V6(v6) => {
+                                if let Some(v4) = v6.to_ipv4_mapped() {
+                                    idx.v4_cidrs.push((u32::from(v4), !0u32));
+                                } else {
+                                    idx.v6_cidrs.push((u128::from(v6), !0u128));
+                                }
+                                idx.rule_count += 1;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for host in extra_hosts {
+            let h = strip_host_port(host);
+            if h.is_empty() {
+                continue;
+            }
+            if let Some(ip) = parse_ip_flexible(&h) {
+                match ip {
+                    IpAddr::V4(v4) => {
+                        idx.v4_cidrs.push((u32::from(v4), !0u32));
+                        idx.rule_count += 1;
+                    }
+                    IpAddr::V6(v6) => {
+                        if let Some(v4) = v6.to_ipv4_mapped() {
+                            idx.v4_cidrs.push((u32::from(v4), !0u32));
+                        } else {
+                            idx.v6_cidrs.push((u128::from(v6), !0u128));
+                        }
+                        idx.rule_count += 1;
+                    }
+                }
+            } else {
+                idx.domains.insert(h, ());
+                idx.rule_count += 1;
+            }
+        }
+        idx
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rule_count == 0
+    }
+
+    pub fn is_allowed(&self, host: &str, resolved_ips: &[IpAddr]) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let h = strip_host_port(host);
+        if !h.is_empty() && !self.domains.is_empty() {
+            let mut cur: &str = &h;
+            loop {
+                if self.domains.contains_key(cur) {
+                    return true;
+                }
+                match cur.find('.') {
+                    Some(pos) => cur = &cur[pos + 1..],
+                    None => break,
+                }
+            }
+        }
+        if let Some(ip) = parse_ip_flexible(&h)
+            && self.ip_allowed(ip)
+        {
+            return true;
+        }
+        resolved_ips.iter().any(|&ip| self.ip_allowed(ip))
+    }
+
+    fn ip_allowed(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(v4) => {
+                let u = u32::from(v4);
+                self.v4_cidrs.iter().any(|&(net, mask)| (u & mask) == net)
+            }
+            IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    let u = u32::from(v4);
+                    if self.v4_cidrs.iter().any(|&(net, mask)| (u & mask) == net) {
+                        return true;
+                    }
+                }
+                let u = u128::from(v6);
+                self.v6_cidrs.iter().any(|&(net, mask)| (u & mask) == net)
+            }
+        }
+    }
+}
+
+fn normalize_domain_pattern(raw: &str) -> String {
+    let mut s = raw.trim();
+    if let Some(pos) = s.find("://") {
+        s = &s[pos + 3..];
+    }
+    s = s.split(['/', '?', '#']).next().unwrap_or(s);
+    if let Some((_, after_at)) = s.rsplit_once('@') {
+        s = after_at;
+    }
+    s = s.trim_start_matches("*.").trim_start_matches('.');
+    strip_host_port(s)
+}
+
+fn normalize_url_for_match(raw: &str) -> String {
+    let decoded = percent_decode_ascii(raw.trim());
+    let lower = decoded.to_ascii_lowercase();
+    // Collapse default ports :80 / :443 after host and collapse repeated slashes in path
+    let (prefix, rest) = if let Some(r) = lower.strip_prefix("https://") {
+        ("https://", r)
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        ("http://", r)
+    } else {
+        return lower;
+    };
+    let (auth, path) = match rest.find('/') {
+        Some(pos) => (&rest[..pos], &rest[pos..]),
+        None => (rest, ""),
+    };
+    let auth_clean = if let Some((_, after_at)) = auth.rsplit_once('@') {
+        after_at
+    } else {
+        auth
+    };
+    let auth_clean = if prefix == "https://" {
+        auth_clean.strip_suffix(":443").unwrap_or(auth_clean)
+    } else {
+        auth_clean.strip_suffix(":80").unwrap_or(auth_clean)
+    };
+    let mut collapsed_path = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                collapsed_path.push(ch);
+            }
+            prev_slash = true;
+        } else {
+            prev_slash = false;
+            collapsed_path.push(ch);
+        }
+    }
+    format!("{prefix}{auth_clean}{collapsed_path}")
+}
+
+fn percent_decode_ascii(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Parse standard IPv4/IPv6 as well as alternate IPv4 encodings (decimal, hex, octal, shorthand)
+/// accepted by libc `getaddrinfo` / `curl` / `ping`.
+pub fn parse_ip_flexible(raw: &str) -> Option<IpAddr> {
+    let h = normalize_host(raw);
+    if h.is_empty() {
+        return None;
+    }
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    // Single-part integer or hex IPv4 (e.g. 2130706433, 0x7f000001, 017700000001)
+    if !h.contains('.') && !h.contains(':') {
+        let v = parse_c_u32(&h)?;
+        // Reject tiny bare integers like "80" or "443" unless prefixed with 0x/0 (so ports aren't treated as 0.0.0.80)
+        if !h.starts_with("0x") && !h.starts_with("0X") && !h.starts_with('0') && v < (1 << 24) {
+            return None;
+        }
+        return Some(IpAddr::V4(Ipv4Addr::from(v)));
+    }
+    if h.contains(':') {
+        return None;
+    }
+    let parts: Vec<&str> = h.split('.').collect();
+    if !(2..=4).contains(&parts.len()) {
+        return None;
+    }
+    let mut vals = Vec::with_capacity(parts.len());
+    for part in &parts {
+        vals.push(parse_c_u32(part)?);
+    }
+    let ip_u32 = match vals.as_slice() {
+        [a, b] if *a <= 0xff && *b <= 0xff_ffff => (*a << 24) | *b,
+        [a, b, c] if *a <= 0xff && *b <= 0xff && *c <= 0xffff => (*a << 24) | (*b << 16) | *c,
+        [a, b, c, d] if *a <= 0xff && *b <= 0xff && *c <= 0xff && *d <= 0xff => {
+            (*a << 24) | (*b << 16) | (*c << 8) | *d
+        }
+        _ => return None,
+    };
+    Some(IpAddr::V4(Ipv4Addr::from(ip_u32)))
+}
+
+fn parse_c_u32(s: &str) -> Option<u32> {
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        if hex.is_empty() {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok()
+    } else if s.len() > 1 && s.starts_with('0') {
+        u32::from_str_radix(s, 8).ok()
+    } else {
+        s.parse::<u32>().ok()
+    }
+}
+
+pub fn strip_host_port(raw: &str) -> String {
+    let mut t = raw.trim();
+    if let Some((_, after_at)) = t.rsplit_once('@') {
+        t = after_at;
+    }
     if let Some(rest) = t.strip_prefix('[') {
         let host = rest.split(']').next().unwrap_or(rest);
         return normalize_host(host);
     }
     if t.matches(':').count() == 1
         && let Some((host, port)) = t.rsplit_once(':')
+        && !port.is_empty()
         && port.chars().all(|c| c.is_ascii_digit())
     {
         return normalize_host(host);
     }
     normalize_host(t)
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use crate::asset::normalize_service_parts;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[test]
+    fn blacklist_blocks_obfuscated_schemes_userinfo_ips_and_urls() {
+        let idx = AssetBlacklistIndex::build(&[
+            AssetBlockRule {
+                id: 1,
+                name: "gov".into(),
+                enabled: true,
+                kind: "domain".into(),
+                pattern: "*.gov.cn".into(),
+                reason: "forbidden".into(),
+                updated_at: 0,
+            },
+            AssetBlockRule {
+                id: 2,
+                name: "corp-net".into(),
+                enabled: true,
+                kind: "cidr".into(),
+                pattern: "10.20.0.0/16".into(),
+                reason: "internal".into(),
+                updated_at: 0,
+            },
+            AssetBlockRule {
+                id: 3,
+                name: "loopback".into(),
+                enabled: true,
+                kind: "ip".into(),
+                pattern: "127.0.0.1".into(),
+                reason: "local".into(),
+                updated_at: 0,
+            },
+            AssetBlockRule {
+                id: 4,
+                name: "pay".into(),
+                enabled: true,
+                kind: "url".into(),
+                pattern: "https://admin.example.com/pay".into(),
+                reason: "billing".into(),
+                updated_at: 0,
+            },
+        ]);
+
+        assert!(idx.scan_text("curl HTTPS://api.gov.cn/v1").is_some());
+        assert!(idx.scan_text("curl http://evil:pass@sub.gov.cn/x").is_some());
+        assert!(idx.scan_text("tool --url=https://sub.gov.cn").is_some());
+        assert!(idx.check_target("[::ffff:10.20.1.5]", None).is_some());
+        assert!(idx.check_target("2130706433", None).is_some()); // decimal 127.0.0.1
+        assert!(idx.check_target("0x7f000001", None).is_some()); // hex 127.0.0.1
+        assert!(
+            idx.check_target(
+                "admin.example.com",
+                Some("https://admin.example.com:443//pay/%61pi")
+            )
+            .is_some()
+        );
+        assert!(idx.check_target("allowed.example.org", None).is_none());
+    }
+
+    #[test]
+    fn task_scope_index_enforces_domains_cidrs_and_mapped_ipv6() {
+        let scopes = vec![
+            ("domain".into(), "*.target.example".into()),
+            ("cidr".into(), "192.0.2.0/24".into()),
+        ];
+        let idx = TaskScopeIndex::build(&scopes, &[]);
+        assert!(!idx.is_empty());
+        assert!(idx.is_allowed("api.target.example", &[]));
+        assert!(idx.is_allowed(
+            "unrelated.test",
+            &[IpAddr::V6(Ipv4Addr::new(192, 0, 2, 10).to_ipv6_mapped())]
+        ));
+        assert!(!idx.is_allowed(
+            "evil.other.com",
+            &[IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1))]
+        ));
+    }
+
+    #[test]
+    fn https_endpoint_defaults_to_443_and_preserves_path_case() {
+        let (proto, host, port, path) = normalize_service_parts(
+            "http",
+            "https://user:pass@API.Example.com/v1/CaseSensitive?a=1#frag",
+            0,
+            "",
+        );
+        assert_eq!(proto, "https");
+        assert_eq!(host, "api.example.com");
+        assert_eq!(port, 443);
+        assert_eq!(path, "/v1/CaseSensitive?a=1");
+    }
 }
