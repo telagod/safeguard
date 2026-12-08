@@ -25,6 +25,7 @@ import { MarkdownContent } from "./MarkdownContent";
 import { ScoredAsset } from "../lib/priority";
 import { Asset } from "../types";
 import {
+  condenseActivitySteps,
   formatDateTime,
   formatReadableAction,
   formatTimeAgo,
@@ -1202,17 +1203,16 @@ export const MissionTimeline = memo(function MissionTimeline({
                     );
                   }
 
-                  // Execution Group Card
+                  // Execution Group Card (condensed, human-readable, zero JSON vomit & zero box-in-box)
                   const isOpen = Boolean(expandedGroupKeys[block.key]);
-                  const latestItem = block.items[block.items.length - 1];
-                  const latestReadable = formatReadableAction(latestItem);
-                  const toolsUsed = Array.from(
-                    new Set(
-                      block.items
-                        .map((i) => i.tool || i.kind)
-                        .filter(Boolean)
-                    )
-                  ).slice(0, 4);
+                  const condensedSteps = condenseActivitySteps(block.items, block.key);
+                  const latestStep = condensedSteps[condensedSteps.length - 1];
+                  const latestReadable = latestStep
+                    ? { badge: latestStep.badge, headline: latestStep.headline }
+                    : formatReadableAction(block.items[block.items.length - 1]);
+                  const uniqueLabels = Array.from(
+                    new Set(condensedSteps.map((s) => s.badge).filter(Boolean))
+                  ).slice(0, 3);
 
                   return (
                     <div
@@ -1222,11 +1222,11 @@ export const MissionTimeline = memo(function MissionTimeline({
                           ? "border-rose-500/40 border-l-4 border-l-rose-500 bg-rose-500/5"
                           : block.isAnomaly
                           ? "border-amber-500/40 border-l-4 border-l-amber-500 bg-amber-500/5"
-                          : "border-slate-200 dark:border-slate-800 bg-[#FAF8F4] dark:bg-[#191816]"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-surface)]"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                        <div className="flex items-center gap-2 min-w-0 flex-wrap">
                           <button
                             type="button"
                             onClick={() =>
@@ -1244,12 +1244,12 @@ export const MissionTimeline = memo(function MissionTimeline({
                             )}
                             <span>
                               {block.worker}
-                              {block.nodeId ? ` · #${block.nodeId}` : ""}
+                              {block.nodeId ? ` #${block.nodeId}` : ""}
                             </span>
                           </button>
-                          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                            {block.items.length > 1
-                              ? `${block.items.length} 步 · ${toolsUsed.slice(0, 2).join(", ")}`
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            {condensedSteps.length > 1
+                              ? `${condensedSteps.length} 项动作 · ${uniqueLabels.join(" / ")}`
                               : latestReadable.badge}
                           </span>
                           {block.hasError && (
@@ -1337,12 +1337,10 @@ export const MissionTimeline = memo(function MissionTimeline({
                       )}
 
                       {isOpen && (
-                        <div className="mt-2.5 pl-4 border-l-2 border-slate-200 dark:border-slate-700 space-y-2">
-                          {block.items.map((step, sIdx) => {
-                            const rKey = String(
-                              step.id ?? `${block.key}-step-${sIdx}`
-                            );
-                            const r = formatReadableAction(step);
+                        <div className="mt-2.5 ml-1.5 pl-3 border-l border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)]/60">
+                          {condensedSteps.map((cStep) => {
+                            const step = cStep.primaryStep;
+                            const rKey = cStep.key;
                             const cachedDetail =
                               typeof step.id === "number"
                                 ? activityDetailCache[step.id]
@@ -1355,49 +1353,46 @@ export const MissionTimeline = memo(function MissionTimeline({
                               typeof step.id === "number" &&
                               loadingActivityDetailId === step.id;
                             return (
-                              <div
-                                key={rKey}
-                                className="p-2 rounded-lg bg-[#FCFBF8] dark:bg-[#141311] border border-slate-200/80 dark:border-slate-800 space-y-1"
-                              >
-                                <div className="flex items-center justify-between gap-2 text-[11px]">
-                                  <div className="flex items-center gap-1.5 min-w-0">
-                                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
-                                      {r.badge}
-                                    </span>
-                                    {step.is_error && (
-                                      <span className="px-1 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[10px]">
-                                        报错
+                              <div key={rKey} className="py-1.5 first:pt-0.5 last:pb-0 space-y-1.5">
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                                    <span
+                                      className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
+                                        cStep.isError
+                                          ? "bg-rose-500"
+                                          : "bg-emerald-500/75"
+                                      }`}
+                                    />
+                                    <div className="min-w-0 text-[12px] leading-relaxed">
+                                      <span className="font-medium text-[var(--text-primary)] mr-1.5">
+                                        {cStep.badge}
                                       </span>
-                                    )}
+                                      <span className="text-[var(--text-secondary)] break-words">
+                                        {cStep.headline}
+                                      </span>
+                                    </div>
                                   </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <span className="text-[10px] text-slate-400">
-                                      {formatTimeAgo(
-                                        Number(step.created_at || 0)
-                                      )}
-                                    </span>
+                                  <div className="flex items-center gap-2 shrink-0 text-[10.5px] text-[var(--text-muted)] pt-0.5">
+                                    <span>{formatTimeAgo(cStep.ts)}</span>
                                     {hasDet && (
                                       <button
                                         type="button"
                                         onClick={() =>
                                           onToggleActivityDetail(rKey, step)
                                         }
-                                        className="text-[10.5px] text-slate-600 dark:text-slate-300 hover:underline"
+                                        className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
                                       >
                                         {loadingDet
                                           ? "加载..."
                                           : detOpen
                                           ? "收起"
-                                          : "终端输出"}
+                                          : "原始输出"}
                                       </button>
                                     )}
                                   </div>
                                 </div>
-                                <div className="text-[11.5px] text-slate-700 dark:text-slate-300 break-words">
-                                  {r.headline}
-                                </div>
                                 {detOpen && hasDet && (
-                                  <pre className="p-2 rounded bg-[#161513] text-[#F2EFE9] border border-[#2C2924] font-mono text-[10.5px] whitespace-pre-wrap break-all overflow-x-auto max-h-52">
+                                  <pre className="ml-3.5 p-2.5 rounded-lg bg-[#161513] text-[#F2EFE9] border border-[#2C2924] font-mono text-[10.5px] whitespace-pre-wrap break-all overflow-x-auto max-h-56">
                                     {loadingDet && cachedDetail === undefined
                                       ? "正在加载完整输出..."
                                       : effDetail}

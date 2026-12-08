@@ -191,12 +191,326 @@ export function stripMarkdownNoise(text: string): string {
     .trim();
 }
 
+const TOOL_LABEL_ZH: Record<string, string> = {
+  query_assets: "检索资产",
+  list_untested_assets: "待测资产",
+  insert_assets: "入库资产",
+  update_asset_triage: "更新资产状态",
+  spawn_intent: "派发意图",
+  record_fact: "记录事实",
+  report_finding: "上报战果",
+  run_verifier: "Stage 2 验活",
+  js_harvest: "JS 静态测绘",
+  mpa_spider: "同源爬虫",
+  route_extract: "路由解析",
+  web_fetch: "HTTP 探测",
+  tcp_probe: "端口探测",
+  Bash: "执行命令",
+  shell_open: "交互终端",
+  shell_send: "终端输入",
+  shell_read: "终端读取",
+  shell_close: "关闭终端",
+  read_skill: "查阅手册",
+  list_skills: "技能列表",
+  read_skill_file: "读取手册附件",
+  list_skill_files: "手册附件",
+  traffic_search: "检索流量",
+  traffic_get: "查看流量",
+  traffic_blob: "读取流量正文",
+  bind_finding_traffic: "绑定流量证据",
+  graph_overview: "态势同步",
+  list_goals: "目标进度",
+  prove_goal: "目标已达成",
+  set_goals: "设定目标",
+  set_constraints: "更新约束",
+  add_hint: "注入提示",
+  todo_read: "查看计划",
+  todo_write: "更新计划",
+  list_findings: "查看战果",
+  node_detail: "节点详情",
+  expand_digest: "展开摘要",
+  search_worker_traces: "检索轨迹",
+  get_worker_trace: "查看轨迹",
+  shodan_host_lookup: "Shodan 测绘",
+  workspace_list: "工作区目录",
+  workspace_read: "读取文件",
+  workspace_write: "写入文件",
+  list_scripts: "检索脚本库",
+  save_reusable_script: "沉淀脚本",
+  report_capability_gap: "上报能力缺口",
+  retest_finding: "漏洞复测",
+  submit_retest_verdict: "提交复测结论",
+  dispatch_task: "派发任务",
+  list_tasks: "查看任务",
+};
+
+export function toolDisplayLabel(tool?: string, kind?: string): string {
+  const t = (tool || "").trim();
+  if (t && TOOL_LABEL_ZH[t]) return TOOL_LABEL_ZH[t];
+  if (t.startsWith("custom__")) return `脚本 · ${t.slice(8)}`;
+  if (t.startsWith("mcp__")) return `MCP · ${t.slice(5).replace(/__/g, "/")}`;
+  if (t) return t;
+  if (kind === "assistant") return "推理决策";
+  if (kind === "error") return "执行异常";
+  return kind || "执行";
+}
+
+function stripToolPrefix(text: string, tool: string): string {
+  const t = text.trim();
+  if (tool && t.toLowerCase().startsWith(`${tool.toLowerCase()}:`)) {
+    return t.slice(tool.length + 1).trim();
+  }
+  return t;
+}
+
+function looksLikeRawJson(s: string): boolean {
+  const t = s.trim();
+  return t.startsWith("{") || t.startsWith("[");
+}
+
+function tryParseJson(s: string): unknown | null {
+  const t = s.trim();
+  if (!looksLikeRawJson(t)) return null;
+  try {
+    return JSON.parse(t);
+  } catch {
+    return null;
+  }
+}
+
+function extractRegexValues(raw: string, key: string, max = 4): string[] {
+  const out: string[] = [];
+  const re = new RegExp(`"${key}"\\s*:\\s*"([^"\\\\]{1,120})"`, "g");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    const v = m[1].trim();
+    if (v && !out.includes(v)) {
+      out.push(v);
+      if (out.length >= max) break;
+    }
+  }
+  return out;
+}
+
+function extractNumberField(raw: string, key: string): number | null {
+  const re = new RegExp(`"${key}"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`);
+  const m = re.exec(raw);
+  return m ? Number(m[1]) : null;
+}
+
+function summarizeStructuredPayload(
+  tool: string,
+  kind: string,
+  payloadRaw: string,
+  callInputRaw?: string
+): string | null {
+  const body = stripToolPrefix(payloadRaw, tool);
+  const callBody = callInputRaw ? stripToolPrefix(callInputRaw, tool) : "";
+  const parsed = tryParseJson(body);
+  const callParsed = tryParseJson(callBody);
+
+  // 1. Asset queries (handles both full JSON and truncated JSON arrays!)
+  if (tool === "query_assets" || tool === "list_untested_assets") {
+    if (Array.isArray(parsed)) {
+      if (parsed.length === 0) return "未命中匹配资产";
+      const hosts = Array.from(
+        new Set(
+          parsed
+            .map((x) =>
+              x && typeof x === "object"
+                ? String((x as Record<string, unknown>).host || (x as Record<string, unknown>).ip || "")
+                : ""
+            )
+            .filter(Boolean)
+        )
+      );
+      const preview = hosts.slice(0, 3).join("、");
+      return `命中 ${parsed.length} 条资产${preview ? `（${preview}${hosts.length > 3 ? " 等" : ""}）` : ""}`;
+    }
+    if (looksLikeRawJson(body)) {
+      const hosts = extractRegexValues(body, "host", 3);
+      const idMatches = body.match(/"id"\s*:\s*\d+/g);
+      const count = idMatches ? idMatches.length : hosts.length;
+      if (hosts.length > 0) {
+        return `检索到 ${count > 1 ? `${count}+` : "1"} 条资产（${hosts.join("、")}${body.endsWith("]") ? "" : " 等"}）`;
+      }
+      if (kind === "tool_use" || callParsed) {
+        const src = (callParsed || parsed) as Record<string, unknown> | null;
+        if (src) {
+          const parts = [
+            src.category ? `分类=${src.category}` : "",
+            src.query ? `关键词="${src.query}"` : "",
+            src.kind ? `类型=${src.kind}` : "",
+            src.limit ? `上限 ${src.limit}` : "",
+          ].filter(Boolean);
+          if (parts.length > 0) return `按条件检索资产（${parts.join("，")}）`;
+        }
+      }
+      return "拉取任务范围资产列表";
+    }
+  }
+
+  // 2. Spawn intent
+  if (tool === "spawn_intent") {
+    const obj = (parsed || callParsed) as Record<string, unknown> | null;
+    const sum =
+      (obj && typeof obj.summary === "string" && obj.summary) ||
+      extractRegexValues(body || callBody, "summary", 1)[0];
+    const iid =
+      (obj && typeof obj.intent_id === "number" && obj.intent_id) ||
+      extractNumberField(body, "intent_id");
+    if (sum) return `${iid ? `意图 #${iid} · ` : ""}${sum.slice(0, 110)}`;
+  }
+
+  // 3. Record fact
+  if (tool === "record_fact") {
+    const obj = (parsed || callParsed) as Record<string, unknown> | null;
+    const sum =
+      (obj && typeof obj.summary === "string" && obj.summary) ||
+      extractRegexValues(body || callBody, "summary", 1)[0];
+    if (sum) return sum.slice(0, 120);
+  }
+
+  // 4. Report finding
+  if (tool === "report_finding") {
+    const obj = (parsed || callParsed) as Record<string, unknown> | null;
+    if (obj && obj.gate1_rejected) {
+      return `Gate 1 拦截无效候选：${String(obj.reason || obj.code || "占位符/黑名单")}`;
+    }
+    const title =
+      (obj && typeof obj.title === "string" && obj.title) ||
+      extractRegexValues(callBody || body, "title", 1)[0];
+    const sev =
+      (obj && typeof obj.severity === "string" && obj.severity) ||
+      extractRegexValues(body || callBody, "severity", 1)[0];
+    const fid = extractNumberField(body, "finding_id");
+    if (title || fid) {
+      return `${fid ? `战果 #${fid}` : "候选战果"}${sev ? ` [${sev}]` : ""}${title ? ` · ${title}` : ""}`;
+    }
+  }
+
+  // 5. Stage 2 Verifier
+  if (tool === "run_verifier") {
+    const obj = parsed as Record<string, unknown> | null;
+    if (obj) {
+      const vid = String(obj.verifier_id || "auto");
+      const lv = String(obj.liveness || "unverified").toUpperCase();
+      const tier = String(obj.value_tier || "");
+      const sum = String(obj.summary || "");
+      return `${vid} → ${lv}${tier ? ` ${tier}` : ""}${sum ? ` · ${sum.slice(0, 80)}` : ""}`;
+    }
+  }
+
+  // 6. Native Rust web recon tools
+  if (tool === "js_harvest") {
+    const obj = parsed as Record<string, unknown> | null;
+    if (obj) {
+      const target = String(obj.target || "");
+      const routes = Array.isArray(obj.api_routes) ? obj.api_routes.length : 0;
+      const secs = Array.isArray(obj.candidate_secrets) ? obj.candidate_secrets.length : 0;
+      const bundles = Array.isArray(obj.bundles_scanned) ? obj.bundles_scanned.length : 0;
+      return `${target} · 扫描 ${bundles} 个 JS，发现 ${routes} 条路由 / ${secs} 个候选凭据`;
+    }
+  }
+  if (tool === "mpa_spider") {
+    const obj = parsed as Record<string, unknown> | null;
+    if (obj) {
+      return `${String(obj.start_url || "")} · 爬取 ${Number(obj.pages_crawled || 0)} 页`;
+    }
+  }
+  if (tool === "route_extract") {
+    const obj = parsed as Record<string, unknown> | null;
+    if (obj) {
+      return `提取 ${Number(obj.total_endpoints || 0)} 个接口端点（${String(obj.format || "static")}）`;
+    }
+  }
+
+  // 7. HTTP fetch / TCP probe / Bash
+  if (tool === "web_fetch") {
+    const url =
+      (callParsed && typeof (callParsed as Record<string, unknown>).url === "string"
+        ? String((callParsed as Record<string, unknown>).url)
+        : extractRegexValues(callBody || body, "url", 1)[0]) || "";
+    const status = extractNumberField(body, "status");
+    if (url) return `${url.slice(0, 95)}${status ? ` → HTTP ${status}` : ""}`;
+  }
+  if (tool === "tcp_probe") {
+    const host = extractRegexValues(callBody || body, "host", 1)[0];
+    if (host) return `扫描目标 ${host} 端口与服务 Banner`;
+  }
+  if (tool === "Bash") {
+    const cmdObj = (callParsed || parsed) as Record<string, unknown> | null;
+    if (cmdObj && typeof cmdObj.command === "string" && cmdObj.command.trim()) {
+      return `$ ${stripWorkspaceCdPrefix(cmdObj.command.trim()).replace(/\s+/g, " ").slice(0, 120)}`;
+    }
+  }
+  if (tool === "read_skill" || tool === "list_skill_files" || tool === "read_skill_file") {
+    const name = extractRegexValues(callBody || body, "name", 1)[0];
+    if (name) return `加载领域手册：${name}`;
+  }
+  if (tool === "graph_overview") {
+    const round = extractNumberField(body, "round_no");
+    const cov = extractNumberField(body, "coverage_pct");
+    if (round !== null) {
+      return `同步态势 · 第 ${round} 轮${cov !== null ? `，资产覆盖率 ${Math.round(cov)}%` : ""}`;
+    }
+    return "同步当前探索图与覆盖率";
+  }
+  if (tool === "list_goals") {
+    if (Array.isArray(parsed)) return `检查 ${parsed.length} 项任务目标进度`;
+    if (looksLikeRawJson(body)) return "检查任务目标进度";
+  }
+  if (tool === "list_findings") {
+    if (Array.isArray(parsed)) return `已汇总 ${parsed.length} 条漏洞/候选记录`;
+    if (looksLikeRawJson(body)) return "查看当前已发现漏洞列表";
+  }
+  if (tool === "todo_write" || tool === "todo_read") {
+    const items = extractRegexValues(callBody || body, "content", 2);
+    if (items.length > 0) return items.join(" · ").slice(0, 120);
+    return "更新执行清单";
+  }
+
+  // Generic JSON sanitizer: NEVER return raw JSON blobs!
+  if (looksLikeRawJson(body)) {
+    if (Array.isArray(parsed)) {
+      const hosts = extractRegexValues(body, "host", 2);
+      const titles = extractRegexValues(body, "title", 2);
+      const preview = [...hosts, ...titles].slice(0, 2).join("、");
+      return `返回 ${parsed.length} 项数据${preview ? `（${preview}）` : ""}`;
+    }
+    if (parsed && typeof parsed === "object") {
+      const o = parsed as Record<string, unknown>;
+      for (const k of ["summary", "title", "message", "error", "url", "command", "host", "target", "path", "query", "name"]) {
+        const v = o[k];
+        if (typeof v === "string" && v.trim()) {
+          const clean = k === "command" ? `$ ${stripWorkspaceCdPrefix(v.trim())}` : v.trim();
+          return clean.replace(/\s+/g, " ").slice(0, 120);
+        }
+      }
+      const keys = Object.keys(o).slice(0, 4);
+      return keys.length > 0 ? `完成（${keys.join(", ")}）` : "执行完成";
+    }
+    // Truncated JSON fallback
+    for (const k of ["summary", "title", "message", "command", "url", "host", "name", "query"]) {
+      const vals = extractRegexValues(body, k, 2);
+      if (vals.length > 0) {
+        const txt = vals.join("、");
+        return k === "command" ? `$ ${stripWorkspaceCdPrefix(txt)}` : txt.slice(0, 120);
+      }
+    }
+    return `${toolDisplayLabel(tool, kind)}完成`;
+  }
+
+  return null;
+}
+
 export function formatReadableAction(act: {
   kind?: string;
   tool?: string;
   summary?: string;
   detail?: string;
   is_error?: boolean;
+  callInput?: string;
 }): { badge: string; headline: string; subline: string } {
   const kind = (act.kind || "").trim();
   const tool = (act.tool || "").trim();
@@ -226,45 +540,169 @@ export function formatReadableAction(act: {
   }
   if (kind === "assistant") {
     const cleanText = stripMarkdownNoise(act.detail || act.summary || "");
+    const isTurnOnly = /^turn\s+\d+$/i.test(cleanText) || /^turn\s+\d+$/i.test(rawSummary);
     return {
-      badge: tool || "思考决策",
-      headline: (rawSummary || cleanText || "推理决策").slice(0, 140),
-      subline:
-        cleanText && cleanText !== rawSummary ? cleanText.slice(0, 140) : "",
-    };
-  }
-  if (act.is_error || kind === "error") {
-    return {
-      badge: tool ? `${tool} · 异常` : "执行异常",
-      headline: (rawSummary || preview || "执行遇到错误").slice(0, 140),
-      subline: preview && preview !== rawSummary ? preview : "",
+      badge: "推理决策",
+      headline: isTurnOnly
+        ? "分析当前态势并规划下一步行动"
+        : (cleanText || rawSummary || "分析态势").slice(0, 140),
+      subline: "",
     };
   }
 
-  const badge = tool || kind || "执行";
-  const cleanedSummary = stripWorkspaceCdPrefix(rawSummary);
+  const label = toolDisplayLabel(tool, kind);
+
+  // Try structured semantic summary first (eliminates raw JSON vomit!)
+  const semanticFromSummary = summarizeStructuredPayload(
+    tool,
+    kind,
+    act.summary || "",
+    act.callInput || (kind === "tool_use" ? act.detail : undefined)
+  );
+  const semanticFromDetail =
+    !semanticFromSummary && act.detail
+      ? summarizeStructuredPayload(tool, kind, act.detail, act.callInput)
+      : null;
+  const semantic = semanticFromSummary || semanticFromDetail;
+
+  if (act.is_error || kind === "error") {
+    return {
+      badge: `${label} · 异常`,
+      headline: (semantic || rawSummary || preview || "执行遇到错误").slice(0, 140),
+      subline: "",
+    };
+  }
+
+  if (semantic) {
+    return {
+      badge: label,
+      headline: semantic.slice(0, 140),
+      subline: "",
+    };
+  }
+
+  const cleanedSummary = stripWorkspaceCdPrefix(stripToolPrefix(rawSummary, tool));
   if (preview && preview.startsWith("$ ")) {
     const isGenericBashSummary =
       !cleanedSummary ||
       cleanedSummary === `call ${tool}` ||
       cleanedSummary === "call Bash" ||
-      cleanedSummary.startsWith("{");
+      looksLikeRawJson(cleanedSummary);
     if (isGenericBashSummary) {
       return {
-        badge,
+        badge: label,
         headline: preview,
         subline: "",
       };
     }
   }
+
+  const isGenericCall =
+    !cleanedSummary ||
+    cleanedSummary.toLowerCase() === `call ${tool.toLowerCase()}` ||
+    looksLikeRawJson(cleanedSummary);
+
   return {
-    badge,
-    headline: (cleanedSummary || preview || "推进步骤").slice(0, 140),
-    subline:
-      preview && preview !== cleanedSummary && !preview.startsWith("{")
+    badge: label,
+    headline: isGenericCall
+      ? preview && !looksLikeRawJson(preview)
         ? preview.slice(0, 140)
-        : "",
+        : `执行${label}`
+      : cleanedSummary.slice(0, 140),
+    subline: "",
   };
+}
+
+export interface CondensedActivityStep<T> {
+  key: string;
+  badge: string;
+  headline: string;
+  isError: boolean;
+  ts: number;
+  primaryStep: T;
+  callInput?: string;
+}
+
+/**
+ * Condense raw execution logs for clean human display:
+ * 1) Filters out empty `turn N` assistant bookkeeping rows.
+ * 2) Merges adjacent `tool_use` + `tool_result` for the same tool into ONE concise step.
+ */
+export function condenseActivitySteps<
+  T extends {
+    id?: number;
+    kind: string;
+    tool: string;
+    summary: string;
+    detail?: string;
+    is_error?: boolean;
+    created_at: number;
+  }
+>(items: T[], groupKey: string): Array<CondensedActivityStep<T>> {
+  const out: Array<CondensedActivityStep<T>> = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const cur = items[i];
+    const kind = (cur.kind || "").trim();
+    const sumTrim = (cur.summary || "").trim();
+    const detTrim = (cur.detail || "").trim();
+
+    // Hide empty "turn N" assistant bookkeeping noise
+    if (
+      kind === "assistant" &&
+      (/^turn\s+\d+$/i.test(sumTrim) || !sumTrim) &&
+      (!detTrim || /^turn\s+\d+$/i.test(detTrim))
+    ) {
+      continue;
+    }
+
+    // Merge paired tool_use + tool_result for the same tool into ONE crisp row
+    if (kind === "tool_use" && i + 1 < items.length) {
+      const next = items[i + 1];
+      if (next.kind === "tool_result" && next.tool === cur.tool) {
+        const readable = formatReadableAction({
+          ...next,
+          callInput: cur.detail || cur.summary,
+        });
+        out.push({
+          key: String(next.id ?? `${groupKey}-m-${i}`),
+          badge: readable.badge,
+          headline: readable.headline,
+          isError: Boolean(next.is_error || cur.is_error),
+          ts: Number(next.created_at || cur.created_at || 0),
+          primaryStep: next,
+          callInput: cur.detail,
+        });
+        i += 1;
+        continue;
+      }
+    }
+
+    const readable = formatReadableAction(cur);
+    out.push({
+      key: String(cur.id ?? `${groupKey}-s-${i}`),
+      badge: readable.badge,
+      headline: readable.headline,
+      isError: Boolean(cur.is_error),
+      ts: Number(cur.created_at || 0),
+      primaryStep: cur,
+    });
+  }
+
+  // Fallback if all items were bare `turn N` rows (e.g. currently mid-thinking)
+  if (out.length === 0 && items.length > 0) {
+    const last = items[items.length - 1];
+    out.push({
+      key: String(last.id ?? `${groupKey}-thinking`),
+      badge: "思考规划",
+      headline: "正在分析当前态势并决策下一步动作...",
+      isError: false,
+      ts: Number(last.created_at || 0),
+      primaryStep: last,
+    });
+  }
+
+  return out;
 }
 
 export function workerOrderWeight(name: string): number {
