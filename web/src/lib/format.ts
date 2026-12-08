@@ -132,3 +132,49 @@ export const AGENT_COLOR_STYLE: Record<string, string> = {
   rose: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
   violet: "bg-stone-700/15 text-stone-700 dark:text-stone-300 border-stone-500/30",
 };
+
+export function isTaskTerminalOrPaused(status: string): boolean {
+  return (
+    status === "paused" ||
+    status === "completed" ||
+    status === "stopped" ||
+    status === "failed" ||
+    status === "timeout"
+  );
+}
+
+export function extractActivityTargetPreview(detail?: string): string {
+  if (!detail) return "";
+  const trimmed = detail.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("{")) {
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof obj.command === "string" && obj.command.trim()) {
+        return `$ ${obj.command.trim().replace(/\s+/g, " ").slice(0, 140)}`;
+      }
+      for (const k of ["url", "query", "target", "path", "intent_id", "message"]) {
+        const val = obj[k];
+        if (typeof val === "string" && val.trim()) {
+          return `${k}: ${val.trim().replace(/\s+/g, " ").slice(0, 140)}`;
+        }
+        if (typeof val === "number") {
+          return `${k}: ${val}`;
+        }
+      }
+    } catch {
+      // fall through to plain text preview
+    }
+  }
+  const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
+  return firstLine.slice(0, 140);
+}
+
+export function workerOrderWeight(name: string): number {
+  if (name === "planner") return 0;
+  if (name.startsWith("worker-")) {
+    const n = Number.parseInt(name.slice(7), 10);
+    return Number.isFinite(n) ? 1 + n : 50;
+  }
+  return 100;
+}

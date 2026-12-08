@@ -5,7 +5,8 @@ import { ToastItem, ToastList } from "./components/Toast";
 import { api, getToken, setToken, setUnauthorizedHandler, subscribeEvents } from "./lib/api";
 import { AgentsPage, AgentsTab } from "./pages/AgentsPage";
 import { AssetsPage } from "./pages/AssetsPage";
-import { HomePage } from "./pages/HomePage";
+import { CommandCenterPage } from "./pages/CommandCenterPage";
+import { DashboardPage } from "./pages/DashboardPage";
 import { ReportsPage } from "./pages/ReportsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { DashboardSummary, PageId } from "./types";
@@ -15,10 +16,11 @@ const THEME_KEY = "safeguard_theme_v2";
 function parseHashPage(): PageId {
   const h = (window.location.hash || "").replace(/^#/, "").trim();
   if (h === "models") return "settings";
-  if (h === "agents" || h === "assets" || h === "reports" || h === "settings" || h === "home") {
+  if (h === "" || h === "home" || h === "command") return "command";
+  if (h === "dashboard" || h === "agents" || h === "assets" || h === "reports" || h === "settings") {
     return h;
   }
-  return "home";
+  return "command";
 }
 
 export default function App() {
@@ -222,22 +224,37 @@ export default function App() {
         pendingEvolution={summary?.evolution?.pending_count ?? 0}
         runningTasks={summary?.tasks?.running ?? 0}
         sseOnline={sseOnline}
+        fullBleed={page === "command"}
       >
-        {page === "home" && (
-          <HomePage
+        {page === "command" && (
+          <CommandCenterPage
             summary={summary}
             refreshSignal={refreshSignal}
             initialTaskId={focusTaskId}
             onClearInitialTask={() => setFocusTaskId(null)}
             onRefresh={triggerRefresh}
             onNavigate={navigate}
+            onOpenAgentBuilder={() => {
+              setAgentsTab("builder");
+              navigate("agents");
+            }}
+            notify={notify}
+          />
+        )}
+
+        {page === "dashboard" && (
+          <DashboardPage
+            summary={summary}
+            refreshSignal={refreshSignal}
+            onRefresh={triggerRefresh}
+            onNavigate={navigate}
             onJumpCategory={(cat) => {
               setAssetInitialCategory(cat);
               navigate("assets");
             }}
-            onOpenAgentBuilder={() => {
-              setAgentsTab("builder");
-              navigate("agents");
+            onJumpTask={(tid) => {
+              setFocusTaskId(tid);
+              navigate("command");
             }}
             notify={notify}
           />
@@ -267,7 +284,7 @@ export default function App() {
             onRefreshGlobal={triggerRefresh}
             onJumpTask={(tid) => {
               setFocusTaskId(tid);
-              navigate("home");
+              navigate("command");
             }}
             notify={notify}
           />

@@ -1,4 +1,4 @@
-export type PageId = "home" | "agents" | "assets" | "reports" | "settings";
+export type PageId = "command" | "dashboard" | "agents" | "assets" | "reports" | "settings";
 
 export interface AgentRecord {
   key: string;

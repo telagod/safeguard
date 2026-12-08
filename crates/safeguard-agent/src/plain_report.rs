@@ -858,13 +858,13 @@ fn build_deterministic_plain_report(
         }
     }
     let how_to_use = if how_lines.is_empty() {
-        "可在「首页指挥台」选中该任务后，直接在对话框下达新指令继续提取与验证。".to_string()
+        "可在「指挥中心」选中该任务后，直接在对话框下达新指令继续提取与验证。".to_string()
     } else {
         how_lines.join("\n\n")
     };
 
     let next_steps = if findings.is_empty() {
-        "1. 在首页选中任务发送续跑指令继续深挖高价值目标。\n2. 如有新端点或凭据线索，通过对话直接注入任务继续跑。".to_string()
+        "1. 在指挥中心选中任务发送续跑指令继续深挖高价值目标。\n2. 如有新端点或凭据线索，通过对话直接注入任务继续跑。".to_string()
     } else {
         "1. 直接复制上方明文战利品与验证命令确认可用状态。\n2. 需要针对特定战利品扩充利用面时，点「回任务续跑」直接对当前任务继续发指令。".to_string()
     };

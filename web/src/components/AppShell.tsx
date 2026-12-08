@@ -1,11 +1,12 @@
 import { ReactNode, useState } from "react";
 import {
   Bot,
-  Compass,
   Database,
   FileText,
+  LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   Moon,
   RefreshCw,
   Settings,
@@ -20,9 +21,10 @@ const NAV_ITEMS: Array<{
   id: PageId;
   label: string;
   desc: string;
-  icon: typeof Compass;
+  icon: typeof MessageSquare;
 }> = [
-  { id: "home", label: "首页指挥台", desc: "数据屏 · 总调度 · 对话", icon: Compass },
+  { id: "command", label: "指挥中心", desc: "Bot 对话 · 调度 · 实时监控", icon: MessageSquare },
+  { id: "dashboard", label: "数据大屏", desc: "态势 · 资产 · 算力分析", icon: LayoutDashboard },
   { id: "agents", label: "Agent 与进化", desc: "能力编排 · 脚本 · 自进化", icon: Bot },
   { id: "assets", label: "资产中心", desc: "8大专业分类 · 批量调度", icon: Database },
   { id: "reports", label: "人话简报区", desc: "是什么 · 能干嘛 · 怎么用", icon: FileText },
@@ -40,6 +42,7 @@ export function AppShell({
   pendingEvolution,
   runningTasks,
   sseOnline,
+  fullBleed = false,
   children,
 }: {
   page: PageId;
@@ -52,6 +55,7 @@ export function AppShell({
   pendingEvolution: number;
   runningTasks: number;
   sseOnline: boolean;
+  fullBleed?: boolean;
   children: ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -94,7 +98,7 @@ export function AppShell({
               ? unreadReports
               : item.id === "agents"
               ? pendingEvolution
-              : item.id === "home"
+              : item.id === "command"
               ? runningTasks
               : 0;
           return (
@@ -173,9 +177,15 @@ export function AppShell({
   const activeNav = NAV_ITEMS.find((n) => n.id === page) ?? NAV_ITEMS[0];
 
   return (
-    <div className="min-h-screen flex bg-[#F6F3EC] dark:bg-[#11100F] text-slate-900 dark:text-slate-100">
+    <div
+      className={
+        fullBleed
+          ? "h-screen supports-[height:100dvh]:h-dvh overflow-hidden flex bg-[#F6F3EC] dark:bg-[#11100F] text-slate-900 dark:text-slate-100"
+          : "min-h-screen flex bg-[#F6F3EC] dark:bg-[#11100F] text-slate-900 dark:text-slate-100"
+      }
+    >
       {/* Desktop Fixed Rail */}
-      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#161513]">
+      <aside className="hidden lg:flex w-56 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#161513] sticky top-0 h-screen">
         {navContent}
       </aside>
 
@@ -193,8 +203,14 @@ export function AppShell({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#11100F] flex items-center justify-between gap-3">
+      <div
+        className={
+          fullBleed
+            ? "flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+            : "flex-1 min-w-0 flex flex-col"
+        }
+      >
+        <header className="sticky top-0 z-30 h-12 px-4 sm:px-5 border-b border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#11100F] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setMobileOpen(true)}
@@ -239,7 +255,13 @@ export function AppShell({
           </div>
         </header>
 
-        <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">
+        <main
+          className={
+            fullBleed
+              ? "flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+              : "flex-1 min-w-0 p-4 sm:p-6 max-w-[1600px] w-full mx-auto"
+          }
+        >
           {children}
         </main>
       </div>
