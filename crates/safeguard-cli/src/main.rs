@@ -89,6 +89,11 @@ enum Commands {
         #[command(subcommand)]
         action: VerifierCmd,
     },
+    /// Check for and apply in-place GitHub Release updates
+    Update {
+        #[command(subcommand)]
+        action: UpdateCmd,
+    },
     /// Run built-in storage, dedup, Zstd blob, and RegexSet benchmarks
     Bench {
         #[arg(long, default_value_t = 100_000)]
@@ -299,6 +304,24 @@ enum VerifierCmd {
 }
 
 #[derive(Subcommand)]
+enum UpdateCmd {
+    /// Check GitHub Releases for a newer Safeguard version
+    Check {
+        #[arg(long, help = "Override GitHub owner/repo")]
+        repo: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download, SHA-256 verify, smoke-test and atomically replace the current binary
+    Apply {
+        #[arg(long, help = "Override GitHub owner/repo")]
+        repo: Option<String>,
+        #[arg(long, help = "Reinstall even if already on the latest version")]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum GuardCmd {
     Test {
         #[arg(long, default_value = "Bash")]
@@ -356,6 +379,7 @@ async fn main() -> Result<()> {
         Commands::Evolve { action } => handle_evolve(cfg, action),
         Commands::Funnel { action } => handle_funnel(cfg, action).await,
         Commands::Verifier { action } => handle_verifier(cfg, action),
+        Commands::Update { action } => handle_update(cfg, action).await,
         Commands::MigratePgJson { file } => {
             let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
             let rep = migrate::run_pg_json_migration(&state.storage, &file)?;
@@ -442,6 +466,8 @@ async fn serve(cfg: AppConfig) -> Result<()> {
     info!(addr = %listener.local_addr()?, "safeguard HTTP API & Console listening");
 
     let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut restart_rx = state.updater.subscribe_restart();
+    let mut hot_restart = false;
     let srv = std::future::IntoFuture::into_future(
         axum::serve(listener, app).with_graceful_shutdown(async move {
             let _ = drain_rx.await;
@@ -453,6 +479,18 @@ async fn serve(cfg: AppConfig) -> Result<()> {
             res?;
         }
         _ = shutdown_signal() => {
+            let _ = drain_tx.send(());
+            let _ = tokio::time::timeout(Duration::from_secs(3), &mut srv).await;
+        }
+        _ = async {
+            while !*restart_rx.borrow() {
+                if restart_rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        } => {
+            hot_restart = true;
+            info!("hot-update restart requested, draining HTTP and tasks cleanly...");
             let _ = drain_tx.send(());
             let _ = tokio::time::timeout(Duration::from_secs(3), &mut srv).await;
         }
@@ -470,6 +508,23 @@ async fn serve(cfg: AppConfig) -> Result<()> {
         let _ = tokio::task::spawn_blocking(move || storage_ckpt.checkpoint_wal()).await;
     })
     .await;
+
+    if hot_restart {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let exe = std::env::current_exe().context("resolve current exe for hot re-exec")?;
+            let orig_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            info!(exe = %exe.display(), "execv in-place hot restart into updated safeguard binary");
+            let err = std::process::Command::new(&exe).args(&orig_args).exec();
+            return Err(anyhow::anyhow!("hot re-exec failed: {err}"));
+        }
+        #[cfg(not(unix))]
+        {
+            info!("hot update installed; exiting so service supervisor restarts new binary");
+        }
+    }
+
     info!("safeguard shutdown complete");
     Ok(())
 }
@@ -994,6 +1049,70 @@ fn handle_verifier(cfg: AppConfig, action: VerifierCmd) -> Result<()> {
                     v.dead_count,
                     v.avg_latency_ms
                 );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_update(cfg: AppConfig, action: UpdateCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    let gp = state.effective_global_proxy();
+    let proxy = (!gp.trim().is_empty()).then_some(gp);
+
+    match action {
+        UpdateCmd::Check { repo, json: as_json } => {
+            let snap = state
+                .updater
+                .check_update(repo.as_deref(), proxy.as_deref())
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&snap)?);
+                return Ok(());
+            }
+            println!("Current version : v{}", snap.current_version);
+            println!("Platform asset  : {}", snap.asset_name);
+            println!("Release repo    : {}", snap.repo);
+            println!("Status          : {}", snap.message);
+            if let Some(ref url) = snap.release_url {
+                println!("Release URL     : {url}");
+            }
+            if !snap.can_self_update {
+                println!("Note            : {}", snap.cannot_update_reason);
+            }
+        }
+        UpdateCmd::Apply { repo, force } => {
+            let snap = state
+                .updater
+                .check_update(repo.as_deref(), proxy.as_deref())
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            if !snap.has_update && !force {
+                println!("{}", snap.message);
+                return Ok(());
+            }
+            let _ = state
+                .updater
+                .start_apply_update(proxy, force)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            loop {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                let cur = state.updater.snapshot();
+                match cur.phase.as_str() {
+                    "restarting" => {
+                        println!("✓ {}", cur.message);
+                        println!("  Restart your service (e.g. systemctl restart safeguard) if running in background.");
+                        break;
+                    }
+                    "error" => {
+                        return Err(anyhow::anyhow!(
+                            "{}",
+                            cur.error.unwrap_or_else(|| cur.message.clone())
+                        ));
+                    }
+                    _ => {}
+                }
             }
         }
     }

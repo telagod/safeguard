@@ -22,6 +22,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { ModelSettingsSection } from "../components/ModelSettingsSection";
+import { SystemUpdateCard } from "../components/SystemUpdateCard";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { api, downloadBlob, setToken } from "../lib/api";
 import { formatBytes, formatDateTime } from "../lib/format";
@@ -736,6 +737,21 @@ export function SettingsPage({
           </button>
           <button
             type="button"
+            onClick={() => {
+              setTier("advanced");
+              setAdvSection("ops");
+            }}
+            className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+              tier === "advanced" && advSection === "ops"
+                ? "bg-[var(--bg-surface)] text-slate-900 dark:text-[#F3F1EC] shadow-sm"
+                : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            }`}
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>版本与热更新</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setTier("advanced")}
             className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
               tier === "advanced"
@@ -906,7 +922,7 @@ export function SettingsPage({
               { id: "mcp" as const, label: "MCP 外部工具服务", icon: Plug },
               { id: "notify" as const, label: "告警通知渠道", icon: Bell },
               { id: "intel" as const, label: "情报测绘源凭证", icon: Globe },
-              { id: "ops" as const, label: "定时巡检与运维日志", icon: Terminal },
+              { id: "ops" as const, label: "版本热更新与运维", icon: Terminal },
               { id: "ext" as const, label: "自定义扩展配置 (ext)", icon: Wrench },
             ].map((item) => {
               const Icon = item.icon;
@@ -1703,9 +1719,11 @@ export function SettingsPage({
               </div>
             )}
 
-            {/* Section 6: Ops Metrics, Schedules, Logs */}
+            {/* Section 6: Ops Metrics, Hot Update, Schedules, Logs */}
             {advSection === "ops" && (
               <div className="space-y-4">
+                <SystemUpdateCard notify={notify} />
+
                 {/* Sandbox & Metrics */}
                 <div className="sg-card p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div>

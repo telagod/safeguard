@@ -3,9 +3,11 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use safeguard_core::skills::load_skills;
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::console_assets::{INDEX_ETAG, INDEX_HTML, get_asset};
+use crate::routes::ApiError;
 use crate::state::AppState;
 
 fn etag_matches(headers: &HeaderMap, expected: &str) -> bool {
@@ -119,4 +121,66 @@ fn read_rss_bytes() -> Option<u64> {
         }
     }
     None
+}
+
+// ── In-App Hot Update Endpoints ──────────────────────────────────────────
+
+#[derive(Deserialize, Default)]
+pub struct CheckUpdateReq {
+    pub repo: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ApplyUpdateReq {
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateConfigReq {
+    pub repo: String,
+}
+
+pub async fn get_update_status(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.updater.snapshot())
+}
+
+pub async fn check_update(
+    State(state): State<AppState>,
+    body: Option<Json<CheckUpdateReq>>,
+) -> impl IntoResponse {
+    let repo_override = body.and_then(|b| b.0.repo);
+    let gp = state.effective_global_proxy();
+    let proxy = (!gp.trim().is_empty()).then_some(gp);
+    match state
+        .updater
+        .check_update(repo_override.as_deref(), proxy.as_deref())
+        .await
+    {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => ApiError::bad_request(e).into_response(),
+    }
+}
+
+pub async fn apply_update(
+    State(state): State<AppState>,
+    body: Option<Json<ApplyUpdateReq>>,
+) -> impl IntoResponse {
+    let force = body.map(|b| b.0.force).unwrap_or(false);
+    let gp = state.effective_global_proxy();
+    let proxy = (!gp.trim().is_empty()).then_some(gp);
+    match state.updater.start_apply_update(proxy, force) {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => ApiError::bad_request(e).into_response(),
+    }
+}
+
+pub async fn save_update_config(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateConfigReq>,
+) -> impl IntoResponse {
+    match state.updater.set_repo(&req.repo) {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => ApiError::bad_request(e).into_response(),
+    }
 }

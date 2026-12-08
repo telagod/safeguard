@@ -1,0 +1,15 @@
+.git
+.github
+target
+data
+screenshots
+logo.png
+CHANGELOG.md
+web/node_modules
+web/dist
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.sgarch.zst
+.DS_Store

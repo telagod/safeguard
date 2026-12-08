@@ -1,0 +1,28 @@
+services:
+  safeguard:
+    image: ghcr.io/telagod/safeguard:latest
+    container_name: safeguard
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+      - "8788:8788"
+    environment:
+      SAFEGUARD_ADDR: "0.0.0.0:8787"
+      SAFEGUARD_PROXY_ADDR: "0.0.0.0:8788"
+      SAFEGUARD_DATA_DIR: "/data"
+      SAFEGUARD_SKILL_DIR: "/skills"
+      # 首次公网/非回环初始化时建议配置一次性引导令牌，或查看启动日志中的自动生成令牌
+      # SAFEGUARD_INIT_TOKEN: "replace-with-strong-bootstrap-token"
+    volumes:
+      - safeguard_data:/data
+      - safeguard_skills:/skills
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  safeguard_data:
+  safeguard_skills:

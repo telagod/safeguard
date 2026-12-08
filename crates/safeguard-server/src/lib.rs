@@ -8,6 +8,7 @@ pub mod scopesentry;
 pub mod shodan;
 pub mod state;
 pub mod sweeper;
+pub mod updater;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -25,6 +26,10 @@ pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(routes::system::health))
         .route("/metrics", get(routes::system::metrics))
+        .route("/system/update/status", get(routes::system::get_update_status))
+        .route("/system/update/check", post(routes::system::check_update))
+        .route("/system/update/apply", post(routes::system::apply_update))
+        .route("/system/update/config", patch(routes::system::save_update_config))
         .route("/skills", get(routes::system::skills).post(routes::skills_tools::create_skill))
         .route("/skills/missing", get(routes::skills_tools::list_missing_skills))
         .route("/skills/{name}", delete(routes::skills_tools::delete_skill))
@@ -2840,6 +2845,33 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let items = by_ids["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
+
+        // 4. In-app hot update status & config repo validation
+        let (st, upd) = json_req(&app, "GET", "/api/v1/system/update/status", Some(&tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(upd["current_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(upd["repo"], "telagod/safeguard");
+
+        let (st, _) = json_req(
+            &app,
+            "PATCH",
+            "/api/v1/system/update/config",
+            Some(&tok),
+            Some(json!({ "repo": "https://evil.com/x/y" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, upd2) = json_req(
+            &app,
+            "PATCH",
+            "/api/v1/system/update/config",
+            Some(&tok),
+            Some(json!({ "repo": "custom-org/safeguard-fork" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(upd2["repo"], "custom-org/safeguard-fork");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

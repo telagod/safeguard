@@ -3,9 +3,19 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish_docker:
+        description: "Push container image to GHCR"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   # ① Build & verify embedded React/Vite/Bun Web Console once
@@ -64,6 +74,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: linux-amd64, ext: "" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64, ext: "" }
           - { os: macos-latest, target: aarch64-apple-darwin, name: darwin-arm64, ext: "" }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-amd64, ext: ".exe" }
     runs-on: ${{ matrix.os }}
@@ -87,7 +98,7 @@ jobs:
           cp target/${{ matrix.target }}/release/safeguard dist/safeguard-${{ matrix.name }}/
           cp -r skills dist/safeguard-${{ matrix.name }}/
           cp README.md LICENSE dist/safeguard-${{ matrix.name }}/ 2>/dev/null || true
-          dist/safeguard-${{ matrix.name }}/safeguard --help
+          dist/safeguard-${{ matrix.name }}/safeguard --version
           (cd dist && tar -czf safeguard-${{ matrix.name }}.tar.gz safeguard-${{ matrix.name }})
       - name: Package release archive (Windows)
         if: runner.os == 'Windows'
@@ -104,7 +115,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
 
-  # ④ Publish GitHub Release with SHA256SUMS
+  # ④ Publish GitHub Release with SHA256SUMS (consumed by in-app hot updater)
   release:
     needs: binaries
     if: startsWith(github.ref, 'refs/tags/v')
@@ -125,3 +136,39 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS
           generate_release_notes: true
+
+  # ⑤ Build & publish multi-arch Docker image to GHCR (linux/amd64 + linux/arm64)
+  docker:
+    needs: [console, verify]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=sha,prefix=sha-
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
