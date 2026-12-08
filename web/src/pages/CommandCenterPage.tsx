@@ -23,8 +23,10 @@ import {
   refreshTaskActivityIncremental,
   useArchiveConvMutation,
   useArchiveTaskMutation,
+  useBoundFindingsQuery,
   useCollectionsQuery,
   useCommandSseSync,
+  useConvMessagesQuery,
   useDeleteConvMutation,
   useGlobalConversationsQuery,
   useTaskActivityQuery,
@@ -34,6 +36,7 @@ import {
   useUpdateTaskWorkersMutation,
 } from "../hooks/useCommandData";
 import { api } from "../lib/api";
+import { buildFindingSessionTitle } from "../lib/findingTaxonomy";
 import { workerOrderWeight } from "../lib/format";
 import {
   fetchHighPriorityAssets,
@@ -48,6 +51,7 @@ import {
   Conversation,
   ConversationMessage,
   DashboardSummary,
+  Finding,
   PageId,
   Task,
   TaskActivityItem,
@@ -65,6 +69,8 @@ export function CommandCenterPage({
   refreshSignal,
   initialTaskId,
   onClearInitialTask,
+  initialConvId,
+  onClearInitialConv,
   onRefresh,
   onNavigate,
   onJumpHighPriorityAssets,
@@ -75,6 +81,8 @@ export function CommandCenterPage({
   refreshSignal: number;
   initialTaskId?: number | null;
   onClearInitialTask?: () => void;
+  initialConvId?: number | null;
+  onClearInitialConv?: () => void;
   onRefresh: () => void;
   onNavigate: (p: PageId) => void;
   onJumpHighPriorityAssets?: () => void;
@@ -86,6 +94,7 @@ export function CommandCenterPage({
     mobileSidebarOpen,
     peekDrawer,
     feedTab,
+    allViewMode,
     dispatchOpen,
     tasksDrawerOpen,
     threadSearch,
@@ -100,11 +109,13 @@ export function CommandCenterPage({
     workerFilter,
     liveStreamPaused,
     liveTaskTicker,
+    sendingByConv,
     scrollTriggerToken,
     setMobileSidebarOpen,
     toggleSidebar,
     setPeekDrawer,
     setFeedTab,
+    setAllViewMode,
     setDispatchOpen,
     setTasksDrawerOpen,
     setThreadSearch,
@@ -244,6 +255,22 @@ export function CommandCenterPage({
   const taskReports = lootQuery.data?.reports ?? [];
   const loadingLoot = lootQuery.isLoading;
 
+  const convMessagesQuery = useConvMessagesQuery(activeConvId);
+  const boundFindingIds = activeGlobalConv?.context_finding_ids ?? [];
+  const boundFindingsQuery = useBoundFindingsQuery(boundFindingIds);
+  const boundFindings = boundFindingsQuery.data ?? [];
+
+  // Keep local messages in sync with TanStack Query cache so switching pages never drops messages
+  useEffect(() => {
+    if (!activeConvId) {
+      if (!selectedTaskId) setMessages([]);
+      return;
+    }
+    if (convMessagesQuery.data) {
+      setMessages(convMessagesQuery.data);
+    }
+  }, [activeConvId, selectedTaskId, convMessagesQuery.data]);
+
   const archiveTaskMut = useArchiveTaskMutation(onRefresh);
   const archiveConvMut = useArchiveConvMutation(onRefresh);
   const deleteConvMut = useDeleteConvMutation(onRefresh, (deletedId) => {
@@ -357,6 +384,19 @@ export function CommandCenterPage({
     }
   }, [initialTaskId, missionTasks, selectTask, onClearInitialTask]);
 
+  useEffect(() => {
+    if (initialConvId && initialConvId > 0) {
+      const matched = conversations.find((c) => c.id === initialConvId);
+      if (matched) {
+        selectGlobalConv(matched);
+      } else {
+        setActiveConvId(initialConvId);
+        void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
+      }
+      onClearInitialConv?.();
+    }
+  }, [initialConvId, conversations, selectGlobalConv, setActiveConvId, onClearInitialConv]);
+
   const loadTaskConversation = useCallback(
     async (tid: number) => {
       convMsgAbortRef.current?.abort();
@@ -377,8 +417,13 @@ export function CommandCenterPage({
         }
         setActiveConvId(res.conversation.id);
         setActiveConvAgent(res.conversation.agent_key || "dispatcher");
-        if (inFlightSendConvRef.current !== res.conversation.id) {
-          setMessages(res.messages || []);
+        const isInFlight =
+          inFlightSendConvRef.current === res.conversation.id ||
+          Boolean(useCommandStore.getState().sendingByConv[res.conversation.id]);
+        if (!isInFlight) {
+          const nextMsgs = res.messages || [];
+          queryClient.setQueryData(qk.convMessages(res.conversation.id), nextMsgs);
+          setMessages(nextMsgs);
           bumpScroll();
         }
       } catch {
@@ -394,7 +439,6 @@ export function CommandCenterPage({
     setExpandedActivityIds({});
     setActivityDetailCache({});
     if (selectedTaskId) {
-      setMessages([]);
       void loadTaskConversation(selectedTaskId);
     }
   }, [selectedTaskId, loadTaskConversation]);
@@ -409,7 +453,12 @@ export function CommandCenterPage({
       skipNextConvMsgFetchRef.current = null;
       return;
     }
-    if (inFlightSendConvRef.current === activeConvId) return;
+    if (
+      inFlightSendConvRef.current === activeConvId ||
+      Boolean(useCommandStore.getState().sendingByConv[activeConvId])
+    ) {
+      return;
+    }
 
     convMsgAbortRef.current?.abort();
     const ac = new AbortController();
@@ -425,11 +474,14 @@ export function CommandCenterPage({
           ac.signal.aborted ||
           seq !== msgFetchSeqRef.current ||
           selectedTaskIdRef.current !== null ||
-          inFlightSendConvRef.current === activeConvId
+          inFlightSendConvRef.current === activeConvId ||
+          Boolean(useCommandStore.getState().sendingByConv[activeConvId])
         ) {
           return;
         }
-        setMessages(res.items || []);
+        const nextMsgs = res.items || [];
+        queryClient.setQueryData(qk.convMessages(activeConvId), nextMsgs);
+        setMessages(nextMsgs);
         bumpScroll();
       })
       .catch(() => {});
@@ -438,6 +490,53 @@ export function CommandCenterPage({
       ac.abort();
     };
   }, [activeConvId, selectedTaskId, bumpScroll]);
+
+  const handleStartFindingChat = useCallback(
+    async (picked: Finding[]) => {
+      const fids = Array.from(new Set(picked.map((f) => f.id).filter((id) => id > 0)));
+      if (fids.length === 0) return;
+      try {
+        const created = await api.post<Conversation>("/conversations", {
+          title: buildFindingSessionTitle(picked),
+          agent_key: selectedAgentKey || "dispatcher",
+          finding_ids: fids,
+        });
+        queryClient.setQueryData<Conversation[]>(qk.globalConversations, (old = []) => [
+          created,
+          ...old.filter((c) => c.id !== created.id),
+        ]);
+        selectGlobalConv(created);
+        notify("success", `已开启战果专项对话「${created.title}」`);
+        setTimeout(() => textareaRef.current?.focus(), 60);
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "开启战果对话失败");
+      }
+    },
+    [selectedAgentKey, selectGlobalConv, notify]
+  );
+
+  const handleRemoveBoundFinding = useCallback(
+    async (fid: number) => {
+      if (!activeGlobalConv) return;
+      const nextIds = (activeGlobalConv.context_finding_ids ?? []).filter((id) => id !== fid);
+      try {
+        const res = await api.patch<{ ok: boolean; conversation?: Conversation }>(
+          `/conversations/${activeGlobalConv.id}`,
+          { finding_ids: nextIds }
+        );
+        if (res.conversation) {
+          queryClient.setQueryData<Conversation[]>(qk.globalConversations, (old = []) =>
+            old.map((c) => (c.id === activeGlobalConv.id ? res.conversation! : c))
+          );
+        } else {
+          void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
+        }
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "更新战果上下文失败");
+      }
+    },
+    [activeGlobalConv, notify]
+  );
 
   const handleSetTaskArchived = useCallback(
     (tid: number, nextArchived: boolean) => {
@@ -751,12 +850,21 @@ export function CommandCenterPage({
         "换个突破方向继续深挖，优先复用脚本库",
         "总结当前覆盖进度与下一步高价值目标",
       ]
+    : boundFindings.length > 0
+    ? [
+        "立即实测复验锁定的战果，核实当前可用性、余额与权限边界",
+        "针对锁定战果给出可直接复现的 PoC / curl 验证命令",
+        "分析这些战果的横向拓展路径与串联利用价值",
+        "将锁定战果整理成结构化人话简报与修复建议",
+      ]
     : [
         "盘点当前待处理高价值资产并按风险排序",
         "把最新可用战利品全部明文复测并生成人话简报",
         "派发任务排查 API 与微服务分类资产",
         "复盘近期工具调用并提出自我进化建议",
       ];
+
+  const activeSendingMeta = activeConvId ? sendingByConv[activeConvId] ?? null : null;
 
   const sidebarNode = (
     <ThreadSidebar
@@ -771,6 +879,7 @@ export function CommandCenterPage({
       loadingTasks={loadingTasks}
       totalTaskCount={missionTasks.length}
       liveTaskTicker={liveTaskTicker}
+      sendingByConv={sendingByConv}
       findingsByTask={summary?.tasks.findings_by_task}
       onStartNewGlobalChat={() => {
         startNewGlobalChat();
@@ -905,10 +1014,13 @@ export function CommandCenterPage({
           selectedTask={selectedTask}
           feedTab={feedTab}
           onTabChange={setFeedTab}
+          allViewMode={allViewMode}
+          onAllViewModeChange={setAllViewMode}
           messages={messages}
           currentChatAgent={currentChatAgent}
           currentChatAgentKey={currentChatAgentKey}
           activities={taskActivity}
+          intents={sortedIntents}
           liveMilestones={liveMilestones}
           taskFindings={taskFindings}
           taskReports={taskReports}
@@ -935,7 +1047,11 @@ export function CommandCenterPage({
           onNavigate={onNavigate}
           copiedSecretKey={copiedSecretKey}
           onCopyPlain={(k, v) => void handleCopyPlain(k, v)}
-          sendingOrContinuing={actions.sending || actions.continuingTask}
+          sendingOrContinuing={actions.sending || actions.continuingTask || Boolean(activeSendingMeta)}
+          sendingMeta={activeSendingMeta}
+          boundFindings={boundFindings}
+          onStartFindingChat={(picked) => void handleStartFindingChat(picked)}
+          onRemoveBoundFinding={(fid) => void handleRemoveBoundFinding(fid)}
           scrollTriggerToken={scrollTriggerToken}
           runningTasks={runningTasks}
           highPriorityAssets={highPriorityAssets}
@@ -978,7 +1094,7 @@ export function CommandCenterPage({
           onSendQuickPrompt={(q) => void actions.sendMessage(q)}
           onExecuteSlashAction={actions.handleExecuteSlashAction}
           canArchiveGlobalConv={!selectedTask && Boolean(activeGlobalConv)}
-          sending={actions.sending}
+          sending={actions.sending || Boolean(activeSendingMeta)}
           continuingTask={actions.continuingTask}
           onOpenLootReport={() => {
             setFeedTab("loot");

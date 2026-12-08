@@ -21,7 +21,7 @@ import { qk, queryClient } from "./lib/queryClient";
 import { CommandCenterPage } from "./pages/CommandCenterPage";
 import type { AgentsTab } from "./pages/AgentsPage";
 import { useCommandStore } from "./stores/commandStore";
-import { DashboardSummary, PageId } from "./types";
+import { Conversation, DashboardSummary, PageId } from "./types";
 
 const DashboardPage = lazy(() =>
   import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage }))
@@ -92,6 +92,7 @@ export default function App() {
   const [assetInitialCategory, setAssetInitialCategory] = useState<string | null>(null);
   const [assetInitialHighPriority, setAssetInitialHighPriority] = useState<boolean>(false);
   const [focusTaskId, setFocusTaskId] = useState<number | null>(null);
+  const [focusConvId, setFocusConvId] = useState<number | null>(null);
 
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -233,6 +234,34 @@ export default function App() {
     setAssetInitialHighPriority(true);
     navigate("assets");
   }, [navigate]);
+
+  const handleStartFindingConversation = useCallback(
+    async (
+      findingIds: number[],
+      opts?: { title?: string; agentKey?: string }
+    ) => {
+      const cleanIds = Array.from(new Set(findingIds.filter((n) => n > 0)));
+      if (cleanIds.length === 0) return;
+      try {
+        const created = await api.post<Conversation>("/conversations", {
+          title: opts?.title || "",
+          agent_key: opts?.agentKey || "dispatcher",
+          finding_ids: cleanIds,
+        });
+        queryClient.setQueryData<Conversation[]>(qk.globalConversations, (old = []) => [
+          created,
+          ...old.filter((c) => c.id !== created.id),
+        ]);
+        useCommandStore.getState().selectGlobalConv(created);
+        setFocusConvId(created.id);
+        navigate("command");
+        notify("success", `已开启战果专项对话「${created.title}」`);
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "开启战果对话失败");
+      }
+    },
+    [navigate, notify]
+  );
 
   const refreshDebounceRef = useRef<number | null>(null);
 
@@ -395,6 +424,8 @@ export default function App() {
               refreshSignal={refreshSignal}
               initialTaskId={focusTaskId}
               onClearInitialTask={() => setFocusTaskId(null)}
+              initialConvId={focusConvId}
+              onClearInitialConv={() => setFocusConvId(null)}
               onRefresh={triggerRefresh}
               onNavigate={navigate}
               onJumpHighPriorityAssets={jumpHighPriorityAssets}
@@ -460,11 +491,13 @@ export default function App() {
 
             {page === "reports" && (
               <ReportsPage
+                agents={summary?.agents ?? []}
                 onRefreshGlobal={triggerRefresh}
                 onJumpTask={(tid) => {
                   setFocusTaskId(tid);
                   navigate("command");
                 }}
+                onStartFindingConversation={handleStartFindingConversation}
                 notify={notify}
               />
             )}

@@ -9,6 +9,7 @@ import { LiveTaskTicker, useCommandStore } from "../stores/commandStore";
 import {
   ActionReport,
   Conversation,
+  ConversationMessage,
   ExplorationNodeItem,
   Finding,
   Task,
@@ -96,6 +97,40 @@ export function useGlobalConversationsQuery() {
     queryFn: async ({ signal }) => {
       const res = await api.get<{ items: Conversation[] }>(
         "/conversations?global_only=true",
+        signal
+      );
+      return res.items || [];
+    },
+  });
+}
+
+/** Fetch messages for an active conversation with TanStack Query caching across page switches. */
+export function useConvMessagesQuery(convId: number | null) {
+  return useQuery({
+    queryKey: qk.convMessages(convId),
+    enabled: convId !== null,
+    staleTime: 15_000,
+    queryFn: async ({ signal }) => {
+      const res = await api.get<{ items: ConversationMessage[] }>(
+        `/conversations/${convId}/messages`,
+        signal
+      );
+      return res.items || [];
+    },
+  });
+}
+
+/** Fetch finding metadata bound to a finding-scoped conversation. */
+export function useBoundFindingsQuery(findingIds: number[]) {
+  const cleanIds = findingIds.filter((n) => n > 0);
+  const idsKey = cleanIds.join(",");
+  return useQuery({
+    queryKey: qk.convFindings(idsKey),
+    enabled: cleanIds.length > 0,
+    staleTime: 30_000,
+    queryFn: async ({ signal }) => {
+      const res = await api.get<{ items: Finding[] }>(
+        `/findings?ids=${encodeURIComponent(idsKey)}&brief=1`,
         signal
       );
       return res.items || [];
@@ -497,6 +532,16 @@ export function useCommandSseSync({
           const ts = Number(ev.ts || Math.floor(Date.now() / 1000));
           onMilestoneRef.current({ finding_id: fid, title, severity, ts });
           void queryClient.invalidateQueries({ queryKey: qk.taskLoot(curTid) });
+        }
+        return;
+      }
+
+      if (evType === "conversation_reply") {
+        const cid = Number(ev.conversation_id || 0);
+        if (cid > 0) {
+          useCommandStore.getState().setConvSending(cid, null);
+          void queryClient.invalidateQueries({ queryKey: qk.convMessages(cid) });
+          void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
         }
         return;
       }

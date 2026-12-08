@@ -469,15 +469,16 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
 );
 
 CREATE TABLE IF NOT EXISTS conversations (
-    id         INTEGER PRIMARY KEY,
-    title      TEXT NOT NULL DEFAULT '新对话',
-    profile_id INTEGER,
-    task_id    INTEGER,
-    agent_key   TEXT NOT NULL DEFAULT 'dispatcher',
-    archived    INTEGER NOT NULL DEFAULT 0,
-    archived_at INTEGER,
-    created_at  INTEGER NOT NULL,
-    updated_at  INTEGER NOT NULL
+    id                       INTEGER PRIMARY KEY,
+    title                    TEXT NOT NULL DEFAULT '新对话',
+    profile_id               INTEGER,
+    task_id                  INTEGER,
+    agent_key                TEXT NOT NULL DEFAULT 'dispatcher',
+    context_finding_ids_json TEXT NOT NULL DEFAULT '[]',
+    archived                 INTEGER NOT NULL DEFAULT 0,
+    archived_at              INTEGER,
+    created_at               INTEGER NOT NULL,
+    updated_at               INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS conversation_messages (

@@ -1,6 +1,7 @@
 import {
   Archive,
   ArchiveRestore,
+  Gem,
   Layers,
   MessageSquare,
   MessageSquarePlus,
@@ -9,7 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { formatTimeAgo } from "../../lib/format";
-import { LiveTaskTicker, SidebarThreadFilter } from "../../stores/commandStore";
+import { ConvSendingMeta, LiveTaskTicker, SidebarThreadFilter } from "../../stores/commandStore";
 import { Conversation, DashboardSummary, Task } from "../../types";
 
 export type UnifiedThreadItem =
@@ -50,6 +51,7 @@ export function ThreadSidebar({
   loadingTasks,
   totalTaskCount,
   liveTaskTicker,
+  sendingByConv = {},
   findingsByTask,
   onStartNewGlobalChat,
   onOpenDispatch,
@@ -71,6 +73,7 @@ export function ThreadSidebar({
   loadingTasks: boolean;
   totalTaskCount: number;
   liveTaskTicker: Record<number, LiveTaskTicker>;
+  sendingByConv?: Record<number, ConvSendingMeta>;
   findingsByTask?: DashboardSummary["tasks"]["findings_by_task"];
   onStartNewGlobalChat: () => void;
   onOpenDispatch: () => void;
@@ -179,6 +182,8 @@ export function ThreadSidebar({
             if (u.kind === "conv") {
               const c = u.conv;
               const active = selectedTaskId === null && activeConvId === c.id;
+              const boundCount = c.context_finding_ids?.length ?? 0;
+              const isThinking = Boolean(sendingByConv[c.id]);
               return (
                 <div
                   key={u.key}
@@ -196,7 +201,13 @@ export function ThreadSidebar({
                     className="w-full min-w-0 text-left block"
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <MessageSquare className="w-3 h-3 text-slate-400 shrink-0" />
+                      {isThinking ? (
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                      ) : boundCount > 0 ? (
+                        <Gem className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      ) : (
+                        <MessageSquare className="w-3 h-3 text-slate-400 shrink-0" />
+                      )}
                       <span className="text-xs font-medium truncate flex-1">
                         {c.title}
                       </span>
@@ -204,8 +215,18 @@ export function ThreadSidebar({
                         {u.workTs > 0 ? formatTimeAgo(u.workTs) : ""}
                       </span>
                     </div>
-                    <div className="pl-[18px] mt-0.5 text-[10.5px] text-slate-400 truncate">
-                      @{c.agent_key || "dispatcher"} · 全局对话
+                    <div className="pl-[18px] mt-0.5 text-[10.5px] text-slate-400 truncate flex items-center gap-1.5">
+                      <span>@{c.agent_key || "dispatcher"}</span>
+                      {boundCount > 0 ? (
+                        <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+                          · {boundCount} 战果专项
+                        </span>
+                      ) : (
+                        <span>· 全局对话</span>
+                      )}
+                      {isThinking ? (
+                        <span className="text-emerald-600 dark:text-emerald-400">· 回复中...</span>
+                      ) : null}
                       {c.archived ? " · 已归档" : ""}
                     </div>
                   </button>

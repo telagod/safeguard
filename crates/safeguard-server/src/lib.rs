@@ -2749,4 +2749,98 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn finding_scoped_conversation_and_ids_query_roundtrip() {
+        let dir = temp_dir("finding_conv");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let app = build_router(state.clone());
+
+        let (st, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "TestPassword123!" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let tok = init_res["token"].as_str().unwrap().to_string();
+
+        let f1 = state
+            .storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: None,
+                node_id: None,
+                asset_id: None,
+                title: "OpenRouter API Key Leak".into(),
+                severity: safeguard_core::exploration::Severity::Critical,
+                vuln_type: "ai_key_leak".into(),
+                summary: "Live OpenRouter key with active credits".into(),
+                evidence: json!({ "key_prefix": "sk-or-v1-demo" }),
+            })
+            .unwrap();
+        let f2 = state
+            .storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: None,
+                node_id: None,
+                asset_id: None,
+                title: "Redis Unauth Access".into(),
+                severity: safeguard_core::exploration::Severity::High,
+                vuln_type: "redis_unauth".into(),
+                summary: "Unauthenticated Redis instance".into(),
+                evidence: json!({ "port": 6379 }),
+            })
+            .unwrap();
+
+        // 1. Create conversation bound to specific findings with auto-generated title
+        let (st, conv) = json_req(
+            &app,
+            "POST",
+            "/api/v1/conversations",
+            Some(&tok),
+            Some(json!({
+                "title": "",
+                "agent_key": "dispatcher",
+                "finding_ids": [f1.id, f2.id, f1.id]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let conv_id = conv["id"].as_i64().unwrap();
+        assert!(conv["title"].as_str().unwrap().contains("2"));
+        assert_eq!(conv["context_finding_ids"], json!([f1.id, f2.id]));
+
+        // 2. Patch bound findings to keep only f1
+        let (st, patched) = json_req(
+            &app,
+            "PATCH",
+            &format!("/api/v1/conversations/{conv_id}"),
+            Some(&tok),
+            Some(json!({ "finding_ids": [f1.id] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(patched["conversation"]["context_finding_ids"], json!([f1.id]));
+
+        // 3. Query findings by explicit comma-separated IDs
+        let (st, by_ids) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/findings?ids={},{}&brief=1", f1.id, f2.id),
+            Some(&tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let items = by_ids["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -713,3 +713,98 @@ export function workerOrderWeight(name: string): number {
   }
   return 100;
 }
+
+export interface WorkerAccent {
+  dot: string;
+  badge: string;
+  borderLeft: string;
+  roleLabel: string;
+}
+
+const WORKER_PALETTE: Array<{ dot: string; badge: string; borderLeft: string }> = [
+  {
+    dot: "bg-emerald-500",
+    badge: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+    borderLeft: "border-l-emerald-500",
+  },
+  {
+    dot: "bg-sky-500",
+    badge: "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30",
+    borderLeft: "border-l-sky-500",
+  },
+  {
+    dot: "bg-violet-500",
+    badge: "bg-violet-500/12 text-violet-700 dark:text-violet-300 border-violet-500/30",
+    borderLeft: "border-l-violet-500",
+  },
+  {
+    dot: "bg-orange-500",
+    badge: "bg-orange-500/12 text-orange-700 dark:text-orange-300 border-orange-500/30",
+    borderLeft: "border-l-orange-500",
+  },
+  {
+    dot: "bg-teal-500",
+    badge: "bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/30",
+    borderLeft: "border-l-teal-500",
+  },
+  {
+    dot: "bg-pink-500",
+    badge: "bg-pink-500/12 text-pink-700 dark:text-pink-300 border-pink-500/30",
+    borderLeft: "border-l-pink-500",
+  },
+];
+
+export function getWorkerAccent(worker: string): WorkerAccent {
+  const w = (worker || "agent").trim().toLowerCase();
+  if (w === "planner") {
+    return {
+      dot: "bg-amber-500",
+      badge: "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30",
+      borderLeft: "border-l-amber-500",
+      roleLabel: "编排中枢",
+    };
+  }
+  if (w === "retester" || w === "verifier") {
+    return {
+      dot: "bg-cyan-500",
+      badge: "bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
+      borderLeft: "border-l-cyan-500",
+      roleLabel: "验活复测",
+    };
+  }
+  let idx = 0;
+  if (w.startsWith("worker-")) {
+    const n = Number.parseInt(w.slice(7), 10);
+    if (Number.isFinite(n) && n > 0) idx = (n - 1) % WORKER_PALETTE.length;
+  } else {
+    let hash = 0;
+    for (let i = 0; i < w.length; i++) hash = (hash * 31 + w.charCodeAt(i)) >>> 0;
+    idx = hash % WORKER_PALETTE.length;
+  }
+  const p = WORKER_PALETTE[idx];
+  return {
+    ...p,
+    roleLabel: w.startsWith("worker") ? "执行节点" : "专家 Agent",
+  };
+}
+
+export function summarizeToolTrace(
+  tool: string,
+  inputPreview?: string,
+  outputPreview?: string,
+  isError?: boolean
+): { label: string; summary: string } {
+  const label = toolDisplayLabel(tool, "tool_result");
+  const readable = formatReadableAction({
+    kind: "tool_result",
+    tool,
+    summary: outputPreview || inputPreview || "",
+    detail: outputPreview || inputPreview || "",
+    callInput: inputPreview,
+    is_error: isError,
+  });
+  return {
+    label,
+    summary: readable.headline,
+  };
+}

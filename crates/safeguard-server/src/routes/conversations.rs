@@ -17,6 +17,8 @@ pub struct CreateConversationReq {
     pub profile_id: Option<i64>,
     pub task_id: Option<i64>,
     pub agent_key: Option<String>,
+    #[serde(default)]
+    pub finding_ids: Vec<i64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -24,6 +26,7 @@ pub struct UpdateConversationReq {
     pub title: Option<String>,
     pub profile_id: Option<Option<i64>>,
     pub agent_key: Option<String>,
+    pub finding_ids: Option<Vec<i64>>,
     pub archived: Option<bool>,
 }
 
@@ -152,10 +155,32 @@ pub async fn create_conversation(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("dispatcher");
-    match state
-        .storage
-        .create_conversation_for_agent(&req.title, req.profile_id, req.task_id, agent_key)
-    {
+    let mut finding_ids: Vec<i64> = Vec::new();
+    for fid in req.finding_ids {
+        if fid > 0 && !finding_ids.contains(&fid) {
+            finding_ids.push(fid);
+        }
+    }
+    let mut eff_title = req.title.trim().to_string();
+    if eff_title.is_empty() && !finding_ids.is_empty() {
+        if finding_ids.len() == 1 {
+            if let Ok(Some(f)) = state.storage.get_finding(finding_ids[0]) {
+                let short_title: String = f.title.chars().take(30).collect();
+                eff_title = format!("战果会话 · #{} {}", f.id, short_title);
+            } else {
+                eff_title = format!("战果会话 · #{}", finding_ids[0]);
+            }
+        } else {
+            eff_title = format!("战果专项 · {} 条精选战果", finding_ids.len());
+        }
+    }
+    match state.storage.create_conversation_with_findings(
+        &eff_title,
+        req.profile_id,
+        req.task_id,
+        agent_key,
+        &finding_ids,
+    ) {
         Ok(conv) => (StatusCode::CREATED, Json(conv)).into_response(),
         Err(e) => ApiError::bad_request(e.to_string()).into_response(),
     }
@@ -174,6 +199,13 @@ pub async fn update_conversation(
             req.profile_id,
             req.agent_key.as_deref(),
         ) {
+            Ok(true) => {}
+            Ok(false) => return ApiError::not_found("conversation not found").into_response(),
+            Err(e) => return ApiError::bad_request(e.to_string()).into_response(),
+        }
+    }
+    if let Some(ref fids) = req.finding_ids {
+        match state.storage.update_conversation_findings(id, fids) {
             Ok(true) => {}
             Ok(false) => return ApiError::not_found("conversation not found").into_response(),
             Err(e) => return ApiError::bad_request(e.to_string()).into_response(),
@@ -276,12 +308,22 @@ pub async fn send_conversation_message(
         .storage
         .append_conversation_message_with_tools(id, "assistant", &reply, &tc_vals)
     {
-        Ok(assistant_msg) => Json(json!({
-            "user_message": user_msg,
-            "assistant_message": assistant_msg,
-            "tool_calls": tc_vals,
-        }))
-        .into_response(),
+        Ok(assistant_msg) => {
+            let _ = state
+                .events
+                .send(safeguard_core::exploration::ServerEvent::ConversationReply {
+                    conversation_id: id,
+                    task_id: conv.task_id,
+                    message_id: assistant_msg.id,
+                    ts: assistant_msg.created_at,
+                });
+            Json(json!({
+                "user_message": user_msg,
+                "assistant_message": assistant_msg,
+                "tool_calls": tc_vals,
+            }))
+            .into_response()
+        }
         Err(e) => ApiError::from(e).into_response(),
     }
 }
@@ -334,7 +376,7 @@ pub async fn chat_mentions(
     }
 
     if out.len() < cap
-        && let Ok(findings) = state.storage.list_findings(None, cap)
+        && let Ok(findings) = state.storage.list_findings_brief(None, cap.max(40))
     {
         for f in findings {
             if out.len() >= cap {
@@ -343,12 +385,19 @@ pub async fn chat_mentions(
             if needle.is_empty()
                 || f.title.to_ascii_lowercase().contains(&needle)
                 || f.vuln_type.to_ascii_lowercase().contains(&needle)
+                || f.domain.to_ascii_lowercase().contains(&needle)
+                || format!("#{}", f.id).contains(&needle)
             {
+                let liveness_tag = if f.liveness == "live" {
+                    format!("{} LIVE", f.value_tier)
+                } else {
+                    f.severity.as_str().to_string()
+                };
                 out.push(json!({
                     "kind": "finding",
                     "id": f.id,
                     "label": format!("#finding-{} {}", f.id, f.title),
-                    "detail": f.severity,
+                    "detail": format!("{} · {}", liveness_tag, f.domain),
                 }));
             }
         }

@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, Crosshair, ListChecks, Target, Zap } from "luci
 import {
   formatReadableAction,
   formatTimeAgo,
+  getWorkerAccent,
   workerOrderWeight,
 } from "../lib/format";
 import { ExplorationNodeItem, TaskActivityItem } from "../types";
@@ -114,19 +115,20 @@ export const SwarmPulseStrip = memo(function SwarmPulseStrip({
             </div>
           </button>
 
-          {/* Active Worker Pills (Bounded + Expandable so 20 workers never vanish!) */}
+          {/* Active Worker Pills (Bounded + Expandable, color-coded by worker identity) */}
           {displayedWorkers.map((it) => {
             const owner = it.owner || "worker";
             const act = latestByWorker[owner];
             const readable = act ? formatReadableAction(act) : null;
             const isTargeted = activeSteerIntentId === it.id;
+            const accent = getWorkerAccent(owner);
             return (
               <div
                 key={it.id}
-                className={`inline-flex items-stretch rounded-lg border transition-colors shrink-0 max-w-[260px] ${
+                className={`inline-flex items-stretch rounded-lg border transition-colors shrink-0 max-w-[270px] ${
                   isTargeted
                     ? "border-emerald-600 bg-emerald-500/10 dark:border-emerald-400 dark:bg-emerald-500/15"
-                    : "border-emerald-500/30 bg-[var(--bg-surface)] hover:border-emerald-500/60"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                 }`}
               >
                 <button
@@ -135,9 +137,9 @@ export const SwarmPulseStrip = memo(function SwarmPulseStrip({
                   className="flex items-center gap-2 pl-2.5 pr-1.5 py-1 text-left min-w-0 flex-1"
                   title={`查看 ${owner} (#${it.id}) 详情：${it.summary}`}
                 >
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  <span className={`w-1.5 h-1.5 rounded-full ${accent.dot} animate-pulse shrink-0`} />
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                    <div className="flex items-center gap-1.5 text-[11px] font-mono font-semibold text-slate-900 dark:text-[#F3F1EC]">
                       <span className="truncate">
                         {owner} #{it.id}
                       </span>
@@ -161,7 +163,7 @@ export const SwarmPulseStrip = memo(function SwarmPulseStrip({
                   }
                   aria-label={`纠偏 ${owner} #${it.id}`}
                   title={`定向纠偏 ${owner} (#${it.id})`}
-                  className={`px-2 flex items-center justify-center border-l border-emerald-500/20 rounded-r-lg transition-colors ${
+                  className={`px-2 flex items-center justify-center border-l border-[var(--border-hairline)] rounded-r-lg transition-colors ${
                     isTargeted
                       ? "bg-emerald-600 text-white"
                       : "text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300 hover:bg-emerald-500/10"

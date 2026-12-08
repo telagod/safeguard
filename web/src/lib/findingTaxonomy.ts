@@ -1,0 +1,272 @@
+import { Finding } from "../types";
+
+export type FindingCategoryId =
+  | "ai_llm_keys"
+  | "ai_llm_endpoints"
+  | "cloud_iam_vcs"
+  | "auth_rce_takeover"
+  | "data_infra_unauth"
+  | "web_api_vulns"
+  | "secrets_config_leak"
+  | "network_other";
+
+export interface FindingCategoryMeta {
+  id: FindingCategoryId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  tone: string;
+}
+
+export const FINDING_CATEGORIES: FindingCategoryMeta[] = [
+  {
+    id: "ai_llm_keys",
+    label: "AI 密钥与额度",
+    shortLabel: "AI 密钥",
+    description: "OpenAI / Anthropic / DeepSeek / OpenRouter / Gemini / Azure API Key",
+    tone: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+  },
+  {
+    id: "ai_llm_endpoints",
+    label: "AI 推理面与网关",
+    shortLabel: "AI 推理面",
+    description: "Ollama / vLLM / LiteLLM / One-API / Open-WebUI / MCP / ComfyUI",
+    tone: "bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/30",
+  },
+  {
+    id: "cloud_iam_vcs",
+    label: "云凭据 / 代码库 / Webhook",
+    shortLabel: "云与代码库",
+    description: "AWS / 阿里云 / GitHub / GitLab PAT / Slack / 飞书 / S3 / OSS",
+    tone: "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30",
+  },
+  {
+    id: "auth_rce_takeover",
+    label: "高危越权 / 认证绕过 / RCE",
+    shortLabel: "越权 / RCE",
+    description: "命令执行、SSRF、SQL 注入、后台接管、认证绕过、账号接管",
+    tone: "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30",
+  },
+  {
+    id: "data_infra_unauth",
+    label: "数据库与基础设施暴露",
+    shortLabel: "数据与基建",
+    description: "Redis / ES / MongoDB / K8s / Docker / Grafana / Prometheus / MinIO",
+    tone: "bg-orange-500/12 text-orange-700 dark:text-orange-300 border-orange-500/30",
+  },
+  {
+    id: "web_api_vulns",
+    label: "Web / API 接口漏洞",
+    shortLabel: "Web / API",
+    description: "IDOR / BOLA / GraphQL / Swagger / 文件上传 / 路径遍历 / CORS",
+    tone: "bg-violet-500/12 text-violet-700 dark:text-violet-300 border-violet-500/30",
+  },
+  {
+    id: "secrets_config_leak",
+    label: "配置 / 源码 / JS 泄密",
+    shortLabel: "配置与泄密",
+    description: ".env / Actuator / Heapdump / .git / SourceMap / 备份与敏感信息泄露",
+    tone: "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30",
+  },
+  {
+    id: "network_other",
+    label: "网络服务与其他",
+    shortLabel: "网络与其他",
+    description: "端口暴露、网络设备、IoT、通用安全发现",
+    tone: "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/25",
+  },
+];
+
+const CATEGORY_MAP = new Map<FindingCategoryId, FindingCategoryMeta>(
+  FINDING_CATEGORIES.map((c) => [c.id, c])
+);
+
+export function getFindingCategoryMeta(id: FindingCategoryId): FindingCategoryMeta {
+  return CATEGORY_MAP.get(id) ?? FINDING_CATEGORIES[FINDING_CATEGORIES.length - 1];
+}
+
+export function classifyFinding(f: Pick<Finding, "domain" | "verifier_id" | "vuln_type" | "title" | "summary">): FindingCategoryMeta {
+  const vid = (f.verifier_id || "").toLowerCase();
+  const domain = (f.domain || "").toLowerCase();
+  const blob = `${f.title || ""} ${f.vuln_type || ""} ${f.summary || ""} ${vid}`.toLowerCase();
+
+  // 1. AI/LLM Keys (highest-value specific keys)
+  if (
+    /(openai|anthropic|claude|openrouter|deepseek|gemini|google_ai|azure_openai|groq|mistral|cohere|moonshot|zhipu|dashscope|siliconflow|perplexity).*key|sk-[a-z0-9_-]{8,}|ai_key|llm_key|api_key.*(openai|claude|deepseek|openrouter|gemini)/.test(
+      blob
+    ) ||
+    /^(openai|anthropic|openrouter|deepseek|gemini|azure_openai)_key$/.test(vid)
+  ) {
+    return getFindingCategoryMeta("ai_llm_keys");
+  }
+
+  // 2. AI/LLM Inference Endpoints & Gateways
+  if (
+    domain === "ai-llm" ||
+    /(ollama|vllm|litellm|one-api|new-api|open-webui|comfyui|dify|fastgpt|ragflow|mcp_server|model.*endpoint|inference|llm.*gateway|\/v1\/models|\/api\/tags)/.test(
+      blob
+    ) ||
+    vid.includes("ollama") ||
+    vid.includes("litellm") ||
+    vid.includes("vllm")
+  ) {
+    return getFindingCategoryMeta("ai_llm_endpoints");
+  }
+
+  // 3. Cloud / IAM / VCS / Webhooks
+  if (
+    domain === "cloud-iam" ||
+    /(aws|akia|aliyun|alibaba|tencent|gcp|azure|github|gitlab|ghp_|glpat|slack|feishu|lark|dingtalk|discord|webhook|s3|oss|cos|iam|sts|docker_registry|harbor|npm_token|pypi)/.test(
+      blob
+    ) ||
+    /^(github_pat|gitlab_pat|aws|slack|feishu|docker_registry)/.test(vid)
+  ) {
+    return getFindingCategoryMeta("cloud_iam_vcs");
+  }
+
+  // 4. High-Impact Auth Bypass / Takeover / RCE / Injection
+  if (
+    /(rce|remote code|command injection|cmd_inj|sqli|sql injection|ssrf|xxe|ssti|deserializ|auth_bypass|auth bypass|authentication bypass|account takeover|privilege escalation|jwt.*forge|jwt.*none|admin.*bypass|unauth.*admin|default.*password|weak.*password|arbitrary.*file.*read|lfi|rfi)/.test(
+      blob
+    )
+  ) {
+    return getFindingCategoryMeta("auth_rce_takeover");
+  }
+
+  // 5. Database & Infra Unauth / Exposure
+  if (
+    domain === "data-infra" ||
+    /(redis|elasticsearch|kibana|mongodb|postgres|mysql|clickhouse|memcached|etcd|consul|zookeeper|kubelet|kubernetes|k8s|docker.*api|grafana|prometheus|minio|rabbitmq|kafka|nacos|druid|phpmyadmin|adminer)/.test(
+      blob
+    ) ||
+    /^(redis|elasticsearch|kubelet|grafana|minio)/.test(vid)
+  ) {
+    return getFindingCategoryMeta("data_infra_unauth");
+  }
+
+  // 6. Secrets / Config / Source Leak
+  if (
+    /(secret|credential|password|token|apikey|api_key|\.env|dotenv|actuator|heapdump|env_leak|\.git|sourcemap|\.map|js_secret|hardcoded|backup|config.*leak|phpinfo|debug.*mode|pprof|private.*key|ssh.*key)/.test(
+      blob
+    )
+  ) {
+    return getFindingCategoryMeta("secrets_config_leak");
+  }
+
+  // 7. Web / API Vulnerabilities
+  if (
+    domain === "web-api" ||
+    /(idor|bola|bfla|graphql|swagger|openapi|cors|xss|csrf|upload|traversal|redirect|api|web|http|endpoint|unauth|disclosure|exposure|directory listing)/.test(
+      blob
+    )
+  ) {
+    return getFindingCategoryMeta("web_api_vulns");
+  }
+
+  // 8. Network / IoT / Other
+  return getFindingCategoryMeta("network_other");
+}
+
+export type FunnelBucket = "live" | "review" | "dead";
+
+export function findingFunnelBucket(f: Pick<Finding, "stage" | "liveness">): FunnelBucket {
+  if (f.liveness === "live") return "live";
+  if (
+    f.stage === "archived_dead" ||
+    f.liveness === "revoked" ||
+    f.liveness === "exhausted" ||
+    f.liveness === "unreachable"
+  ) {
+    return "dead";
+  }
+  return "review";
+}
+
+export interface ValuationChip {
+  label: string;
+  tone: "emerald" | "amber" | "sky" | "neutral";
+}
+
+export function extractValuationChips(f: Finding): ValuationChip[] {
+  const chips: ValuationChip[] = [];
+  const val = f.valuation && typeof f.valuation === "object" ? f.valuation : null;
+
+  if (val) {
+    const balUsd =
+      typeof val.balance_usd === "number"
+        ? val.balance_usd
+        : typeof val.remaining_usd === "number"
+        ? val.remaining_usd
+        : typeof val.credits_usd === "number"
+        ? val.credits_usd
+        : null;
+    if (balUsd !== null) {
+      chips.push({
+        label: `余额 $${balUsd.toFixed(2)}`,
+        tone: balUsd > 0 ? "emerald" : "amber",
+      });
+    }
+
+    const balCny =
+      typeof val.balance_cny === "number"
+        ? val.balance_cny
+        : typeof val.cny_balance === "number"
+        ? val.cny_balance
+        : null;
+    if (balCny !== null) {
+      chips.push({
+        label: `余额 ¥${balCny.toFixed(2)}`,
+        tone: balCny > 0 ? "emerald" : "amber",
+      });
+    }
+
+    const modelsCount =
+      typeof val.model_count === "number"
+        ? val.model_count
+        : Array.isArray(val.models)
+        ? val.models.length
+        : null;
+    if (modelsCount !== null && modelsCount > 0) {
+      chips.push({ label: `${modelsCount} 模型`, tone: "sky" });
+    }
+
+    if (typeof val.scopes === "string" && val.scopes.trim()) {
+      chips.push({ label: `权限: ${val.scopes.slice(0, 26)}`, tone: "sky" });
+    } else if (Array.isArray(val.scopes) && val.scopes.length > 0) {
+      chips.push({ label: `权限: ${val.scopes.slice(0, 3).join(",")}`, tone: "sky" });
+    }
+
+    if (typeof val.user === "string" && val.user.trim()) {
+      chips.push({ label: `@${val.user.slice(0, 22)}`, tone: "neutral" });
+    } else if (typeof val.account === "string" && val.account.trim()) {
+      chips.push({ label: val.account.slice(0, 24), tone: "neutral" });
+    }
+
+    if (typeof val.db_keys === "number" && val.db_keys >= 0) {
+      chips.push({ label: `${val.db_keys} keys`, tone: "amber" });
+    }
+    if (typeof val.indices_count === "number" && val.indices_count >= 0) {
+      chips.push({ label: `${val.indices_count} 索引`, tone: "amber" });
+    }
+  }
+
+  if (f.proof_traffic_id) {
+    chips.push({ label: `流量 #${f.proof_traffic_id}`, tone: "neutral" });
+  }
+  if (f.verifier_id) {
+    chips.push({ label: f.verifier_id, tone: "neutral" });
+  }
+
+  return chips.slice(0, 4);
+}
+
+export function buildFindingSessionTitle(findings: Finding[]): string {
+  if (findings.length === 0) return "战果专项对话";
+  if (findings.length === 1) {
+    const f = findings[0];
+    return `战果深挖 · #${f.id} ${f.title.slice(0, 28)}`;
+  }
+  const cats = Array.from(new Set(findings.map((f) => classifyFinding(f).shortLabel)));
+  const prefix = cats.length === 1 ? cats[0] : "战果专项";
+  return `${prefix} · ${findings.length} 条战果`;
+}

@@ -5,7 +5,7 @@ use crate::db::Storage;
 use crate::error::{Result, StorageError};
 
 const CONV_SELECT_COLS: &str =
-    "id, title, profile_id, task_id, agent_key, archived, archived_at, created_at, updated_at";
+    "id, title, profile_id, task_id, agent_key, archived, archived_at, created_at, updated_at, context_finding_ids_json";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Conversation {
@@ -14,6 +14,8 @@ pub struct Conversation {
     pub profile_id: Option<i64>,
     pub task_id: Option<i64>,
     pub agent_key: String,
+    #[serde(default)]
+    pub context_finding_ids: Vec<i64>,
     pub archived: bool,
     pub archived_at: Option<i64>,
     pub created_at: i64,
@@ -323,6 +325,17 @@ impl Storage {
         task_id: Option<i64>,
         agent_key: &str,
     ) -> Result<Conversation> {
+        self.create_conversation_with_findings(title, profile_id, task_id, agent_key, &[])
+    }
+
+    pub fn create_conversation_with_findings(
+        &self,
+        title: &str,
+        profile_id: Option<i64>,
+        task_id: Option<i64>,
+        agent_key: &str,
+        context_finding_ids: &[i64],
+    ) -> Result<Conversation> {
         let now = Self::now_ts();
         let t = if title.trim().is_empty() {
             "新对话"
@@ -334,16 +347,41 @@ impl Storage {
         } else {
             agent_key.trim()
         };
+        let mut dedup_ids: Vec<i64> = Vec::new();
+        for &fid in context_finding_ids {
+            if fid > 0 && !dedup_ids.contains(&fid) {
+                dedup_ids.push(fid);
+            }
+        }
+        let fids_json = serde_json::to_string(&dedup_ids).unwrap_or_else(|_| "[]".into());
         self.with_writer(|conn| {
             conn.execute(
-                "INSERT INTO conversations(title, profile_id, task_id, agent_key, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                params![t, profile_id, task_id, ak, now],
+                "INSERT INTO conversations(title, profile_id, task_id, agent_key, context_finding_ids_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                params![t, profile_id, task_id, ak, fids_json, now],
             )?;
             let id = conn.last_insert_rowid();
             let sql = format!("SELECT {CONV_SELECT_COLS} FROM conversations WHERE id = ?1");
             conn.query_row(&sql, [id], scan_conv_row)
                 .map_err(Into::into)
+        })
+    }
+
+    pub fn update_conversation_findings(&self, id: i64, finding_ids: &[i64]) -> Result<bool> {
+        let mut dedup_ids: Vec<i64> = Vec::new();
+        for &fid in finding_ids {
+            if fid > 0 && !dedup_ids.contains(&fid) {
+                dedup_ids.push(fid);
+            }
+        }
+        let fids_json = serde_json::to_string(&dedup_ids).unwrap_or_else(|_| "[]".into());
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            let n = conn.execute(
+                "UPDATE conversations SET context_finding_ids_json = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, fids_json, now],
+            )?;
+            Ok(n > 0)
         })
     }
 
@@ -1180,6 +1218,8 @@ impl Storage {
 
 fn scan_conv_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
     let ak: String = r.get(4)?;
+    let fids_raw: String = r.get::<_, String>(9).unwrap_or_else(|_| "[]".into());
+    let context_finding_ids: Vec<i64> = serde_json::from_str(&fids_raw).unwrap_or_default();
     Ok(Conversation {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -1190,6 +1230,7 @@ fn scan_conv_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         } else {
             ak
         },
+        context_finding_ids,
         archived: r.get::<_, i64>(5)? != 0,
         archived_at: r.get(6)?,
         created_at: r.get(7)?,

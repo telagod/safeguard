@@ -315,6 +315,7 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("tasks", "last_active_at", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_col("conversations", "archived", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_col("conversations", "archived_at", "INTEGER")?;
+    ensure_col("conversations", "context_finding_ids_json", "TEXT NOT NULL DEFAULT '[]'")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_findings_dedup ON findings(task_id, dedup_hash);
          CREATE INDEX IF NOT EXISTS idx_findings_funnel ON findings(stage, liveness, value_tier, id DESC);

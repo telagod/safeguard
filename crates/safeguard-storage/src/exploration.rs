@@ -1995,19 +1995,31 @@ impl Storage {
     }
 
     pub fn list_findings_brief(&self, task_id: Option<i64>, limit: usize) -> Result<Vec<Finding>> {
-        let lim = limit.clamp(1, 500) as i64;
+        let lim = limit.clamp(1, 2000) as i64;
         self.with_reader(|conn| {
             let mut stmt = if task_id.is_some() {
                 conn.prepare_cached(
                     "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at,
                             stage, liveness, value_tier, domain, verifier_id, proof_traffic_id, valuation_json, lineage_json, verified_at
-                     FROM findings WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2",
+                     FROM findings WHERE task_id = ?1
+                     ORDER BY
+                       CASE liveness WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 WHEN 'unreachable' THEN 2 WHEN 'exhausted' THEN 3 WHEN 'revoked' THEN 4 ELSE 5 END ASC,
+                       CASE value_tier WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END ASC,
+                       CASE LOWER(severity) WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END ASC,
+                       id DESC
+                     LIMIT ?2",
                 )?
             } else {
                 conn.prepare_cached(
                     "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at,
                             stage, liveness, value_tier, domain, verifier_id, proof_traffic_id, valuation_json, lineage_json, verified_at
-                     FROM findings ORDER BY id DESC LIMIT ?1",
+                     FROM findings
+                     ORDER BY
+                       CASE liveness WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 WHEN 'unreachable' THEN 2 WHEN 'exhausted' THEN 3 WHEN 'revoked' THEN 4 ELSE 5 END ASC,
+                       CASE value_tier WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END ASC,
+                       CASE LOWER(severity) WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END ASC,
+                       id DESC
+                     LIMIT ?1",
                 )?
             };
             let rows = if let Some(tid) = task_id {
@@ -2015,6 +2027,49 @@ impl Storage {
             } else {
                 stmt.query_map(params![lim], scan_finding_brief_row)?
             };
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn list_findings_by_ids(&self, ids: &[i64], brief: bool) -> Result<Vec<Finding>> {
+        let mut clean: Vec<i64> = Vec::new();
+        for &id in ids {
+            if id > 0 && !clean.contains(&id) {
+                clean.push(id);
+            }
+            if clean.len() >= 100 {
+                break;
+            }
+        }
+        if clean.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.with_reader(|conn| {
+            let placeholders = (1..=clean.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = if brief {
+                format!(
+                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at,
+                            stage, liveness, value_tier, domain, verifier_id, proof_traffic_id, valuation_json, lineage_json, verified_at
+                     FROM findings WHERE id IN ({placeholders}) ORDER BY id DESC"
+                )
+            } else {
+                format!(
+                    "SELECT {FINDING_SELECT_COLS} FROM findings WHERE id IN ({placeholders}) ORDER BY id DESC"
+                )
+            };
+            let mut stmt = conn.prepare(&sql)?;
+            let binds: Vec<rusqlite::types::Value> =
+                clean.iter().map(|&id| rusqlite::types::Value::Integer(id)).collect();
+            let mapper: fn(&rusqlite::Row<'_>) -> rusqlite::Result<Finding> = if brief {
+                scan_finding_brief_row
+            } else {
+                scan_finding_row
+            };
+            let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), mapper)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
         })

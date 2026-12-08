@@ -6,6 +6,12 @@ import { Conversation } from "../types";
 
 export type SidebarThreadFilter = "all" | "running" | "chat" | "task" | "archived";
 export type ComposerSendMode = "chat" | "continue";
+export type MissionAllViewMode = "lanes" | "timeline";
+
+export interface ConvSendingMeta {
+  startedAt: number;
+  userContent: string;
+}
 
 export interface LiveTaskTicker {
   worker: string;
@@ -33,11 +39,13 @@ interface CommandState {
   activeConvAgent: string;
 
   taskSendMode: ComposerSendMode;
+  allViewMode: MissionAllViewMode;
   steerTarget: SteerTargetInfo | null;
   contextRef: ComposerContextRef | null;
   workerFilter: string;
   liveStreamPaused: boolean;
   liveTaskTicker: Record<number, LiveTaskTicker>;
+  sendingByConv: Record<number, ConvSendingMeta>;
   scrollTriggerToken: number;
 
   setDesktopSidebarOpen: (v: boolean | ((p: boolean) => boolean)) => void;
@@ -50,6 +58,7 @@ interface CommandState {
       | ((p: PeekDrawerState | null) => PeekDrawerState | null)
   ) => void;
   setFeedTab: (tab: MissionFeedTab) => void;
+  setAllViewMode: (mode: MissionAllViewMode) => void;
   setDispatchOpen: (v: boolean) => void;
   setTasksDrawerOpen: (v: boolean) => void;
   setThreadSearch: (s: string) => void;
@@ -62,6 +71,7 @@ interface CommandState {
   setContextRef: (c: ComposerContextRef | null) => void;
   setWorkerFilter: (w: string) => void;
   setLiveStreamPaused: (v: boolean | ((p: boolean) => boolean)) => void;
+  setConvSending: (convId: number, meta: ConvSendingMeta | null) => void;
   mergeLiveTickers: (incoming: Record<number, LiveTaskTicker>) => void;
   pruneLiveTicker: (tid: number) => void;
   bumpScroll: () => void;
@@ -88,11 +98,13 @@ export const useCommandStore = create<CommandState>((set) => ({
   activeConvAgent: "dispatcher",
 
   taskSendMode: "continue",
+  allViewMode: "lanes",
   steerTarget: null,
   contextRef: null,
   workerFilter: "all",
   liveStreamPaused: false,
   liveTaskTicker: {},
+  sendingByConv: {},
   scrollTriggerToken: 0,
 
   setDesktopSidebarOpen: (v) =>
@@ -115,6 +127,7 @@ export const useCommandStore = create<CommandState>((set) => ({
       peekDrawer: typeof v === "function" ? v(s.peekDrawer) : v,
     })),
   setFeedTab: (feedTab) => set({ feedTab }),
+  setAllViewMode: (allViewMode) => set({ allViewMode }),
   setDispatchOpen: (dispatchOpen) => set({ dispatchOpen }),
   setTasksDrawerOpen: (tasksDrawerOpen) => set({ tasksDrawerOpen }),
   setThreadSearch: (threadSearch) => set({ threadSearch }),
@@ -130,6 +143,16 @@ export const useCommandStore = create<CommandState>((set) => ({
     set((s) => ({
       liveStreamPaused: typeof v === "function" ? v(s.liveStreamPaused) : v,
     })),
+  setConvSending: (convId, meta) =>
+    set((s) => {
+      const next = { ...s.sendingByConv };
+      if (meta === null) {
+        delete next[convId];
+      } else {
+        next[convId] = meta;
+      }
+      return { sendingByConv: next };
+    }),
   mergeLiveTickers: (incoming) =>
     set((s) => ({
       liveTaskTicker: { ...s.liveTaskTicker, ...incoming },
@@ -144,17 +167,17 @@ export const useCommandStore = create<CommandState>((set) => ({
   bumpScroll: () =>
     set((s) => ({ scrollTriggerToken: s.scrollTriggerToken + 1 })),
 
-  selectTask: (tid, statusHint) => {
-    const isRunning = statusHint === "running" || statusHint === "settling";
+  selectTask: (tid, _statusHint) => {
     set({
       selectedTaskId: tid,
+      activeConvId: null,
       mobileSidebarOpen: false,
       peekDrawer: null,
       steerTarget: null,
       contextRef: null,
       workerFilter: "all",
       taskSendMode: "continue",
-      feedTab: isRunning ? "all" : "chat",
+      feedTab: "all",
     });
   },
 
@@ -186,6 +209,7 @@ export const useCommandStore = create<CommandState>((set) => ({
       mobileSidebarOpen: false,
       peekDrawer: null,
       feedTab: "all",
+      allViewMode: "lanes",
       dispatchOpen: false,
       tasksDrawerOpen: false,
       threadSearch: "",
@@ -200,6 +224,7 @@ export const useCommandStore = create<CommandState>((set) => ({
       workerFilter: "all",
       liveStreamPaused: false,
       liveTaskTicker: {},
+      sendingByConv: {},
       scrollTriggerToken: 0,
     }),
 }));

@@ -1037,6 +1037,95 @@ impl ExplorationEngine {
             }
         }
 
+        // Inject full structured context for conversations scoped to specific finding(s) / loot.
+        let locked_finding_ids = self
+            .storage
+            .get_conversation(conv_id)
+            .ok()
+            .flatten()
+            .map(|c| c.context_finding_ids)
+            .unwrap_or_default();
+        if !locked_finding_ids.is_empty()
+            && let Ok(locked_findings) = self.storage.list_findings_by_ids(&locked_finding_ids, false)
+            && !locked_findings.is_empty()
+        {
+            let required_names = [
+                "list_findings",
+                "retest_finding",
+                "run_verifier",
+                "query_assets",
+                "traffic_get",
+                "traffic_search",
+                "web_fetch",
+                "Bash",
+                "generate_action_report",
+                "dispatch_task",
+            ];
+            let all_defs: Vec<ToolDef> = crate::capabilities::all_builtin_tool_defs();
+            for req_name in required_names {
+                if !tools.iter().any(|t| t.name == req_name)
+                    && let Some(def) = all_defs.iter().find(|d| d.name == req_name)
+                {
+                    tools.push(def.clone());
+                }
+            }
+
+            let mut blocks: Vec<String> = Vec::new();
+            for f in locked_findings.iter().take(12) {
+                let asset_line = f
+                    .asset_id
+                    .and_then(|aid| self.storage.get_asset(aid).ok().flatten())
+                    .map(|a| format!("{} (asset#{}, port {}, HTTP {})", a.host, a.id, a.port, a.status_code))
+                    .unwrap_or_else(|| "未绑定资产".into());
+                let retest_line = self
+                    .storage
+                    .list_finding_retests(f.id)
+                    .ok()
+                    .and_then(|mut rts| rts.pop())
+                    .map(|r| format!("{} · {}", r.verdict, truncate_utf8(&r.summary, 160)))
+                    .unwrap_or_else(|| "暂无人工/LLM 复测".into());
+                let val_str = serde_json::to_string(&f.valuation).unwrap_or_else(|_| "{}".into());
+                let ev_str = serde_json::to_string(&f.evidence).unwrap_or_else(|_| "{}".into());
+                blocks.push(format!(
+                    "### 战果 #{} — {}\n\
+                     - 严重度/状态：{}/{} | 漏斗阶段：{} | 活体：{} | 价值层级：{} | 领域：{}\n\
+                     - 验证器：{} | 流量锚点：{} | 关联任务：{}\n\
+                     - 源资产：{}\n\
+                     - 估值画像：{}\n\
+                     - 摘要：{}\n\
+                     - 最近复测：{}\n\
+                     - 关键证据：{}",
+                    f.id,
+                    f.title,
+                    f.severity.as_str(),
+                    f.status,
+                    f.stage,
+                    f.liveness,
+                    f.value_tier,
+                    f.domain,
+                    if f.verifier_id.is_empty() { "未匹配" } else { &f.verifier_id },
+                    f.proof_traffic_id
+                        .map(|t| format!("traffic#{t}"))
+                        .unwrap_or_else(|| "无".into()),
+                    f.task_id
+                        .map(|t| format!("task#{t}"))
+                        .unwrap_or_else(|| "无".into()),
+                    asset_line,
+                    truncate_utf8(&val_str, 400),
+                    truncate_utf8(&f.summary, 400),
+                    retest_line,
+                    truncate_utf8(&ev_str, 1600),
+                ));
+            }
+            ctx_summary.push_str(&format!(
+                "\n\n## [当前会话锁定的专项战果上下文 (共 {} 条)]\n\
+                 用户专门选定了以下战果开启本会话，请始终围绕这些战果进行精准验证、深度利用评估、横向关联或报告输出；\
+                 需要实测核验时优先调用 `run_verifier` / `retest_finding` / `web_fetch` / `Bash`；需要完整明文输出凭据或 PoC 时直接给出可执行命令与实测结果。\n\n{}",
+                locked_findings.len(),
+                blocks.join("\n\n")
+            ));
+        }
+
         let system = agent_system_prompt_for(&agent, "", &skills, &scripts);
         let tail_start = if history.len() > 24 {
             (history.len() - 24).div_ceil(8) * 8

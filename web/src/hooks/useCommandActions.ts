@@ -4,7 +4,7 @@ import { ComposerContextRef, MissionFeedTab } from "../components/MissionTimelin
 import { SteerTargetInfo } from "../components/SwarmPulseStrip";
 import { api } from "../lib/api";
 import { qk, queryClient } from "../lib/queryClient";
-import { ComposerSendMode } from "../stores/commandStore";
+import { ComposerSendMode, useCommandStore } from "../stores/commandStore";
 import {
   ActionReport,
   Conversation,
@@ -524,7 +524,11 @@ export function useCommandActions(args: CommandActionsArgs) {
 
   const sendMessage = async (textOverride?: string, clearComposer = false): Promise<boolean> => {
     const content = (textOverride ?? chatInput).trim();
-    if (!content || sending || continuingTask) return false;
+    if (!content || continuingTask) return false;
+    const currentConv = activeConvId;
+    if (currentConv && useCommandStore.getState().sendingByConv[currentConv]) {
+      return false;
+    }
     setSending(true);
     setShowMentions(false);
 
@@ -550,11 +554,18 @@ export function useCommandActions(args: CommandActionsArgs) {
           skipNextConvMsgFetchRef.current = convId;
           activeConvIdRef.current = convId;
           setActiveConvId(convId);
+          queryClient.setQueryData<Conversation[]>(qk.globalConversations, (old = []) => [
+            conv,
+            ...old.filter((c) => c.id !== conv.id),
+          ]);
         }
       }
 
       inFlightSendConvRef.current = convId;
       msgFetchSeqRef.current += 1;
+      useCommandStore
+        .getState()
+        .setConvSending(convId, { startedAt: Date.now(), userContent: content });
 
       const optNow = Math.floor(Date.now() / 1000);
       const optimisticUser: ConversationMessage = {
@@ -565,6 +576,10 @@ export function useCommandActions(args: CommandActionsArgs) {
         created_at: optNow,
       };
       optimisticUserId = optimisticUser.id;
+      queryClient.setQueryData<ConversationMessage[]>(
+        qk.convMessages(convId),
+        (prev = []) => [...prev, optimisticUser]
+      );
       if (activeConvIdRef.current === convId) {
         setMessages((prev) => [...prev, optimisticUser]);
       }
@@ -612,15 +627,35 @@ export function useCommandActions(args: CommandActionsArgs) {
         tool_calls?: ToolTraceEntry[];
       }>(`/conversations/${convId}/messages`, { content });
 
+      const finalAssistant: ConversationMessage = {
+        ...res.assistant_message,
+        tool_calls: res.tool_calls || res.assistant_message.tool_calls || [],
+      };
+      queryClient.setQueryData<ConversationMessage[]>(
+        qk.convMessages(convId),
+        (prev = []) => [
+          ...prev.filter(
+            (m) =>
+              m.id !== optimisticUser.id &&
+              m.id !== res.user_message.id &&
+              m.id !== finalAssistant.id
+          ),
+          res.user_message,
+          finalAssistant,
+        ]
+      );
+
       // Only mutate visible messages if the user is still viewing this conversation
       if (activeConvIdRef.current === convId) {
         setMessages((prev) => [
-          ...prev.filter((m) => m.id !== optimisticUser.id),
+          ...prev.filter(
+            (m) =>
+              m.id !== optimisticUser.id &&
+              m.id !== res.user_message.id &&
+              m.id !== finalAssistant.id
+          ),
           res.user_message,
-          {
-            ...res.assistant_message,
-            tool_calls: res.tool_calls || res.assistant_message.tool_calls || [],
-          },
+          finalAssistant,
         ]);
         bumpScroll();
       }
@@ -633,6 +668,12 @@ export function useCommandActions(args: CommandActionsArgs) {
       onRefresh();
       return true;
     } catch (err) {
+      if (convId && optimisticUserId !== null) {
+        queryClient.setQueryData<ConversationMessage[]>(
+          qk.convMessages(convId),
+          (prev = []) => prev.filter((m) => m.id !== optimisticUserId)
+        );
+      }
       if (optimisticUserId !== null && activeConvIdRef.current === convId) {
         setMessages((prev) => prev.filter((m) => m.id !== optimisticUserId));
       }
@@ -642,6 +683,9 @@ export function useCommandActions(args: CommandActionsArgs) {
       notify("error", err instanceof Error ? err.message : "发送失败");
       return false;
     } finally {
+      if (convId) {
+        useCommandStore.getState().setConvSending(convId, null);
+      }
       if (inFlightSendConvRef.current === convId) {
         inFlightSendConvRef.current = null;
       }

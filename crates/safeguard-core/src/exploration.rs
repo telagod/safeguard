@@ -463,4 +463,10 @@ pub enum ServerEvent {
         hit_count: i64,
         ts: i64,
     },
+    ConversationReply {
+        conversation_id: i64,
+        task_id: Option<i64>,
+        message_id: i64,
+        ts: i64,
+    },
 }

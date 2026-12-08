@@ -9,11 +9,10 @@ import {
   RotateCcw,
   Shield,
   Square,
-  Terminal,
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { formatReadableAction, formatTimeAgo } from "../lib/format";
+import { condenseActivitySteps, formatTimeAgo, getWorkerAccent } from "../lib/format";
 import {
   ExplorationNodeItem,
   TaskActivityItem,
@@ -160,6 +159,17 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
     return list;
   }, [peek, allActivities, traceItems]);
 
+  const condensedTrace = useMemo(() => {
+    if (peek.mode !== "worker" || mergedTrace.length === 0) return [];
+    const chrono = [...mergedTrace].reverse();
+    return condenseActivitySteps(chrono, `peek-${peek.workerName}-${peek.intentId ?? 0}`).reverse();
+  }, [peek, mergedTrace]);
+
+  const workerAccent = useMemo(
+    () => (peek.mode === "worker" ? getWorkerAccent(peek.workerName) : null),
+    [peek]
+  );
+
   const filteredIntents = useMemo(() => {
     if (intentFilter === "all") return intents;
     if (intentFilter === "done") {
@@ -177,11 +187,18 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
         <div className="flex items-center gap-1.5 min-w-0">
           {peek.mode === "worker" ? (
             <>
-              <Terminal className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${workerAccent?.dot ?? "bg-emerald-500"}`}
+              />
               <span className="text-xs font-mono font-semibold text-slate-900 dark:text-[#F3EFE6] truncate">
                 {peek.workerName}
                 {peek.intentId ? ` · #${peek.intentId}` : ""}
               </span>
+              {workerAccent && (
+                <span className={`px-1.5 py-0.5 rounded border text-[10px] shrink-0 ${workerAccent.badge}`}>
+                  {workerAccent.roleLabel}
+                </span>
+              )}
             </>
           ) : (
             <>
@@ -302,24 +319,23 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
           </div>
 
           <div className="space-y-2">
-            <div className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200">
-              专属执行轨迹（{mergedTrace.length} 步）
+            <div className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between">
+              <span>专属执行轨迹（{condensedTrace.length} 项语义动作）</span>
+              <span className="text-[10px] font-normal text-slate-400">最新在上</span>
             </div>
-            {loadingTrace && mergedTrace.length === 0 ? (
+            {loadingTrace && condensedTrace.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
                 正在加载轨迹...
               </div>
-            ) : mergedTrace.length === 0 ? (
+            ) : condensedTrace.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
                 暂无步骤记录
               </div>
             ) : (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#171614] divide-y divide-slate-200/80 dark:divide-slate-800/80">
-                {mergedTrace.map((act, idx) => {
-                  const rowKey = String(
-                    act.id ?? `peek-${act.created_at}-${idx}`
-                  );
-                  const readable = formatReadableAction(act);
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]/70">
+                {condensedTrace.map((cStep) => {
+                  const act = cStep.primaryStep;
+                  const rowKey = cStep.key;
                   const cachedDetail =
                     typeof act.id === "number"
                       ? activityDetailCache[act.id]
@@ -337,17 +353,22 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
                     <div
                       key={rowKey}
                       className={`p-2.5 text-xs space-y-1 min-w-0 ${
-                        act.is_error ? "bg-rose-500/5" : ""
+                        cStep.isError ? "bg-rose-500/5" : ""
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                          <span className="font-mono font-semibold text-[11px] text-slate-900 dark:text-[#F3EFE6]">
-                            {readable.badge}
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              cStep.isError ? "bg-rose-500" : "bg-emerald-500/75"
+                            }`}
+                          />
+                          <span className="font-medium text-[11.5px] text-slate-900 dark:text-[#F3EFE6]">
+                            {cStep.badge}
                           </span>
-                          {act.is_error && (
+                          {cStep.isError && (
                             <span className="px-1 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px]">
-                              报错
+                              异常
                             </span>
                           )}
                           {tokTotal > 0 && (
@@ -358,7 +379,7 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <span className="text-[10px] text-slate-400">
-                            {formatTimeAgo(Number(act.created_at || 0))}
+                            {formatTimeAgo(cStep.ts)}
                           </span>
                           {hasDetail && (
                             <button
@@ -372,20 +393,20 @@ export const DetailPeekDrawer = memo(function DetailPeekDrawer({
                                   onToggleActivityDetail(rowKey, act);
                                 }
                               }}
-                              className="inline-flex items-center gap-0.5 text-[10px] text-slate-600 dark:text-slate-300 hover:underline"
+                              className="inline-flex items-center gap-0.5 text-[10px] text-slate-500 dark:text-slate-300 hover:underline"
                             >
                               {isOpen ? (
                                 <ChevronDown className="w-3 h-3" />
                               ) : (
                                 <ChevronRight className="w-3 h-3" />
                               )}
-                              <span>{isLoadingFull ? "加载..." : "详情"}</span>
+                              <span>{isLoadingFull ? "加载..." : isOpen ? "收起" : "原始输出"}</span>
                             </button>
                           )}
                         </div>
                       </div>
-                      <div className="text-[11.5px] text-slate-700 dark:text-slate-200 break-words">
-                        {readable.headline}
+                      <div className="text-[11.5px] text-slate-700 dark:text-slate-200 break-words pl-3">
+                        {cStep.headline}
                       </div>
                       {isOpen && hasDetail && (
                         <pre className="p-2 rounded-lg bg-[#161513] text-[#F2EFE9] border border-[#2C2924] font-mono text-[10.5px] whitespace-pre-wrap break-all overflow-x-auto max-h-56">

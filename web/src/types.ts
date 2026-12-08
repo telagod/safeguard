@@ -334,6 +334,7 @@ export interface Conversation {
   profile_id: number | null;
   task_id: number | null;
   agent_key: string;
+  context_finding_ids?: number[];
   archived?: boolean;
   archived_at?: number | null;
   created_at: number;

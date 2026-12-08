@@ -11,6 +11,7 @@ import {
   FilePlus2,
   FileText,
   KeyRound,
+  MessageSquare,
   Play,
   RefreshCw,
   RotateCcw,
@@ -19,15 +20,25 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  X,
 } from "lucide-react";
 import { CodeBlock } from "../components/CodeBlock";
 import { FunnelStrip } from "../components/FunnelStrip";
 import { Modal } from "../components/Modal";
 import { SkeletonList } from "../components/ui/Skeleton";
 import { api, downloadBlob } from "../lib/api";
+import {
+  buildFindingSessionTitle,
+  classifyFinding,
+  extractValuationChips,
+  FINDING_CATEGORIES,
+  FindingCategoryId,
+  findingFunnelBucket,
+} from "../lib/findingTaxonomy";
 import { formatDateTime, formatTimeAgo, RISK_BADGE } from "../lib/format";
 import {
   ActionReport,
+  AgentRecord,
   Finding,
   FindingRetest,
   FunnelStats,
@@ -150,15 +161,22 @@ function parseHowToSegments(text: string): Array<{ kind: "text" | "code"; value:
 }
 
 export function ReportsPage({
+  agents = [],
   onRefreshGlobal,
   onJumpTask,
+  onStartFindingConversation,
   notify,
 }: {
+  agents?: AgentRecord[];
   onRefreshGlobal: () => void;
   onJumpTask?: (taskId: number) => void;
+  onStartFindingConversation?: (
+    findingIds: number[],
+    opts?: { title?: string; agentKey?: string }
+  ) => Promise<void> | void;
   notify: (kind: "success" | "error" | "info", msg: string) => void;
 }) {
-  const [tab, setTab] = useState<ReportsTab>("plain");
+  const [tab, setTab] = useState<ReportsTab>("findings");
 
   // Plain-language reports state
   const [reports, setReports] = useState<ActionReport[]>([]);
@@ -190,8 +208,17 @@ export function ReportsPage({
   const [verifyingId, setVerifyingId] = useState<number | null>(null);
   const [findingFilter, setFindingFilter] = useState<string>("all");
   const [findingStatusFilter, setFindingStatusFilter] = useState<string>("all");
-  const [findingLivenessFilter, setFindingLivenessFilter] = useState<string>("all");
+  const [findingLivenessFilter, setFindingLivenessFilter] = useState<
+    "active" | "live" | "review" | "dead" | "all"
+  >("active");
+  const [findingCategoryFilter, setFindingCategoryFilter] = useState<
+    "all" | FindingCategoryId
+  >("all");
   const [findingSearch, setFindingSearch] = useState<string>("");
+  const [visibleFindingCap, setVisibleFindingCap] = useState<number>(80);
+  const [checkedFindingIds, setCheckedFindingIds] = useState<Set<number>>(new Set());
+  const [chatAgentKey, setChatAgentKey] = useState<string>("dispatcher");
+  const [startingChatBusy, setStartingChatBusy] = useState<boolean>(false);
   const [selectedFindingId, setSelectedFindingId] = useState<number | null>(null);
   const [selectedFindingDetail, setSelectedFindingDetail] = useState<Finding | null>(null);
   const [loadingFindingDetail, setLoadingFindingDetail] = useState(false);
@@ -233,7 +260,7 @@ export function ReportsPage({
     setLoadingFindings(true);
     try {
       const [res, fStats] = await Promise.all([
-        api.get<{ items: Finding[] }>("/findings?brief=1&limit=300"),
+        api.get<{ items: Finding[] }>("/findings?brief=1&limit=1500"),
         api.get<FunnelStats>("/funnel/stats").catch(() => null),
       ]);
       const items = res.items || [];
@@ -278,51 +305,132 @@ export function ReportsPage({
 
   useEffect(() => {
     loadReports();
-  }, [loadReports]);
+    loadFindings();
+  }, [loadReports, loadFindings]);
 
-  useEffect(() => {
-    if (tab === "findings") {
-      loadFindings();
-    }
-  }, [tab, loadFindings]);
+  const enabledAgents = useMemo(
+    () => agents.filter((a) => a.enabled),
+    [agents]
+  );
 
   const selectedReport = useMemo(
     () => reports.find((r) => r.id === selectedReportId) || null,
     [reports, selectedReportId]
   );
 
+  // Pre-classify all findings once for instant faceted counting & filtering
+  const classifiedFindings = useMemo(
+    () =>
+      findings.map((f) => ({
+        finding: f,
+        category: classifyFinding(f),
+        bucket: findingFunnelBucket(f),
+      })),
+    [findings]
+  );
+
+  const funnelCounts = useMemo(() => {
+    let live = 0;
+    let review = 0;
+    let dead = 0;
+    for (const item of classifiedFindings) {
+      if (item.bucket === "live") live++;
+      else if (item.bucket === "dead") dead++;
+      else review++;
+    }
+    return {
+      all: classifiedFindings.length,
+      active: live + review,
+      live,
+      review,
+      dead,
+    };
+  }, [classifiedFindings]);
+
+  // Findings after funnel bucket filter (used to compute live category facet counts)
+  const bucketFiltered = useMemo(() => {
+    return classifiedFindings.filter((item) => {
+      if (findingLivenessFilter === "active") return item.bucket !== "dead";
+      if (findingLivenessFilter === "live") return item.bucket === "live";
+      if (findingLivenessFilter === "review") return item.bucket === "review";
+      if (findingLivenessFilter === "dead") return item.bucket === "dead";
+      return true;
+    });
+  }, [classifiedFindings, findingLivenessFilter]);
+
+  const categoryCounts = useMemo(() => {
+    const map: Record<string, { total: number; live: number }> = {};
+    for (const c of FINDING_CATEGORIES) {
+      map[c.id] = { total: 0, live: 0 };
+    }
+    for (const item of bucketFiltered) {
+      const slot = map[item.category.id];
+      if (slot) {
+        slot.total++;
+        if (item.bucket === "live") slot.live++;
+      }
+    }
+    return map;
+  }, [bucketFiltered]);
+
   const filteredFindings = useMemo(() => {
     const kw = findingSearch.trim().toLowerCase();
-    return findings.filter((f) => {
-      if (findingFilter !== "all" && f.severity !== findingFilter) return false;
-      if (findingStatusFilter !== "all" && f.status !== findingStatusFilter) return false;
-      if (findingLivenessFilter === "live" && f.liveness !== "live") return false;
-      if (
-        findingLivenessFilter === "dead" &&
-        !(f.stage === "archived_dead" || f.liveness === "revoked" || f.liveness === "exhausted")
-      ) {
-        return false;
-      }
-      if (
-        findingLivenessFilter === "pending" &&
-        !(
-          !f.liveness ||
-          f.liveness === "unverified" ||
-          f.stage === "candidate" ||
-          f.stage === "needs_review"
-        )
-      ) {
-        return false;
-      }
-      if (!kw) return true;
-      return (
-        (f.title || "").toLowerCase().includes(kw) ||
-        (f.vuln_type || "").toLowerCase().includes(kw) ||
-        (f.summary || "").toLowerCase().includes(kw) ||
-        (f.domain || "").toLowerCase().includes(kw)
-      );
+    return bucketFiltered
+      .filter((item) => {
+        const f = item.finding;
+        if (findingCategoryFilter !== "all" && item.category.id !== findingCategoryFilter) {
+          return false;
+        }
+        if (findingFilter !== "all" && f.severity !== findingFilter) return false;
+        if (findingStatusFilter !== "all" && f.status !== findingStatusFilter) return false;
+        if (!kw) return true;
+        return (
+          `#${f.id}`.includes(kw) ||
+          (f.title || "").toLowerCase().includes(kw) ||
+          (f.vuln_type || "").toLowerCase().includes(kw) ||
+          (f.summary || "").toLowerCase().includes(kw) ||
+          (f.domain || "").toLowerCase().includes(kw) ||
+          (f.verifier_id || "").toLowerCase().includes(kw) ||
+          item.category.label.toLowerCase().includes(kw)
+        );
+      })
+      .map((item) => item.finding);
+  }, [bucketFiltered, findingCategoryFilter, findingFilter, findingStatusFilter, findingSearch]);
+
+  useEffect(() => {
+    setVisibleFindingCap(80);
+  }, [findingCategoryFilter, findingLivenessFilter, findingFilter, findingStatusFilter, findingSearch]);
+
+  const toggleFindingChecked = (fid: number) => {
+    setCheckedFindingIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(fid)) next.delete(fid);
+      else next.add(fid);
+      return next;
     });
-  }, [findings, findingFilter, findingStatusFilter, findingLivenessFilter, findingSearch]);
+  };
+
+  const handleTriggerFindingChat = async (picked: Finding[]) => {
+    if (!onStartFindingConversation || picked.length === 0) return;
+    setStartingChatBusy(true);
+    try {
+      await onStartFindingConversation(
+        picked.map((f) => f.id),
+        {
+          title: buildFindingSessionTitle(picked),
+          agentKey: chatAgentKey || "dispatcher",
+        }
+      );
+      setCheckedFindingIds(new Set());
+    } finally {
+      setStartingChatBusy(false);
+    }
+  };
+
+  const handleStartChatWithChecked = async () => {
+    const picked = findings.filter((f) => checkedFindingIds.has(f.id));
+    await handleTriggerFindingChat(picked);
+  };
 
   const selectedFinding = useMemo(
     () => findings.find((f) => f.id === selectedFindingId) || null,
@@ -632,6 +740,18 @@ export function ReportsPage({
           <div className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-hairline)]">
             <button
               type="button"
+              onClick={() => setTab("findings")}
+              className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                tab === "findings"
+                  ? "bg-[var(--bg-surface)] text-slate-900 dark:text-[#F3F1EC] shadow-sm"
+                  : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+              }`}
+            >
+              <Bug className="w-3.5 h-3.5" />
+              <span>战果与漏洞分类 ({findings.length})</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setTab("plain")}
               className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
                 tab === "plain"
@@ -641,18 +761,6 @@ export function ReportsPage({
             >
               <FileText className="w-3.5 h-3.5" />
               <span>战利品简报 ({counts.total})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("findings")}
-              className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                tab === "findings"
-                  ? "bg-[var(--bg-surface)] text-slate-900 dark:text-[#F3F1EC] shadow-sm"
-                  : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
-              }`}
-            >
-              <Bug className="w-3.5 h-3.5" />
-              <span>漏洞与复测 ({findings.length})</span>
             </button>
           </div>
 
@@ -826,11 +934,38 @@ export function ReportsPage({
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    {onStartFindingConversation &&
+                      (() => {
+                        const reportFindingIds = Array.from(
+                          new Set(
+                            (selectedReport.loot_items ?? [])
+                              .map((it) => it.finding_id)
+                              .filter((id): id is number => typeof id === "number" && id > 0)
+                          )
+                        );
+                        if (reportFindingIds.length === 0) return null;
+                        return (
+                          <button
+                            type="button"
+                            disabled={startingChatBusy}
+                            onClick={() =>
+                              void onStartFindingConversation(reportFindingIds, {
+                                title: `简报战果 · ${selectedReport.title.slice(0, 26)}`,
+                                agentKey: chatAgentKey || "dispatcher",
+                              })
+                            }
+                            className="sg-btn-primary text-xs px-2.5 py-1.5"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>围绕 {reportFindingIds.length} 条战利品开启对话</span>
+                          </button>
+                        );
+                      })()}
                     <button
                       type="button"
                       disabled={refreshReportBusy}
                       onClick={() => handleRefreshSelectedReportWithRetest(selectedReport)}
-                      className="sg-btn-primary text-xs px-2.5 py-1.5"
+                      className="sg-btn-secondary text-xs px-2.5 py-1.5"
                     >
                       <RotateCcw className={`w-3.5 h-3.5 ${refreshReportBusy ? "animate-spin" : ""}`} />
                       <span>{refreshReportBusy ? "复测中..." : "复测并刷新简报"}</span>
@@ -990,6 +1125,22 @@ export function ReportsPage({
                               </div>
 
                               <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                                {item.finding_id && onStartFindingConversation ? (
+                                  <button
+                                    type="button"
+                                    disabled={startingChatBusy}
+                                    onClick={() =>
+                                      void onStartFindingConversation([item.finding_id!], {
+                                        title: `战果深挖 · #${item.finding_id} ${(item.title || "战利品").slice(0, 26)}`,
+                                        agentKey: chatAgentKey || "dispatcher",
+                                      })
+                                    }
+                                    className="sg-btn-primary text-xs px-2.5 py-1"
+                                  >
+                                    <MessageSquare className="w-3 h-3" />
+                                    <span>围绕此战果对话</span>
+                                  </button>
+                                ) : null}
                                 {item.finding_id ? (
                                   <button
                                     type="button"
@@ -1131,156 +1282,387 @@ export function ReportsPage({
         </div>
       )}
 
-      {/* Secondary Tab: Findings & Retest */}
+      {/* Primary Tab: Fine-Grained Findings & Loot Classification */}
       {tab === "findings" && (
-        <div className="space-y-4 min-w-0">
+        <div className="space-y-4 min-w-0 pb-16">
           <FunnelStrip funnel={funnelStats} />
-          <div className="sg-card p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {[
-                { key: "all", label: `全部 (${findings.length})` },
-                { key: "critical", label: "严重" },
-                { key: "high", label: "高危" },
-                { key: "medium", label: "中危" },
-                { key: "low", label: "低危" },
-                { key: "info", label: "信息" },
-              ].map((s) => (
-                <button
-                  key={s.key}
-                  type="button"
-                  onClick={() => setFindingFilter(s.key)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                    findingFilter === s.key
-                      ? "bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F]"
-                      : "text-slate-500 dark:text-slate-400 hover:bg-[var(--bg-subtle)]"
-                  }`}
-                >
-                  {s.label}
-                </button>
-              ))}
-              <select
-                aria-label="按处置状态筛选"
-                className="sg-input w-auto py-1 text-xs ml-1"
-                value={findingStatusFilter}
-                onChange={(e) => setFindingStatusFilter(e.target.value)}
-              >
-                <option value="all">全部状态</option>
-                <option value="open">待确认 (open)</option>
-                <option value="confirmed">已确认 (confirmed)</option>
-                <option value="fixed">已修复 (fixed)</option>
-                <option value="false_positive">误报 (fp)</option>
-                <option value="ignored">已忽略</option>
-              </select>
-              <select
-                aria-label="按验证活体筛选"
-                className="sg-input w-auto py-1 text-xs"
-                value={findingLivenessFilter}
-                onChange={(e) => setFindingLivenessFilter(e.target.value)}
-              >
-                <option value="all">全部漏斗层</option>
-                <option value="live">仅实测活体 (LIVE)</option>
-                <option value="pending">待验 / 待复核</option>
-                <option value="dead">已过滤死链 / 无额</option>
-              </select>
-            </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              <input
-                type="search"
-                className="sg-input text-xs py-1.5 w-full sm:w-52"
-                placeholder="搜索标题 / 类型 / 摘要..."
-                value={findingSearch}
-                onChange={(e) => setFindingSearch(e.target.value)}
-              />
-              <button
-                type="button"
-                onClick={loadFindings}
-                className="sg-btn-secondary text-xs px-2.5 py-1.5"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingFindings ? "animate-spin" : ""}`} />
-                <span>刷新</span>
-              </button>
-              {(["sarif", "html", "markdown"] as const).map((fmt) => (
+          {/* Multi-Dimensional Classification & Filter Workbench */}
+          <div className="sg-card p-3.5 space-y-3">
+            {/* Row 1: Quality Funnel Bucket Tabs + Search + Export */}
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+              <div className="inline-flex items-center gap-1 flex-wrap p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+                {(
+                  [
+                    { key: "active", label: "有效战果", count: funnelCounts.active, accent: "" },
+                    {
+                      key: "live",
+                      label: "实测活体 LIVE",
+                      count: funnelCounts.live,
+                      accent: "text-emerald-700 dark:text-emerald-300",
+                    },
+                    { key: "review", label: "待复核候选", count: funnelCounts.review, accent: "" },
+                    { key: "dead", label: "已过滤死链/无额", count: funnelCounts.dead, accent: "" },
+                    { key: "all", label: "全部记录", count: funnelCounts.all, accent: "" },
+                  ] as const
+                ).map((b) => {
+                  const active = findingLivenessFilter === b.key;
+                  return (
+                    <button
+                      key={b.key}
+                      type="button"
+                      onClick={() => setFindingLivenessFilter(b.key)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                        active
+                          ? "bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F] shadow-sm"
+                          : `text-slate-600 dark:text-slate-300 hover:bg-[var(--bg-surface)]/70 ${b.accent}`
+                      }`}
+                    >
+                      <span>{b.label}</span>
+                      <span
+                        className={`font-mono text-[10.5px] tabular-nums ${
+                          active ? "opacity-80" : "text-slate-400"
+                        }`}
+                      >
+                        {b.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <input
+                  type="search"
+                  className="sg-input text-xs py-1.5 w-full sm:w-56"
+                  placeholder="搜索 #ID / 标题 / 验证器 / 分类..."
+                  value={findingSearch}
+                  onChange={(e) => setFindingSearch(e.target.value)}
+                />
                 <button
-                  key={fmt}
                   type="button"
-                  onClick={() => handleExportFindings(fmt)}
+                  onClick={loadFindings}
                   className="sg-btn-secondary text-xs px-2.5 py-1.5"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>导出 {fmt.toUpperCase()}</span>
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingFindings ? "animate-spin" : ""}`} />
+                  <span>刷新</span>
                 </button>
-              ))}
+                {(["sarif", "html", "markdown"] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => handleExportFindings(fmt)}
+                    className="sg-btn-secondary text-xs px-2 py-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{fmt.toUpperCase()}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Row 2: Fine-Grained 8-Category Operational Taxonomy Facets */}
+            <div className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="sg-kicker">精细化战果分类</span>
+                {findingCategoryFilter !== "all" && (
+                  <button
+                    type="button"
+                    onClick={() => setFindingCategoryFilter("all")}
+                    className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 underline"
+                  >
+                    重置分类
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFindingCategoryFilter("all")}
+                  className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                    findingCategoryFilter === "all"
+                      ? "bg-[#141413] text-[#FAF8F4] border-[#141413] dark:bg-[#F3F1EC] dark:text-[#11100F] dark:border-[#F3F1EC]"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-slate-700 dark:text-slate-200 hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <span>全部分类</span>
+                  <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
+                    {bucketFiltered.length}
+                  </span>
+                </button>
+                {FINDING_CATEGORIES.map((cat) => {
+                  const stat = categoryCounts[cat.id] ?? { total: 0, live: 0 };
+                  const active = findingCategoryFilter === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() =>
+                        setFindingCategoryFilter(active ? "all" : cat.id)
+                      }
+                      title={cat.description}
+                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                        active
+                          ? "bg-[#141413] text-[#FAF8F4] border-[#141413] dark:bg-[#F3F1EC] dark:text-[#11100F] dark:border-[#F3F1EC]"
+                          : stat.total === 0
+                          ? "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/40 text-slate-400 dark:text-slate-500"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-slate-700 dark:text-slate-200 hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      <span>{cat.label}</span>
+                      <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
+                        {stat.total}
+                      </span>
+                      {stat.live > 0 && (
+                        <span
+                          className={`px-1 py-0.2 rounded text-[9.5px] font-mono font-semibold ${
+                            active
+                              ? "bg-emerald-500/25 text-emerald-300 dark:text-emerald-700"
+                              : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                          }`}
+                        >
+                          {stat.live} LIVE
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Row 3: Severity & Disposition Segmented Filters */}
+            <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className="text-[11px] text-slate-400 mr-1">严重度:</span>
+                {[
+                  { key: "all", label: "全部" },
+                  { key: "critical", label: "严重" },
+                  { key: "high", label: "高危" },
+                  { key: "medium", label: "中危" },
+                  { key: "low", label: "低危" },
+                  { key: "info", label: "信息" },
+                ].map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    onClick={() => setFindingFilter(s.key)}
+                    className={`px-2 py-0.5 rounded-md text-[11.5px] font-medium transition-colors ${
+                      findingFilter === s.key
+                        ? "bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F]"
+                        : "text-slate-500 dark:text-slate-400 hover:bg-[var(--bg-subtle)]"
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className="text-[11px] text-slate-400 mr-1">处置:</span>
+                {[
+                  { key: "all", label: "全部" },
+                  { key: "open", label: "待确认" },
+                  { key: "confirmed", label: "已确认" },
+                  { key: "fixed", label: "已修复" },
+                  { key: "false_positive", label: "误报" },
+                ].map((st) => (
+                  <button
+                    key={st.key}
+                    type="button"
+                    onClick={() => setFindingStatusFilter(st.key)}
+                    className={`px-2 py-0.5 rounded-md text-[11.5px] font-medium transition-colors ${
+                      findingStatusFilter === st.key
+                        ? "bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F]"
+                        : "text-slate-500 dark:text-slate-400 hover:bg-[var(--bg-subtle)]"
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-w-0">
-            {/* Findings List */}
-            <div className="lg:col-span-5 sg-card p-3 space-y-2 max-h-[68vh] overflow-y-auto min-w-0">
-              {filteredFindings.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-400">
-                  暂无漏洞记录
+            {/* Checkable Findings List */}
+            <div className="lg:col-span-5 sg-card p-3 flex flex-col gap-2 max-h-[72vh] min-w-0">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)] shrink-0 text-[11.5px]">
+                <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                  <span className="font-medium tabular-nums">
+                    命中 {filteredFindings.length} 条
+                  </span>
+                  {checkedFindingIds.size > 0 && (
+                    <span className="px-1.5 py-0.2 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-[10.5px] font-semibold">
+                      已选 {checkedFindingIds.size}
+                    </span>
+                  )}
                 </div>
-              ) : (
-                filteredFindings.map((f) => {
-                  const active = f.id === selectedFindingId;
-                  const sev = RISK_BADGE[f.severity] || RISK_BADGE.info;
-                  return (
+                <div className="flex items-center gap-2">
+                  {filteredFindings.length > 0 && (
                     <button
-                      key={f.id}
                       type="button"
                       onClick={() => {
-                        setSelectedFindingId(f.id);
-                        setConfirmDeleteFindingId(null);
+                        const slice = filteredFindings.slice(0, 20);
+                        const allIn = slice.every((f) => checkedFindingIds.has(f.id));
+                        if (allIn) {
+                          setCheckedFindingIds(new Set());
+                        } else {
+                          setCheckedFindingIds(new Set(slice.map((f) => f.id)));
+                        }
                       }}
-                      className={`w-full text-left p-3 rounded-xl border transition-all ${
-                        active
-                          ? "border-[#1A1917]/75 bg-[#EEEAE0] dark:border-[#E8E2D6]/60 dark:bg-[#24221F]"
-                          : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-[#FCFBF8] dark:bg-[#151412]"
-                      }`}
+                      className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:underline"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="font-semibold text-sm text-slate-900 dark:text-slate-100 line-clamp-2">
-                          {f.title}
-                        </span>
-                        <span className={`px-1.5 py-0.5 text-[11px] rounded border shrink-0 ${sev.cls}`}>
-                          {sev.label}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 mt-2 text-[11px] text-slate-400">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {f.liveness && (
-                            <span
-                              className={`px-1.5 py-0.2 rounded border text-[10px] font-mono font-medium ${
-                                (LIVENESS_BADGE[f.liveness] || LIVENESS_BADGE.unverified).cls
-                              }`}
-                            >
-                              {f.value_tier ? `${f.value_tier} · ` : ""}
-                              {(LIVENESS_BADGE[f.liveness] || LIVENESS_BADGE.unverified).label}
-                            </span>
-                          )}
-                          {f.domain && f.domain !== "general" && (
-                            <span className="px-1.5 py-0.2 rounded bg-[var(--bg-subtle)] text-[10px] font-mono text-slate-600 dark:text-slate-300">
-                              {f.domain}
-                            </span>
-                          )}
-                          <span className="font-mono text-slate-500 dark:text-slate-300">
-                            {f.vuln_type || "finding"}
-                          </span>
-                        </div>
-                        <span>{formatTimeAgo(f.created_at)}</span>
-                      </div>
+                      {checkedFindingIds.size > 0 ? "清空勾选" : "勾选前 20 条"}
                     </button>
-                  );
-                })
-              )}
+                  )}
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto space-y-2 pr-0.5 min-h-0">
+                {loadingFindings && findings.length === 0 ? (
+                  <SkeletonList rows={6} />
+                ) : filteredFindings.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-slate-400">
+                    当前分类下暂无匹配战果或漏洞记录
+                  </div>
+                ) : (
+                  <>
+                    {filteredFindings.slice(0, visibleFindingCap).map((f) => {
+                      const active = f.id === selectedFindingId;
+                      const checked = checkedFindingIds.has(f.id);
+                      const sev = RISK_BADGE[f.severity] || RISK_BADGE.info;
+                      const cat = classifyFinding(f);
+                      const valChips = extractValuationChips(f);
+                      return (
+                        <div
+                          key={f.id}
+                          onClick={() => {
+                            setSelectedFindingId(f.id);
+                            setConfirmDeleteFindingId(null);
+                          }}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setSelectedFindingId(f.id);
+                              setConfirmDeleteFindingId(null);
+                            }
+                          }}
+                          className={`group relative w-full text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                            active
+                              ? "border-[#1A1917]/75 bg-[#EEEAE0] dark:border-[#E8E2D6]/60 dark:bg-[#24221F]"
+                              : checked
+                              ? "border-emerald-500/50 bg-emerald-500/[0.04] dark:bg-emerald-500/[0.08]"
+                              : "border-[var(--border-hairline)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => toggleFindingChecked(f.id)}
+                              aria-label={`选择战果 #${f.id} 开启对话`}
+                              className="mt-1 h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 accent-emerald-600 shrink-0 cursor-pointer"
+                            />
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="font-semibold text-[13px] text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
+                                  <span className="font-mono text-slate-400 font-normal mr-1">
+                                    #{f.id}
+                                  </span>
+                                  {f.title}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 text-[10.5px] rounded border shrink-0 ${sev.cls}`}
+                                >
+                                  {sev.label}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap text-[10.5px]">
+                                <span
+                                  className={`px-1.5 py-0.2 rounded border font-medium ${cat.tone}`}
+                                >
+                                  {cat.shortLabel}
+                                </span>
+                                {f.liveness && (
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded border font-mono font-medium ${
+                                      (LIVENESS_BADGE[f.liveness] || LIVENESS_BADGE.unverified).cls
+                                    }`}
+                                  >
+                                    {f.value_tier ? `${f.value_tier} · ` : ""}
+                                    {(LIVENESS_BADGE[f.liveness] || LIVENESS_BADGE.unverified).label}
+                                  </span>
+                                )}
+                                {valChips.slice(0, 2).map((chip, idx) => (
+                                  <span
+                                    key={idx}
+                                    className={`px-1.5 py-0.2 rounded font-mono ${
+                                      chip.tone === "emerald"
+                                        ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-semibold"
+                                        : chip.tone === "amber"
+                                        ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                                        : chip.tone === "sky"
+                                        ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                        : "bg-[var(--bg-subtle)] text-slate-500 dark:text-slate-400"
+                                    }`}
+                                  >
+                                    {chip.label}
+                                  </span>
+                                ))}
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-400">
+                                <span className="font-mono truncate">
+                                  {f.vuln_type || f.domain || "finding"}
+                                  {f.task_id ? ` · Task #${f.task_id}` : ""}
+                                </span>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {onStartFindingConversation && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleTriggerFindingChat([f]);
+                                      }}
+                                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F] text-[10px] font-medium transition-opacity"
+                                      title="围绕该战果立即开启专项对话"
+                                    >
+                                      <MessageSquare className="w-2.5 h-2.5" />
+                                      <span>对话</span>
+                                    </button>
+                                  )}
+                                  <span>{formatTimeAgo(f.created_at)}</span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {filteredFindings.length > visibleFindingCap && (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleFindingCap((n) => n + 100)}
+                        className="w-full py-2 rounded-lg border border-dashed border-[var(--border-strong)] text-xs text-slate-600 dark:text-slate-300 hover:bg-[var(--bg-subtle)] transition-colors"
+                      >
+                        加载更多（剩余 {filteredFindings.length - visibleFindingCap} 条）
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
 
-            {/* Finding Detail + Retest + PoC */}
+            {/* Finding Detail + Retest + PoC + Start Conversation */}
             <div className="lg:col-span-7 sg-card p-4 sm:p-5 min-w-0">
               {!selectedFinding ? (
                 <div className="py-16 text-center text-sm text-slate-400">
-                  在左侧选择一个漏洞查看证据、PoC 与复测记录
+                  在左侧选择一个战果或漏洞查看证据、PoC 与复测记录
                 </div>
               ) : (
                 <div className="space-y-4 min-w-0">
@@ -1294,6 +1676,16 @@ export function ReportsPage({
                         >
                           {(RISK_BADGE[selectedFinding.severity] || RISK_BADGE.info).label}
                         </span>
+                        {(() => {
+                          const cat = classifyFinding(selectedFinding);
+                          return (
+                            <span
+                              className={`px-2 py-0.5 text-xs rounded border font-medium ${cat.tone}`}
+                            >
+                              {cat.label}
+                            </span>
+                          );
+                        })()}
                         <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
                           #{selectedFinding.id} · {selectedFinding.vuln_type}
                         </span>
@@ -1307,6 +1699,19 @@ export function ReportsPage({
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap shrink-0">
+                      {onStartFindingConversation && (
+                        <button
+                          type="button"
+                          disabled={startingChatBusy}
+                          onClick={() => void handleTriggerFindingChat([selectedFinding])}
+                          className="sg-btn-primary text-xs px-3 py-1.5"
+                          title="带着该战果的完整证据、估值和验活工具开启专项 Agent 对话"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>{startingChatBusy ? "创建中..." : "围绕此战果开启对话"}</span>
+                        </button>
+                      )}
+
                       <select
                         value={selectedFinding.status}
                         onChange={(e) => handlePatchFindingStatus(selectedFinding.id, e.target.value)}
@@ -1345,10 +1750,10 @@ export function ReportsPage({
                         type="button"
                         disabled={deepening}
                         onClick={() => handleDeepenFinding(selectedFinding)}
-                        className="sg-btn-primary text-xs px-2.5 py-1.5"
+                        className="sg-btn-secondary text-xs px-2.5 py-1.5"
                       >
                         <ArrowRight className="w-3.5 h-3.5" />
-                        <span>{deepening ? "派发中..." : "在任务中续跑深挖"}</span>
+                        <span>{deepening ? "派发中..." : "任务续跑深挖"}</span>
                       </button>
 
                       {confirmDeleteFindingId === selectedFinding.id ? (
@@ -1571,6 +1976,61 @@ export function ReportsPage({
               )}
             </div>
           </div>
+
+          {/* Floating Multi-Select Finding Conversation Bar */}
+          {onStartFindingConversation && checkedFindingIds.size > 0 && (
+            <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-2rem)] max-w-2xl rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 backdrop-blur-md shadow-2xl px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-xs font-bold shrink-0">
+                  {checkedFindingIds.size}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-[#F3F1EC]">
+                    已选定 {checkedFindingIds.size} 条战果
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    将携带完整证据、估值与验活工具开启专项 Agent 对话
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                {enabledAgents.length > 0 && (
+                  <select
+                    value={chatAgentKey}
+                    onChange={(e) => setChatAgentKey(e.target.value)}
+                    aria-label="选择专项对话 Agent"
+                    className="sg-input py-1 px-2 text-xs w-auto"
+                  >
+                    {enabledAgents.map((ag) => (
+                      <option key={ag.key} value={ag.key}>
+                        @{ag.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCheckedFindingIds(new Set())}
+                  className="sg-btn-secondary text-xs px-2.5 py-1.5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>清空</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={startingChatBusy}
+                  onClick={() => void handleStartChatWithChecked()}
+                  className="sg-btn-primary text-xs px-3 py-1.5"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>
+                    {startingChatBusy ? "创建会话中..." : "针对选中战果开启对话 →"}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

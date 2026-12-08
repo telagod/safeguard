@@ -23,4 +23,5 @@ export const qk = {
   taskConversation: (tid: number | null) =>
     ["task", tid, "conversation"] as const,
   convMessages: (cid: number | null) => ["conversation", cid, "messages"] as const,
+  convFindings: (idsKey: string) => ["conversation", "findings", idsKey] as const,
 };

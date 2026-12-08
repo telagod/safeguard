@@ -14,6 +14,7 @@ pub struct FindingsQuery {
     pub task_id: Option<i64>,
     pub limit: Option<usize>,
     pub brief: Option<String>,
+    pub ids: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -59,7 +60,36 @@ pub async fn list(
         .brief
         .as_deref()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let parsed_ids: Vec<i64> = q
+        .ids
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .filter_map(|s| s.trim().parse::<i64>().ok())
+                .filter(|&n| n > 0)
+                .collect()
+        })
+        .unwrap_or_default();
     let storage = state.storage.clone();
+    if !parsed_ids.is_empty() {
+        return match tokio::task::spawn_blocking(move || {
+            storage.list_findings_by_ids(&parsed_ids, is_brief)
+        })
+        .await
+        {
+            Ok(Ok(items)) => Json(json!({ "items": items })).into_response(),
+            Ok(Err(e)) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        };
+    }
     if is_brief {
         match tokio::task::spawn_blocking(move || {
             Ok::<_, safeguard_storage::StorageError>((
