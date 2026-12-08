@@ -1,0 +1,679 @@
+import { Dispatch, FormEvent, MutableRefObject, SetStateAction, useCallback, useState } from "react";
+import { UseMutationResult } from "@tanstack/react-query";
+import { ComposerContextRef, MissionFeedTab } from "../components/MissionTimeline";
+import { SteerTargetInfo } from "../components/SwarmPulseStrip";
+import { api } from "../lib/api";
+import { qk, queryClient } from "../lib/queryClient";
+import { ComposerSendMode } from "../stores/commandStore";
+import {
+  ActionReport,
+  Conversation,
+  ConversationMessage,
+  Task,
+  TaskActivityItem,
+  ToolTraceEntry,
+} from "../types";
+import { mergeActivityLists, refreshTaskActivityIncremental } from "./useCommandData";
+
+interface CommandActionsArgs {
+  allTasks: Task[];
+  selectedTask: Task | null;
+  selectedTaskId: number | null;
+  activeConvId: number | null;
+  selectedAgentKey: string;
+  activeConvAgent: string;
+  taskSendMode: ComposerSendMode;
+  steerTarget: SteerTargetInfo | null;
+  contextRef: ComposerContextRef | null;
+  feedTab: MissionFeedTab;
+  chatInput: string;
+  newGoalText: string;
+  workerEdits: Record<number, string>;
+  setChatInput: (v: string) => void;
+  setNewGoalText: (v: string) => void;
+  setShowMentions: (v: boolean) => void;
+  setMessages: Dispatch<SetStateAction<ConversationMessage[]>>;
+  setActiveConvId: (id: number | null) => void;
+  setSelectedAgentKey: (k: string) => void;
+  setActiveConvAgent: (k: string) => void;
+  setTaskSendMode: (m: ComposerSendMode) => void;
+  setSteerTarget: (t: SteerTargetInfo | null) => void;
+  setContextRef: (c: ComposerContextRef | null) => void;
+  setFeedTab: (t: MissionFeedTab) => void;
+  bumpScroll: () => void;
+  selectedTaskIdRef: MutableRefObject<number | null>;
+  selectedTaskRef: MutableRefObject<Task | null>;
+  activeGlobalConvRef: MutableRefObject<Conversation | null>;
+  skipNextConvMsgFetchRef: MutableRefObject<number | null>;
+  inFlightSendConvRef: MutableRefObject<number | null>;
+  msgFetchSeqRef: MutableRefObject<number>;
+  loadTaskConversation: (tid: number) => Promise<void>;
+  handleSetTaskArchived: (tid: number, nextArchived: boolean) => void;
+  handleSetConvArchived: (convId: number, nextArchived: boolean) => void;
+  updateWorkersMut: UseMutationResult<
+    Task,
+    Error,
+    { tid: number; maxWorkers: number },
+    unknown
+  >;
+  onRefresh: () => void;
+  notify: (kind: "success" | "error" | "info", msg: string) => void;
+}
+
+/** Encapsulates Command Center imperative actions, chat submission, steering & slash commands. */
+export function useCommandActions(args: CommandActionsArgs) {
+  const {
+    allTasks,
+    selectedTask,
+    selectedTaskId,
+    activeConvId,
+    selectedAgentKey,
+    activeConvAgent,
+    taskSendMode,
+    steerTarget,
+    contextRef,
+    feedTab,
+    chatInput,
+    newGoalText,
+    workerEdits,
+    setChatInput,
+    setNewGoalText,
+    setShowMentions,
+    setMessages,
+    setActiveConvId,
+    setSelectedAgentKey,
+    setActiveConvAgent,
+    setTaskSendMode,
+    setSteerTarget,
+    setContextRef,
+    setFeedTab,
+    bumpScroll,
+    selectedTaskIdRef,
+    selectedTaskRef,
+    activeGlobalConvRef,
+    skipNextConvMsgFetchRef,
+    inFlightSendConvRef,
+    msgFetchSeqRef,
+    loadTaskConversation,
+    handleSetTaskArchived,
+    handleSetConvArchived,
+    updateWorkersMut,
+    onRefresh,
+    notify,
+  } = args;
+
+  const [sending, setSending] = useState(false);
+  const [continuingTask, setContinuingTask] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [addingGoal, setAddingGoal] = useState(false);
+  const [retestingFid, setRetestingFid] = useState<number | null>(null);
+  const [genReportBusy, setGenReportBusy] = useState(false);
+
+  const handleTaskAction = useCallback(
+    async (tid: number, action: "pause" | "resume" | "stop") => {
+      try {
+        if (action === "resume") {
+          await api.post(`/tasks/${tid}/continue`, { message: "" });
+        } else {
+          await api.post(`/tasks/${tid}/control`, { action });
+        }
+        notify(
+          "info",
+          action === "pause"
+            ? `任务 #${tid} 已暂停`
+            : action === "stop"
+            ? `任务 #${tid} 已停止`
+            : `任务 #${tid} 已唤醒并继续运行`
+        );
+        await queryClient.invalidateQueries({ queryKey: qk.tasks });
+        if (selectedTaskIdRef.current === tid) {
+          void queryClient.invalidateQueries({ queryKey: qk.taskOverview(tid) });
+          void refreshTaskActivityIncremental(tid);
+          void loadTaskConversation(tid);
+        }
+        onRefresh();
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "操作失败");
+      }
+    },
+    [selectedTaskIdRef, loadTaskConversation, onRefresh, notify]
+  );
+
+  const handleContinueTask = useCallback(
+    async (tid: number, messageText?: string) => {
+      if (continuingTask || sending) return;
+      setContinuingTask(true);
+      setShowMentions(false);
+      try {
+        const msg = (messageText ?? "").trim();
+        const res = await api.post<{
+          task: Task;
+          previous_status: string;
+          conversation: Conversation;
+        }>(`/tasks/${tid}/continue`, {
+          message: msg,
+          agent_key: activeConvAgent,
+          conversation_id: activeConvId,
+        });
+        if (messageText !== undefined && messageText.trim() === chatInput.trim()) {
+          setChatInput("");
+        }
+        setContextRef(null);
+        notify(
+          "success",
+          `任务 #${tid} 已由「${res.previous_status}」切回运行中并唤醒执行`
+        );
+        if (feedTab === "loot") setFeedTab("all");
+        bumpScroll();
+        await queryClient.invalidateQueries({ queryKey: qk.tasks });
+        await queryClient.invalidateQueries({ queryKey: qk.taskOverview(tid) });
+        await refreshTaskActivityIncremental(tid);
+        await loadTaskConversation(tid);
+        onRefresh();
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "续跑任务失败");
+      } finally {
+        setContinuingTask(false);
+      }
+    },
+    [
+      continuingTask,
+      sending,
+      activeConvAgent,
+      activeConvId,
+      chatInput,
+      feedTab,
+      setShowMentions,
+      setChatInput,
+      setContextRef,
+      setFeedTab,
+      bumpScroll,
+      loadTaskConversation,
+      onRefresh,
+      notify,
+    ]
+  );
+
+  const handleSteerTargetSubmit = async (
+    tid: number,
+    target: SteerTargetInfo,
+    rawMessage: string
+  ) => {
+    const trimmed = rawMessage.trim();
+    if (!trimmed || sending || continuingTask) return;
+    setSending(true);
+    try {
+      const res = await api.post<{
+        delivered: boolean;
+        activity_id?: number;
+        worker?: string;
+      }>(`/tasks/${tid}/intents/${target.intentId}/steer`, {
+        message: trimmed,
+      });
+      if (res.delivered) {
+        setChatInput("");
+        setSteerTarget(null);
+        setContextRef(null);
+        if (feedTab === "loot" || feedTab === "stream") {
+          setFeedTab("all");
+        }
+        const optAct: TaskActivityItem = {
+          id: res.activity_id,
+          task_id: tid,
+          node_id: target.intentId,
+          worker: res.worker || target.worker,
+          kind: "steer_queued",
+          tool: "steer",
+          is_error: false,
+          summary: trimmed,
+          detail: trimmed,
+          created_at: Math.floor(Date.now() / 1000),
+        };
+        queryClient.setQueryData<TaskActivityItem[]>(
+          qk.taskActivity(tid),
+          (prev = []) => mergeActivityLists([optAct], prev, 150)
+        );
+        bumpScroll();
+        notify("success", `已向 ${target.worker} (#${target.intentId}) 排入定向纠偏`);
+      } else {
+        setSteerTarget(null);
+        setTaskSendMode("continue");
+        notify(
+          "info",
+          `${target.worker} (#${target.intentId}) 已不在运行态，已切换为战略纠偏，按回车可同步广播活跃 Worker`
+        );
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "定向纠偏失败");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSelectComposerAgent = async (nextAgentKey: string) => {
+    if (!selectedTaskId) {
+      setSelectedAgentKey(nextAgentKey);
+      if (activeConvId) {
+        try {
+          await api.patch(`/conversations/${activeConvId}`, {
+            agent_key: nextAgentKey,
+          });
+          void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    setActiveConvAgent(nextAgentKey);
+    if (!activeConvId) return;
+    try {
+      await api.patch(`/conversations/${activeConvId}`, {
+        agent_key: nextAgentKey,
+      });
+      notify("info", `当前任务对话已切换协同专家：@${nextAgentKey}`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "切换专家失败");
+    }
+  };
+
+  const handleSaveTaskWorkers = useCallback(
+    async (taskId: number, explicitValue?: number): Promise<boolean> => {
+      const parsed =
+        explicitValue ?? Number.parseInt((workerEdits[taskId] ?? "").trim(), 10);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 64) {
+        notify("error", "并发 Worker 数需为 1–64 的整数");
+        return false;
+      }
+      try {
+        await updateWorkersMut.mutateAsync({ tid: taskId, maxWorkers: parsed });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [workerEdits, updateWorkersMut, notify]
+  );
+
+  const handleBatchPauseRunning = async () => {
+    const ids = allTasks.filter((t) => t.status === "running").map((t) => t.id);
+    if (ids.length === 0) {
+      notify("info", "当前没有运行中任务");
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      const res = await api.post<{ ok_ids: number[]; errors: unknown[] }>(
+        "/tasks/control/batch",
+        { ids, action: "pause" }
+      );
+      notify("success", `已暂停 ${res.ok_ids?.length ?? 0} 个运行中任务`);
+      await queryClient.invalidateQueries({ queryKey: qk.tasks });
+      onRefresh();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "批量暂停失败");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const submitGoalText = useCallback(
+    async (tid: number, summaryText: string) => {
+      if (!summaryText.trim()) return;
+      setAddingGoal(true);
+      try {
+        await api.post(`/tasks/${tid}/goals`, { summary: summaryText.trim() });
+        setNewGoalText("");
+        notify("success", `已为任务 #${tid} 追加目标并唤醒运行`);
+        await queryClient.invalidateQueries({ queryKey: qk.tasks });
+        await queryClient.invalidateQueries({ queryKey: qk.taskOverview(tid) });
+        await refreshTaskActivityIncremental(tid);
+        onRefresh();
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "追加目标失败");
+      } finally {
+        setAddingGoal(false);
+      }
+    },
+    [setNewGoalText, onRefresh, notify]
+  );
+
+  const handleAddGoalAndRevive = useCallback(
+    async (e: FormEvent) => {
+      e.preventDefault();
+      const tid = selectedTaskIdRef.current;
+      if (!tid || !newGoalText.trim()) return;
+      await submitGoalText(tid, newGoalText.trim());
+    },
+    [selectedTaskIdRef, newGoalText, submitGoalText]
+  );
+
+  const handleRerunBlockedIntents = useCallback(async () => {
+    const tid = selectedTaskIdRef.current;
+    if (!tid) return;
+    try {
+      const res = await api.post<{ rerun_count: number }>(
+        `/tasks/${tid}/intents/rerun-blocked`,
+        {}
+      );
+      notify("success", `已重排队 ${res.rerun_count} 条阻塞意图`);
+      await queryClient.invalidateQueries({ queryKey: qk.taskOverview(tid) });
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "操作失败");
+    }
+  }, [selectedTaskIdRef, notify]);
+
+  const handleRerunSingleIntent = useCallback(
+    async (intentId: number) => {
+      const tid = selectedTaskIdRef.current;
+      if (!tid) return;
+      try {
+        await api.post(`/tasks/${tid}/intents/${intentId}/rerun`, {});
+        notify("success", `意图 #${intentId} 已重新入队`);
+        await queryClient.invalidateQueries({ queryKey: qk.taskOverview(tid) });
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "重排队失败");
+      }
+    },
+    [selectedTaskIdRef, notify]
+  );
+
+  const handleStopSingleIntent = useCallback(
+    async (intentId: number) => {
+      const tid = selectedTaskIdRef.current;
+      if (!tid) return;
+      try {
+        const res = await api.post<{ stopped: boolean }>(
+          `/tasks/${tid}/intents/${intentId}/stop`,
+          {}
+        );
+        notify(
+          "info",
+          res.stopped
+            ? `已发送终止信号给意图 #${intentId}`
+            : `意图 #${intentId} 当前已不在运行态`
+        );
+        await queryClient.invalidateQueries({ queryKey: qk.taskOverview(tid) });
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "终止失败");
+      }
+    },
+    [selectedTaskIdRef, notify]
+  );
+
+  const handleRetestInline = useCallback(
+    async (findingId: number) => {
+      setRetestingFid(findingId);
+      try {
+        const res = await api.post<{ verdict: string; summary: string }>(
+          `/findings/${findingId}/retests`,
+          { note: "控制台发起实时复测，完整明文验证可用性" }
+        );
+        notify(
+          "success",
+          `漏洞 #${findingId} 复测结论：${res.verdict || "completed"}`
+        );
+        const tid = selectedTaskIdRef.current;
+        if (tid) {
+          await queryClient.invalidateQueries({ queryKey: qk.taskLoot(tid) });
+        }
+        onRefresh();
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "复测失败");
+      } finally {
+        setRetestingFid(null);
+      }
+    },
+    [selectedTaskIdRef, onRefresh, notify]
+  );
+
+  const handleGenerateTaskLootReport = useCallback(async () => {
+    const tid = selectedTaskIdRef.current;
+    if (!tid) return;
+    setGenReportBusy(true);
+    try {
+      const rpt = await api.post<ActionReport>("/reports/generate", {
+        task_id: tid,
+        retest_candidates: true,
+        max_retests: 5,
+      });
+      notify("success", `已生成明文战利品简报「${rpt.title}」`);
+      await queryClient.invalidateQueries({ queryKey: qk.taskLoot(tid) });
+      onRefresh();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "生成战利品简报失败");
+    } finally {
+      setGenReportBusy(false);
+    }
+  }, [selectedTaskIdRef, onRefresh, notify]);
+
+  const handleExecuteSlashAction = useCallback(
+    async (rawCommand: string): Promise<boolean> => {
+      const trimmed = rawCommand.trim();
+      const [cmd, ...rest] = trimmed.split(/\s+/);
+      const arg = rest.join(" ").trim();
+      const tid = selectedTaskIdRef.current;
+
+      if (cmd === "/archive") {
+        setChatInput("");
+        const curTask = selectedTaskRef.current;
+        if (curTask) {
+          handleSetTaskArchived(curTask.id, !curTask.archived);
+          return true;
+        }
+        const curConv = activeGlobalConvRef.current;
+        if (curConv) {
+          handleSetConvArchived(curConv.id, !curConv.archived);
+          return true;
+        }
+        return false;
+      }
+
+      if (!tid) return false;
+      if (cmd === "/pause") {
+        await handleTaskAction(tid, "pause");
+        return true;
+      }
+      if (cmd === "/resume") {
+        await handleTaskAction(tid, "resume");
+        return true;
+      }
+      if (cmd === "/stop") {
+        await handleTaskAction(tid, "stop");
+        return true;
+      }
+      if (cmd === "/rerun") {
+        await handleRerunBlockedIntents();
+        return true;
+      }
+      if (cmd === "/report") {
+        setFeedTab("loot");
+        await handleGenerateTaskLootReport();
+        return true;
+      }
+      if (cmd === "/goal" && arg) {
+        setChatInput("");
+        await submitGoalText(tid, arg);
+        return true;
+      }
+      if (cmd === "/workers" && arg) {
+        const n = Number.parseInt(arg, 10);
+        setChatInput("");
+        await handleSaveTaskWorkers(tid, n);
+        return true;
+      }
+      return false;
+    },
+    [
+      selectedTaskIdRef,
+      selectedTaskRef,
+      activeGlobalConvRef,
+      setChatInput,
+      setFeedTab,
+      handleSetTaskArchived,
+      handleSetConvArchived,
+      handleTaskAction,
+      handleRerunBlockedIntents,
+      handleGenerateTaskLootReport,
+      submitGoalText,
+      handleSaveTaskWorkers,
+    ]
+  );
+
+  const sendMessage = async (textOverride?: string) => {
+    const content = (textOverride ?? chatInput).trim();
+    if (!content || sending || continuingTask) return;
+    setSending(true);
+    setShowMentions(false);
+
+    let convId = activeConvId;
+    try {
+      if (!convId) {
+        if (selectedTaskId) {
+          const ens = await api.post<{ conversation: Conversation }>(
+            `/tasks/${selectedTaskId}/conversation`,
+            { agent_key: activeConvAgent }
+          );
+          convId = ens.conversation.id;
+          setActiveConvId(convId);
+        } else {
+          const conv = await api.post<Conversation>("/conversations", {
+            title: content.slice(0, 28),
+            agent_key: selectedAgentKey,
+          });
+          convId = conv.id;
+          skipNextConvMsgFetchRef.current = convId;
+          setActiveConvId(convId);
+        }
+      }
+
+      inFlightSendConvRef.current = convId;
+      msgFetchSeqRef.current += 1;
+
+      const optNow = Math.floor(Date.now() / 1000);
+      const optimisticUser: ConversationMessage = {
+        id: Date.now(),
+        conversation_id: convId,
+        role: "user",
+        content,
+        created_at: optNow,
+      };
+      setMessages((prev) => [...prev, optimisticUser]);
+      if (!textOverride) setChatInput("");
+      setContextRef(null);
+      if (selectedTaskId && (feedTab === "loot" || feedTab === "stream")) {
+        setFeedTab("chat");
+      }
+      bumpScroll();
+
+      if (selectedTaskId) {
+        queryClient.setQueryData<Task[]>(qk.tasks, (old = []) =>
+          old.map((t) =>
+            t.id === selectedTaskId
+              ? {
+                  ...t,
+                  archived: false,
+                  archived_at: null,
+                  updated_at: Math.max(t.updated_at || 0, optNow),
+                  last_active_at: Math.max(t.last_active_at || 0, optNow),
+                }
+              : t
+          )
+        );
+      } else {
+        queryClient.setQueryData<Conversation[]>(
+          qk.globalConversations,
+          (old = []) =>
+            old.map((c) =>
+              c.id === convId
+                ? {
+                    ...c,
+                    archived: false,
+                    archived_at: null,
+                    updated_at: Math.max(c.updated_at || 0, optNow),
+                  }
+                : c
+            )
+        );
+      }
+
+      const res = await api.post<{
+        user_message: ConversationMessage;
+        assistant_message: ConversationMessage;
+        tool_calls?: ToolTraceEntry[];
+      }>(`/conversations/${convId}/messages`, { content });
+
+      setMessages((prev) => [
+        ...prev.filter((m) => m.id !== optimisticUser.id),
+        res.user_message,
+        {
+          ...res.assistant_message,
+          tool_calls: res.tool_calls || res.assistant_message.tool_calls || [],
+        },
+      ]);
+      bumpScroll();
+      if (selectedTaskId) {
+        void queryClient.invalidateQueries({ queryKey: qk.tasks });
+        void refreshTaskActivityIncremental(selectedTaskId);
+      } else {
+        void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
+      }
+      onRefresh();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "发送失败");
+    } finally {
+      if (inFlightSendConvRef.current === convId) {
+        inFlightSendConvRef.current = null;
+      }
+      setSending(false);
+    }
+  };
+
+  const handleComposerSubmit = async () => {
+    const raw = chatInput.trim();
+    if (!raw || sending || continuingTask) return;
+
+    if (raw.startsWith("/")) {
+      const handled = await handleExecuteSlashAction(raw);
+      if (handled) return;
+    }
+
+    const fullPayload = contextRef ? `${contextRef.prefixText}\n${raw}` : raw;
+
+    if (selectedTask && steerTarget) {
+      await handleSteerTargetSubmit(selectedTask.id, steerTarget, fullPayload);
+      return;
+    }
+
+    if (selectedTask && taskSendMode === "continue") {
+      await handleContinueTask(selectedTask.id, fullPayload);
+      return;
+    }
+
+    await sendMessage(fullPayload);
+    if (!steerTarget) setChatInput("");
+  };
+
+  return {
+    sending,
+    continuingTask,
+    batchBusy,
+    addingGoal,
+    retestingFid,
+    genReportBusy,
+    handleTaskAction,
+    handleContinueTask,
+    handleSelectComposerAgent,
+    handleSaveTaskWorkers,
+    handleBatchPauseRunning,
+    handleAddGoalAndRevive,
+    handleRerunBlockedIntents,
+    handleRerunSingleIntent,
+    handleStopSingleIntent,
+    handleRetestInline,
+    handleGenerateTaskLootReport,
+    handleExecuteSlashAction,
+    sendMessage,
+    handleComposerSubmit,
+  };
+}

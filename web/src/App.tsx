@@ -1,8 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { Toaster, toast } from "sonner";
 import { AppShell } from "./components/AppShell";
 import { AuthGate } from "./components/AuthGate";
-import { ToastItem, ToastList } from "./components/Toast";
 import { api, getToken, setToken, setUnauthorizedHandler, subscribeEvents } from "./lib/api";
+import { qk, queryClient } from "./lib/queryClient";
 import { CommandCenterPage } from "./pages/CommandCenterPage";
 import { DashboardSummary, PageId } from "./types";
 
@@ -59,19 +61,15 @@ export default function App() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [sseOnline, setSseOnline] = useState(false);
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const toastSeq = useRef(1);
 
   const notify = useCallback((kind: "success" | "error" | "info", message: string) => {
-    const id = toastSeq.current++;
-    setToasts((prev) => [...prev.slice(-4), { id, kind, message }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
-  }, []);
-
-  const dismissToast = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    if (kind === "error") {
+      toast.error(message);
+    } else if (kind === "success") {
+      toast.success(message);
+    } else {
+      toast.info(message);
+    }
   }, []);
 
   // Theme class sync
@@ -87,6 +85,7 @@ export default function App() {
   // Register global 401 handler
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      queryClient.clear();
       setAuthed(false);
       setSummary(null);
       setSseOnline(false);
@@ -154,6 +153,8 @@ export default function App() {
 
   const triggerRefresh = useCallback(() => {
     setRefreshSignal((n) => n + 1);
+    void queryClient.invalidateQueries({ queryKey: qk.tasks });
+    void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
     void loadSummary();
   }, [loadSummary]);
 
@@ -212,6 +213,7 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     setToken(null);
+    queryClient.clear();
     setAuthed(false);
     setSummary(null);
     setSseOnline(false);
@@ -226,9 +228,9 @@ export default function App() {
     );
   }
 
-  if (!authed) {
-    return (
-      <>
+  return (
+    <QueryClientProvider client={queryClient}>
+      {!authed ? (
         <AuthGate
           initialized={initialized}
           onSuccess={() => {
@@ -238,106 +240,100 @@ export default function App() {
             triggerRefresh();
           }}
         />
-        <ToastList items={toasts} onDismiss={dismissToast} />
-      </>
-    );
-  }
-
-  return (
-    <>
-      <AppShell
-        page={page}
-        onNavigate={navigate}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-        onRefresh={triggerRefresh}
-        onLogout={handleLogout}
-        unreadReports={summary?.reports?.unread ?? 0}
-        pendingEvolution={summary?.evolution?.pending_count ?? 0}
-        runningTasks={summary?.tasks?.running ?? 0}
-        sseOnline={sseOnline}
-        fullBleed={page === "command"}
-      >
-        {page === "command" && (
-          <CommandCenterPage
-            summary={summary}
-            refreshSignal={refreshSignal}
-            initialTaskId={focusTaskId}
-            onClearInitialTask={() => setFocusTaskId(null)}
-            onRefresh={triggerRefresh}
-            onNavigate={navigate}
-            onOpenAgentBuilder={() => {
-              setAgentsTab("builder");
-              navigate("agents");
-            }}
-            notify={notify}
-          />
-        )}
-
-        <Suspense
-          fallback={
-            <div className="p-8 text-center text-xs text-slate-400">正在加载视图...</div>
-          }
+      ) : (
+        <AppShell
+          page={page}
+          onNavigate={navigate}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          onRefresh={triggerRefresh}
+          onLogout={handleLogout}
+          unreadReports={summary?.reports?.unread ?? 0}
+          pendingEvolution={summary?.evolution?.pending_count ?? 0}
+          runningTasks={summary?.tasks?.running ?? 0}
+          sseOnline={sseOnline}
+          fullBleed={page === "command"}
         >
-          {page === "dashboard" && (
-            <DashboardPage
+          {page === "command" && (
+            <CommandCenterPage
               summary={summary}
               refreshSignal={refreshSignal}
+              initialTaskId={focusTaskId}
+              onClearInitialTask={() => setFocusTaskId(null)}
               onRefresh={triggerRefresh}
               onNavigate={navigate}
-              onJumpCategory={(cat) => {
-                setAssetInitialCategory(cat);
-                navigate("assets");
-              }}
-              onJumpTask={(tid) => {
-                setFocusTaskId(tid);
-                navigate("command");
+              onOpenAgentBuilder={() => {
+                setAgentsTab("builder");
+                navigate("agents");
               }}
               notify={notify}
             />
           )}
 
-          {page === "agents" && (
-            <AgentsPage
-              initialTab={agentsTab}
-              onTabChange={setAgentsTab}
-              onRefreshGlobal={triggerRefresh}
-              notify={notify}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="p-8 text-center text-xs text-slate-400">正在加载视图...</div>
+            }
+          >
+            {page === "dashboard" && (
+              <DashboardPage
+                summary={summary}
+                refreshSignal={refreshSignal}
+                onRefresh={triggerRefresh}
+                onNavigate={navigate}
+                onJumpCategory={(cat) => {
+                  setAssetInitialCategory(cat);
+                  navigate("assets");
+                }}
+                onJumpTask={(tid) => {
+                  setFocusTaskId(tid);
+                  navigate("command");
+                }}
+                notify={notify}
+              />
+            )}
 
-          {page === "assets" && (
-            <AssetsPage
-              initialCategory={assetInitialCategory}
-              onClearInitialCategory={() => setAssetInitialCategory(null)}
-              onNavigate={navigate}
-              onRefreshGlobal={triggerRefresh}
-              notify={notify}
-            />
-          )}
+            {page === "agents" && (
+              <AgentsPage
+                initialTab={agentsTab}
+                onTabChange={setAgentsTab}
+                onRefreshGlobal={triggerRefresh}
+                notify={notify}
+              />
+            )}
 
-          {page === "reports" && (
-            <ReportsPage
-              onRefreshGlobal={triggerRefresh}
-              onJumpTask={(tid) => {
-                setFocusTaskId(tid);
-                navigate("command");
-              }}
-              notify={notify}
-            />
-          )}
+            {page === "assets" && (
+              <AssetsPage
+                initialCategory={assetInitialCategory}
+                onClearInitialCategory={() => setAssetInitialCategory(null)}
+                onNavigate={navigate}
+                onRefreshGlobal={triggerRefresh}
+                notify={notify}
+              />
+            )}
 
-          {page === "settings" && (
-            <SettingsPage
-              onRefreshGlobal={triggerRefresh}
-              onLogout={handleLogout}
-              notify={notify}
-            />
-          )}
-        </Suspense>
-      </AppShell>
+            {page === "reports" && (
+              <ReportsPage
+                onRefreshGlobal={triggerRefresh}
+                onJumpTask={(tid) => {
+                  setFocusTaskId(tid);
+                  navigate("command");
+                }}
+                notify={notify}
+              />
+            )}
 
-      <ToastList items={toasts} onDismiss={dismissToast} />
-    </>
+            {page === "settings" && (
+              <SettingsPage
+                onRefreshGlobal={triggerRefresh}
+                onLogout={handleLogout}
+                notify={notify}
+              />
+            )}
+          </Suspense>
+        </AppShell>
+      )}
+      <Toaster position="bottom-right" theme={theme} richColors closeButton />
+    </QueryClientProvider>
   );
 }

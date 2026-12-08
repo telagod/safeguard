@@ -86,8 +86,11 @@ async function request<T>(
 
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>("GET", path, undefined, { signal }),
-  post: <T>(path: string, body?: unknown, opts?: { skipAuthRedirect?: boolean }) =>
-    request<T>("POST", path, body ?? {}, opts),
+  post: <T>(
+    path: string,
+    body?: unknown,
+    opts?: { skipAuthRedirect?: boolean; signal?: AbortSignal }
+  ) => request<T>("POST", path, body ?? {}, opts),
   put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body ?? {}),
   patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body ?? {}),
   del: <T>(path: string, body?: unknown) => request<T>("DELETE", path, body),
