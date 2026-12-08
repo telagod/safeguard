@@ -517,7 +517,7 @@ fn migrate_evolution_proposals_check(conn: &Connection) -> Result<()> {
     let Some(ddl) = sql_opt else {
         return Ok(());
     };
-    if ddl.contains("verifier_create") {
+    if ddl.contains("skill_prune") {
         return Ok(());
     }
     conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
@@ -525,7 +525,7 @@ fn migrate_evolution_proposals_check(conn: &Connection) -> Result<()> {
         "BEGIN;
          CREATE TABLE evolution_proposals_new (
              id             INTEGER PRIMARY KEY,
-             kind           TEXT NOT NULL CHECK (kind IN ('prompt_improve','script_create','script_improve','skill_create','skill_improve','workflow_tune','verifier_create','verifier_improve')),
+             kind           TEXT NOT NULL CHECK (kind IN ('prompt_improve','script_create','script_improve','script_prune','skill_create','skill_improve','skill_prune','workflow_tune','verifier_create','verifier_improve')),
              target_key     TEXT NOT NULL DEFAULT '',
              title          TEXT NOT NULL,
              rationale      TEXT NOT NULL DEFAULT '',

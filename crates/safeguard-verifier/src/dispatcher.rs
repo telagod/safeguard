@@ -479,25 +479,40 @@ impl VerificationDispatcher {
     }
 
     fn emit_unmatched_signal(&self, ctx: &CandidateContext) {
+        // Strict Signal Hygiene: only emit `unmatched_verifier` for concrete, machine-verifiable
+        // credential formats or non-HTTP service ports. Never pollute the radar with generic
+        // free-text vulnerability labels (e.g. `vuln:information_disclosure`, `vuln:account_takeover`).
         let sig = if let Some(ref sk) = ctx.secret_kind {
             format!("secret:{sk}")
         } else if let Some(ref s) = ctx.secret {
-            let prefix: String = s.chars().take(6).collect();
-            format!("secret_prefix:{prefix}")
+            let prefix: String = s
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .take(8)
+                .collect();
+            if prefix.len() >= 3 {
+                format!("secret_prefix:{prefix}")
+            } else {
+                return;
+            }
+        } else if let Some(port) = ctx.target_port
+            && !matches!(port, 80 | 443 | 8080 | 8443)
+        {
+            format!("service_port:{port}")
         } else {
-            format!("vuln:{}", ctx.vuln_type.to_ascii_lowercase())
+            return;
         };
         let _ = self.storage.record_evolution_signal(&NewEvolutionSignal {
             domain: ctx.domain.clone(),
             signal_kind: "unmatched_verifier".into(),
             signature: sig.clone(),
-            title: format!("缺少确定性验证器: {} ({})", ctx.vuln_type, ctx.domain),
+            title: format!("缺少确定性验证器: {} ({})", sig, ctx.domain),
             detail: format!(
                 "Stage 2 未命中内置或 YAML 验证器，已转交 Stage 3 专家复测。样本标题: {}",
                 ctx.title
             ),
             suggested_direction: format!(
-                "为领域 `{}` 的 `{sig}` 沉淀声明式 YAML Verifier，实现 0-Token 自动验活与定级",
+                "为领域 `{}` 的 `{sig}` 沉淀声明式 YAML Verifier 或内置验证器，实现 0-Token 自动验活与定级",
                 ctx.domain
             ),
             sample_task_id: ctx.task_id,
@@ -506,6 +521,7 @@ impl VerificationDispatcher {
                 "vuln_type": ctx.vuln_type,
                 "secret_kind": ctx.secret_kind,
                 "target_host": ctx.target_host,
+                "target_port": ctx.target_port,
             }),
             est_tokens_savable: 3500,
             linked_proposal_id: None,

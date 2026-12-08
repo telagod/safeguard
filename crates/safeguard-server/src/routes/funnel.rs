@@ -1,6 +1,8 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use safeguard_agent::evolution::propose_from_signal;
+use safeguard_agent::evolution::{
+    apply_evolution_proposals_batch, propose_from_signal, run_evolution_hygiene,
+};
 use safeguard_core::skills::normalize_domain;
 use safeguard_storage::funnel::SaveVerifierInput;
 use safeguard_verifier::{CandidateContext, parse_and_validate_yaml_verifier};
@@ -303,6 +305,38 @@ pub async fn propose_from_evolution_signal(
         "proposal": proposal,
         "signal": signal,
     })))
+}
+
+#[derive(Deserialize, Default)]
+pub struct BatchApplyProposalsReq {
+    #[serde(default)]
+    pub ids: Vec<i64>,
+    #[serde(default)]
+    pub all_pending: bool,
+}
+
+pub async fn apply_evolution_batch(
+    State(state): State<AppState>,
+    body: Option<Json<BatchApplyProposalsReq>>,
+) -> Result<Json<Value>, ApiError> {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let res = apply_evolution_proposals_batch(
+        &state.storage,
+        &state.cfg.skill_dir,
+        &req.ids,
+        req.all_pending || req.ids.is_empty(),
+    );
+    state.invalidate_summary_cache();
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+pub async fn trigger_evolution_hygiene(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    let report = run_evolution_hygiene(&state.storage, &state.cfg.skill_dir)
+        .map_err(ApiError::internal)?;
+    state.invalidate_summary_cache();
+    Ok(Json(serde_json::to_value(report).unwrap_or_else(|_| json!({}))))
 }
 
 // ── Automatic Legacy Sweep Controls ──────────────────────────────────────

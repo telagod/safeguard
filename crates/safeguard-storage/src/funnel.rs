@@ -899,6 +899,22 @@ impl Storage {
         })
     }
 
+    pub fn prune_noisy_evolution_signals(&self) -> Result<usize> {
+        self.with_writer(|conn| {
+            // Remove fragmented free-text `vuln:*` unmatched_verifier noise that cannot map to a deterministic HTTP verifier,
+            // while preserving structured secret signatures (`secret:*`, `secret_prefix:*`), high-noise warnings,
+            // agent capability gaps, and retest_to_verifier drafts.
+            let deleted = conn.execute(
+                "DELETE FROM evolution_signals
+                 WHERE signal_kind = 'unmatched_verifier'
+                   AND signature LIKE 'vuln:%'
+                   AND status IN ('open','dismissed')",
+                [],
+            )?;
+            Ok(deleted)
+        })
+    }
+
     pub fn update_evolution_signal_status(
         &self,
         id: i64,

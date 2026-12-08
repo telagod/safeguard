@@ -538,7 +538,7 @@ CREATE INDEX IF NOT EXISTS idx_action_reports_task ON action_reports(task_id, id
 
 CREATE TABLE IF NOT EXISTS evolution_proposals (
     id             INTEGER PRIMARY KEY,
-    kind           TEXT NOT NULL CHECK (kind IN ('prompt_improve','script_create','script_improve','skill_create','skill_improve','workflow_tune','verifier_create','verifier_improve')),
+    kind           TEXT NOT NULL CHECK (kind IN ('prompt_improve','script_create','script_improve','script_prune','skill_create','skill_improve','skill_prune','workflow_tune','verifier_create','verifier_improve')),
     target_key     TEXT NOT NULL DEFAULT '',
     title          TEXT NOT NULL,
     rationale      TEXT NOT NULL DEFAULT '',

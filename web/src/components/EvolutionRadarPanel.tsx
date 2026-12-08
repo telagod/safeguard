@@ -65,9 +65,11 @@ const PROPOSAL_KIND_LABEL: Record<string, string> = {
   verifier_create: "新增 YAML 验证器",
   verifier_improve: "升级 YAML 验证器",
   skill_create: "新增领域 Skill",
-  skill_improve: "完善领域 Skill",
+  skill_improve: "修补现有 Skill",
+  skill_prune: "清理冗余 Skill",
   script_create: "新增复用脚本",
   script_improve: "加固复用脚本",
+  script_prune: "清理僵尸脚本",
   prompt_improve: "优化提示词",
   workflow_tune: "流程调优",
 };
@@ -133,6 +135,8 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
   const [loading, setLoading] = useState(true);
   const [proposingSigId, setProposingSigId] = useState<number | null>(null);
   const [decidingPropId, setDecidingPropId] = useState<number | null>(null);
+  const [batchApplying, setBatchApplying] = useState(false);
+  const [hygieneRunning, setHygieneRunning] = useState(false);
   const [highlightedPropId, setHighlightedPropId] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -163,6 +167,65 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
   const handleBatchAnalyze = async () => {
     await onRunBatchAnalyze();
     await loadRadar();
+  };
+
+  const handleBatchApplyAll = async () => {
+    setBatchApplying(true);
+    setErr(null);
+    try {
+      const res = await api.post<{
+        applied: EvolutionProposal[];
+        failed: Array<{ id: number; error: string }>;
+      }>("/evolution/proposals/apply-batch", { all_pending: true });
+      const okCount = res.applied?.length ?? 0;
+      const failCount = res.failed?.length ?? 0;
+      if (okCount > 0) {
+        notify(
+          "success",
+          `一键采纳完成：${okCount} 条提案已生效${failCount > 0 ? `（${failCount} 条失败）` : ""}`
+        );
+      } else if (failCount > 0) {
+        notify("error", `批量采纳失败：${res.failed[0]?.error || "请检查提案内容"}`);
+      } else {
+        notify("info", "当前没有待采纳的提案");
+      }
+      onProposalsMutated();
+      await loadRadar();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErr(msg);
+      notify("error", msg);
+    } finally {
+      setBatchApplying(false);
+    }
+  };
+
+  const handleRunHygiene = async () => {
+    setHygieneRunning(true);
+    setErr(null);
+    try {
+      const rep = await api.post<{
+        noisy_signals_pruned: number;
+        bloat_proposals_created: number;
+        hollow_skills_detected: number;
+        zombie_scripts_detected: number;
+      }>("/evolution/hygiene", {});
+      notify(
+        "success",
+        `防膨胀体检完成：清除 ${rep.noisy_signals_pruned} 条泛化噪音信号，检出 ${rep.hollow_skills_detected} 个冗余 Skill / ${rep.zombie_scripts_detected} 个僵尸脚本（已生成 ${rep.bloat_proposals_created} 条清理提案）`
+      );
+      if (rep.bloat_proposals_created > 0) {
+        onEvoFilterChange("pending");
+      }
+      onProposalsMutated();
+      await loadRadar();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErr(msg);
+      notify("error", msg);
+    } finally {
+      setHygieneRunning(false);
+    }
   };
 
   const handleDecision = async (id: number, action: "apply" | "reject") => {
@@ -262,21 +325,38 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
             固化为 Stage 2 零 Token 验证器后
           </div>
         </div>
-        <div className="sg-card p-4 flex flex-col justify-between">
-          <div className="text-[11px] font-medium text-[var(--text-muted)]">闭环一键演进</div>
-          <button
-            type="button"
-            disabled={analyzing}
-            onClick={() => void handleBatchAnalyze()}
-            className="mt-2 sg-btn-primary text-xs py-1.5 px-3 w-full justify-center"
-          >
-            {analyzing ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Wand2 className="w-3.5 h-3.5" />
-            )}
-            <span>{analyzing ? "正在从 Top 方向生成提案..." : "从 Top 方向批量生成提案"}</span>
-          </button>
+        <div className="sg-card p-4 flex flex-col justify-between gap-2">
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">智能演进 & 防膨胀</div>
+          <div className="flex flex-col gap-1.5">
+            <button
+              type="button"
+              disabled={analyzing}
+              onClick={() => void handleBatchAnalyze()}
+              className="sg-btn-primary text-xs py-1.5 px-3 w-full justify-center"
+              title="盘点全部现有 Skill/验证器/脚本与雷达信号，按修补优先与防膨胀原则生成高价值提案"
+            >
+              {analyzing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="w-3.5 h-3.5" />
+              )}
+              <span>{analyzing ? "全库盘点分析中..." : "智能诊断生成提案"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={hygieneRunning}
+              onClick={() => void handleRunHygiene()}
+              className="sg-btn-secondary text-[11px] py-1 px-2.5 w-full justify-center"
+              title="清理泛化噪音信号，并检测冗余模板 Skill 与 0 调用僵尸脚本"
+            >
+              {hygieneRunning ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Trash2 className="w-3 h-3" />
+              )}
+              <span>{hygieneRunning ? "体检清理中..." : "去噪 & 防膨胀体检"}</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -292,7 +372,25 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
               ({proposals.length})
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {pendingCount > 0 && (
+              <button
+                type="button"
+                disabled={batchApplying}
+                onClick={() => void handleBatchApplyAll()}
+                className="sg-btn-primary text-xs py-1 px-2.5 mr-1"
+                title="一键按序应用全部待审批提案并自动关闭对应雷达方向"
+              >
+                {batchApplying ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {batchApplying ? "批量采纳中..." : `一键全部采纳 (${pendingCount})`}
+                </span>
+              </button>
+            )}
             {["pending", "applied", "rejected", "all"].map((st) => (
               <button
                 key={st}
@@ -341,7 +439,15 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-primary)] font-mono border border-[var(--border-hairline)]">
+                        <span
+                          className={`text-[10.5px] px-1.5 py-0.5 rounded font-mono border ${
+                            p.kind.endsWith("_prune")
+                              ? "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                              : p.kind.startsWith("verifier_")
+                              ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                              : "bg-[var(--bg-subtle)] text-[var(--text-primary)] border-[var(--border-hairline)]"
+                          }`}
+                        >
                           {PROPOSAL_KIND_LABEL[p.kind] || p.kind}
                         </span>
                         {sourceSigId && (
@@ -396,8 +502,16 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
                     {p.rationale}
                   </p>
 
-                  {p.after_text && (
+                  {p.after_text ? (
                     <CodeBlock code={p.after_text} label={`变更内容 (${p.target_key})`} />
+                  ) : (
+                    p.kind.endsWith("_prune") &&
+                    p.before_text && (
+                      <CodeBlock
+                        code={p.before_text.slice(0, 1200)}
+                        label={`将被清理的冗余内容 (${p.target_key})`}
+                      />
+                    )
                   )}
                 </div>
               );

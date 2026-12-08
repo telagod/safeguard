@@ -258,6 +258,11 @@ enum EvolveCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Clean noisy radar signals and audit/propose pruning for hollow skills & zombie scripts
+    Hygiene {
+        #[arg(long)]
+        auto_apply: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -874,6 +879,27 @@ fn handle_evolve(cfg: AppConfig, action: EvolveCmd) -> Result<()> {
                         s.suggested_direction
                     );
                 }
+            }
+        }
+        EvolveCmd::Hygiene { auto_apply } => {
+            let report = safeguard_agent::evolution::run_evolution_hygiene(
+                &state.storage,
+                &state.cfg.skill_dir,
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if auto_apply {
+                let res = safeguard_agent::evolution::apply_evolution_proposals_batch(
+                    &state.storage,
+                    &state.cfg.skill_dir,
+                    &[],
+                    true,
+                );
+                println!(
+                    "Auto-applied {} proposals ({} failed).",
+                    res.applied.len(),
+                    res.failed.len()
+                );
             }
         }
     }
