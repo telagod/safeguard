@@ -45,6 +45,25 @@ impl LlmProvider for FailoverPool {
         Box::pin(async move { self.complete_traced(req).await.map(|(resp, _)| resp) })
     }
 
+    fn call_meta(&self) -> ProviderCallMeta {
+        let Some(m) = self
+            .members
+            .iter()
+            .find(|m| !self.health.is_open(m.profile_id))
+            .or_else(|| self.members.first())
+        else {
+            return ProviderCallMeta::default();
+        };
+        let mut meta = m.provider.call_meta();
+        if meta.profile_id.is_none() {
+            meta.profile_id = Some(m.profile_id);
+        }
+        if meta.profile_name.is_empty() {
+            meta.profile_name = m.name.clone();
+        }
+        meta
+    }
+
     fn complete_traced<'a>(
         &'a self,
         req: &'a LlmRequest,

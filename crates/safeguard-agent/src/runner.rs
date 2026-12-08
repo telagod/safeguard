@@ -249,12 +249,13 @@ pub async fn run_agent_loop_with_messages(
             }
             Err(e) => {
                 let lat = call_t0.elapsed().as_millis() as i64;
+                let meta = provider.call_meta();
                 let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
                     task_id: (ctx.task_id > 0).then_some(ctx.task_id),
                     session_id: opts.session_id.clone(),
-                    profile_id: None,
-                    profile_name: String::new(),
-                    model: String::new(),
+                    profile_id: meta.profile_id,
+                    profile_name: meta.profile_name,
+                    model: meta.model,
                     input_tokens: 0,
                     output_tokens: 0,
                     cache_read_tokens: 0,

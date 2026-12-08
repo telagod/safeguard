@@ -53,11 +53,15 @@ pub struct ProviderCallMeta {
 pub trait LlmProvider: Send + Sync {
     fn complete<'a>(&'a self, req: &'a LlmRequest) -> BoxFuture<'a, Result<LlmResponse, LlmError>>;
 
+    fn call_meta(&self) -> ProviderCallMeta {
+        ProviderCallMeta::default()
+    }
+
     fn complete_traced<'a>(
         &'a self,
         req: &'a LlmRequest,
     ) -> BoxFuture<'a, Result<(LlmResponse, ProviderCallMeta), LlmError>> {
-        Box::pin(async move { Ok((self.complete(req).await?, ProviderCallMeta::default())) })
+        Box::pin(async move { Ok((self.complete(req).await?, self.call_meta())) })
     }
 
     fn context_window_k(&self) -> i32 {
@@ -240,6 +244,7 @@ pub struct HttpLlmProvider {
     rate_gate: Mutex<RateGate>,
     anthropic_cache_ok: AtomicBool,
     openai_stream_usage_ok: AtomicBool,
+    reasoning_effort_override: std::sync::RwLock<Option<Option<String>>>,
 }
 
 impl HttpLlmProvider {
@@ -284,6 +289,7 @@ impl HttpLlmProvider {
             }),
             anthropic_cache_ok: AtomicBool::new(true),
             openai_stream_usage_ok: AtomicBool::new(true),
+            reasoning_effort_override: std::sync::RwLock::new(None),
         })
     }
 
@@ -329,8 +335,17 @@ impl HttpLlmProvider {
         Some(eff)
     }
 
+    fn effective_reasoning_wire(&self) -> Option<String> {
+        if let Ok(guard) = self.reasoning_effort_override.read()
+            && let Some(ov) = &*guard
+        {
+            return ov.clone();
+        }
+        self.active_reasoning_wire()
+    }
+
     fn anthropic_thinking_budget(&self) -> Option<i32> {
-        let wire = self.active_reasoning_wire()?;
+        let wire = self.effective_reasoning_wire()?;
         if let Ok(n) = wire.trim().parse::<i32>()
             && n >= 1024
         {
@@ -451,7 +466,7 @@ impl HttpLlmProvider {
         if let Some(t) = self.cfg.temperature {
             body.insert("temperature".into(), json!(t));
         }
-        if let Some(wire) = self.active_reasoning_wire() {
+        if let Some(wire) = self.effective_reasoning_wire() {
             body.insert("reasoning_effort".into(), json!(wire));
         }
         self.merge_extra_body(&mut body, &["model", "messages"]);
@@ -551,44 +566,56 @@ impl HttpLlmProvider {
         let url = resolve_openai_chat_url(&self.cfg.base_url);
         let msgs = self.build_openai_messages(req);
 
-        let include_usage =
-            self.cfg.streaming && self.openai_stream_usage_ok.load(Ordering::Relaxed);
-        let body = self.build_openai_body(req, &msgs, include_usage);
-        let send_body = |payload: Value| {
+        let mut final_resp = None;
+        for attempt in 0..3 {
+            let include_usage =
+                self.cfg.streaming && self.openai_stream_usage_ok.load(Ordering::Relaxed);
+            let current_wire = self.effective_reasoning_wire();
+            let body = self.build_openai_body(req, &msgs, include_usage);
             let rb = self
                 .client
                 .post(&url)
                 .bearer_auth(&self.cfg.api_key)
-                .json(&payload);
-            self.apply_extra_headers(rb, req)
-        };
-
-        let mut resp = send_body(body)
-            .send()
-            .await
-            .map_err(|e| LlmError::transport(e.to_string()))?;
-        let mut status = resp.status().as_u16();
-        if !resp.status().is_success() {
-            let txt = resp.text().await.unwrap_or_default();
-            if status == 400
-                && include_usage
-                && txt.to_ascii_lowercase().contains("stream_options")
-            {
-                self.openai_stream_usage_ok.store(false, Ordering::Relaxed);
-                let retry_body = self.build_openai_body(req, &msgs, false);
-                resp = send_body(retry_body)
-                    .send()
-                    .await
-                    .map_err(|e| LlmError::transport(e.to_string()))?;
-                status = resp.status().as_u16();
-                if !resp.status().is_success() {
-                    let retry_txt = resp.text().await.unwrap_or_default();
-                    return Err(LlmError::http(status, retry_txt));
-                }
-            } else {
-                return Err(LlmError::http(status, txt));
+                .json(&body);
+            let resp = self
+                .apply_extra_headers(rb, req)
+                .send()
+                .await
+                .map_err(|e| LlmError::transport(e.to_string()))?;
+            let status = resp.status().as_u16();
+            if resp.status().is_success() {
+                final_resp = Some(resp);
+                break;
             }
+            let txt = resp.text().await.unwrap_or_default();
+            if attempt < 2 {
+                if status == 400
+                    && include_usage
+                    && txt.to_ascii_lowercase().contains("stream_options")
+                {
+                    self.openai_stream_usage_ok.store(false, Ordering::Relaxed);
+                    continue;
+                }
+                if matches!(status, 400 | 422)
+                    && let Some(ref wire) = current_wire
+                    && let Some(next_ov) = negotiate_reasoning_fallback(wire, &txt)
+                {
+                    if let Ok(mut guard) = self.reasoning_effort_override.write() {
+                        *guard = Some(next_ov.clone());
+                    }
+                    tracing::warn!(
+                        profile = %self.cfg.name,
+                        model = %self.cfg.model,
+                        from = %wire,
+                        to = ?next_ov,
+                        "upstream rejected reasoning_effort; adapting and retrying"
+                    );
+                    continue;
+                }
+            }
+            return Err(LlmError::http(status, txt));
         }
+        let resp = final_resp.ok_or_else(|| LlmError::transport("openai call attempts exhausted"))?;
 
         if self.cfg.streaming {
             parse_openai_sse(resp).await
@@ -866,7 +893,7 @@ impl HttpLlmProvider {
         if let Some(t) = self.cfg.temperature {
             body.insert("temperature".into(), json!(t));
         }
-        if let Some(wire) = self.active_reasoning_wire() {
+        if let Some(wire) = self.effective_reasoning_wire() {
             body.insert("reasoning".into(), json!({ "effort": wire }));
         }
         self.merge_extra_body(&mut body, &["model", "input"]);
@@ -875,30 +902,154 @@ impl HttpLlmProvider {
 
     async fn call_openai_responses(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
         let url = resolve_openai_responses_url(&self.cfg.base_url);
-        let payload = self.build_openai_responses_body(req);
+        let mut final_resp = None;
+        for attempt in 0..2 {
+            let current_wire = self.effective_reasoning_wire();
+            let payload = self.build_openai_responses_body(req);
 
-        let rb = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.cfg.api_key)
-            .json(&payload);
-        let rb = self.apply_extra_headers(rb, req);
+            let rb = self
+                .client
+                .post(&url)
+                .bearer_auth(&self.cfg.api_key)
+                .json(&payload);
+            let rb = self.apply_extra_headers(rb, req);
 
-        let resp = rb
-            .send()
-            .await
-            .map_err(|e| LlmError::transport(e.to_string()))?;
-        let status = resp.status().as_u16();
-        if !resp.status().is_success() {
+            let resp = rb
+                .send()
+                .await
+                .map_err(|e| LlmError::transport(e.to_string()))?;
+            let status = resp.status().as_u16();
+            if resp.status().is_success() {
+                final_resp = Some(resp);
+                break;
+            }
             let txt = resp.text().await.unwrap_or_default();
+            if attempt == 0
+                && matches!(status, 400 | 422)
+                && let Some(ref wire) = current_wire
+                && let Some(next_ov) = negotiate_reasoning_fallback(wire, &txt)
+            {
+                if let Ok(mut guard) = self.reasoning_effort_override.write() {
+                    *guard = Some(next_ov.clone());
+                }
+                tracing::warn!(
+                    profile = %self.cfg.name,
+                    model = %self.cfg.model,
+                    from = %wire,
+                    to = ?next_ov,
+                    "upstream rejected reasoning_effort; adapting and retrying"
+                );
+                continue;
+            }
             return Err(LlmError::http(status, txt));
         }
+        let resp = final_resp.ok_or_else(|| LlmError::transport("responses call attempts exhausted"))?;
         let v: Value = resp
             .json()
             .await
             .map_err(|e| LlmError::transport(e.to_string()))?;
         parse_openai_responses_json(&v)
     }
+}
+
+pub(crate) fn negotiate_reasoning_fallback(
+    current_wire: &str,
+    err_body: &str,
+) -> Option<Option<String>> {
+    let low = err_body.to_ascii_lowercase();
+    if !(low.contains("reasoning_effort")
+        || low.contains("reasoning.effort")
+        || low.contains("reasoning effort"))
+    {
+        return None;
+    }
+
+    let markers = [
+        "supported levels:",
+        "supported values:",
+        "allowed values:",
+        "valid values:",
+        "must be one of",
+    ];
+    for marker in markers {
+        if let Some(pos) = low.find(marker) {
+            let tail = &low[pos + marker.len()..];
+            let mut end = tail.len();
+            let mut escaped = false;
+            for (idx, ch) in tail.char_indices() {
+                if !escaped && matches!(ch, '"' | '}' | '\n' | ';' | '.') {
+                    end = idx;
+                    break;
+                }
+                if ch == '\\' {
+                    escaped = !escaped;
+                } else {
+                    escaped = false;
+                }
+            }
+            let segment = &tail[..end];
+            let candidates: Vec<&str> = segment
+                .split(|c: char| {
+                    matches!(
+                        c,
+                        ',' | '|' | '/' | '[' | ']' | '(' | ')' | '\'' | '"' | '\\' | ':'
+                    ) || c.is_whitespace()
+                })
+                .filter(|tok| {
+                    !tok.is_empty()
+                        && tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                        && !matches!(
+                            *tok,
+                            "or" | "and"
+                                | "are"
+                                | "is"
+                                | "the"
+                                | "by"
+                                | "of"
+                                | "be"
+                                | "one"
+                                | "levels"
+                                | "values"
+                        )
+                        && !tok.eq_ignore_ascii_case(current_wire)
+                })
+                .collect();
+
+            if !candidates.is_empty() {
+                let prefs: &[&str] = match current_wire.trim().to_ascii_lowercase().as_str() {
+                    "medium" => &["high", "low", "xhigh", "minimal", "max"],
+                    "max" => &["xhigh", "high", "medium", "low"],
+                    "xhigh" => &["high", "max", "medium", "low"],
+                    "high" => &["xhigh", "medium", "low", "max"],
+                    "low" => &["minimal", "medium", "high"],
+                    "minimal" => &["low", "medium", "high"],
+                    _ => &[],
+                };
+                for p in prefs {
+                    if let Some(hit) = candidates.iter().find(|c| *c == p) {
+                        return Some(Some((*hit).to_string()));
+                    }
+                }
+                return Some(Some(candidates[0].to_string()));
+            }
+        }
+    }
+
+    let reject_phrases = [
+        "not supported",
+        "unsupported",
+        "unknown",
+        "unrecognized",
+        "invalid",
+        "extra inputs",
+        "not allowed",
+        "unexpected",
+        "forbidden",
+    ];
+    if reject_phrases.iter().any(|p| low.contains(p)) {
+        return Some(None);
+    }
+    None
 }
 
 impl LlmProvider for HttpLlmProvider {
@@ -913,20 +1064,21 @@ impl LlmProvider for HttpLlmProvider {
         })
     }
 
+    fn call_meta(&self) -> ProviderCallMeta {
+        ProviderCallMeta {
+            profile_id: (self.cfg.id > 0).then_some(self.cfg.id),
+            profile_name: self.cfg.name.clone(),
+            model: self.cfg.model.clone(),
+        }
+    }
+
     fn complete_traced<'a>(
         &'a self,
         req: &'a LlmRequest,
     ) -> BoxFuture<'a, Result<(LlmResponse, ProviderCallMeta), LlmError>> {
         Box::pin(async move {
             let resp = self.complete(req).await?;
-            Ok((
-                resp,
-                ProviderCallMeta {
-                    profile_id: (self.cfg.id > 0).then_some(self.cfg.id),
-                    profile_name: self.cfg.name.clone(),
-                    model: self.cfg.model.clone(),
-                },
-            ))
+            Ok((resp, self.call_meta()))
         })
     }
 
@@ -1640,5 +1792,154 @@ mod tests {
         );
         assert_eq!(ant_txt_body["thinking"]["budget_tokens"], 32768);
         assert_eq!(ant_txt_body["max_tokens"], 33792);
+    }
+
+    #[test]
+    fn negotiates_reasoning_effort_fallback_cleanly() {
+        let qwen_err = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
+        assert_eq!(
+            negotiate_reasoning_fallback("medium", qwen_err),
+            Some(Some("high".to_string()))
+        );
+        assert_eq!(
+            negotiate_reasoning_fallback(
+                "high",
+                r#"{"error":{"message":"Extra inputs are not permitted for reasoning_effort"}}"#
+            ),
+            Some(None)
+        );
+        assert_eq!(
+            negotiate_reasoning_fallback(
+                "medium",
+                r#"{"error":{"message":"context length exceeded"}}"#
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_call_auto_adapts_rejected_reasoning_effort_and_caches_override() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let req_count = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen_efforts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let req_count_srv = req_count.clone();
+        let seen_srv = seen_efforts.clone();
+
+        let srv_handle = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let hdr_s = String::from_utf8_lossy(&buf[..hdr_end]);
+                        let clen = hdr_s
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= hdr_end + 4 + clen {
+                            let body_slice = &buf[hdr_end + 4..hdr_end + 4 + clen];
+                            let body_json: Value =
+                                serde_json::from_slice(body_slice).unwrap_or_default();
+                            let eff = body_json["reasoning_effort"]
+                                .as_str()
+                                .unwrap_or("<none>")
+                                .to_string();
+                            seen_srv.lock().unwrap().push(eff.clone());
+                            req_count_srv.fetch_add(1, Ordering::SeqCst);
+
+                            let (status_line, resp_body) = if eff == "medium" {
+                                (
+                                    "HTTP/1.1 400 Bad Request",
+                                    r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#,
+                                )
+                            } else {
+                                (
+                                    "HTTP/1.1 200 OK",
+                                    r#"{"choices":[{"finish_reason":"stop","message":{"content":"ok adapted"}}],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#,
+                                )
+                            };
+                            let wire_resp = format!(
+                                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                                resp_body.len()
+                            );
+                            sock.write_all(wire_resp.as_bytes()).await.unwrap();
+                            sock.shutdown().await.unwrap();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let cfg = ProfileConfig {
+            id: 2,
+            name: "qwen".into(),
+            format: "openai".into(),
+            base_url: format!("http://{addr}/v1"),
+            proxy: String::new(),
+            model: "qwen4".into(),
+            api_key: "sk-test".into(),
+            rate_per_second: 0.0,
+            rate_per_minute: 0.0,
+            context_window_k: 128,
+            max_tokens: 1024,
+            max_tokens_field: String::new(),
+            session_header_key: String::new(),
+            streaming: false,
+            timeout_secs: 30,
+            temperature: None,
+            reasoning_effort: "medium".into(),
+            prompt_cache_mode: "auto".into(),
+            extra_headers: Vec::new(),
+            extra_body: serde_json::Map::new(),
+            input_modalities: vec!["text".into()],
+            reasoning_efforts: vec![
+                ("off".into(), None),
+                ("low".into(), Some("low".into())),
+                ("medium".into(), Some("medium".into())),
+                ("high".into(), Some("high".into())),
+            ],
+        };
+        let prov = HttpLlmProvider::new(cfg, None).unwrap();
+        let req = LlmRequest {
+            system: "sys".into(),
+            messages: vec![Message::user("hi")],
+            tools: Vec::new(),
+            max_tokens: None,
+            session_id: None,
+        };
+
+        let (r1, m1) = prov.complete_traced(&req).await.unwrap();
+        assert_eq!(r1.message.text(), "ok adapted");
+        assert_eq!(m1.profile_id, Some(2));
+        assert_eq!(m1.profile_name, "qwen");
+        assert_eq!(m1.model, "qwen4");
+
+        let r2 = prov.complete(&req).await.unwrap();
+        assert_eq!(r2.message.text(), "ok adapted");
+
+        srv_handle.await.unwrap();
+        assert_eq!(req_count.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            *seen_efforts.lock().unwrap(),
+            vec!["medium".to_string(), "high".to_string(), "high".to_string()]
+        );
     }
 }
