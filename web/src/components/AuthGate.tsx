@@ -81,7 +81,7 @@ export function AuthGate({
               管理员用户名
             </label>
             <div className="relative">
-              <User className="w-4 h-4 text-slate-400 absolute left-3 top-2" />
+              <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 className="sg-input pl-9"
                 placeholder={initialized ? "输入用户名" : "2–64 位字母、数字或 ._-@"}
@@ -98,7 +98,7 @@ export function AuthGate({
               登录密码
             </label>
             <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2" />
+              <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="password"
                 className="sg-input pl-9"
@@ -118,7 +118,7 @@ export function AuthGate({
                   确认密码
                 </label>
                 <div className="relative">
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-2" />
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="password"
                     className="sg-input pl-9"

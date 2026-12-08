@@ -728,7 +728,7 @@ export function AssetsPage({
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 min-w-[200px]">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   className="sg-input pl-8 text-xs"
                   placeholder="搜索主机、IP、端口路径、标题或技术指纹..."

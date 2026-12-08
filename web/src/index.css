@@ -68,70 +68,72 @@
   background: rgba(120, 114, 104, 0.46);
 }
 
-/* Surface primitives — hairline borders, zero heavy shadows */
-.sg-card {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 0.75rem;
-}
+/* Surface & component primitives inside @layer components so Tailwind utilities (pl-8, py-1, px-2, text-xs, etc.) always override cleanly */
+@layer components {
+  .sg-card {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.75rem;
+  }
 
-.sg-card-elevated {
-  background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
-  border-radius: 0.75rem;
-}
+  .sg-card-elevated {
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.75rem;
+  }
 
-.sg-kicker {
-  @apply text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500 dark:text-slate-400;
-}
+  .sg-kicker {
+    @apply text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500 dark:text-slate-400;
+  }
 
-.sg-section-title {
-  @apply text-[13px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-[#F3F1EC];
-}
+  .sg-section-title {
+    @apply text-[13px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-[#F3F1EC];
+  }
 
-.sg-input {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  color: var(--ink-primary);
-  @apply w-full rounded-lg px-3 py-1.5 text-[13px] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 dark:focus:ring-slate-100/15 dark:focus:border-slate-300 transition-colors;
-}
+  .sg-input {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    color: var(--ink-primary);
+    @apply w-full rounded-lg px-3 py-1.5 text-[13px] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 dark:focus:ring-slate-100/15 dark:focus:border-slate-300 transition-colors;
+  }
 
-select.sg-input {
-  appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238A867D' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.6rem center;
-  padding-right: 1.85rem;
-}
+  select.sg-input {
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238A867D' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.6rem center;
+    padding-right: 1.85rem;
+  }
 
-.dark select.sg-input option {
-  background-color: #1B1A18;
-  color: #F3F1EC;
-}
+  .dark select.sg-input option {
+    background-color: #1B1A18;
+    color: #F3F1EC;
+  }
 
-.sg-btn-primary {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141413] hover:bg-[#2B2A27] active:bg-[#0C0C0B] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:hover:bg-[#E2DFD6] dark:active:bg-[#D2CEC3] dark:text-[#11100F] font-medium text-[13px] px-3.5 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
-}
+  .sg-btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141413] hover:bg-[#2B2A27] active:bg-[#0C0C0B] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:hover:bg-[#E2DFD6] dark:active:bg-[#D2CEC3] dark:text-[#11100F] font-medium text-[13px] px-3.5 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
+  }
 
-.sg-btn-secondary {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  color: var(--ink-primary);
-  @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:bg-[var(--bg-subtle)] font-medium text-[13px] px-3 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
-}
+  .sg-btn-secondary {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    color: var(--ink-primary);
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:bg-[var(--bg-subtle)] font-medium text-[13px] px-3 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
+  }
 
-.sg-btn-ghost {
-  color: var(--ink-secondary);
-  @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] font-medium text-[13px] px-2.5 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
-}
+  .sg-btn-ghost {
+    color: var(--ink-secondary);
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] font-medium text-[13px] px-2.5 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
+  }
 
-.sg-btn-danger {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium text-[13px] px-3 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
-}
+  .sg-btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium text-[13px] px-3 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
+  }
 
-.sg-kbd {
-  background-color: var(--bg-subtle);
-  border: 1px solid var(--border-strong);
-  color: var(--ink-muted);
-  @apply inline-flex items-center justify-center rounded px-1.5 py-0.5 font-mono text-[10px] leading-none;
+  .sg-kbd {
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border-strong);
+    color: var(--ink-muted);
+    @apply inline-flex items-center justify-center rounded px-1.5 py-0.5 font-mono text-[10px] leading-none;
+  }
 }
