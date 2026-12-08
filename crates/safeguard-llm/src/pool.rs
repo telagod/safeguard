@@ -128,6 +128,14 @@ impl LlmProvider for FailoverPool {
             .map(|m| m.provider.context_window_k())
             .unwrap_or(128)
     }
+
+    fn supports_image(&self) -> bool {
+        self.members
+            .iter()
+            .find(|m| !self.health.is_open(m.profile_id))
+            .or_else(|| self.members.first())
+            .is_some_and(|m| m.provider.supports_image())
+    }
 }
 
 #[cfg(test)]

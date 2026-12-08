@@ -1,10 +1,8 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
-  ArrowRight,
   Bell,
   CheckCircle2,
   Clock,
-  Cpu,
   Download,
   Globe,
   KeyRound,
@@ -23,6 +21,7 @@ import {
   Trash2,
   Wrench,
 } from "lucide-react";
+import { ModelSettingsSection } from "../components/ModelSettingsSection";
 import { api, getToken } from "../lib/api";
 import { formatBytes, formatDateTime } from "../lib/format";
 import {
@@ -30,7 +29,6 @@ import {
   LlmProfile,
   LlmProfilesResponse,
   McpServer,
-  PageId,
   SandboxStats,
   SchemaField,
   SchemaGroup,
@@ -118,12 +116,10 @@ interface MetricsData {
 }
 
 export function SettingsPage({
-  onNavigate,
   onRefreshGlobal,
   onLogout,
   notify,
 }: {
-  onNavigate?: (p: PageId) => void;
   onRefreshGlobal: () => void;
   onLogout: () => void;
   notify: (kind: "success" | "error" | "info", msg: string) => void;
@@ -150,7 +146,6 @@ export function SettingsPage({
 
   // LLM Pool overview
   const [profiles, setProfiles] = useState<LlmProfile[]>([]);
-  const [openBreakers, setOpenBreakers] = useState(0);
 
   // Admin account security
   const [oldPassword, setOldPassword] = useState("");
@@ -242,10 +237,6 @@ export function SettingsPage({
       setDraft({ ...(sRes as unknown as Record<string, unknown>) });
       setSchema(schRes);
       setProfiles(pRes.items || []);
-      const nowSecs = Math.floor(Date.now() / 1000);
-      setOpenBreakers(
-        (pRes.health || []).filter(([, st]) => st && st.open_until > nowSecs).length
-      );
       setAgents(aRes.items || []);
 
       const extMap: Record<string, string> = {};
@@ -781,67 +772,14 @@ export function SettingsPage({
             )}
           </div>
 
-          {/* LLM Model Pool Summary Card -> Links to dedicated #models control plane */}
-          <div className="sg-card p-4 sm:p-5 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Cpu className="w-4 h-4 text-slate-700 dark:text-slate-200" />
-                  <span>大模型配置与负载均衡池 ({profiles.length})</span>
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  全参数模型接入、限流（RPS/RPM）、思维深度、熔断策略、每日预算与调用审计已升级至独立工作台。
-                </p>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap shrink-0">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await api.post("/llm/health/reset", {});
-                      notify("success", "已重置所有模型熔断与健康计数");
-                      loadCore();
-                    } catch (e) {
-                      notify("error", e instanceof Error ? e.message : "重置失败");
-                    }
-                  }}
-                  className="sg-btn-secondary text-xs"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>重置熔断</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate?.("models")}
-                  className="sg-btn-primary text-xs"
-                >
-                  <span>进入专业模型配置页</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {profiles.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800/80 text-xs">
-                <span className="text-slate-500 dark:text-slate-400">
-                  已配置 {profiles.length} 个模型 · 故障转移池{" "}
-                  {settings?.llm_pool_enabled ? "已开启" : "已关闭"} · 熔断节点 {openBreakers}
-                </span>
-                {profiles.slice(0, 4).map((p) => (
-                  <span
-                    key={p.id}
-                    className={`px-2 py-0.5 rounded-md border font-mono text-[11px] ${
-                      p.is_default
-                        ? "border-[#1A1917] bg-[#EEEAE0] text-[#1A1917] dark:border-[#E8E2D6]/60 dark:bg-[#24221F] dark:text-[#F3EFE6]"
-                        : "border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300"
-                    }`}
-                  >
-                    {p.name}: {p.model}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
+          {/* Inline DeepSeek-Harness Style Model Settings Section */}
+          <ModelSettingsSection
+            onRefreshGlobal={() => {
+              void loadCore();
+              onRefreshGlobal();
+            }}
+            notify={notify}
+          />
 
           {/* Schema-driven Required Field Groups (Network Proxy & Default Agent) */}
           {requiredGroups.length > 0 && (

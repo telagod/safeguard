@@ -822,6 +822,8 @@ mod tests {
                 prompt_cache_mode: "on".into(),
                 extra_headers_json: r#"{"X-Tenant":"sec-lab"}"#.into(),
                 extra_body_json: r#"{"top_p":0.9}"#.into(),
+                input_modalities_json: r#"["text","image"]"#.into(),
+                reasoning_efforts_json: r#"{"off":null,"low":"low","medium":"medium","high":"max"}"#.into(),
             })
             .unwrap();
         let fetched = st2.get_llm_profile(prof.id).unwrap().unwrap();
@@ -833,6 +835,8 @@ mod tests {
         assert_eq!(fetched.session_header_key, "X-Session-Id");
         assert!(fetched.extra_headers_json.contains("X-Tenant"));
         assert!(fetched.extra_body_json.contains("top_p"));
+        assert_eq!(fetched.input_modalities_json, r#"["text","image"]"#);
+        assert!(fetched.reasoning_efforts_json.contains("medium"));
 
         assert!(
             st2.save_llm_profile(&llm::SaveLlmProfile {
@@ -860,6 +864,8 @@ mod tests {
                 prompt_cache_mode: "auto".into(),
                 extra_headers_json: r#"{"X-Bad":123}"#.into(),
                 extra_body_json: "{}".into(),
+                input_modalities_json: r#"["text"]"#.into(),
+                reasoning_efforts_json: String::new(),
             })
             .is_err()
         );
@@ -889,6 +895,39 @@ mod tests {
                 prompt_cache_mode: "auto".into(),
                 extra_headers_json: "{}".into(),
                 extra_body_json: "{}".into(),
+                input_modalities_json: r#"[]"#.into(),
+                reasoning_efforts_json: String::new(),
+            })
+            .is_err()
+        );
+        assert!(
+            st2.save_llm_profile(&llm::SaveLlmProfile {
+                id: None,
+                name: "off-only-efforts".into(),
+                format: "openai".into(),
+                base_url: String::new(),
+                proxy: String::new(),
+                model: "gpt-4o".into(),
+                api_key: String::new(),
+                rate_per_second: 0.0,
+                rate_per_minute: 0.0,
+                context_window_k: 128,
+                max_tokens: 0,
+                max_tokens_field: String::new(),
+                session_header_key: String::new(),
+                priority: 0,
+                pool_exclude: false,
+                is_default: false,
+                streaming: true,
+                error_rules_json: "[]".into(),
+                timeout_secs: 180,
+                temperature: None,
+                reasoning_effort: String::new(),
+                prompt_cache_mode: "auto".into(),
+                extra_headers_json: "{}".into(),
+                extra_body_json: "{}".into(),
+                input_modalities_json: r#"["text"]"#.into(),
+                reasoning_efforts_json: r#"{"off":null}"#.into(),
             })
             .is_err()
         );

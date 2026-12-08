@@ -10,7 +10,8 @@ use safeguard_guard::GuardEngine;
 use safeguard_llm::client::ProfileConfig;
 use safeguard_llm::{
     BreakerState, DynProvider, ErrorRule, FailoverPool, HealthRegistry, HttpLlmProvider,
-    PoolMember, normalize_rules, parse_extra_body, parse_extra_headers,
+    PoolMember, normalize_rules, parse_extra_body, parse_extra_headers, parse_input_modalities,
+    parse_reasoning_efforts,
 };
 use safeguard_storage::Storage;
 use safeguard_storage::assets::{BatchUpsertOptions, BatchUpsertReport};
@@ -338,6 +339,9 @@ impl AppState {
                 .unwrap_or_default();
             let extra_headers = parse_extra_headers(&p.extra_headers_json).unwrap_or_default();
             let extra_body = parse_extra_body(&p.extra_body_json).unwrap_or_default();
+            let input_modalities = parse_input_modalities(&p.input_modalities_json)
+                .unwrap_or_else(|_| vec!["text".to_string()]);
+            let reasoning_efforts = parse_reasoning_efforts(&p.reasoning_efforts_json).unwrap_or_default();
             let cfg = ProfileConfig {
                 id: p.id,
                 name: p.name.clone(),
@@ -359,6 +363,8 @@ impl AppState {
                 prompt_cache_mode: p.prompt_cache_mode,
                 extra_headers,
                 extra_body,
+                input_modalities,
+                reasoning_efforts,
             };
             if let Ok(prov) = HttpLlmProvider::new(cfg, None) {
                 let member = PoolMember {

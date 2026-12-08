@@ -569,6 +569,7 @@ fn compact_messages_if_needed(
                     ContentBlock::Text { text } => text.len(),
                     ContentBlock::ToolUse { input, .. } => input.to_string().len(),
                     ContentBlock::ToolResult { content, .. } => content.len(),
+                    ContentBlock::Image { data_base64, .. } => data_base64.len(),
                 })
                 .sum::<usize>()
         })

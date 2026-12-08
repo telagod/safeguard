@@ -63,6 +63,10 @@ pub trait LlmProvider: Send + Sync {
     fn context_window_k(&self) -> i32 {
         128
     }
+
+    fn supports_image(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +91,8 @@ pub struct ProfileConfig {
     pub prompt_cache_mode: String,
     pub extra_headers: Vec<(String, String)>,
     pub extra_body: serde_json::Map<String, Value>,
+    pub input_modalities: Vec<String>,
+    pub reasoning_efforts: Vec<(String, Option<String>)>,
 }
 
 pub fn parse_extra_headers(raw: &str) -> Result<Vec<(String, String)>, String> {
@@ -116,6 +122,70 @@ pub fn parse_extra_body(raw: &str) -> Result<serde_json::Map<String, Value>, Str
         return Ok(serde_json::Map::new());
     }
     serde_json::from_str(t).map_err(|e| format!("extra_body_json 格式错误: {e}"))
+}
+
+pub fn parse_input_modalities(raw: &str) -> Result<Vec<String>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(vec!["text".to_string()]);
+    }
+    let arr: Vec<String> =
+        serde_json::from_str(t).map_err(|e| format!("input_modalities_json 格式错误: {e}"))?;
+    let mut out = Vec::with_capacity(2);
+    for m in arr {
+        let low = m.trim().to_ascii_lowercase();
+        if !matches!(low.as_str(), "text" | "image") {
+            return Err(format!("不支持的输入模态: {m}"));
+        }
+        if !out.contains(&low) {
+            out.push(low);
+        }
+    }
+    if out.is_empty() {
+        return Err("input_modalities_json 至少需要包含一种输入模态".to_string());
+    }
+    Ok(out)
+}
+
+pub fn parse_reasoning_efforts(raw: &str) -> Result<Vec<(String, Option<String>)>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(Vec::new());
+    }
+    let map: serde_json::Map<String, Value> =
+        serde_json::from_str(t).map_err(|e| format!("reasoning_efforts_json 格式错误: {e}"))?;
+    let mut out = Vec::with_capacity(map.len());
+    let mut has_non_off = false;
+    for (k, v) in map {
+        let lk = k.trim().to_ascii_lowercase();
+        if !matches!(
+            lk.as_str(),
+            "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        ) {
+            return Err(format!("无效推理档位名称: {k}"));
+        }
+        if lk == "off" {
+            let wire = match v {
+                Value::Null => None,
+                Value::String(s) => {
+                    let ts = s.trim().to_string();
+                    (!ts.is_empty()).then_some(ts)
+                }
+                _ => return Err("reasoning_efforts['off'] 必须为 null 或字符串".to_string()),
+            };
+            out.push((lk, wire));
+        } else {
+            let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                return Err(format!("推理档位 '{lk}' 需要填写非空 API 参数值"));
+            };
+            has_non_off = true;
+            out.push((lk, Some(s.to_string())));
+        }
+    }
+    if !has_non_off {
+        return Err("reasoning_efforts_json 至少需要包含一个非 off 的思考档位".to_string());
+    }
+    Ok(out)
 }
 
 struct RateGate {
@@ -242,6 +312,40 @@ impl HttpLlmProvider {
         }
     }
 
+    fn active_reasoning_wire(&self) -> Option<String> {
+        let eff = self.cfg.reasoning_effort.trim().to_ascii_lowercase();
+        if eff.is_empty() || eff == "off" {
+            return None;
+        }
+        if !self.cfg.reasoning_efforts.is_empty() {
+            return self
+                .cfg
+                .reasoning_efforts
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&eff))
+                .and_then(|(_, wire)| wire.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .map(str::to_string);
+        }
+        Some(eff)
+    }
+
+    fn anthropic_thinking_budget(&self) -> Option<i32> {
+        let wire = self.active_reasoning_wire()?;
+        if let Ok(n) = wire.trim().parse::<i32>()
+            && n >= 1024
+        {
+            return Some(n);
+        }
+        match wire.trim().to_ascii_lowercase().as_str() {
+            "minimal" => Some(1024),
+            "low" => Some(2048),
+            "medium" => Some(8192),
+            "high" => Some(16384),
+            "xhigh" | "max" => Some(32768),
+            _ => Some(8192),
+        }
+    }
+
     fn apply_extra_headers(
         &self,
         mut rb: reqwest::RequestBuilder,
@@ -347,18 +451,16 @@ impl HttpLlmProvider {
         if let Some(t) = self.cfg.temperature {
             body.insert("temperature".into(), json!(t));
         }
-        let eff = self.cfg.reasoning_effort.trim().to_ascii_lowercase();
-        if !eff.is_empty() {
-            body.insert("reasoning_effort".into(), json!(eff));
+        if let Some(wire) = self.active_reasoning_wire() {
+            body.insert("reasoning_effort".into(), json!(wire));
         }
         self.merge_extra_body(&mut body, &["model", "messages"]);
 
         Value::Object(body)
     }
 
-    async fn call_openai(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
-        let url = resolve_openai_chat_url(&self.cfg.base_url);
-
+    fn build_openai_messages(&self, req: &LlmRequest) -> Vec<Value> {
+        let image_ok = self.supports_image();
         let mut msgs = Vec::new();
         if !req.system.trim().is_empty() {
             msgs.push(json!({ "role": "system", "content": req.system }));
@@ -368,10 +470,33 @@ impl HttpLlmProvider {
                 Role::System => msgs.push(json!({ "role": "system", "content": m.text() })),
                 Role::User => {
                     let mut tool_results = Vec::new();
-                    let mut text_parts = Vec::new();
+                    let mut text_parts: Vec<String> = Vec::new();
+                    let mut parts: Vec<Value> = Vec::new();
+                    let mut has_real_image = false;
                     for b in &m.blocks {
                         match b {
-                            ContentBlock::Text { text } => text_parts.push(text.as_str()),
+                            ContentBlock::Text { text } => {
+                                text_parts.push(text.clone());
+                                parts.push(json!({ "type": "text", "text": text }));
+                            }
+                            ContentBlock::Image {
+                                media_type,
+                                data_base64,
+                            } => {
+                                if image_ok {
+                                    has_real_image = true;
+                                    parts.push(json!({
+                                        "type": "image_url",
+                                        "image_url": {
+                                            "url": format!("data:{media_type};base64,{data_base64}")
+                                        }
+                                    }));
+                                } else {
+                                    let fallback = "[image omitted: model does not support image input]";
+                                    text_parts.push(fallback.to_string());
+                                    parts.push(json!({ "type": "text", "text": fallback }));
+                                }
+                            }
                             ContentBlock::ToolResult {
                                 tool_use_id,
                                 content,
@@ -387,7 +512,9 @@ impl HttpLlmProvider {
                     for tr in tool_results {
                         msgs.push(tr);
                     }
-                    if !text_parts.is_empty() {
+                    if has_real_image {
+                        msgs.push(json!({ "role": "user", "content": parts }));
+                    } else if !text_parts.is_empty() {
                         msgs.push(json!({ "role": "user", "content": text_parts.join("\n") }));
                     }
                 }
@@ -417,6 +544,12 @@ impl HttpLlmProvider {
                 Role::Tool => {}
             }
         }
+        msgs
+    }
+
+    async fn call_openai(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
+        let url = resolve_openai_chat_url(&self.cfg.base_url);
+        let msgs = self.build_openai_messages(req);
 
         let include_usage =
             self.cfg.streaming && self.openai_stream_usage_ok.load(Ordering::Relaxed);
@@ -469,6 +602,7 @@ impl HttpLlmProvider {
     }
 
     fn build_anthropic_body(&self, req: &LlmRequest, use_cache: bool) -> Value {
+        let image_ok = self.supports_image();
         let mut msgs: Vec<Value> = Vec::with_capacity(req.messages.len());
         for m in &req.messages {
             let role_s = match m.role {
@@ -480,6 +614,26 @@ impl HttpLlmProvider {
                 .iter()
                 .map(|b| match b {
                     ContentBlock::Text { text } => json!({"type":"text","text":text}),
+                    ContentBlock::Image {
+                        media_type,
+                        data_base64,
+                    } => {
+                        if image_ok {
+                            json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": media_type,
+                                    "data": data_base64,
+                                }
+                            })
+                        } else {
+                            json!({
+                                "type": "text",
+                                "text": "[image omitted: model does not support image input]"
+                            })
+                        }
+                    }
                     ContentBlock::ToolUse { id, name, input } => {
                         json!({"type":"tool_use","id":id,"name":name,"input":input})
                     }
@@ -507,12 +661,7 @@ impl HttpLlmProvider {
         }
 
         let mut max_tok = Self::resolve_max_tokens(req.max_tokens, self.cfg.max_tokens).unwrap_or(4096);
-        let thinking_budget = match self.cfg.reasoning_effort.trim().to_ascii_lowercase().as_str() {
-            "low" => Some(2048),
-            "medium" => Some(8192),
-            "high" => Some(16384),
-            _ => None,
-        };
+        let thinking_budget = self.anthropic_thinking_budget();
         if let Some(budget) = thinking_budget {
             max_tok = max_tok.max(budget + 1024);
         }
@@ -619,9 +768,8 @@ impl HttpLlmProvider {
         }
     }
 
-    async fn call_openai_responses(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
-        let url = resolve_openai_responses_url(&self.cfg.base_url);
-
+    fn build_openai_responses_body(&self, req: &LlmRequest) -> Value {
+        let image_ok = self.supports_image();
         let mut input_items = Vec::new();
         for m in &req.messages {
             match m.role {
@@ -629,10 +777,31 @@ impl HttpLlmProvider {
                     input_items.push(json!({ "role": "developer", "content": m.text() }));
                 }
                 Role::User | Role::Tool => {
-                    let mut text_parts = Vec::new();
+                    let mut text_parts: Vec<String> = Vec::new();
+                    let mut parts: Vec<Value> = Vec::new();
+                    let mut has_real_image = false;
                     for b in &m.blocks {
                         match b {
-                            ContentBlock::Text { text } => text_parts.push(text.as_str()),
+                            ContentBlock::Text { text } => {
+                                text_parts.push(text.clone());
+                                parts.push(json!({ "type": "input_text", "text": text }));
+                            }
+                            ContentBlock::Image {
+                                media_type,
+                                data_base64,
+                            } => {
+                                if image_ok {
+                                    has_real_image = true;
+                                    parts.push(json!({
+                                        "type": "input_image",
+                                        "image_url": format!("data:{media_type};base64,{data_base64}")
+                                    }));
+                                } else {
+                                    let fallback = "[image omitted: model does not support image input]";
+                                    text_parts.push(fallback.to_string());
+                                    parts.push(json!({ "type": "input_text", "text": fallback }));
+                                }
+                            }
                             ContentBlock::ToolResult {
                                 tool_use_id,
                                 content,
@@ -645,7 +814,9 @@ impl HttpLlmProvider {
                             ContentBlock::ToolUse { .. } => {}
                         }
                     }
-                    if !text_parts.is_empty() {
+                    if has_real_image {
+                        input_items.push(json!({ "role": "user", "content": parts }));
+                    } else if !text_parts.is_empty() {
                         input_items.push(json!({
                             "role": "user",
                             "content": text_parts.join("\n")
@@ -695,17 +866,22 @@ impl HttpLlmProvider {
         if let Some(t) = self.cfg.temperature {
             body.insert("temperature".into(), json!(t));
         }
-        let eff = self.cfg.reasoning_effort.trim().to_ascii_lowercase();
-        if !eff.is_empty() {
-            body.insert("reasoning".into(), json!({ "effort": eff }));
+        if let Some(wire) = self.active_reasoning_wire() {
+            body.insert("reasoning".into(), json!({ "effort": wire }));
         }
         self.merge_extra_body(&mut body, &["model", "input"]);
+        Value::Object(body)
+    }
+
+    async fn call_openai_responses(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
+        let url = resolve_openai_responses_url(&self.cfg.base_url);
+        let payload = self.build_openai_responses_body(req);
 
         let rb = self
             .client
             .post(&url)
             .bearer_auth(&self.cfg.api_key)
-            .json(&Value::Object(body));
+            .json(&payload);
         let rb = self.apply_extra_headers(rb, req);
 
         let resp = rb
@@ -756,6 +932,13 @@ impl LlmProvider for HttpLlmProvider {
 
     fn context_window_k(&self) -> i32 {
         self.cfg.context_window_k.max(4)
+    }
+
+    fn supports_image(&self) -> bool {
+        self.cfg
+            .input_modalities
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case("image"))
     }
 }
 
@@ -1274,6 +1457,8 @@ mod tests {
             prompt_cache_mode: "auto".into(),
             extra_headers: Vec::new(),
             extra_body: serde_json::Map::new(),
+            input_modalities: vec!["text".to_string()],
+            reasoning_efforts: Vec::new(),
         };
         let prov = HttpLlmProvider::new(cfg.clone(), None).unwrap();
         let req = LlmRequest {
@@ -1396,5 +1581,64 @@ mod tests {
         assert_eq!(oa_body["temperature"], 0.3);
         assert_eq!(oa_body["top_p"], 0.85);
         assert_eq!(oa_body["model"], "claude-sonnet");
+
+        // Multimodal image blocks + reasoning_efforts custom wire mapping
+        let mm_req = LlmRequest {
+            system: "sys".into(),
+            messages: vec![Message {
+                role: Role::User,
+                blocks: vec![
+                    ContentBlock::Text {
+                        text: "check screenshot".into(),
+                    },
+                    ContentBlock::Image {
+                        media_type: "image/png".into(),
+                        data_base64: "AAAA".into(),
+                    },
+                ],
+            }],
+            tools: Vec::new(),
+            max_tokens: None,
+            session_id: None,
+        };
+        let efforts = parse_reasoning_efforts(r#"{"off":null,"low":"low","max":"ultra","xhigh":"xhigh"}"#).unwrap();
+        let prov_vision = HttpLlmProvider::new(
+            ProfileConfig {
+                format: "openai".into(),
+                input_modalities: parse_input_modalities(r#"["text","image"]"#).unwrap(),
+                reasoning_effort: "max".into(),
+                reasoning_efforts: efforts.clone(),
+                ..prov_oa.cfg.clone()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(prov_vision.supports_image());
+        let oa_mm_msgs = prov_vision.build_openai_messages(&mm_req);
+        assert_eq!(oa_mm_msgs[0]["content"], "sys");
+        assert_eq!(oa_mm_msgs[1]["content"][1]["type"], "image_url");
+        assert_eq!(oa_mm_msgs[1]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        let oa_mm_body = prov_vision.build_openai_body(&mm_req, &oa_mm_msgs, false);
+        assert_eq!(oa_mm_body["reasoning_effort"], "ultra");
+
+        let prov_text_only = HttpLlmProvider::new(
+            ProfileConfig {
+                format: "anthropic".into(),
+                input_modalities: vec!["text".into()],
+                reasoning_effort: "xhigh".into(),
+                reasoning_efforts: efforts,
+                ..prov_oa.cfg.clone()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(!prov_text_only.supports_image());
+        let ant_txt_body = prov_text_only.build_anthropic_body(&mm_req, false);
+        assert_eq!(
+            ant_txt_body["messages"][0]["content"][1]["text"],
+            "[image omitted: model does not support image input]"
+        );
+        assert_eq!(ant_txt_body["thinking"]["budget_tokens"], 32768);
+        assert_eq!(ant_txt_body["max_tokens"], 33792);
     }
 }

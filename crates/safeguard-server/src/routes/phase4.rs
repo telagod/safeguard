@@ -153,6 +153,8 @@ pub struct LlmProbeReq {
     pub prompt_cache_mode: Option<String>,
     pub extra_headers_json: Option<String>,
     pub extra_body_json: Option<String>,
+    pub input_modalities_json: Option<String>,
+    pub reasoning_efforts_json: Option<String>,
 }
 
 fn resolve_llm_cfg(state: &AppState, req: &LlmProbeReq) -> Result<ProfileConfig, (StatusCode, String)> {
@@ -189,6 +191,8 @@ fn resolve_llm_cfg(state: &AppState, req: &LlmProbeReq) -> Result<ProfileConfig,
             prompt_cache_mode: "auto".into(),
             extra_headers_json: "{}".into(),
             extra_body_json: "{}".into(),
+            input_modalities_json: r#"["text"]"#.into(),
+            reasoning_efforts_json: String::new(),
             updated_at: 0,
         }
     };
@@ -211,9 +215,21 @@ fn resolve_llm_cfg(state: &AppState, req: &LlmProbeReq) -> Result<ProfileConfig,
         .extra_body_json
         .as_deref()
         .unwrap_or(&base_prof.extra_body_json);
+    let mod_raw = req
+        .input_modalities_json
+        .as_deref()
+        .unwrap_or(&base_prof.input_modalities_json);
+    let eff_raw = req
+        .reasoning_efforts_json
+        .as_deref()
+        .unwrap_or(&base_prof.reasoning_efforts_json);
     let extra_headers = safeguard_llm::parse_extra_headers(hdr_raw)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let extra_body = safeguard_llm::parse_extra_body(body_raw)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let input_modalities = safeguard_llm::parse_input_modalities(mod_raw)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let reasoning_efforts = safeguard_llm::parse_reasoning_efforts(eff_raw)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
 
     Ok(ProfileConfig {
@@ -254,6 +270,8 @@ fn resolve_llm_cfg(state: &AppState, req: &LlmProbeReq) -> Result<ProfileConfig,
             .unwrap_or(base_prof.prompt_cache_mode),
         extra_headers,
         extra_body,
+        input_modalities,
+        reasoning_efforts,
     })
 }
 

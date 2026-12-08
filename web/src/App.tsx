@@ -6,7 +6,6 @@ import { api, getToken, setToken, setUnauthorizedHandler, subscribeEvents } from
 import { AgentsPage, AgentsTab } from "./pages/AgentsPage";
 import { AssetsPage } from "./pages/AssetsPage";
 import { HomePage } from "./pages/HomePage";
-import { ModelsPage } from "./pages/ModelsPage";
 import { ReportsPage } from "./pages/ReportsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { DashboardSummary, PageId } from "./types";
@@ -15,14 +14,8 @@ const THEME_KEY = "safeguard_theme_v2";
 
 function parseHashPage(): PageId {
   const h = (window.location.hash || "").replace(/^#/, "").trim();
-  if (
-    h === "models" ||
-    h === "agents" ||
-    h === "assets" ||
-    h === "reports" ||
-    h === "settings" ||
-    h === "home"
-  ) {
+  if (h === "models") return "settings";
+  if (h === "agents" || h === "assets" || h === "reports" || h === "settings" || h === "home") {
     return h;
   }
   return "home";
@@ -234,15 +227,6 @@ export default function App() {
           />
         )}
 
-        {page === "models" && (
-          <ModelsPage
-            summary={summary}
-            refreshSignal={refreshSignal}
-            onRefreshGlobal={triggerRefresh}
-            notify={notify}
-          />
-        )}
-
         {page === "agents" && (
           <AgentsPage
             initialTab={agentsTab}
@@ -268,7 +252,6 @@ export default function App() {
 
         {page === "settings" && (
           <SettingsPage
-            onNavigate={navigate}
             onRefreshGlobal={triggerRefresh}
             onLogout={handleLogout}
             notify={notify}

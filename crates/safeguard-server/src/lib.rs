@@ -2010,7 +2010,9 @@ mod tests {
                 "reasoning_effort": "high",
                 "prompt_cache_mode": "on",
                 "extra_headers_json": "{\"X-Team\":\"red\"}",
-                "extra_body_json": "{\"top_k\":32}"
+                "extra_body_json": "{\"top_k\":32}",
+                "input_modalities_json": "[\"text\",\"image\"]",
+                "reasoning_efforts_json": "{\"off\":null,\"low\":\"low\",\"high\":\"ultra\"}"
             })),
         )
         .await;
@@ -2018,6 +2020,13 @@ mod tests {
         assert_eq!(prof_saved["timeout_secs"], 240);
         assert_eq!(prof_saved["reasoning_effort"], "high");
         assert_eq!(prof_saved["prompt_cache_mode"], "on");
+        assert_eq!(prof_saved["input_modalities_json"], "[\"text\",\"image\"]");
+        assert!(
+            prof_saved["reasoning_efforts_json"]
+                .as_str()
+                .unwrap()
+                .contains("ultra")
+        );
 
         let (st, set_br) = json_req(
             &app,

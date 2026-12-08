@@ -346,6 +346,8 @@ pub fn import_pg_bundle(storage: &Storage, bundle: PgExportBundle) -> Result<Mig
             prompt_cache_mode: "auto".into(),
             extra_headers_json: "{}".into(),
             extra_body_json: "{}".into(),
+            input_modalities_json: r#"["text"]"#.into(),
+            reasoning_efforts_json: String::new(),
         };
         if let Ok(saved) = storage.save_llm_profile(&req) {
             llm_map.insert(p.id, saved.id);

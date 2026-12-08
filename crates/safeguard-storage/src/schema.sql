@@ -207,9 +207,11 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     temperature        REAL,
     reasoning_effort   TEXT NOT NULL DEFAULT '',
     prompt_cache_mode  TEXT NOT NULL DEFAULT 'auto',
-    extra_headers_json TEXT NOT NULL DEFAULT '{}',
-    extra_body_json    TEXT NOT NULL DEFAULT '{}',
-    updated_at         INTEGER NOT NULL
+    extra_headers_json     TEXT NOT NULL DEFAULT '{}',
+    extra_body_json        TEXT NOT NULL DEFAULT '{}',
+    input_modalities_json  TEXT NOT NULL DEFAULT '["text"]',
+    reasoning_efforts_json TEXT NOT NULL DEFAULT '',
+    updated_at             INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS llm_profile_health (

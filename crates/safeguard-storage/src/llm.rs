@@ -39,6 +39,10 @@ pub struct LlmProfile {
     pub extra_headers_json: String,
     #[serde(default = "default_empty_obj_json")]
     pub extra_body_json: String,
+    #[serde(default = "default_modalities_json")]
+    pub input_modalities_json: String,
+    #[serde(default)]
+    pub reasoning_efforts_json: String,
     pub updated_at: i64,
 }
 
@@ -88,6 +92,10 @@ pub struct SaveLlmProfile {
     pub extra_headers_json: String,
     #[serde(default = "default_empty_obj_json")]
     pub extra_body_json: String,
+    #[serde(default = "default_modalities_json")]
+    pub input_modalities_json: String,
+    #[serde(default)]
+    pub reasoning_efforts_json: String,
 }
 
 fn default_ctx_k() -> i32 {
@@ -107,6 +115,9 @@ fn default_prompt_cache_mode() -> String {
 }
 fn default_empty_obj_json() -> String {
     "{}".to_string()
+}
+fn default_modalities_json() -> String {
+    r#"["text"]"#.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,7 +160,10 @@ impl Storage {
             ));
         }
         let reasoning_effort = p.reasoning_effort.trim().to_ascii_lowercase();
-        if !matches!(reasoning_effort.as_str(), "" | "low" | "medium" | "high") {
+        if !matches!(
+            reasoning_effort.as_str(),
+            "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        ) {
             return Err(StorageError::Core(
                 safeguard_core::CoreError::InvalidInput(format!(
                     "invalid reasoning_effort: {}",
@@ -157,6 +171,97 @@ impl Storage {
                 )),
             ));
         }
+        let input_modalities_json = if p.input_modalities_json.trim().is_empty() {
+            r#"["text"]"#.to_string()
+        } else {
+            let arr: Vec<String> = serde_json::from_str(&p.input_modalities_json).map_err(|e| {
+                StorageError::Core(safeguard_core::CoreError::InvalidInput(format!(
+                    "input_modalities_json invalid: {e}"
+                )))
+            })?;
+            let mut norm = Vec::with_capacity(2);
+            for m in arr {
+                let low = m.trim().to_ascii_lowercase();
+                if !matches!(low.as_str(), "text" | "image") {
+                    return Err(StorageError::Core(
+                        safeguard_core::CoreError::InvalidInput(format!(
+                            "unsupported input modality: {m}"
+                        )),
+                    ));
+                }
+                if !norm.contains(&low) {
+                    norm.push(low);
+                }
+            }
+            if norm.is_empty() {
+                return Err(StorageError::Core(
+                    safeguard_core::CoreError::InvalidInput(
+                        "input_modalities_json must include at least one modality".into(),
+                    ),
+                ));
+            }
+            serde_json::to_string(&norm).unwrap_or_else(|_| r#"["text"]"#.into())
+        };
+        let reasoning_efforts_json = if p.reasoning_efforts_json.trim().is_empty() {
+            String::new()
+        } else {
+            let map: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&p.reasoning_efforts_json).map_err(|e| {
+                    StorageError::Core(safeguard_core::CoreError::InvalidInput(format!(
+                        "reasoning_efforts_json invalid: {e}"
+                    )))
+                })?;
+            let mut has_non_off = false;
+            let mut norm = serde_json::Map::new();
+            for (k, v) in map {
+                let lk = k.trim().to_ascii_lowercase();
+                if !matches!(
+                    lk.as_str(),
+                    "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                ) {
+                    return Err(StorageError::Core(
+                        safeguard_core::CoreError::InvalidInput(format!(
+                            "invalid reasoning_efforts level: {k}"
+                        )),
+                    ));
+                }
+                if lk == "off" {
+                    match &v {
+                        serde_json::Value::Null => {
+                            norm.insert(lk, serde_json::Value::Null);
+                        }
+                        serde_json::Value::String(s) => {
+                            norm.insert(lk, serde_json::Value::String(s.trim().to_string()));
+                        }
+                        _ => {
+                            return Err(StorageError::Core(
+                                safeguard_core::CoreError::InvalidInput(
+                                    "reasoning_efforts['off'] must be null or string".into(),
+                                ),
+                            ));
+                        }
+                    }
+                } else {
+                    let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        return Err(StorageError::Core(
+                            safeguard_core::CoreError::InvalidInput(format!(
+                                "reasoning_efforts['{lk}'] requires a non-empty string wire value"
+                            )),
+                        ));
+                    };
+                    has_non_off = true;
+                    norm.insert(lk, serde_json::Value::String(s.to_string()));
+                }
+            }
+            if !has_non_off {
+                return Err(StorageError::Core(
+                    safeguard_core::CoreError::InvalidInput(
+                        "reasoning_efforts_json must contain at least one non-off level".into(),
+                    ),
+                ));
+            }
+            serde_json::to_string(&norm).unwrap_or_default()
+        };
         let mut prompt_cache_mode = p.prompt_cache_mode.trim().to_ascii_lowercase();
         if prompt_cache_mode.is_empty() {
             prompt_cache_mode = "auto".to_string();
@@ -215,7 +320,8 @@ impl Storage {
                             priority = ?13, pool_exclude = ?14, is_default = ?15, streaming = ?16,
                             error_rules_json = ?17, timeout_secs = ?18, temperature = ?19,
                             reasoning_effort = ?20, prompt_cache_mode = ?21,
-                            extra_headers_json = ?22, extra_body_json = ?23, updated_at = ?24
+                            extra_headers_json = ?22, extra_body_json = ?23,
+                            input_modalities_json = ?24, reasoning_efforts_json = ?25, updated_at = ?26
                          WHERE id = ?1",
                         params![
                             id, name, fmt, p.base_url.trim(), p.proxy.trim(), model,
@@ -224,7 +330,8 @@ impl Storage {
                             p.priority, if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
                             if p.streaming { 1 } else { 0 }, p.error_rules_json,
                             timeout_secs, p.temperature, reasoning_effort, prompt_cache_mode,
-                            extra_headers_json, extra_body_json, now
+                            extra_headers_json, extra_body_json,
+                            input_modalities_json, reasoning_efforts_json, now
                         ],
                     )?;
                 } else {
@@ -236,7 +343,8 @@ impl Storage {
                             priority = ?14, pool_exclude = ?15, is_default = ?16, streaming = ?17,
                             error_rules_json = ?18, timeout_secs = ?19, temperature = ?20,
                             reasoning_effort = ?21, prompt_cache_mode = ?22,
-                            extra_headers_json = ?23, extra_body_json = ?24, updated_at = ?25
+                            extra_headers_json = ?23, extra_body_json = ?24,
+                            input_modalities_json = ?25, reasoning_efforts_json = ?26, updated_at = ?27
                          WHERE id = ?1",
                         params![
                             id, name, fmt, p.base_url.trim(), p.proxy.trim(), model,
@@ -245,7 +353,8 @@ impl Storage {
                             p.priority, if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
                             if p.streaming { 1 } else { 0 }, p.error_rules_json,
                             timeout_secs, p.temperature, reasoning_effort, prompt_cache_mode,
-                            extra_headers_json, extra_body_json, now
+                            extra_headers_json, extra_body_json,
+                            input_modalities_json, reasoning_efforts_json, now
                         ],
                     )?;
                 }
@@ -257,8 +366,8 @@ impl Storage {
                         max_tokens_field, session_header_key, priority, pool_exclude,
                         is_default, streaming, error_rules_json, timeout_secs, temperature,
                         reasoning_effort, prompt_cache_mode, extra_headers_json, extra_body_json,
-                        updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+                        input_modalities_json, reasoning_efforts_json, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
                     ON CONFLICT(name) DO UPDATE SET
                         format = excluded.format, base_url = excluded.base_url, proxy = excluded.proxy,
                         model = excluded.model,
@@ -271,7 +380,10 @@ impl Storage {
                         error_rules_json = excluded.error_rules_json, timeout_secs = excluded.timeout_secs,
                         temperature = excluded.temperature, reasoning_effort = excluded.reasoning_effort,
                         prompt_cache_mode = excluded.prompt_cache_mode, extra_headers_json = excluded.extra_headers_json,
-                        extra_body_json = excluded.extra_body_json, updated_at = excluded.updated_at",
+                        extra_body_json = excluded.extra_body_json,
+                        input_modalities_json = excluded.input_modalities_json,
+                        reasoning_efforts_json = excluded.reasoning_efforts_json,
+                        updated_at = excluded.updated_at",
                     params![
                         name, fmt, p.base_url.trim(), p.proxy.trim(), model, p.api_key.trim(),
                         p.rate_per_second, p.rate_per_minute, p.context_window_k, p.max_tokens,
@@ -279,7 +391,8 @@ impl Storage {
                         if p.pool_exclude { 1 } else { 0 }, if p.is_default { 1 } else { 0 },
                         if p.streaming { 1 } else { 0 }, p.error_rules_json,
                         timeout_secs, p.temperature, reasoning_effort, prompt_cache_mode,
-                        extra_headers_json, extra_body_json, now
+                        extra_headers_json, extra_body_json,
+                        input_modalities_json, reasoning_efforts_json, now
                     ],
                 )?;
             }
@@ -289,7 +402,8 @@ impl Storage {
                         rate_per_minute, context_window_k, max_tokens, max_tokens_field,
                         session_header_key, priority, pool_exclude, is_default, streaming,
                         error_rules_json, timeout_secs, temperature, reasoning_effort,
-                        prompt_cache_mode, extra_headers_json, extra_body_json, updated_at
+                        prompt_cache_mode, extra_headers_json, extra_body_json,
+                        input_modalities_json, reasoning_efforts_json, updated_at
                  FROM llm_profiles WHERE name = ?1",
                 [name],
                 scan_llm_profile,
@@ -306,7 +420,8 @@ impl Storage {
                         rate_per_minute, context_window_k, max_tokens, max_tokens_field,
                         session_header_key, priority, pool_exclude, is_default, streaming,
                         error_rules_json, timeout_secs, temperature, reasoning_effort,
-                        prompt_cache_mode, extra_headers_json, extra_body_json, updated_at
+                        prompt_cache_mode, extra_headers_json, extra_body_json,
+                        input_modalities_json, reasoning_efforts_json, updated_at
                  FROM llm_profiles
                  ORDER BY is_default DESC, priority DESC, id ASC",
             )?;
@@ -389,7 +504,8 @@ impl Storage {
                         rate_per_minute, context_window_k, max_tokens, max_tokens_field,
                         session_header_key, priority, pool_exclude, is_default, streaming,
                         error_rules_json, timeout_secs, temperature, reasoning_effort,
-                        prompt_cache_mode, extra_headers_json, extra_body_json, updated_at
+                        prompt_cache_mode, extra_headers_json, extra_body_json,
+                        input_modalities_json, reasoning_efforts_json, updated_at
                  FROM llm_profiles WHERE id = ?1",
                 [id],
                 scan_llm_profile,
@@ -443,6 +559,8 @@ fn scan_llm_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<LlmProfile> {
         prompt_cache_mode: r.get(21)?,
         extra_headers_json: r.get(22)?,
         extra_body_json: r.get(23)?,
-        updated_at: r.get(24)?,
+        input_modalities_json: r.get(24)?,
+        reasoning_efforts_json: r.get(25)?,
+        updated_at: r.get(26)?,
     })
 }

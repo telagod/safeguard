@@ -4,7 +4,10 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use safeguard_llm::{ErrorRule, normalize_rules, parse_extra_body, parse_extra_headers};
+use safeguard_llm::{
+    ErrorRule, normalize_rules, parse_extra_body, parse_extra_headers, parse_input_modalities,
+    parse_reasoning_efforts,
+};
 use safeguard_storage::llm::SaveLlmProfile;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -97,6 +100,12 @@ pub async fn save_profile(
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
     }
     if let Err(e) = parse_extra_body(&req.extra_body_json) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+    }
+    if let Err(e) = parse_input_modalities(&req.input_modalities_json) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+    }
+    if let Err(e) = parse_reasoning_efforts(&req.reasoning_efforts_json) {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
     }
 

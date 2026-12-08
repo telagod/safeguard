@@ -1,4 +1,4 @@
-export type PageId = "home" | "models" | "agents" | "assets" | "reports" | "settings";
+export type PageId = "home" | "agents" | "assets" | "reports" | "settings";
 
 export interface AgentRecord {
   key: string;
@@ -170,6 +170,8 @@ export interface LlmProfile extends LlmProfileBrief {
   prompt_cache_mode: "auto" | "on" | "off" | string;
   extra_headers_json: string;
   extra_body_json: string;
+  input_modalities_json?: string;
+  reasoning_efforts_json?: string;
   updated_at: number;
 }
 
