@@ -254,7 +254,11 @@ pub enum ServerEvent {
         worker: String,
         kind: String,
         tool: String,
+        #[serde(default)]
+        is_error: bool,
         summary: String,
+        #[serde(default)]
+        detail_preview: String,
         ts: i64,
     },
     TaskStatus {

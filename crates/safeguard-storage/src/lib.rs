@@ -1036,6 +1036,34 @@ mod tests {
                 .all(|c| c.task_id.is_none())
         );
 
+        // 8. add_exploration_node ignores invalid/foreign parent_ids without FK errors, and fail_stale_running_retests clears stuck running retests
+        let node_with_bad_parents = st2
+            .add_exploration_node(
+                t_paused.id,
+                safeguard_core::exploration::NodeKind::Intent,
+                "open",
+                10,
+                "ignore bogus parent",
+                &serde_json::json!({}),
+                "planner",
+                &[999_999, added_g.id],
+                safeguard_core::exploration::EdgeRel::Spawns,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(node_with_bad_parents.summary, "ignore bogus parent");
+
+        let stuck_rt = st2.create_finding_retest(f_retest.id, "stuck").unwrap();
+        assert_eq!(stuck_rt.status, "running");
+        let cleaned = st2
+            .fail_stale_running_retests(Some(&[f_retest.id]), 0, "自动复测超时未完成")
+            .unwrap();
+        assert_eq!(cleaned, 1);
+        let retests_after = st2.list_finding_retests(f_retest.id).unwrap();
+        assert_eq!(retests_after[0].status, "failed");
+        assert_eq!(retests_after[0].verdict, "inconclusive");
+        assert!(retests_after[0].completed_at.is_some());
+
         drop(st2);
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);

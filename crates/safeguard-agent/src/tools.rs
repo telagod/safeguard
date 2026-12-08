@@ -874,7 +874,19 @@ fn exec_node_detail(ctx: &ToolContext, input: &Value) -> (String, bool) {
     };
     match ctx.storage.get_node_detail(ctx.task_id, nid) {
         Ok(Some(n)) => (serde_json::to_string_pretty(&n).unwrap_or_default(), false),
-        Ok(None) => ("node not found".into(), true),
+        Ok(None) => match ctx.storage.get_finding(nid) {
+            Ok(Some(f)) if ctx.task_id <= 0 || f.task_id.is_none() || f.task_id == Some(ctx.task_id) => (
+                serde_json::to_string_pretty(&json!({
+                    "resolved_as": "finding",
+                    "note": format!("ID #{nid} 是 findings 表中的漏洞记录（非 exploration_node），已直接返回完整明文详情"),
+                    "finding": f,
+                }))
+                .unwrap_or_default(),
+                false,
+            ),
+            Ok(_) => ("node not found".into(), true),
+            Err(e) => (e.to_string(), true),
+        },
         Err(e) => (e.to_string(), true),
     }
 }
@@ -1056,11 +1068,29 @@ fn exec_spawn_intent(ctx: &ToolContext, input: &Value) -> (String, bool) {
     }
 
     let priority = input.get("priority").and_then(|v| v.as_i64()).unwrap_or(50) as i32;
-    let mut parent_ids: Vec<i64> = input
+    let raw_parent_ids: Vec<i64> = input
         .get("parent_ids")
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
         .unwrap_or_default();
+    let mut parent_ids = Vec::new();
+    let mut ignored_parent_ids = Vec::new();
+    for pid in raw_parent_ids {
+        if pid > 0
+            && ctx
+                .storage
+                .get_node_detail(ctx.task_id, pid)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            if !parent_ids.contains(&pid) {
+                parent_ids.push(pid);
+            }
+        } else {
+            ignored_parent_ids.push(pid);
+        }
+    }
     if parent_ids.is_empty()
         && let Ok(Some(bid)) = ctx.storage.begin_node_id(ctx.task_id)
     {
@@ -1083,10 +1113,20 @@ fn exec_spawn_intent(ctx: &ToolContext, input: &Value) -> (String, bool) {
             if let Ok(mut c) = ctx.counters.lock() {
                 c.intents_spawned += 1;
             }
-            (
-                json!({"intent_id": node.id, "summary": node.summary, "status": "open"}).to_string(),
-                false,
-            )
+            let mut out = json!({"intent_id": node.id, "summary": node.summary, "status": "open"});
+            if !ignored_parent_ids.is_empty()
+                && let Some(obj) = out.as_object_mut()
+            {
+                obj.insert(
+                    "ignored_invalid_parent_ids".into(),
+                    json!(ignored_parent_ids),
+                );
+                obj.insert(
+                    "note".into(),
+                    json!("部分 parent_ids 不属于当前任务 exploration_nodes（例如误传了 finding_id），已自动跳过"),
+                );
+            }
+            (out.to_string(), false)
         }
         Err(e) => (e.to_string(), true),
     }

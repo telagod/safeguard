@@ -303,6 +303,11 @@ async fn serve(cfg: AppConfig) -> Result<()> {
         None
     };
 
+    // Clean orphaned finding_retests left in 'running' state by any previous shutdown/crash
+    let _ = state
+        .storage
+        .fail_stale_running_retests(None, 0, "服务重启前未完成复测（已自动清理）");
+
     // Start background notification dispatcher & recurring task scheduler
     let notify_stop = state.notify.clone().spawn();
     let sched_stop = safeguard_server::scheduler::spawn_scheduler(state.clone());

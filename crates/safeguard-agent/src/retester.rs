@@ -312,6 +312,7 @@ pub async fn retest_top_candidates_for_report(
     if selected.is_empty() {
         return Vec::new();
     }
+    let selected_ids: Vec<i64> = selected.iter().map(|f| f.id).collect();
 
     let fut = stream::iter(selected.into_iter().map(|f| {
         let storage = storage.clone();
@@ -346,7 +347,13 @@ pub async fn retest_top_candidates_for_report(
     .collect::<Vec<_>>();
 
     match tokio::time::timeout(Duration::from_secs(90), fut).await {
-        Ok(results) => results.into_iter().flatten().collect(),
-        Err(_) => Vec::new(),
+        Ok(results) => {
+            let _ = storage.fail_stale_running_retests(Some(&selected_ids), 0, "自动复测未完整结束");
+            results.into_iter().flatten().collect()
+        }
+        Err(_) => {
+            let _ = storage.fail_stale_running_retests(Some(&selected_ids), 0, "自动复测超时未完成");
+            Vec::new()
+        }
     }
 }

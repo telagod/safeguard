@@ -1174,7 +1174,7 @@ impl ExplorationEngine {
                             max_turns: 10,
                             timeout: Duration::from_secs(180),
                             context_window_chars: self.token_opt.context_fold_chars(),
-                            max_tokens: Some(1536),
+                            max_tokens: Some(8192),
                             distill_outputs: self.token_opt.tool_output_distill(),
                             stats: Some(self.token_stats.clone()),
                             session_id: format!("task-{task_id}-planner"),

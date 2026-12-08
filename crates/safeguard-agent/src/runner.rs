@@ -646,7 +646,9 @@ fn emit_activity(
             worker: ctx.worker_name.clone(),
             kind: kind.to_string(),
             tool: tool.to_string(),
+            is_error,
             summary,
+            detail_preview: truncate(detail, 280),
             ts: Storage::now_ts(),
         });
     }

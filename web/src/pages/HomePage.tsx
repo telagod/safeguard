@@ -12,6 +12,7 @@ import {
 } from "react";
 import {
   Activity,
+  ArrowRight,
   Bot,
   ChevronDown,
   ChevronRight,
@@ -32,13 +33,14 @@ import {
   Sparkles,
   Square,
   Target,
+  Terminal,
   Trash2,
   Wrench,
 } from "lucide-react";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { CodeBlock } from "../components/CodeBlock";
 import { Drawer, Modal } from "../components/Modal";
-import { api } from "../lib/api";
+import { api, subscribeEvents } from "../lib/api";
 import {
   formatDateTime,
   formatNumber,
@@ -99,6 +101,32 @@ interface TaskGraphOverview {
   hints: ExplorationNodeItem[];
 }
 
+interface TaskActivityItem {
+  id?: number;
+  task_id?: number;
+  node_id?: number | null;
+  worker: string;
+  kind: string;
+  tool: string;
+  is_error?: boolean;
+  summary: string;
+  detail?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  created_at: number;
+}
+
+interface LiveTaskTicker {
+  worker: string;
+  tool: string;
+  kind: string;
+  summary: string;
+  detail: string;
+  is_error: boolean;
+  ts: number;
+}
+
 type MissionFilter = "all" | "running" | "paused" | "completed" | "stopped";
 type TaskWorkspaceTab = "chat" | "goals" | "loot";
 
@@ -109,6 +137,48 @@ const SEVERITY_ORDER: Record<string, number> = {
   low: 2,
   info: 1,
 };
+
+const INTENT_STATE_PRIORITY: Record<string, number> = {
+  running: 0,
+  open: 1,
+  blocked: 2,
+};
+
+function extractActivityTargetPreview(detail?: string): string {
+  if (!detail) return "";
+  const trimmed = detail.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("{")) {
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof obj.command === "string" && obj.command.trim()) {
+        return `$ ${obj.command.trim().replace(/\s+/g, " ").slice(0, 140)}`;
+      }
+      for (const k of ["url", "query", "target", "path", "intent_id", "message"]) {
+        const val = obj[k];
+        if (typeof val === "string" && val.trim()) {
+          return `${k}: ${val.trim().replace(/\s+/g, " ").slice(0, 140)}`;
+        }
+        if (typeof val === "number") {
+          return `${k}: ${val}`;
+        }
+      }
+    } catch {
+      // fall through to plain text preview
+    }
+  }
+  const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
+  return firstLine.slice(0, 140);
+}
+
+function workerOrderWeight(name: string): number {
+  if (name === "planner") return 0;
+  if (name.startsWith("worker-")) {
+    const n = Number.parseInt(name.slice(7), 10);
+    return Number.isFinite(n) ? 1 + n : 50;
+  }
+  return 100;
+}
 
 function isTaskTerminalOrPaused(status: string): boolean {
   return (
@@ -159,7 +229,7 @@ export function HomePage({
 
   // Task Workspace Live Data
   const [taskOverview, setTaskOverview] = useState<TaskGraphOverview | null>(null);
-  const [taskActivity, setTaskActivity] = useState<Array<Record<string, unknown>>>([]);
+  const [taskActivity, setTaskActivity] = useState<TaskActivityItem[]>([]);
   const [taskFindings, setTaskFindings] = useState<Finding[]>([]);
   const [taskReports, setTaskReports] = useState<ActionReport[]>([]);
   const [newGoalText, setNewGoalText] = useState("");
@@ -167,6 +237,10 @@ export function HomePage({
   const [steerMap, setSteerMap] = useState<Record<number, string>>({});
   const [retestingFid, setRetestingFid] = useState<number | null>(null);
   const [genReportBusy, setGenReportBusy] = useState(false);
+  const [liveTaskTicker, setLiveTaskTicker] = useState<Record<number, LiveTaskTicker>>({});
+  const [workerFilter, setWorkerFilter] = useState<string>("all");
+  const [expandedActivityIds, setExpandedActivityIds] = useState<Record<string, boolean>>({});
+  const [liveStreamPaused, setLiveStreamPaused] = useState(false);
   const [copiedSecretKey, setCopiedSecretKey] = useState<string | null>(null);
 
   // All-tasks & concurrency drawer
@@ -191,10 +265,21 @@ export function HomePage({
   const [showMentions, setShowMentions] = useState(false);
   const [expandedTraceMsgIds, setExpandedTraceMsgIds] = useState<Record<number, boolean>>({});
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const selectedTaskIdRef = useRef<number | null>(null);
+  const liveStreamPausedRef = useRef<boolean>(false);
+  const debouncedReloadRef = useRef<number | null>(null);
+
+  selectedTaskIdRef.current = selectedTaskId;
+  liveStreamPausedRef.current = liveStreamPaused;
 
   const agents = summary?.agents ?? [];
   const enabledAgents = agents.filter((a) => a.enabled);
   const missionTasks = allTasks.length > 0 ? allTasks : summary?.tasks.recent ?? [];
+
+  const runningTasks = useMemo(
+    () => missionTasks.filter((t) => t.status === "running" || t.status === "settling"),
+    [missionTasks]
+  );
 
   const selectedTask: Task | null = useMemo(() => {
     if (!selectedTaskId) return null;
@@ -203,6 +288,54 @@ export function HomePage({
       (taskOverview?.task.id === selectedTaskId ? taskOverview.task : null)
     );
   }, [selectedTaskId, missionTasks, taskOverview]);
+
+  const runningIntents = useMemo(
+    () => (taskOverview?.intents ?? []).filter((it) => it.state === "running"),
+    [taskOverview]
+  );
+
+  const sortedIntents = useMemo(() => {
+    const items = [...(taskOverview?.intents ?? [])];
+    items.sort((a, b) => {
+      const pa = INTENT_STATE_PRIORITY[a.state] ?? 3;
+      const pb = INTENT_STATE_PRIORITY[b.state] ?? 3;
+      if (pa !== pb) return pa - pb;
+      return b.id - a.id;
+    });
+    return items.slice(0, 30);
+  }, [taskOverview]);
+
+  const latestByWorker = useMemo(() => {
+    const map: Record<string, TaskActivityItem> = {};
+    for (const act of taskActivity) {
+      if (act.worker && !map[act.worker]) {
+        map[act.worker] = act;
+      }
+    }
+    return map;
+  }, [taskActivity]);
+
+  const activityWorkers = useMemo(() => {
+    const set = new Set<string>();
+    for (const it of runningIntents) {
+      if (it.owner) set.add(it.owner);
+    }
+    for (const act of taskActivity) {
+      if (act.worker) set.add(act.worker);
+    }
+    return Array.from(set).sort((a, b) => {
+      const wa = workerOrderWeight(a);
+      const wb = workerOrderWeight(b);
+      if (wa !== wb) return wa - wb;
+      return a.localeCompare(b);
+    });
+  }, [runningIntents, taskActivity]);
+
+  const filteredActivities = useMemo(() => {
+    if (workerFilter === "all") return taskActivity;
+    if (workerFilter === "errors") return taskActivity.filter((a) => Boolean(a.is_error));
+    return taskActivity.filter((a) => a.worker === workerFilter);
+  }, [taskActivity, workerFilter]);
 
   const currentChatAgentKey = selectedTaskId ? activeConvAgent : selectedAgentKey;
   const currentChatAgent: AgentRecord | undefined =
@@ -250,12 +383,28 @@ export function HomePage({
     try {
       const [ovRes, actRes, findRes, rptRes] = await Promise.all([
         api.get<TaskGraphOverview>(`/tasks/${tid}/graph`),
-        api.get<{ items: Array<Record<string, unknown>> }>(`/tasks/${tid}/activity?limit=50`),
+        api.get<{ items: TaskActivityItem[] }>(`/tasks/${tid}/activity?limit=120`),
         api.get<{ items: Finding[] }>(`/findings?task_id=${tid}&limit=200`),
         api.get<{ items: ActionReport[] }>(`/reports?task_id=${tid}&limit=20`),
       ]);
       setTaskOverview(ovRes);
-      setTaskActivity(actRes.items || []);
+      const acts = actRes.items || [];
+      setTaskActivity(acts);
+      if (acts.length > 0) {
+        const newest = acts[0];
+        setLiveTaskTicker((prev) => ({
+          ...prev,
+          [tid]: {
+            worker: newest.worker || "agent",
+            tool: newest.tool || "",
+            kind: newest.kind || "activity",
+            summary: newest.summary || "",
+            detail: newest.detail || "",
+            is_error: Boolean(newest.is_error),
+            ts: Number(newest.created_at || 0),
+          },
+        }));
+      }
       const sortedFindings = [...(findRes.items || [])].sort((a, b) => {
         const sa = SEVERITY_ORDER[a.severity] ?? 0;
         const sb = SEVERITY_ORDER[b.severity] ?? 0;
@@ -304,6 +453,12 @@ export function HomePage({
   }, []);
 
   useEffect(() => {
+    setWorkerFilter("all");
+    setExpandedActivityIds({});
+    if (debouncedReloadRef.current !== null) {
+      window.clearTimeout(debouncedReloadRef.current);
+      debouncedReloadRef.current = null;
+    }
     if (selectedTaskId) {
       void loadTaskDetails(selectedTaskId);
       void loadTaskConversation(selectedTaskId);
@@ -322,6 +477,80 @@ export function HomePage({
     loadTaskConversation,
     loadGlobalConversations,
   ]);
+
+  // Real-time SSE activity subscription
+  useEffect(() => {
+    const unsub = subscribeEvents((ev) => {
+      if (ev.type !== "activity") return;
+      const tid = Number(ev.task_id || 0);
+      if (!tid) return;
+      const worker = String(ev.worker || "agent");
+      const tool = String(ev.tool || "");
+      const kind = String(ev.kind || "activity");
+      const summaryText = String(ev.summary || "");
+      const detailPreview = String(ev.detail_preview || "");
+      const isErr = Boolean(ev.is_error);
+      const ts = Number(ev.ts || Math.floor(Date.now() / 1000));
+
+      setLiveTaskTicker((prev) => ({
+        ...prev,
+        [tid]: {
+          worker,
+          tool,
+          kind,
+          summary: summaryText,
+          detail: detailPreview,
+          is_error: isErr,
+          ts,
+        },
+      }));
+
+      if (selectedTaskIdRef.current === tid && !liveStreamPausedRef.current) {
+        const liveItem: TaskActivityItem = {
+          task_id: tid,
+          node_id: ev.node_id !== undefined && ev.node_id !== null ? Number(ev.node_id) : null,
+          worker,
+          kind,
+          tool,
+          is_error: isErr,
+          summary: summaryText,
+          detail: detailPreview,
+          created_at: ts,
+        };
+        setTaskActivity((prev) => [liveItem, ...prev].slice(0, 120));
+        if (debouncedReloadRef.current !== null) {
+          window.clearTimeout(debouncedReloadRef.current);
+        }
+        debouncedReloadRef.current = window.setTimeout(() => {
+          debouncedReloadRef.current = null;
+          void loadTaskDetails(tid);
+        }, 1500);
+      }
+    });
+    return () => {
+      unsub();
+      if (debouncedReloadRef.current !== null) {
+        window.clearTimeout(debouncedReloadRef.current);
+        debouncedReloadRef.current = null;
+      }
+    };
+  }, [loadTaskDetails]);
+
+  // Fast 3s polling fallback while inspecting a running task
+  useEffect(() => {
+    if (!selectedTaskId || liveStreamPaused) return;
+    const status = selectedTask?.status;
+    if (status !== "running" && status !== "settling") return;
+    let tick = 0;
+    const timer = window.setInterval(() => {
+      tick += 1;
+      void loadTaskDetails(selectedTaskId);
+      if (tick % 3 === 0) {
+        void loadAllTasks();
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [selectedTaskId, selectedTask?.status, liveStreamPaused, loadTaskDetails, loadAllTasks]);
 
   // Only load messages on global conversation switch (task conversation loads with messages)
   useEffect(() => {
@@ -1023,13 +1252,15 @@ export function HomePage({
                   const active = selectedTaskId === t.id;
                   const badge = TASK_STATUS_BADGE[t.status] || TASK_STATUS_BADGE.stopped;
                   const fStat = summary?.tasks.findings_by_task?.[String(t.id)];
+                  const ticker = liveTaskTicker[t.id];
+                  const isRunning = t.status === "running" || t.status === "settling";
                   return (
                     <button
                       key={t.id}
                       type="button"
                       onClick={() => {
                         setSelectedTaskId(t.id);
-                        setTaskSubTab("chat");
+                        setTaskSubTab(isRunning ? "goals" : "chat");
                       }}
                       className={`w-full p-2.5 rounded-xl border text-left transition-all min-w-0 ${
                         active
@@ -1050,6 +1281,18 @@ export function HomePage({
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
                         {t.goal}
                       </p>
+                      {isRunning && (
+                        <div className="mt-1 flex items-center gap-1.5 text-[10px] font-mono text-emerald-700 dark:text-emerald-300 min-w-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                          <span className="truncate">
+                            {ticker
+                              ? `${ticker.worker} · ${ticker.tool || ticker.kind} · ${
+                                  extractActivityTargetPreview(ticker.detail) || ticker.summary
+                                }`
+                              : "正在执行 · 点此查看实时状态流"}
+                          </span>
+                        </div>
+                      )}
                       <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-slate-400 tabular-nums">
                         <span className="font-mono truncate">
                           @{t.agent_key} · 第{t.round_no}轮 · {t.max_workers}W
@@ -1213,7 +1456,11 @@ export function HomePage({
                           { id: "chat", label: "对话续跑" },
                           {
                             id: "goals",
-                            label: `目标与轨迹 (${taskOverview?.goals.length ?? 0})`,
+                            label: `目标与轨迹 · 实时 (${
+                              runningIntents.length > 0
+                                ? `${runningIntents.length}活跃`
+                                : taskOverview?.goals.length ?? 0
+                            })`,
                           },
                           {
                             id: "loot",
@@ -1270,6 +1517,34 @@ export function HomePage({
                           当前任务处于「{(TASK_STATUS_BADGE[selectedTask.status] || TASK_STATUS_BADGE.stopped).label}」状态：下方输入新指令点击「发送并续跑任务」，即可自动恢复并继续探索；或点「仅对话提问」先让专家分析现状。
                         </div>
                       )}
+                      {(selectedTask.status === "running" || selectedTask.status === "settling") && (
+                        <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[#DCD5C7] dark:border-[#2E2B25]">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+                              实时执行中 ({runningIntents.length} 活跃)
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                              {taskActivity[0]
+                                ? `${taskActivity[0].worker} · ${
+                                    taskActivity[0].tool || taskActivity[0].kind
+                                  } · ${
+                                    extractActivityTargetPreview(taskActivity[0].detail) ||
+                                    taskActivity[0].summary
+                                  }`
+                                : "等待 Agent 动作回传..."}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setTaskSubTab("goals")}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-900 dark:text-[#F3EFE6] hover:underline shrink-0"
+                          >
+                            <span>查看实时执行流</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     <SharedChatStreamAndComposer
@@ -1313,54 +1588,305 @@ export function HomePage({
                   </>
                 )}
 
-                {/* Task Sub-tab 2: 目标与轨迹 */}
+                {/* Task Sub-tab 2: 实时监控 + 目标与轨迹 */}
                 {taskSubTab === "goals" && (
                   <div className="flex-1 overflow-y-auto p-4 space-y-4 min-h-0">
-                    <form onSubmit={handleAddGoalAndRevive} className="flex flex-wrap gap-2">
-                      <input
-                        className="sg-input flex-1 min-w-[200px] text-xs"
-                        placeholder="输入追加的新子目标或新验证范围（提交后自动唤醒并继续执行）..."
-                        value={newGoalText}
-                        onChange={(e) => setNewGoalText(e.target.value)}
-                      />
-                      <button
-                        type="submit"
-                        disabled={addingGoal || !newGoalText.trim()}
-                        className="sg-btn-primary text-xs px-3 py-1.5"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>{addingGoal ? "提交中..." : "追加目标并续跑"}</span>
-                      </button>
-                    </form>
-
-                    {/* Goals */}
-                    <div className="space-y-2">
-                      <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                        任务目标节点 ({taskOverview?.goals.length ?? 0})
-                      </div>
-                      {(taskOverview?.goals ?? []).map((g) => (
-                        <div
-                          key={g.id}
-                          className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] flex items-start justify-between gap-2 text-xs"
-                        >
-                          <span className="text-slate-800 dark:text-slate-200 break-words">
-                            #{g.id} {g.summary}
-                          </span>
+                    {/* Live Active Agents / Workers Panel */}
+                    <div className="rounded-xl border border-[#DCD5C7] dark:border-[#302D27] bg-[#FAF8F4] dark:bg-[#151412] p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0 ${
-                              g.state === "open"
-                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                : "bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              selectedTask.status === "running" || selectedTask.status === "settling"
+                                ? "bg-emerald-500 animate-pulse"
+                                : "bg-slate-400"
                             }`}
-                          >
-                            {g.state}
+                          />
+                          <span className="text-xs font-bold text-slate-900 dark:text-[#F3EFE6]">
+                            活跃 Agent 实时状态 ({runningIntents.length} 个执行中意图)
                           </span>
                         </div>
-                      ))}
+                        <button
+                          type="button"
+                          onClick={() => void loadTaskDetails(selectedTask.id)}
+                          className="sg-btn-secondary text-[11px] py-1 px-2"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>立即刷新</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5">
+                        {/* Planner live status card */}
+                        {(() => {
+                          const pAct = latestByWorker.planner;
+                          const preview = extractActivityTargetPreview(pAct?.detail);
+                          return (
+                            <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#1A1917] space-y-1.5 text-xs min-w-0">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-slate-900 dark:text-[#F3EFE6]">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                                  <span>planner · 总控编排</span>
+                                </span>
+                                <span className="text-[10px] text-slate-400 shrink-0">
+                                  {pAct ? formatTimeAgo(pAct.created_at) : "等待调度"}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-700 dark:text-slate-300 line-clamp-2 break-words">
+                                {pAct
+                                  ? `[${pAct.tool || pAct.kind}] ${pAct.summary}`
+                                  : "尚未产生 Planner 轨迹"}
+                              </div>
+                              {preview && (
+                                <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                  {preview}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {/* Active Worker Cards for every running intent */}
+                        {runningIntents.map((it) => {
+                          const owner = it.owner || "worker";
+                          const wAct = latestByWorker[owner];
+                          const preview = extractActivityTargetPreview(wAct?.detail);
+                          return (
+                            <div
+                              key={it.id}
+                              className="p-2.5 rounded-lg border border-emerald-500/35 bg-[#FCFBF8] dark:bg-[#1A1917] space-y-2 text-xs min-w-0"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-emerald-700 dark:text-emerald-300 min-w-0">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                                  <span className="truncate">
+                                    {owner} · 意图 #{it.id}
+                                  </span>
+                                </span>
+                                <span className="text-[10px] text-slate-400 shrink-0">
+                                  {wAct ? formatTimeAgo(wAct.created_at) : "刚领取"}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-800 dark:text-slate-200 line-clamp-2 break-words">
+                                {it.summary}
+                              </div>
+                              {wAct && (
+                                <div className="p-1.5 rounded bg-[#EEEAE0]/80 dark:bg-[#11100F] text-[11px] space-y-0.5 min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-mono font-semibold text-slate-900 dark:text-[#F3EFE6]">
+                                      {wAct.tool || wAct.kind}
+                                    </span>
+                                    {wAct.is_error && (
+                                      <span className="px-1 py-0.2 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[10px]">
+                                        报错
+                                      </span>
+                                    )}
+                                    <span className="text-slate-600 dark:text-slate-300 truncate">
+                                      {wAct.summary}
+                                    </span>
+                                  </div>
+                                  {preview && (
+                                    <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                      {preview}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              <div className="flex gap-1.5">
+                                <input
+                                  className="sg-input py-1 text-[11px] flex-1"
+                                  placeholder="向当前运行中 Worker 实时发送纠偏提示..."
+                                  value={steerMap[it.id] || ""}
+                                  onChange={(e) =>
+                                    setSteerMap((prev) => ({ ...prev, [it.id]: e.target.value }))
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSteerIntent(it.id)}
+                                  className="sg-btn-secondary text-[11px] py-1 px-2 shrink-0"
+                                >
+                                  纠偏
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
 
-                    {/* Intents */}
-                    <div className="space-y-2">
+                    {/* Live Activity Stream */}
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Terminal className="w-3.5 h-3.5 text-slate-700 dark:text-slate-200" />
+                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            实时执行流 ({filteredActivities.length})
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                              liveStreamPaused
+                                ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                : "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            }`}
+                          >
+                            {liveStreamPaused ? "已暂停刷新" : "实时推送中"}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setLiveStreamPaused((p) => !p)}
+                          className="sg-btn-secondary text-[11px] py-1 px-2.5"
+                        >
+                          {liveStreamPaused ? (
+                            <>
+                              <Play className="w-3 h-3" />
+                              <span>恢复实时</span>
+                            </>
+                          ) : (
+                            <>
+                              <Pause className="w-3 h-3" />
+                              <span>暂停滚动</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      {/* Worker & Error Filters */}
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setWorkerFilter("all")}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                            workerFilter === "all"
+                              ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
+                              : "bg-[#EEEAE0]/70 dark:bg-[#22201D] text-slate-600 dark:text-slate-300"
+                          }`}
+                        >
+                          全部 ({taskActivity.length})
+                        </button>
+                        {activityWorkers.map((w) => (
+                          <button
+                            key={w}
+                            type="button"
+                            onClick={() => setWorkerFilter(w)}
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-mono transition-colors ${
+                              workerFilter === w
+                                ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
+                                : "bg-[#EEEAE0]/70 dark:bg-[#22201D] text-slate-600 dark:text-slate-300"
+                            }`}
+                          >
+                            {w}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setWorkerFilter("errors")}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                            workerFilter === "errors"
+                              ? "bg-rose-600 text-[#FAF8F4]"
+                              : "bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                          }`}
+                        >
+                          仅报错 ({taskActivity.filter((a) => Boolean(a.is_error)).length})
+                        </button>
+                      </div>
+
+                      {filteredActivities.length === 0 ? (
+                        <div className="py-8 text-center text-xs text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
+                          暂无匹配的执行轨迹记录
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-0.5">
+                          {filteredActivities.map((act, idx) => {
+                            const rowKey = String(act.id ?? `live-${act.created_at}-${idx}`);
+                            const hasDetail = Boolean(act.detail && act.detail.trim());
+                            const isOpen = Boolean(expandedActivityIds[rowKey]);
+                            const preview = extractActivityTargetPreview(act.detail);
+                            const tokTotal = (act.input_tokens ?? 0) + (act.output_tokens ?? 0);
+                            return (
+                              <div
+                                key={rowKey}
+                                className={`p-2.5 rounded-lg border text-xs space-y-1 min-w-0 ${
+                                  act.is_error
+                                    ? "border-rose-500/40 bg-rose-500/5"
+                                    : "border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#151412]"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                    <span className="px-1.5 py-0.5 rounded bg-[#EEEAE0] dark:bg-[#24221F] font-mono text-[11px] font-semibold text-slate-900 dark:text-[#F3EFE6]">
+                                      {act.worker || "agent"}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                                      {act.tool || act.kind || "step"}
+                                    </span>
+                                    {act.node_id ? (
+                                      <span className="text-[10px] font-mono text-slate-400">
+                                        #{act.node_id}
+                                      </span>
+                                    ) : null}
+                                    {act.is_error && (
+                                      <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-semibold">
+                                        报错
+                                      </span>
+                                    )}
+                                    {tokTotal > 0 && (
+                                      <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                        {act.input_tokens ?? 0}↑/{act.output_tokens ?? 0}↓
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <span className="text-[10px] text-slate-400">
+                                      {formatTimeAgo(Number(act.created_at || 0))}
+                                    </span>
+                                    {hasDetail && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedActivityIds((prev) => ({
+                                            ...prev,
+                                            [rowKey]: !prev[rowKey],
+                                          }))
+                                        }
+                                        className="inline-flex items-center gap-0.5 text-[10px] text-slate-600 dark:text-slate-300 hover:underline"
+                                      >
+                                        {isOpen ? (
+                                          <ChevronDown className="w-3 h-3" />
+                                        ) : (
+                                          <ChevronRight className="w-3 h-3" />
+                                        )}
+                                        <span>详情</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="text-slate-700 dark:text-slate-200 break-words">
+                                  {act.summary}
+                                </div>
+
+                                {!isOpen && preview && preview !== act.summary && (
+                                  <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                    {preview}
+                                  </div>
+                                )}
+
+                                {isOpen && hasDetail && (
+                                  <pre className="p-2.5 rounded-lg bg-[#161513] text-[#F2EFE9] border border-[#2C2924] font-mono text-[11px] whitespace-pre-wrap break-all overflow-x-auto max-h-64">
+                                    {act.detail}
+                                  </pre>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Intents Queue (running first, never hiding active low-id intents) */}
+                    <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                           探索意图队列 ({taskOverview?.intents.length ?? 0})
@@ -1374,79 +1900,80 @@ export function HomePage({
                           <span>重跑阻塞/停止意图</span>
                         </button>
                       </div>
-                      <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                        {(taskOverview?.intents ?? [])
-                          .slice()
-                          .reverse()
-                          .slice(0, 20)
-                          .map((it) => (
-                            <div
-                              key={it.id}
-                              className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs space-y-1.5"
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <span className="text-slate-800 dark:text-slate-200 break-words">
-                                  <span className="font-mono text-slate-400">#{it.id}</span>{" "}
-                                  {it.summary}
-                                </span>
-                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono shrink-0">
+                      <div className="space-y-1.5 max-h-64 overflow-y-auto">
+                        {sortedIntents.map((it) => (
+                          <div
+                            key={it.id}
+                            className={`p-2.5 rounded-lg border text-xs space-y-1.5 ${
+                              it.state === "running"
+                                ? "border-emerald-500/40 bg-emerald-500/5"
+                                : "border-slate-200 dark:border-slate-800"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-slate-800 dark:text-slate-200 break-words">
+                                <span className="font-mono text-slate-400">#{it.id}</span>{" "}
+                                {it.summary}
+                              </span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {it.owner && (
+                                  <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                    {it.owner}
+                                  </span>
+                                )}
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono">
                                   {it.state}
                                 </span>
                               </div>
-                              {it.state === "running" && (
-                                <div className="flex gap-1.5">
-                                  <input
-                                    className="sg-input py-1 text-[11px] flex-1"
-                                    placeholder="向运行中 Worker 实时发送纠偏提示..."
-                                    value={steerMap[it.id] || ""}
-                                    onChange={(e) =>
-                                      setSteerMap((prev) => ({ ...prev, [it.id]: e.target.value }))
-                                    }
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleSteerIntent(it.id)}
-                                    className="sg-btn-secondary text-[11px] py-1 px-2"
-                                  >
-                                    纠偏
-                                  </button>
-                                </div>
-                              )}
                             </div>
-                          ))}
+                          </div>
+                        ))}
                       </div>
                     </div>
 
-                    {/* Recent Activity */}
-                    <div className="space-y-2">
-                      <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                        最近执行轨迹 ({taskActivity.length})
-                      </div>
-                      {taskActivity.length === 0 ? (
-                        <p className="text-xs text-slate-400">暂无轨迹记录</p>
-                      ) : (
-                        <div className="space-y-1.5">
-                          {taskActivity.map((act, idx) => (
-                            <div
-                              key={idx}
-                              className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs space-y-1"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-mono font-semibold text-slate-800 dark:text-slate-100 truncate">
-                                  {String(act.worker || "")} ·{" "}
-                                  {String(act.tool || act.kind || "")}
-                                </span>
-                                <span className="text-[10px] text-slate-400 shrink-0">
-                                  {formatTimeAgo(Number(act.created_at || 0))}
-                                </span>
-                              </div>
-                              <div className="text-slate-600 dark:text-slate-300 break-words">
-                                {String(act.summary || "")}
-                              </div>
-                            </div>
-                          ))}
+                    {/* Add Sub-goal + Goals */}
+                    <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      <form onSubmit={handleAddGoalAndRevive} className="flex flex-wrap gap-2">
+                        <input
+                          className="sg-input flex-1 min-w-[200px] text-xs"
+                          placeholder="输入追加的新子目标或新验证范围（提交后自动唤醒并继续执行）..."
+                          value={newGoalText}
+                          onChange={(e) => setNewGoalText(e.target.value)}
+                        />
+                        <button
+                          type="submit"
+                          disabled={addingGoal || !newGoalText.trim()}
+                          className="sg-btn-primary text-xs px-3 py-1.5"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{addingGoal ? "提交中..." : "追加目标并续跑"}</span>
+                        </button>
+                      </form>
+
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                          任务目标节点 ({taskOverview?.goals.length ?? 0})
                         </div>
-                      )}
+                        {(taskOverview?.goals ?? []).map((g) => (
+                          <div
+                            key={g.id}
+                            className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] flex items-start justify-between gap-2 text-xs"
+                          >
+                            <span className="text-slate-800 dark:text-slate-200 break-words">
+                              #{g.id} {g.summary}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0 ${
+                                g.state === "open"
+                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                  : "bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                              }`}
+                            >
+                              {g.state}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1695,6 +2222,61 @@ export function HomePage({
                     ))}
                   </div>
                 </div>
+
+                {/* Live Running Tasks Ticker Banner inside Global Dispatch Room */}
+                {runningTasks.length > 0 && (
+                  <div className="px-4 py-2.5 border-b border-[#DCD5C7] dark:border-[#2E2B25] bg-[#FAF8F4] dark:bg-[#151412] space-y-2 shrink-0">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-[#F3EFE6]">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                        <span>正在运行的任务实时播报 ({runningTasks.length})</span>
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        点击右侧按钮直接看全部 Agent 在做什么
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {runningTasks.slice(0, 3).map((rt) => {
+                        const tk = liveTaskTicker[rt.id];
+                        return (
+                          <div
+                            key={rt.id}
+                            className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#1A1917] flex items-center justify-between gap-2 text-xs min-w-0"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  #{rt.id} {rt.title}
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                                  第{rt.round_no}轮 · {rt.max_workers}W
+                                </span>
+                              </div>
+                              <div className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300 truncate">
+                                {tk
+                                  ? `${tk.worker} · ${tk.tool || tk.kind} · ${
+                                      extractActivityTargetPreview(tk.detail) || tk.summary
+                                    }`
+                                  : "运行中，等待下一个动作回传..."}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedTaskId(rt.id);
+                                setTaskSubTab("goals");
+                              }}
+                              className="sg-btn-primary text-[11px] py-1 px-2.5 shrink-0"
+                            >
+                              <span>查看实时监控</span>
+                              <ArrowRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <SharedChatStreamAndComposer
                   messages={messages}

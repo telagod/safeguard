@@ -583,12 +583,21 @@ impl Storage {
             let node_id = tx.last_insert_rowid();
 
             {
+                let mut check_stmt = tx.prepare_cached(
+                    "SELECT 1 FROM exploration_nodes WHERE id = ?1 AND task_id = ?2",
+                )?;
                 let mut edge_stmt = tx.prepare_cached(
                     "INSERT INTO exploration_edges(task_id, src_id, dst_id, rel) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
                 )?;
                 for &pid in parent_ids {
                     if pid != node_id && pid > 0 {
-                        edge_stmt.execute(params![task_id, pid, node_id, rel.as_str()])?;
+                        let exists: bool = check_stmt
+                            .query_row(params![pid, task_id], |_| Ok(()))
+                            .optional()?
+                            .is_some();
+                        if exists {
+                            edge_stmt.execute(params![task_id, pid, node_id, rel.as_str()])?;
+                        }
                     }
                 }
             }
@@ -1914,6 +1923,49 @@ impl Storage {
             let rows = stmt.query_map([finding_id], scan_retest_row)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
+        })
+    }
+
+    pub fn fail_stale_running_retests(
+        &self,
+        finding_ids: Option<&[i64]>,
+        older_than_secs: i64,
+        reason: &str,
+    ) -> Result<usize> {
+        if matches!(finding_ids, Some([])) {
+            return Ok(0);
+        }
+        let now = Self::now_ts();
+        let cutoff = if older_than_secs > 0 {
+            now - older_than_secs
+        } else {
+            i64::MAX
+        };
+        let msg = reason.trim();
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            let changed = match finding_ids {
+                Some(ids) => {
+                    let mut total = 0usize;
+                    let mut stmt = tx.prepare_cached(
+                        "UPDATE finding_retests
+                         SET status = 'failed', verdict = 'inconclusive', summary = ?2, completed_at = ?3
+                         WHERE finding_id = ?1 AND status = 'running' AND created_at <= ?4",
+                    )?;
+                    for &fid in ids {
+                        total += stmt.execute(params![fid, msg, now, cutoff])?;
+                    }
+                    total
+                }
+                None => tx.execute(
+                    "UPDATE finding_retests
+                     SET status = 'failed', verdict = 'inconclusive', summary = ?1, completed_at = ?2
+                     WHERE status = 'running' AND created_at <= ?3",
+                    params![msg, now, cutoff],
+                )?,
+            };
+            tx.commit()?;
+            Ok(changed)
         })
     }
 

@@ -1160,68 +1160,82 @@ pub fn parse_openai_json(v: &Value) -> Result<LlmResponse, LlmError> {
     })
 }
 
-async fn parse_openai_sse(resp: reqwest::Response) -> Result<LlmResponse, LlmError> {
-    let mut stream = resp.bytes_stream();
-    let mut buf = String::new();
-    let mut text_acc = String::new();
-    let mut tool_acc: Vec<(String, String, String)> = Vec::new();
-    let mut usage = Usage::default();
-    let mut stop_reason = "stop".to_string();
+#[derive(Default)]
+struct OpenAiSseAccumulator {
+    buf: Vec<u8>,
+    text_acc: String,
+    reasoning_acc: String,
+    tool_acc: Vec<(String, String, String)>,
+    usage: Usage,
+    stop_reason: Option<String>,
+}
 
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| LlmError::transport(e.to_string()))?;
-        buf.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf.drain(..=pos);
-            let Some(data) = line.strip_prefix("data:") else {
-                continue;
-            };
-            let data = data.trim();
-            if data == "[DONE]" || data.is_empty() {
-                continue;
+impl OpenAiSseAccumulator {
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = self.buf.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            self.process_line(line.trim());
+        }
+    }
+
+    fn process_line(&mut self, line: &str) {
+        let Some(data) = line.strip_prefix("data:") else {
+            return;
+        };
+        let data = data.trim();
+        if data == "[DONE]" || data.is_empty() {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            return;
+        };
+        if let Some(u) = v.get("usage") {
+            self.usage.input_tokens = u
+                .get("prompt_tokens")
+                .and_then(|x| x.as_i64())
+                .unwrap_or(self.usage.input_tokens);
+            self.usage.output_tokens = u
+                .get("completion_tokens")
+                .and_then(|x| x.as_i64())
+                .unwrap_or(self.usage.output_tokens);
+            let cached = extract_openai_cached_tokens(Some(u));
+            if cached > 0 {
+                self.usage.cache_read_tokens = cached;
             }
-            let Ok(v) = serde_json::from_str::<Value>(data) else {
-                continue;
-            };
-            if let Some(u) = v.get("usage") {
-                usage.input_tokens = u
-                    .get("prompt_tokens")
-                    .and_then(|x| x.as_i64())
-                    .unwrap_or(usage.input_tokens);
-                usage.output_tokens = u
-                    .get("completion_tokens")
-                    .and_then(|x| x.as_i64())
-                    .unwrap_or(usage.output_tokens);
-                let cached = extract_openai_cached_tokens(Some(u));
-                if cached > 0 {
-                    usage.cache_read_tokens = cached;
-                }
+        }
+        if let Some(ch) = v.get("choices").and_then(|c| c.get(0)) {
+            if let Some(fr) = ch.get("finish_reason").and_then(|x| x.as_str()) {
+                self.stop_reason = Some(fr.to_string());
             }
-            if let Some(ch) = v.get("choices").and_then(|c| c.get(0)) {
-                if let Some(fr) = ch.get("finish_reason").and_then(|x| x.as_str()) {
-                    stop_reason = fr.to_string();
+            if let Some(delta) = ch.get("delta") {
+                if let Some(c) = delta.get("content").and_then(|x| x.as_str()) {
+                    self.text_acc.push_str(c);
                 }
-                if let Some(delta) = ch.get("delta") {
-                    if let Some(c) = delta.get("content").and_then(|x| x.as_str()) {
-                        text_acc.push_str(c);
-                    }
-                    if let Some(tcs) = delta.get("tool_calls").and_then(|x| x.as_array()) {
-                        for tc in tcs {
-                            let idx = tc.get("index").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
-                            while tool_acc.len() <= idx {
-                                tool_acc.push((String::new(), String::new(), String::new()));
+                if let Some(rc) = delta
+                    .get("reasoning_content")
+                    .or_else(|| delta.get("reasoning"))
+                    .and_then(|x| x.as_str())
+                {
+                    self.reasoning_acc.push_str(rc);
+                }
+                if let Some(tcs) = delta.get("tool_calls").and_then(|x| x.as_array()) {
+                    for tc in tcs {
+                        let idx = tc.get("index").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                        while self.tool_acc.len() <= idx {
+                            self.tool_acc
+                                .push((String::new(), String::new(), String::new()));
+                        }
+                        if let Some(id) = tc.get("id").and_then(|x| x.as_str()) {
+                            self.tool_acc[idx].0.push_str(id);
+                        }
+                        if let Some(f) = tc.get("function") {
+                            if let Some(n) = f.get("name").and_then(|x| x.as_str()) {
+                                self.tool_acc[idx].1.push_str(n);
                             }
-                            if let Some(id) = tc.get("id").and_then(|x| x.as_str()) {
-                                tool_acc[idx].0.push_str(id);
-                            }
-                            if let Some(f) = tc.get("function") {
-                                if let Some(n) = f.get("name").and_then(|x| x.as_str()) {
-                                    tool_acc[idx].1.push_str(n);
-                                }
-                                if let Some(a) = f.get("arguments").and_then(|x| x.as_str()) {
-                                    tool_acc[idx].2.push_str(a);
-                                }
+                            if let Some(a) = f.get("arguments").and_then(|x| x.as_str()) {
+                                self.tool_acc[idx].2.push_str(a);
                             }
                         }
                     }
@@ -1230,27 +1244,55 @@ async fn parse_openai_sse(resp: reqwest::Response) -> Result<LlmResponse, LlmErr
         }
     }
 
-    let mut blocks = Vec::new();
-    if !text_acc.is_empty() {
-        blocks.push(ContentBlock::Text { text: text_acc });
-    }
-    for (id, name, args) in tool_acc {
-        if !name.is_empty() {
-            let input = serde_json::from_str(&args).unwrap_or(json!({}));
-            blocks.push(ContentBlock::ToolUse { id, name, input });
+    fn finish(mut self) -> Result<LlmResponse, LlmError> {
+        if !self.buf.is_empty() {
+            let tail = String::from_utf8_lossy(&self.buf).trim().to_string();
+            self.buf.clear();
+            if !tail.is_empty() {
+                self.process_line(&tail);
+            }
         }
+        let stop_reason = self.stop_reason.unwrap_or_else(|| "stop".to_string());
+        let mut blocks = Vec::new();
+        if !self.text_acc.is_empty() {
+            blocks.push(ContentBlock::Text {
+                text: self.text_acc,
+            });
+        }
+        for (id, name, args) in self.tool_acc {
+            if !name.is_empty() {
+                let input = serde_json::from_str(&args).unwrap_or(json!({}));
+                blocks.push(ContentBlock::ToolUse { id, name, input });
+            }
+        }
+        if blocks.is_empty() {
+            if !self.reasoning_acc.is_empty() {
+                return Err(LlmError::transport(format!(
+                    "streaming response exhausted in reasoning tokens without content or tool_calls (finish_reason={stop_reason}, reasoning_chars={})",
+                    self.reasoning_acc.chars().count()
+                )));
+            }
+            return Err(LlmError::transport("empty streaming response"));
+        }
+        Ok(LlmResponse {
+            message: Message {
+                role: Role::Assistant,
+                blocks,
+            },
+            usage: self.usage,
+            stop_reason,
+        })
     }
-    if blocks.is_empty() {
-        return Err(LlmError::transport("empty streaming response"));
+}
+
+async fn parse_openai_sse(resp: reqwest::Response) -> Result<LlmResponse, LlmError> {
+    let mut stream = resp.bytes_stream();
+    let mut acc = OpenAiSseAccumulator::default();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| LlmError::transport(e.to_string()))?;
+        acc.push_bytes(&bytes);
     }
-    Ok(LlmResponse {
-        message: Message {
-            role: Role::Assistant,
-            blocks,
-        },
-        usage,
-        stop_reason,
-    })
+    acc.finish()
 }
 
 pub fn parse_anthropic_json(v: &Value) -> Result<LlmResponse, LlmError> {
@@ -1941,5 +1983,33 @@ mod tests {
             *seen_efforts.lock().unwrap(),
             vec!["medium".to_string(), "high".to_string(), "high".to_string()]
         );
+    }
+
+    #[test]
+    fn openai_sse_handles_split_utf8_trailing_line_and_reasoning_exhaustion() {
+        // Split multi-byte CJK character "测" (e6 b5 8b) across byte chunks and omit trailing '\n'
+        let line1 = "data: {\"choices\":[{\"delta\":{\"content\":\"开始测";
+        let line2 = "试\"}}]}\n";
+        let tail = "data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{\"content\":\"完成\"}}]}";
+        let raw1 = line1.as_bytes();
+        // Cut right inside "测" (last 2 bytes of raw1)
+        let split_at = raw1.len() - 2;
+        let mut acc = OpenAiSseAccumulator::default();
+        acc.push_bytes(&raw1[..split_at]);
+        acc.push_bytes(&raw1[split_at..]);
+        acc.push_bytes(line2.as_bytes());
+        acc.push_bytes(tail.as_bytes());
+        let resp = acc.finish().unwrap();
+        assert_eq!(resp.message.text(), "开始测试完成");
+        assert_eq!(resp.stop_reason, "stop");
+
+        let mut reasoning_only = OpenAiSseAccumulator::default();
+        reasoning_only.push_bytes(
+            br#"data: {"choices":[{"finish_reason":"length","delta":{"reasoning_content":"step 1 deep thought"}}]}"#,
+        );
+        let err = reasoning_only.finish().unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("reasoning tokens"), "got: {msg}");
+        assert!(msg.contains("finish_reason=length"), "got: {msg}");
     }
 }

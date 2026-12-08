@@ -1461,6 +1461,64 @@ mod tests {
         assert!(rpt.markdown.contains("AIzaSyRealUnmaskedKeyValue9988"));
         assert!(!rpt.markdown.contains("<REDACTED"));
 
+        // Verify node_detail falls back to findings table when given a finding_id that does not exist in exploration_nodes,
+        // and spawn_intent skips invalid parent_ids
+        let mut finding_only = None;
+        for seq in 0..32 {
+            let cand = st
+                .create_finding(&safeguard_storage::exploration::NewFinding {
+                    task_id: Some(task.id),
+                    node_id: None,
+                    asset_id: None,
+                    title: format!("Finding-only ID fallback check #{seq}"),
+                    severity: safeguard_core::exploration::Severity::High,
+                    vuln_type: "api_key".into(),
+                    summary: "AIzaSyFallbackPlainKey12345".into(),
+                    evidence: json!({ "secret_plain": "AIzaSyFallbackPlainKey12345" }),
+                })
+                .unwrap();
+            if st.get_node_detail(task.id, cand.id).unwrap().is_none() {
+                finding_only = Some(cand);
+                break;
+            }
+        }
+        let finding_only =
+            finding_only.expect("expected finding id absent from exploration_nodes");
+
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let procs = Arc::new(process::ProcessSupervisor::new_fallback());
+        let guard2 = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+        let ctx = test_tool_ctx(&st, &guard2, &procs, &dir, task.id, cancel_rx);
+
+        let (nd_out, nd_err) = tools::execute_tool(&ctx, "node_detail", &json!({ "id": finding_only.id })).await;
+        assert!(
+            !nd_err,
+            "node_detail should fall back to finding #{}: {nd_out}",
+            finding_only.id
+        );
+        let nd_json: serde_json::Value = serde_json::from_str(&nd_out).unwrap();
+        assert_eq!(nd_json["resolved_as"], "finding");
+        assert_eq!(
+            nd_json["finding"]["evidence"]["secret_plain"],
+            "AIzaSyFallbackPlainKey12345"
+        );
+
+        let (si_out, si_err) = tools::execute_tool(
+            &ctx,
+            "spawn_intent",
+            &json!({
+                "summary": "Verify fallback when parent_ids includes a finding_id",
+                "parent_ids": [finding_only.id, 999_888],
+                "priority": 10
+            }),
+        )
+        .await;
+        assert!(!si_err, "spawn_intent should succeed cleanly: {si_out}");
+        let si_json: serde_json::Value = serde_json::from_str(&si_out).unwrap();
+        assert!(si_json["intent_id"].as_i64().unwrap() > 0);
+        assert_eq!(si_json["status"], "open");
+        assert!(si_json["ignored_invalid_parent_ids"].is_array());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
