@@ -37,6 +37,7 @@ export default function App() {
   const [page, setPage] = useState<PageId>(parseHashPage);
   const [agentsTab, setAgentsTab] = useState<AgentsTab>("roster");
   const [assetInitialCategory, setAssetInitialCategory] = useState<string | null>(null);
+  const [focusTaskId, setFocusTaskId] = useState<number | null>(null);
 
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -151,6 +152,7 @@ export default function App() {
         t === "report_generated" ||
         t === "evolution_proposed" ||
         t === "task_status" ||
+        t === "finding_created" ||
         t === "finding_added" ||
         t === "assets_updated"
       ) {
@@ -213,6 +215,8 @@ export default function App() {
           <HomePage
             summary={summary}
             refreshSignal={refreshSignal}
+            initialTaskId={focusTaskId}
+            onClearInitialTask={() => setFocusTaskId(null)}
             onRefresh={triggerRefresh}
             onNavigate={navigate}
             onJumpCategory={(cat) => {
@@ -247,7 +251,14 @@ export default function App() {
         )}
 
         {page === "reports" && (
-          <ReportsPage onRefreshGlobal={triggerRefresh} notify={notify} />
+          <ReportsPage
+            onRefreshGlobal={triggerRefresh}
+            onJumpTask={(tid) => {
+              setFocusTaskId(tid);
+              navigate("home");
+            }}
+            notify={notify}
+          />
         )}
 
         {page === "settings" && (

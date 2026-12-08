@@ -1,12 +1,88 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use safeguard_core::asset::{Asset, AssetFilter};
 use safeguard_core::exploration::{Finding, Severity};
+use safeguard_core::text::truncate_utf8;
 use safeguard_llm::{DynProvider, LlmRequest, Message};
 use safeguard_storage::Storage;
-use safeguard_storage::reports_evolution::{ActionReport, NewActionReport};
+use safeguard_storage::exploration::FindingRetest;
+use safeguard_storage::reports_evolution::{ActionReport, NewActionReport, VerifiedLootItem};
 use serde_json::{Value, json};
+
+pub fn is_negative_conclusion_finding(f: &Finding) -> bool {
+    if !matches!(f.severity, Severity::Info | Severity::Low) {
+        return false;
+    }
+    let hay = format!("{} {}", f.title, f.summary).to_ascii_lowercase();
+    let neg_markers = [
+        "全部失效",
+        "攻击面不存在",
+        "均需鉴权",
+        "无泄露",
+        "无明文",
+        "仍空白",
+        "无可用",
+        "无当前可用",
+        "占位符模板",
+        "仅泄露非机密",
+    ];
+    neg_markers.iter().any(|m| hay.contains(m))
+}
+
+pub fn score_finding_for_report(f: &Finding, retest: Option<&FindingRetest>) -> i32 {
+    if matches!(f.status.as_str(), "fixed" | "false_positive" | "ignored") {
+        return -1000;
+    }
+    if let Some(rt) = retest
+        && rt.status == "completed"
+        && rt.verdict == "fixed"
+    {
+        return -1000;
+    }
+    let mut score: i32 = match f.severity {
+        Severity::Critical => 200,
+        Severity::High => 120,
+        Severity::Medium => 40,
+        Severity::Low => 10,
+        Severity::Info => 0,
+    };
+    if f.status == "confirmed" {
+        score += 300;
+    }
+    if let Some(rt) = retest {
+        match rt.verdict.as_str() {
+            "reproducible" => score += 1000,
+            "inconclusive" => score += 20,
+            _ => {}
+        }
+    }
+    let hay = format!("{} {} {}", f.title, f.vuln_type, f.summary).to_ascii_lowercase();
+    let loot_markers = [
+        "key",
+        "token",
+        "secret",
+        "password",
+        "cookie",
+        "sqli",
+        "sql 注入",
+        "union",
+        "提权",
+        "未授权",
+        "vault",
+        "aiza",
+        "sk-",
+        "litellm",
+        "admin",
+    ];
+    if loot_markers.iter().any(|m| hay.contains(m)) {
+        score += 50;
+    }
+    if is_negative_conclusion_finding(f) {
+        score -= 300;
+    }
+    score
+}
 
 pub async fn generate_plain_report(
     storage: &Arc<Storage>,
@@ -41,14 +117,14 @@ pub async fn generate_plain_report(
             .map_err(|e| e.to_string())?
     };
 
-    let findings: Vec<Finding> = if let Some(tid) = task_id {
+    let mut findings: Vec<Finding> = if let Some(tid) = task_id {
         storage
-            .list_findings(Some(tid), 100)
+            .list_findings(Some(tid), 500)
             .map_err(|e| e.to_string())?
     } else if !assets.is_empty() {
         let aid_set: HashSet<i64> = assets.iter().map(|a| a.id).collect();
         storage
-            .list_findings(None, 200)
+            .list_findings(None, 500)
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|f| f.asset_id.is_some_and(|id| aid_set.contains(&id)))
@@ -57,11 +133,32 @@ pub async fn generate_plain_report(
         Vec::new()
     };
 
+    let latest_retests = storage
+        .list_latest_retests_map(task_id)
+        .unwrap_or_default();
+
+    findings.sort_by(|a, b| {
+        let sa = score_finding_for_report(a, latest_retests.get(&a.id));
+        let sb = score_finding_for_report(b, latest_retests.get(&b.id));
+        sb.cmp(&sa).then_with(|| b.id.cmp(&a.id))
+    });
+
+    let active_findings: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| !matches!(f.status.as_str(), "false_positive" | "ignored"))
+        .filter(|f| {
+            latest_retests
+                .get(&f.id)
+                .is_none_or(|rt| rt.verdict != "fixed")
+        })
+        .collect();
+
     let facts_summary: Vec<String> = if let Some(tid) = task_id
         && let Ok(ov) = storage.graph_overview(tid)
     {
         ov.facts
             .into_iter()
+            .rev()
             .take(15)
             .map(|n| n.summary)
             .collect()
@@ -70,7 +167,7 @@ pub async fn generate_plain_report(
     };
 
     if assets.is_empty() && !findings.is_empty() {
-        let f_aids: Vec<i64> = findings.iter().filter_map(|f| f.asset_id).collect();
+        let f_aids: Vec<i64> = findings.iter().filter_map(|f| f.asset_id).take(80).collect();
         if !f_aids.is_empty() {
             assets = storage.get_assets_by_ids(&f_aids).unwrap_or_default();
         }
@@ -85,15 +182,17 @@ pub async fn generate_plain_report(
         .or_else(|| {
             task_opt
                 .as_ref()
-                .map(|t| format!("{} · 结果简报", t.title))
+                .map(|t| format!("{} · 战利品与结果简报", t.title))
         })
         .unwrap_or_else(|| {
             if let Some(first) = assets.first() {
-                format!("{} 等 {} 项资产分析简报", first.host, assets.len())
+                format!("{} 等 {} 项资产战利品简报", first.host, assets.len())
             } else {
-                "资产安全分析简报".to_string()
+                "可用战利品与成果简报".to_string()
             }
         });
+
+    let fallback_loot = extract_deterministic_loot_items(&active_findings, &latest_retests);
 
     let llm_parsed = if let Some(prov) = provider {
         try_llm_plain_report(
@@ -101,7 +200,8 @@ pub async fn generate_plain_report(
             &default_title,
             task_opt.as_ref().map(|t| t.goal.as_str()).unwrap_or(""),
             &assets,
-            &findings,
+            &active_findings,
+            &latest_retests,
             &facts_summary,
         )
         .await
@@ -109,20 +209,55 @@ pub async fn generate_plain_report(
         None
     };
 
-    let (title, risk_level, what_is_it, what_can_it_do, how_to_use, next_steps) =
+    let used_llm = llm_parsed.is_some();
+    let (title, risk_level, mut loot_items, what_is_it, what_can_it_do, how_to_use, next_steps) =
         llm_parsed.unwrap_or_else(|| {
             build_deterministic_plain_report(
                 &default_title,
                 max_risk,
                 &assets,
-                &findings,
+                &active_findings,
+                &fallback_loot,
                 &facts_summary,
             )
         });
 
+    if loot_items.is_empty() && !fallback_loot.is_empty() {
+        loot_items = fallback_loot.clone();
+    } else {
+        // Guard against any accidental masking by restoring exact plaintext from deterministic evidence.
+        let by_fid: HashMap<i64, &VerifiedLootItem> = fallback_loot
+            .iter()
+            .filter_map(|item| item.finding_id.map(|fid| (fid, item)))
+            .collect();
+        for item in &mut loot_items {
+            if item.retested_at.is_none()
+                && let Some(fid) = item.finding_id
+                && let Some(rt) = latest_retests.get(&fid)
+            {
+                item.retested_at = rt.completed_at.or(Some(rt.created_at));
+            }
+            if let Some(fid) = item.finding_id
+                && let Some(det) = by_fid.get(&fid)
+            {
+                if (item.secret_plain.trim().is_empty() || is_masked_secret(&item.secret_plain))
+                    && !det.secret_plain.trim().is_empty()
+                {
+                    item.secret_plain = det.secret_plain.clone();
+                }
+                if (item.verify_cmd.trim().is_empty() || is_masked_secret(&item.verify_cmd))
+                    && !det.verify_cmd.trim().is_empty()
+                {
+                    item.verify_cmd = det.verify_cmd.clone();
+                }
+            }
+        }
+    }
+
     let markdown = render_plain_markdown(
         &title,
         &risk_level,
+        &loot_items,
         &what_is_it,
         &what_can_it_do,
         &how_to_use,
@@ -137,12 +272,13 @@ pub async fn generate_plain_report(
             asset_count: assets.len() as i64,
             finding_count: findings.len() as i64,
             asset_ids,
+            loot_items,
             what_is_it,
             what_can_it_do,
             how_to_use,
             next_steps,
             markdown,
-            generated_by: if provider.is_some() {
+            generated_by: if used_llm {
                 "reporter-llm".into()
             } else {
                 "reporter-auto".into()
@@ -154,18 +290,59 @@ pub async fn generate_plain_report(
 pub fn render_plain_markdown(
     title: &str,
     risk_level: &str,
+    loot_items: &[VerifiedLootItem],
     what_is_it: &str,
     what_can_it_do: &str,
     how_to_use: &str,
     next_steps: &str,
 ) -> String {
-    format!(
-        "# {title}（风险：{risk_level}）\n\n\
-         ## 这是什么\n{what_is_it}\n\n\
+    let mut out = format!("# {title}（风险：{risk_level}）\n\n");
+    if !loot_items.is_empty() {
+        out.push_str("## 复测可用战利品（明文直出）\n");
+        for (idx, item) in loot_items.iter().enumerate() {
+            let status_zh = match item.verify_status.as_str() {
+                "retest_verified" => "已复测可用",
+                "observed_usable" => "实测可用",
+                "invalid" => "已失效",
+                _ => "待复测",
+            };
+            out.push_str(&format!(
+                "### {}. [{}] {}\n",
+                idx + 1,
+                status_zh,
+                item.title
+            ));
+            if !item.target.trim().is_empty() {
+                out.push_str(&format!("- **目标**: `{}`\n", item.target.trim()));
+            }
+            if !item.secret_plain.trim().is_empty() {
+                out.push_str(&format!(
+                    "- **完整明文凭据/内容**:\n```text\n{}\n```\n",
+                    item.secret_plain.trim()
+                ));
+            }
+            if !item.capability.trim().is_empty() {
+                out.push_str(&format!("- **实际能力**: {}\n", item.capability.trim()));
+            }
+            if !item.verify_proof.trim().is_empty() {
+                out.push_str(&format!("- **验证证据**: {}\n", item.verify_proof.trim()));
+            }
+            if !item.verify_cmd.trim().is_empty() {
+                out.push_str(&format!(
+                    "- **验证/使用命令**:\n```bash\n{}\n```\n",
+                    item.verify_cmd.trim()
+                ));
+            }
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!(
+        "## 这是什么\n{what_is_it}\n\n\
          ## 能做什么\n{what_can_it_do}\n\n\
          ## 怎么用\n{how_to_use}\n\n\
          ## 下一步\n{next_steps}\n"
-    )
+    ));
+    out
 }
 
 async fn try_llm_plain_report(
@@ -173,22 +350,31 @@ async fn try_llm_plain_report(
     default_title: &str,
     goal: &str,
     assets: &[Asset],
-    findings: &[Finding],
+    findings: &[&Finding],
+    latest_retests: &HashMap<i64, FindingRetest>,
     facts: &[String],
-) -> Option<(String, String, String, String, String, String)> {
-    let sys = "你是「人话简报官」。用户刚处理完一批资产，你需要写一份极简大白话报告。\n\
+) -> Option<(
+    String,
+    String,
+    Vec<VerifiedLootItem>,
+    String,
+    String,
+    String,
+    String,
+)> {
+    let sys = "你是「Safeguard 实战战利品与人话简报官」。用户刚完成或复测了一轮渗透验证，你要直接汇报【可用战利品 + 大白话结论】。\n\
                铁律：\n\
-               1. 说人话！严禁冗长官话套话、严禁“经过综合安全评估发现…”、“建议建立长效安全机制”等废话。\n\
-               2. 只输出 4 个核心段落：\n\
-                  - what_is_it：这是什么（几句话讲清这批资产/漏洞的本质）\n\
-                  - what_can_it_do：能做什么（实际能干嘛、有多大价值或危害，直说）\n\
-                  - how_to_use：怎么用（直接给可复制命令、URL、验证/利用/访问步骤，不要空泛理论）\n\
-                  - next_steps：下一步（1~3 条最短可执行动作）\n\
-               3. 严格只返回 JSON 对象：{\"title\":\"...\",\"risk_level\":\"critical|high|medium|low|info\",\"what_is_it\":\"...\",\"what_can_it_do\":\"...\",\"how_to_use\":\"...\",\"next_steps\":\"...\"}";
+               1. 先报战利品！将所有已复测可用或高可信实测可用的战利品放入 `loot_items` 数组，按可利用价值从高到低排列；已失效、无效候选、纯否定结论不要充数放进 `loot_items`。\n\
+               2. 【绝对明文直出】`secret_plain` 和 `verify_cmd` 必须原原本本输出输入证据中的**完整明文**（API Key、Token、账号密码、Cookie、连接串、注入参数、后台 URL）——严禁打码（如 `****`、`***`）、严禁截断（`...`）、严禁输出 `<REDACTED>`、严禁脱敏或加密！\n\
+               3. 说人话！`what_is_it` / `what_can_it_do` / `how_to_use` / `next_steps` 直击实质，不写官话套话。\n\
+               4. 严格只返回 JSON 对象：\n\
+               {\"title\":\"...\",\"risk_level\":\"critical|high|medium|low|info\",\
+               \"loot_items\":[{\"finding_id\":123,\"kind\":\"api_key|credential|token|endpoint|database|admin_access|other\",\"title\":\"一句话战利品名称\",\"target\":\"端点或目标\",\"secret_plain\":\"完整未打码明文\",\"capability\":\"拿到后能干嘛\",\"verify_cmd\":\"可直接复制执行的完整明文命令\",\"verify_status\":\"retest_verified|observed_usable|unverified\",\"verify_proof\":\"实测返回证据\"}],\
+               \"what_is_it\":\"...\",\"what_can_it_do\":\"...\",\"how_to_use\":\"...\",\"next_steps\":\"...\"}";
 
     let asset_brief: Vec<Value> = assets
         .iter()
-        .take(25)
+        .take(20)
         .map(|a| {
             json!({
                 "id": a.id,
@@ -199,28 +385,38 @@ async fn try_llm_plain_report(
                 "path": a.path,
                 "status": a.status_code,
                 "title": a.title,
-                "tech": a.props.technologies,
             })
         })
         .collect();
 
     let finding_brief: Vec<Value> = findings
         .iter()
-        .take(20)
+        .take(25)
         .map(|f| {
+            let rt_val = latest_retests.get(&f.id).map(|rt| {
+                json!({
+                    "verdict": rt.verdict,
+                    "status": rt.status,
+                    "summary": truncate_utf8(&rt.summary, 1200),
+                    "evidence": rt.evidence,
+                    "completed_at": rt.completed_at,
+                })
+            });
             json!({
                 "id": f.id,
                 "severity": f.severity.as_str(),
+                "status": f.status,
                 "title": f.title,
                 "vuln_type": f.vuln_type,
-                "summary": f.summary,
+                "summary": truncate_utf8(&f.summary, 1500),
                 "evidence": f.evidence,
+                "retest": rt_val,
             })
         })
         .collect();
 
     let user = format!(
-        "参考标题：{default_title}\n任务目标：{goal}\n资产数量：{}\n资产样本：{}\n漏洞数量：{}\n漏洞详情：{}\n关键事实：{}",
+        "参考标题：{default_title}\n任务目标：{goal}\n资产数量：{}\n资产样本：{}\n候选高优发现数量：{}\n高优发现与复测明细：{}\n近期核心事实：{}",
         assets.len(),
         serde_json::to_string(&asset_brief).unwrap_or_default(),
         findings.len(),
@@ -232,7 +428,7 @@ async fn try_llm_plain_report(
         system: sys.to_string(),
         messages: vec![Message::user(user)],
         tools: Vec::new(),
-        max_tokens: Some(1500),
+        max_tokens: Some(4096),
         session_id: Some("plain-reporter".into()),
     };
 
@@ -251,13 +447,14 @@ async fn try_llm_plain_report(
         .and_then(|x| x.as_str())
         .unwrap_or("info")
         .to_ascii_lowercase();
+    let loot_items = parse_llm_loot_items(&v);
     let what_is_it = v.get("what_is_it")?.as_str()?.trim().to_string();
     let what_can_it_do = v.get("what_can_it_do")?.as_str()?.trim().to_string();
     let how_to_use = v.get("how_to_use")?.as_str()?.trim().to_string();
     let next_steps = v
         .get("next_steps")
         .and_then(|x| x.as_str())
-        .unwrap_or("按上述方式验证后，对高风险项及时封堵或收敛权限。")
+        .unwrap_or("针对已复测可用战利品按验证命令直接利用或及时止损收敛权限。")
         .trim()
         .to_string();
     if what_is_it.is_empty() || how_to_use.is_empty() {
@@ -266,6 +463,7 @@ async fn try_llm_plain_report(
     Some((
         title,
         risk_level,
+        loot_items,
         what_is_it,
         what_can_it_do,
         how_to_use,
@@ -273,13 +471,268 @@ async fn try_llm_plain_report(
     ))
 }
 
+fn parse_llm_loot_items(v: &Value) -> Vec<VerifiedLootItem> {
+    let Some(arr) = v.get("loot_items").and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr.iter().take(20) {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let s = |k: &str| {
+            obj.get(k)
+                .and_then(|x| match x {
+                    Value::String(st) => Some(st.trim().to_string()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let title = s("title");
+        let secret_plain = s("secret_plain");
+        let verify_cmd = s("verify_cmd");
+        let target = s("target");
+        if title.is_empty() && secret_plain.is_empty() && target.is_empty() {
+            continue;
+        }
+        let status_raw = s("verify_status").to_ascii_lowercase();
+        let verify_status = match status_raw.as_str() {
+            "retest_verified" | "observed_usable" | "unverified" | "invalid" => status_raw,
+            _ => "observed_usable".to_string(),
+        };
+        out.push(VerifiedLootItem {
+            finding_id: obj.get("finding_id").and_then(|x| x.as_i64()),
+            kind: {
+                let k = s("kind");
+                if k.is_empty() { "other".into() } else { k }
+            },
+            title: if title.is_empty() { target.clone() } else { title },
+            target,
+            secret_plain,
+            capability: s("capability"),
+            verify_cmd,
+            verify_status,
+            verify_proof: s("verify_proof"),
+            retested_at: obj.get("retested_at").and_then(|x| x.as_i64()),
+        });
+    }
+    out
+}
+
+fn is_masked_secret(s: &str) -> bool {
+    let t = s.trim();
+    t.contains("****") || t.contains("<REDACTED") || t.contains("***")
+}
+
+fn val_to_plain_string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || is_masked_secret(trimmed) || trimmed.contains("YOUR_API_KEY") {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr
+                .iter()
+                .filter_map(|x| match x {
+                    Value::String(s) => {
+                        let t = s.trim();
+                        if !t.is_empty() && !is_masked_secret(t) && !t.contains("YOUR_API_KEY") {
+                            Some(t.to_string())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                })
+                .take(12)
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        }
+        Value::Object(map) => {
+            let s = serde_json::to_string_pretty(map).ok()?;
+            if is_masked_secret(&s) { None } else { Some(s) }
+        }
+        _ => None,
+    }
+}
+
+fn extract_tokens_from_text(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let prefixes = ["AIza", "sk-", "ghp_", "gho_", "AKIA", "xoxb-", "xoxp-"];
+    for raw_tok in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\'' | '"' | '`' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>'
+            )
+    }) {
+        let tok = raw_tok.trim();
+        if tok.len() >= 18
+            && !is_masked_secret(tok)
+            && !tok.ends_with("...")
+            && prefixes.iter().any(|p| tok.starts_with(p))
+            && !found.iter().any(|existing| existing == tok)
+        {
+            found.push(tok.to_string());
+        }
+    }
+    found
+}
+
+fn pick_evidence_field(ev: &Value, keys: &[&str]) -> String {
+    for k in keys {
+        if let Some(v) = ev.get(*k)
+            && let Some(s) = val_to_plain_string(v)
+        {
+            return s;
+        }
+    }
+    String::new()
+}
+
+pub fn extract_deterministic_loot_items(
+    findings: &[&Finding],
+    latest_retests: &HashMap<i64, FindingRetest>,
+) -> Vec<VerifiedLootItem> {
+    let mut out = Vec::new();
+    for &f in findings {
+        if out.len() >= 12 {
+            break;
+        }
+        let rt = latest_retests.get(&f.id);
+        let rt_ok = rt.is_some_and(|r| r.status == "completed" && r.verdict == "reproducible");
+        if is_negative_conclusion_finding(f) && !rt_ok {
+            continue;
+        }
+        if !rt_ok
+            && f.status != "confirmed"
+            && matches!(f.severity, Severity::Info | Severity::Low)
+        {
+            continue;
+        }
+
+        let rt_ev = rt.map(|r| &r.evidence).unwrap_or(&Value::Null);
+        let secret_keys = [
+            "secret_plain",
+            "api_key",
+            "key",
+            "keys",
+            "token",
+            "tokens",
+            "client_secret",
+            "secret",
+            "secrets",
+            "password",
+            "credential",
+            "credentials",
+            "cookie",
+            "authorization",
+            "connection_string",
+            "payload",
+        ];
+        let mut secret_plain = pick_evidence_field(rt_ev, &secret_keys);
+        if secret_plain.is_empty() {
+            secret_plain = pick_evidence_field(&f.evidence, &secret_keys);
+        }
+        if secret_plain.is_empty() {
+            let combined_text = format!(
+                "{} {} {}",
+                rt.map(|r| r.summary.as_str()).unwrap_or(""),
+                f.title,
+                f.summary
+            );
+            let toks = extract_tokens_from_text(&combined_text);
+            if !toks.is_empty() {
+                secret_plain = toks.join("\n");
+            }
+        }
+
+        let mut target = pick_evidence_field(rt_ev, &["target", "url", "endpoint", "host"]);
+        if target.is_empty() {
+            target = pick_evidence_field(&f.evidence, &["target", "url", "endpoint", "host"]);
+        }
+
+        let mut verify_cmd = pick_evidence_field(rt_ev, &["verify_cmd", "command", "curl", "poc"]);
+        if verify_cmd.is_empty() {
+            verify_cmd = pick_evidence_field(&f.evidence, &["verify_cmd", "command", "curl", "poc"]);
+        }
+        if verify_cmd.is_empty() && !target.is_empty() {
+            verify_cmd = format!("curl -isk '{target}'");
+        }
+
+        let mut capability = pick_evidence_field(rt_ev, &["capability", "impact"]);
+        if capability.is_empty() {
+            capability = truncate_utf8(&f.summary, 320).to_string();
+        }
+
+        let verify_proof = rt
+            .map(|r| truncate_utf8(&r.summary, 320).to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| truncate_utf8(&f.summary, 280).to_string());
+
+        let verify_status = if rt_ok {
+            "retest_verified"
+        } else if f.status == "confirmed" || matches!(f.severity, Severity::Critical | Severity::High)
+        {
+            "observed_usable"
+        } else {
+            "unverified"
+        };
+
+        let hay = format!("{} {} {}", f.title, f.vuln_type, f.summary).to_ascii_lowercase();
+        let kind = if !secret_plain.is_empty()
+            && (hay.contains("api") || hay.contains("aiza") || hay.contains("sk-") || hay.contains("key"))
+        {
+            "api_key"
+        } else if hay.contains("token") || hay.contains("jwt") {
+            "token"
+        } else if hay.contains("sql") || hay.contains("mysql") || hay.contains("redis") {
+            "database"
+        } else if hay.contains("admin") || hay.contains("提权") || hay.contains("后台") {
+            "admin_access"
+        } else if !secret_plain.is_empty() {
+            "credential"
+        } else {
+            "endpoint"
+        };
+
+        out.push(VerifiedLootItem {
+            finding_id: Some(f.id),
+            kind: kind.to_string(),
+            title: f.title.clone(),
+            target,
+            secret_plain,
+            capability,
+            verify_cmd,
+            verify_status: verify_status.to_string(),
+            verify_proof,
+            retested_at: rt.and_then(|r| r.completed_at.or(Some(r.created_at))),
+        });
+    }
+    out
+}
+
 fn build_deterministic_plain_report(
     default_title: &str,
     max_risk: &'static str,
     assets: &[Asset],
-    findings: &[Finding],
+    findings: &[&Finding],
+    loot_items: &[VerifiedLootItem],
     facts: &[String],
-) -> (String, String, String, String, String, String) {
+) -> (
+    String,
+    String,
+    Vec<VerifiedLootItem>,
+    String,
+    String,
+    String,
+    String,
+) {
     let mut cat_counts: Vec<(String, usize)> = Vec::new();
     for a in assets {
         let lbl = a.category.label_zh().to_string();
@@ -290,7 +743,7 @@ fn build_deterministic_plain_report(
         }
     }
     let cat_desc = if cat_counts.is_empty() {
-        "本次暂未关联具体资产".to_string()
+        "未关联零散资产".to_string()
     } else {
         cat_counts
             .iter()
@@ -313,7 +766,7 @@ fn build_deterministic_plain_report(
 
     let what_is_it = if findings.is_empty() {
         format!(
-            "这批共整理了 {} 个资产（{}），代表目标：{}。目前暂未抓到实锤高危漏洞。",
+            "这批共整理了 {} 个资产（{}），代表目标：{}。目前暂未抓到实锤可用战利品。",
             assets.len(),
             cat_desc,
             if sample_hosts.is_empty() {
@@ -323,16 +776,20 @@ fn build_deterministic_plain_report(
             }
         )
     } else {
+        let verified_cnt = loot_items
+            .iter()
+            .filter(|i| i.verify_status == "retest_verified")
+            .count();
         let top_titles: Vec<String> = findings
             .iter()
             .take(5)
             .map(|f| format!("[{}] {}", f.severity.as_str().to_uppercase(), f.title))
             .collect();
         format!(
-            "在 {} 个资产（{}）里实锤发现了 {} 个问题：{}。",
-            assets.len(),
-            cat_desc,
+            "共筛选出 {} 项高优发现（其中上方置顶 {} 项战利品、已独立复测可用 {} 项），重点包括：{}。",
             findings.len(),
+            loot_items.len(),
+            verified_cnt,
             top_titles.join("；")
         )
     };
@@ -342,33 +799,37 @@ fn build_deterministic_plain_report(
             "这批资产已经归类建档，可直接看清开放端口、页面标题和入口结构，方便挑高价值目标继续深挖。".to_string()
         } else {
             format!(
-                "已摸清关键信息：{}。可基于这些入口做进一步的鉴权测试、接口枚举或目录爆破。",
+                "已摸清关键信息：{}。可基于这些入口做进一步的鉴权测试、接口枚举或凭据提取。",
                 facts.iter().take(4).cloned().collect::<Vec<_>>().join("；")
             )
         }
     } else {
         let summaries: Vec<String> = findings
             .iter()
-            .take(4)
-            .map(|f| format!("• {}：{}", f.title, f.summary))
+            .take(5)
+            .map(|f| format!("• {}：{}", f.title, truncate_utf8(&f.summary, 280)))
             .collect();
-        format!(
-            "已拿到的实际利用价值如下：\n{}",
-            summaries.join("\n")
-        )
+        format!("核心战利品与实际能力如下：\n{}", summaries.join("\n"))
     };
 
     let mut how_lines: Vec<String> = Vec::new();
-    for f in findings.iter().take(3) {
-        if let Some(url) = f
-            .evidence
-            .get("url")
-            .or_else(|| f.evidence.get("endpoint"))
-            .and_then(|v| v.as_str())
-        {
-            how_lines.push(format!("# 复现 #{}: {}\ncurl -isk '{}'", f.id, f.title, url));
-        } else if let Some(cmd) = f.evidence.get("command").and_then(|v| v.as_str()) {
-            how_lines.push(format!("# 复现 #{}: {}\n{}", f.id, f.title, cmd));
+    for item in loot_items.iter().take(5) {
+        if !item.verify_cmd.trim().is_empty() {
+            how_lines.push(format!("# {}\n{}", item.title, item.verify_cmd.trim()));
+        }
+    }
+    if how_lines.is_empty() {
+        for f in findings.iter().take(4) {
+            if let Some(url) = f
+                .evidence
+                .get("url")
+                .or_else(|| f.evidence.get("endpoint"))
+                .and_then(|v| v.as_str())
+            {
+                how_lines.push(format!("# 复现 #{}: {}\ncurl -isk '{}'", f.id, f.title, url));
+            } else if let Some(cmd) = f.evidence.get("command").and_then(|v| v.as_str()) {
+                how_lines.push(format!("# 复现 #{}: {}\n{}", f.id, f.title, cmd));
+            }
         }
     }
     if how_lines.is_empty() {
@@ -382,7 +843,13 @@ fn build_deterministic_plain_report(
                     "http"
                 };
                 let p = if a.path.is_empty() { "/" } else { &a.path };
-                how_lines.push(format!("curl -iskL '{}://{}:{}{}' | head -n 30", scheme, a.host, a.port.max(80), p));
+                how_lines.push(format!(
+                    "curl -iskL '{}://{}:{}{}' | head -n 30",
+                    scheme,
+                    a.host,
+                    a.port.max(80),
+                    p
+                ));
             } else if a.port == 6379 {
                 how_lines.push(format!("redis-cli -h {} -p {} INFO", a.host, a.port));
             } else if a.port > 0 {
@@ -391,20 +858,21 @@ fn build_deterministic_plain_report(
         }
     }
     let how_to_use = if how_lines.is_empty() {
-        "可在「资产中心」勾选目标后直接派发 Agent 执行专项探测。".to_string()
+        "可在「首页指挥台」选中该任务后，直接在对话框下达新指令继续提取与验证。".to_string()
     } else {
-        how_lines.join("\n")
+        how_lines.join("\n\n")
     };
 
     let next_steps = if findings.is_empty() {
-        "1. 在资产中心挑出状态为「待处理」的 Web/API/管理面目标继续深挖。\n2. 如有新端点或接口文档，补充到任务范围后再跑一轮。".to_string()
+        "1. 在首页选中任务发送续跑指令继续深挖高价值目标。\n2. 如有新端点或凭据线索，通过对话直接注入任务继续跑。".to_string()
     } else {
-        "1. 用上面的命令直接复现确认结果。\n2. 修复完成后在漏洞详情点「复测」核验是否彻底关闭。".to_string()
+        "1. 直接复制上方明文战利品与验证命令确认可用状态。\n2. 需要针对特定战利品扩充利用面时，点「回任务续跑」直接对当前任务继续发指令。".to_string()
     };
 
     (
         default_title.to_string(),
         max_risk.to_string(),
+        loot_items.to_vec(),
         what_is_it,
         what_can_it_do,
         how_to_use,
@@ -415,6 +883,9 @@ fn build_deterministic_plain_report(
 fn max_severity(findings: &[Finding], assets: &[Asset]) -> &'static str {
     let mut best = 0u8;
     for f in findings {
+        if matches!(f.status.as_str(), "fixed" | "false_positive" | "ignored") {
+            continue;
+        }
         let rank = match f.severity {
             Severity::Critical => 4,
             Severity::High => 3,

@@ -243,6 +243,19 @@ export interface Task {
   updated_at: number;
 }
 
+export interface VerifiedLootItem {
+  finding_id: number | null;
+  kind: string;
+  title: string;
+  target: string;
+  secret_plain: string;
+  capability: string;
+  verify_cmd: string;
+  verify_status: "retest_verified" | "observed_usable" | "unverified" | "invalid" | string;
+  verify_proof: string;
+  retested_at?: number | null;
+}
+
 export interface ActionReport {
   id: number;
   task_id: number | null;
@@ -252,6 +265,7 @@ export interface ActionReport {
   asset_count: number;
   finding_count: number;
   asset_ids: number[];
+  loot_items?: VerifiedLootItem[];
   what_is_it: string;
   what_can_it_do: string;
   how_to_use: string;
@@ -260,6 +274,18 @@ export interface ActionReport {
   generated_by: string;
   created_at: number;
   updated_at: number;
+}
+
+export interface FindingRetest {
+  id: number;
+  finding_id: number;
+  status: "running" | "completed" | "failed" | string;
+  verdict: "reproducible" | "fixed" | "inconclusive" | "" | string;
+  note: string;
+  summary: string;
+  evidence?: unknown;
+  created_at: number;
+  completed_at?: number | null;
 }
 
 export interface EvolutionProposal {
@@ -329,8 +355,12 @@ export interface DashboardSummary {
     queued?: number;
     paused: number;
     completed: number;
+    stopped?: number;
+    failed?: number;
+    timeout?: number;
     concurrency_limit?: number;
     default_workers?: number;
+    findings_by_task?: Record<string, { total: number; high_crit: number }>;
     active: Task[];
     recent: Task[];
   };

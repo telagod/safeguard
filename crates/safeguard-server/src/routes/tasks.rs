@@ -49,6 +49,15 @@ pub struct ChatReq {
     pub message: String,
 }
 
+#[derive(Deserialize, Default)]
+pub struct ContinueTaskReq {
+    #[serde(default)]
+    pub message: String,
+    pub agent_key: Option<String>,
+    pub max_workers: Option<usize>,
+    pub conversation_id: Option<i64>,
+}
+
 #[derive(Deserialize)]
 pub struct SteerReq {
     pub message: String,
@@ -267,14 +276,219 @@ pub async fn chat(
     Path(id): Path<i64>,
     Json(req): Json<ChatReq>,
 ) -> impl IntoResponse {
-    match state.engine.chat_main_agent(id, req.message).await {
-        Ok(reply) => Json(json!({ "reply": reply })).into_response(),
+    let task = match state.storage.get_task(id) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("task {id} not found") })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let conv = match state.storage.get_or_create_task_conversation(
+        id,
+        &format!("任务 #{} · {}", task.id, task.title),
+        "dispatcher",
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if let Err(e) = state
+        .storage
+        .append_conversation_message(conv.id, "user", req.message.trim())
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let history = state
+        .storage
+        .list_conversation_messages(conv.id)
+        .unwrap_or_default();
+    let eff_ak = if conv.agent_key.trim().is_empty() {
+        "dispatcher"
+    } else {
+        conv.agent_key.trim()
+    };
+    match state
+        .engine
+        .chat_with_agent(eff_ak, conv.id, conv.profile_id, Some(id), &history)
+        .await
+    {
+        Ok((reply, traces)) => {
+            let tc_vals: Vec<serde_json::Value> = traces
+                .into_iter()
+                .filter_map(|t| serde_json::to_value(t).ok())
+                .collect();
+            let _ = state.storage.append_conversation_message_with_tools(
+                conv.id,
+                "assistant",
+                &reply,
+                &tc_vals,
+            );
+            Json(json!({ "reply": reply, "conversation_id": conv.id, "tool_calls": tc_vals }))
+                .into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e })),
         )
             .into_response(),
     }
+}
+
+pub async fn continue_task(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<ContinueTaskReq>,
+) -> impl IntoResponse {
+    let task_before = match state.storage.get_task(id) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("task {id} not found") })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let eff_agent = req
+        .agent_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("dispatcher");
+
+    let mut conv = if let Some(cid) = req.conversation_id
+        && let Ok(Some(c)) = state.storage.get_conversation(cid)
+        && c.task_id == Some(id)
+    {
+        c
+    } else {
+        match state.storage.get_or_create_task_conversation(
+            id,
+            &format!("任务 #{} · {}", task_before.id, task_before.title),
+            eff_agent,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    if req.agent_key.as_deref().is_some_and(|s| !s.trim().is_empty())
+        && conv.agent_key != eff_agent
+    {
+        let _ = state
+            .storage
+            .update_conversation_full(conv.id, None, None, Some(eff_agent));
+        if let Ok(Some(updated)) = state.storage.get_conversation(conv.id) {
+            conv = updated;
+        }
+    }
+
+    let trimmed = req.message.trim();
+    let user_message = if !trimmed.is_empty() {
+        match state
+            .storage
+            .append_conversation_message(conv.id, "user", trimmed)
+        {
+            Ok(m) => Some(m),
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        None
+    };
+
+    let outcome = match state
+        .engine
+        .continue_task(
+            id,
+            (!trimmed.is_empty()).then_some(trimmed),
+            req.max_workers,
+        )
+        .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e })),
+            )
+                .into_response();
+        }
+    };
+
+    let mut parts = vec![format!(
+        "任务 #{} 状态已从 `{}` 切换为 `{}`（并发 {}W）并唤醒 Planner / Worker。",
+        outcome.task.id,
+        outcome.previous_status,
+        outcome.task.status.as_str(),
+        outcome.task.max_workers
+    )];
+    if let Some(gid) = outcome.goal_id {
+        parts.push(format!("已激活/追加目标节点 goal#{gid}"));
+    }
+    if let Some(hid) = outcome.hint_id {
+        parts.push(format!("已注入最高优先级战略提示 hint#{hid}"));
+    }
+    if outcome.steered_workers > 0 {
+        parts.push(format!("已向 {} 个运行中 Worker 实时下发指令纠偏", outcome.steered_workers));
+    }
+    let ack = parts.join(" ");
+    let assistant_message = state
+        .storage
+        .append_conversation_message(conv.id, "assistant", &ack)
+        .ok();
+
+    if let Ok(Some(refreshed)) = state.storage.get_conversation(conv.id) {
+        conv = refreshed;
+    }
+
+    Json(json!({
+        "task": outcome.task,
+        "previous_status": outcome.previous_status,
+        "conversation": conv,
+        "user_message": user_message,
+        "assistant_message": assistant_message,
+        "goal_id": outcome.goal_id,
+        "hint_id": outcome.hint_id,
+        "steered_workers": outcome.steered_workers,
+    }))
+    .into_response()
 }
 
 pub async fn export_archive(

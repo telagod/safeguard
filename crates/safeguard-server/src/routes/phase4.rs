@@ -1243,6 +1243,13 @@ pub struct UpdateConversationReq {
 #[derive(Deserialize, Default)]
 pub struct ListConversationsQuery {
     pub agent_key: Option<String>,
+    pub task_id: Option<i64>,
+    pub global_only: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct EnsureTaskConvReq {
+    pub agent_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1268,13 +1275,59 @@ pub async fn list_conversations(
     State(state): State<AppState>,
     Query(q): Query<ListConversationsQuery>,
 ) -> impl IntoResponse {
-    match state
-        .storage
-        .list_conversations_filtered(q.agent_key.as_deref())
-    {
+    match state.storage.list_conversations_scoped(
+        q.agent_key.as_deref(),
+        q.task_id,
+        q.global_only.unwrap_or(false),
+    ) {
         Ok(items) => Json(json!({ "items": items })).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+pub async fn ensure_task_conversation(
+    State(state): State<AppState>,
+    Path(task_id): Path<i64>,
+    body: Option<Json<EnsureTaskConvReq>>,
+) -> impl IntoResponse {
+    let task = match state.storage.get_task(task_id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, format!("task {task_id} not found")),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let req_ak = body
+        .as_ref()
+        .and_then(|b| b.agent_key.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let default_ak = req_ak.unwrap_or("dispatcher");
+    let mut conv = match state.storage.get_or_create_task_conversation(
+        task_id,
+        &format!("任务 #{} · {}", task.id, task.title),
+        default_ak,
+    ) {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if let Some(ak) = req_ak
+        && conv.agent_key != ak
+    {
+        let _ = state
+            .storage
+            .update_conversation_full(conv.id, None, None, Some(ak));
+        if let Ok(Some(updated)) = state.storage.get_conversation(conv.id) {
+            conv = updated;
+        }
+    }
+    let messages = state
+        .storage
+        .list_conversation_messages(conv.id)
+        .unwrap_or_default();
+    Json(json!({
+        "conversation": conv,
+        "messages": messages,
+    }))
+    .into_response()
 }
 
 pub async fn create_conversation(

@@ -394,7 +394,7 @@ impl Storage {
             if revive {
                 tx.execute(
                     "UPDATE tasks SET status = 'running', deadline_at = NULL, updated_at = ?2
-                     WHERE id = ?1 AND status IN ('completed','stopped','failed','timeout')",
+                     WHERE id = ?1 AND status IN ('paused','completed','stopped','failed','timeout')",
                     params![task_id, now],
                 )?;
             }
@@ -407,6 +407,60 @@ impl Storage {
             tx.commit()?;
             Ok(node)
         })
+    }
+
+    /// Ensure the task has at least one `open` goal by returning an existing open goal,
+    /// reopening the latest goal node, or creating a fallback goal.
+    pub fn reopen_latest_goal_or_create(
+        &self,
+        task_id: i64,
+        fallback_summary: &str,
+    ) -> Result<ExplorationNode> {
+        let now = Self::now_ts();
+        let existing_open: Option<ExplorationNode> = self.with_reader(|conn| {
+            conn.query_row(
+                "SELECT id, task_id, kind, state, priority, summary, payload_zstd, owner, cold_since_round, created_at, updated_at
+                 FROM exploration_nodes
+                 WHERE task_id = ?1 AND kind = 'goal' AND state = 'open'
+                 ORDER BY id DESC LIMIT 1",
+                [task_id],
+                scan_node_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })?;
+        if let Some(open_node) = existing_open {
+            return Ok(open_node);
+        }
+        let reopened = self.with_writer(|conn| {
+            let latest_id: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM exploration_nodes
+                     WHERE task_id = ?1 AND kind = 'goal'
+                     ORDER BY id DESC LIMIT 1",
+                    [task_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(gid) = latest_id {
+                conn.execute(
+                    "UPDATE exploration_nodes SET state = 'open', updated_at = ?2 WHERE id = ?1",
+                    params![gid, now],
+                )?;
+                let node = conn.query_row(
+                    "SELECT id, task_id, kind, state, priority, summary, payload_zstd, owner, cold_since_round, created_at, updated_at
+                     FROM exploration_nodes WHERE id = ?1",
+                    [gid],
+                    scan_node_row,
+                )?;
+                return Ok(Some(node));
+            }
+            Ok(None)
+        })?;
+        if let Some(node) = reopened {
+            return Ok(node);
+        }
+        self.add_task_goal(task_id, fallback_summary, "", false)
     }
 
     pub fn delete_task_goal(&self, task_id: i64, goal_id: i64) -> Result<bool> {
@@ -1592,6 +1646,28 @@ impl Storage {
         })
     }
 
+    pub fn task_finding_counts_map(&self) -> Result<std::collections::HashMap<i64, (usize, usize)>> {
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT task_id,
+                        COUNT(*),
+                        SUM(CASE WHEN LOWER(severity) IN ('critical', 'high') THEN 1 ELSE 0 END)
+                 FROM findings
+                 WHERE task_id IS NOT NULL AND status NOT IN ('false_positive', 'ignored')
+                 GROUP BY task_id",
+            )?;
+            let mut map = std::collections::HashMap::new();
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let tid: i64 = r.get(0)?;
+                let total = r.get::<_, i64>(1)?.max(0) as usize;
+                let hc = r.get::<_, Option<i64>>(2)?.unwrap_or(0).max(0) as usize;
+                map.insert(tid, (total, hc));
+            }
+            Ok(map)
+        })
+    }
+
     pub fn update_finding_status(&self, finding_id: i64, status: &str) -> Result<bool> {
         let valid = matches!(
             status,
@@ -1811,6 +1887,12 @@ impl Storage {
                     "UPDATE findings SET status = 'fixed', updated_at = ?2 WHERE id = ?1",
                     params![fid, now],
                 )?;
+            } else if status == "completed" && verdict == "reproducible" {
+                tx.execute(
+                    "UPDATE findings SET status = 'confirmed', updated_at = ?2
+                     WHERE id = ?1 AND status IN ('open', 'fixed')",
+                    params![fid, now],
+                )?;
             }
             let row = tx.query_row(
                 "SELECT id, finding_id, status, verdict, note, summary, evidence_zstd, created_at, completed_at
@@ -1832,6 +1914,40 @@ impl Storage {
             let rows = stmt.query_map([finding_id], scan_retest_row)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
+        })
+    }
+
+    pub fn list_latest_retests_map(
+        &self,
+        task_id: Option<i64>,
+    ) -> Result<std::collections::HashMap<i64, FindingRetest>> {
+        self.with_reader(|conn| {
+            let mut stmt = if task_id.is_some() {
+                conn.prepare_cached(
+                    "SELECT r.id, r.finding_id, r.status, r.verdict, r.note, r.summary, r.evidence_zstd, r.created_at, r.completed_at
+                     FROM finding_retests r
+                     INNER JOIN findings f ON f.id = r.finding_id
+                     WHERE f.task_id = ?1
+                       AND r.id IN (SELECT MAX(id) FROM finding_retests GROUP BY finding_id)",
+                )?
+            } else {
+                conn.prepare_cached(
+                    "SELECT id, finding_id, status, verdict, note, summary, evidence_zstd, created_at, completed_at
+                     FROM finding_retests
+                     WHERE id IN (SELECT MAX(id) FROM finding_retests GROUP BY finding_id)",
+                )?
+            };
+            let rows = if let Some(tid) = task_id {
+                stmt.query_map([tid], scan_retest_row)?
+            } else {
+                stmt.query_map([], scan_retest_row)?
+            };
+            let mut out = std::collections::HashMap::new();
+            for row in rows {
+                let r = row?;
+                out.insert(r.finding_id, r);
+            }
+            Ok(out)
         })
     }
 

@@ -429,6 +429,7 @@ mod tests {
             None,
             None,
             std::path::PathBuf::from("."),
+            dir.clone(),
         )
         .await
         .unwrap();
@@ -659,8 +660,8 @@ mod tests {
         st.pin_finding_traffic(f.id, tr_ids[0]).unwrap();
         let curl_poc = reporter::generate_finding_poc(&st, f.id, "curl").unwrap();
         assert!(curl_poc.contains("curl -isk -X POST"));
-        assert!(!curl_poc.contains("top_secret_jwt"));
-        assert!(curl_poc.contains("<REDACTED_CREDENTIAL>"));
+        assert!(curl_poc.contains("Bearer top_secret_jwt"));
+        assert!(!curl_poc.contains("<REDACTED_CREDENTIAL>"));
         let py_poc = reporter::generate_finding_poc(&st, f.id, "python").unwrap();
         assert!(py_poc.contains("import requests"));
 
@@ -1366,6 +1367,100 @@ mod tests {
 
         engine.stop_task(t1.id).await.unwrap();
         engine.stop_task(t2.id).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn continue_task_revives_completed_and_report_outputs_plaintext_loot() {
+        let dir = temp_dir("continue_and_plaintext_loot");
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+        let engine = Arc::new(ExplorationEngine::new(
+            st.clone(),
+            guard,
+            dir.clone(),
+            dir.join("skills"),
+            None,
+        ));
+        engine.bind_weak();
+
+        let task = st
+            .create_task_full("LootTask", "Extract live keys", "", 2, &[], &[], 0, "worker")
+            .unwrap();
+        st.prove_goal_by_id(task.id, None, &[], "initial done").unwrap();
+        st.stamp_task_deadline(task.id, Some(1000)).unwrap();
+        assert_eq!(st.get_task(task.id).unwrap().unwrap().status, TaskStatus::Completed);
+        assert_eq!(st.count_open_goals(task.id).unwrap(), 0);
+
+        let out = engine
+            .continue_task(task.id, Some("继续排查 AI Studio 端点密钥"), Some(4))
+            .await
+            .unwrap();
+        assert_eq!(out.previous_status, "completed");
+        assert_eq!(out.task.status, TaskStatus::Running);
+        assert_eq!(out.task.max_workers, 4);
+        assert!(out.task.deadline_at.is_none());
+        assert!(out.goal_id.is_some());
+        assert!(out.hint_id.is_some());
+        assert_eq!(st.count_open_goals(task.id).unwrap(), 1);
+        engine.stop_task(task.id).await.unwrap();
+
+        // Seed negative info finding vs confirmed plaintext loot finding + reproducible retest
+        let _neg = st
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: None,
+                title: "GitHub gist 全部失效".into(),
+                severity: safeguard_core::exploration::Severity::Info,
+                vuln_type: "info".into(),
+                summary: "无当前可用 key，全部失效".into(),
+                evidence: json!({}),
+            })
+            .unwrap();
+        let good = st
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: None,
+                title: "Live Gemini API Key".into(),
+                severity: safeguard_core::exploration::Severity::Critical,
+                vuln_type: "api_key".into(),
+                summary: "Verified usable key AIzaSyRealUnmaskedKeyValue9988".into(),
+                evidence: json!({
+                    "secret_plain": "AIzaSyRealUnmaskedKeyValue9988",
+                    "target": "https://generativelanguage.googleapis.com",
+                    "verify_cmd": "curl -sS 'https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyRealUnmaskedKeyValue9988'"
+                }),
+            })
+            .unwrap();
+        let rt = st.create_finding_retest(good.id, "retest").unwrap();
+        st.complete_finding_retest(
+            rt.id,
+            "completed",
+            "reproducible",
+            "HTTP 200 OK models list returned for AIzaSyRealUnmaskedKeyValue9988",
+            &json!({
+                "secret_plain": "AIzaSyRealUnmaskedKeyValue9988",
+                "target": "https://generativelanguage.googleapis.com",
+                "verify_cmd": "curl -sS 'https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyRealUnmaskedKeyValue9988'",
+                "verify_proof": "HTTP 200 OK"
+            }),
+        )
+        .unwrap();
+
+        let rpt = plain_report::generate_plain_report(&st, None, Some(task.id), None, None)
+            .await
+            .unwrap();
+        assert_eq!(rpt.generated_by, "reporter-auto");
+        assert!(!rpt.loot_items.is_empty());
+        assert_eq!(rpt.loot_items[0].verify_status, "retest_verified");
+        assert_eq!(rpt.loot_items[0].secret_plain, "AIzaSyRealUnmaskedKeyValue9988");
+        assert!(rpt.markdown.contains("复测可用战利品（明文直出）"));
+        assert!(rpt.markdown.contains("AIzaSyRealUnmaskedKeyValue9988"));
+        assert!(!rpt.markdown.contains("<REDACTED"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

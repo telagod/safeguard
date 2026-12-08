@@ -6,12 +6,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwapOption;
 use dashmap::DashMap;
+use futures_util::future::BoxFuture;
 use reqwest::Client;
-use safeguard_core::exploration::{ServerEvent, TaskStatus};
+use safeguard_core::exploration::{EdgeRel, NodeKind, ServerEvent, Task, TaskStatus};
 use safeguard_core::skills::load_skills;
+use safeguard_core::text::truncate_utf8;
 use safeguard_guard::GuardEngine;
-use safeguard_llm::{DynProvider, Message};
+use safeguard_llm::{DynProvider, Message, ToolDef};
 use safeguard_storage::Storage;
+use safeguard_storage::exploration::NewActivity;
 use safeguard_storage::orchestration_ext::ConversationMessage;
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -40,6 +43,15 @@ struct TaskRuntime {
     paused_tx: watch::Sender<bool>,
     planner_wake: Arc<Notify>,
     handles: Vec<JoinHandle<()>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ContinueTaskOutcome {
+    pub task: Task,
+    pub previous_status: String,
+    pub goal_id: Option<i64>,
+    pub hint_id: Option<i64>,
+    pub steered_workers: usize,
 }
 
 pub struct ExplorationEngine {
@@ -546,8 +558,26 @@ impl ExplorationEngine {
     }
 
     pub async fn resume_task(self: &Arc<Self>, task_id: i64) -> safeguard_storage::Result<()> {
+        let Some(task) = self.storage.get_task(task_id)? else {
+            return Err(safeguard_storage::StorageError::NotFound(format!(
+                "task {task_id} not found"
+            )));
+        };
+        self.storage.stamp_task_deadline(task_id, None)?;
+        if self.storage.count_open_goals(task_id).unwrap_or(0) == 0 {
+            let fallback = format!("继续深化验证：{}", task.goal);
+            let _ = self.storage.reopen_latest_goal_or_create(task_id, &fallback);
+        }
+        let _ = self.storage.reset_running_intents(task_id);
         self.storage
             .update_task_status(task_id, TaskStatus::Running)?;
+        if let Some(bus) = &self.events {
+            let _ = bus.send(ServerEvent::TaskStatus {
+                task_id,
+                status: "running".into(),
+                ts: safeguard_storage::Storage::now_ts(),
+            });
+        }
         if let Some(rt) = self.runtimes.get(&task_id) {
             let _ = rt.paused_tx.send(false);
             rt.planner_wake.notify_one();
@@ -555,6 +585,109 @@ impl ExplorationEngine {
             self.start_task(task_id).await?;
         }
         Ok(())
+    }
+
+    pub async fn continue_task(
+        self: &Arc<Self>,
+        task_id: i64,
+        instruction: Option<&str>,
+        max_workers: Option<usize>,
+    ) -> Result<ContinueTaskOutcome, String> {
+        self.bind_weak();
+        let Some(task_before) = self.storage.get_task(task_id).map_err(|e| e.to_string())? else {
+            return Err(format!("task {task_id} not found"));
+        };
+        let previous_status = task_before.status.as_str().to_string();
+        if let Some(w) = max_workers {
+            let _ = self.storage.update_task_metadata(
+                task_id,
+                None,
+                None,
+                None,
+                Some(w.clamp(1, 64)),
+                None,
+                None,
+                None,
+            );
+        }
+        let _ = self.storage.stamp_task_deadline(task_id, None);
+
+        let clean_instr = instruction.map(str::trim).filter(|s| !s.is_empty());
+        let mut goal_id = None;
+        let mut hint_id = None;
+        let mut steered_workers = 0usize;
+
+        if let Some(instr) = clean_instr {
+            if let Ok(g) = self.storage.add_task_goal(task_id, instr, "", false) {
+                goal_id = Some(g.id);
+            }
+            let parents: Vec<i64> = self
+                .storage
+                .begin_node_id(task_id)
+                .ok()
+                .flatten()
+                .into_iter()
+                .collect();
+            if let Ok(h) = self.storage.add_exploration_node(
+                task_id,
+                NodeKind::Hint,
+                "active",
+                100,
+                instr,
+                &serde_json::json!({ "text": instr, "source": "continue_task" }),
+                "operator",
+                &parents,
+                EdgeRel::Spawns,
+                &[],
+            ) {
+                hint_id = Some(h.id);
+            }
+            let _ = self.storage.record_activity(&NewActivity {
+                task_id,
+                node_id: goal_id.or(hint_id),
+                worker: "operator".into(),
+                kind: "continue".into(),
+                tool: "continue_task".into(),
+                is_error: false,
+                summary: format!("追加续跑指令: {}", truncate_utf8(instr, 160)),
+                detail: instr.to_string(),
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+            });
+            let active_iids: Vec<i64> = self
+                .running_workers
+                .iter()
+                .filter(|e| e.value().0 == task_id)
+                .map(|e| *e.key())
+                .collect();
+            for iid in active_iids {
+                if self.steer_intent(iid, instr.to_string()) {
+                    steered_workers += 1;
+                }
+            }
+        } else if self.storage.count_open_goals(task_id).unwrap_or(0) == 0
+            && let Ok(g) = self
+                .storage
+                .reopen_latest_goal_or_create(task_id, &format!("继续深化验证：{}", task_before.goal))
+        {
+            goal_id = Some(g.id);
+        }
+
+        self.resume_task(task_id).await.map_err(|e| e.to_string())?;
+        let task = self
+            .storage
+            .get_task(task_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("task {task_id} not found after resume"))?;
+
+        Ok(ContinueTaskOutcome {
+            task,
+            previous_status,
+            goal_id,
+            hint_id,
+            steered_workers,
+        })
     }
 
     pub async fn stop_task(self: &Arc<Self>, task_id: i64) -> safeguard_storage::Result<()> {
@@ -694,7 +827,7 @@ impl ExplorationEngine {
             return Err("未配置可用的 LLM 模型配置".into());
         };
 
-        let tools = resolve_tools_for_agent(&self.storage, &agent);
+        let mut tools = resolve_tools_for_agent(&self.storage, &agent);
         let skills = resolve_skills_for_agent(&self.skill_dir, &agent);
         let scripts = self.storage.list_custom_tools().unwrap_or_default();
 
@@ -708,13 +841,107 @@ impl ExplorationEngine {
         let mut ctx_summary = if let Some(tid) = task_id
             && let Ok(ov) = self.storage.graph_overview(tid)
         {
+            // Ensure task-bound conversations always have core continuation, retest & report tools.
+            let required_names = [
+                "graph_overview",
+                "list_goals",
+                "list_findings",
+                "query_assets",
+                "add_hint",
+                "set_goals",
+                "set_constraints",
+                "continue_task",
+                "control_task",
+                "list_running_workers",
+                "steer_worker",
+                "retest_finding",
+                "generate_action_report",
+            ];
+            let all_defs: Vec<ToolDef> = crate::capabilities::all_builtin_tool_defs();
+            for req_name in required_names {
+                if !tools.iter().any(|t| t.name == req_name)
+                    && let Some(def) = all_defs.iter().find(|d| d.name == req_name)
+                {
+                    tools.push(def.clone());
+                }
+            }
+
+            let retests = self
+                .storage
+                .list_latest_retests_map(Some(tid))
+                .unwrap_or_default();
+            let mut findings = self.storage.list_findings(Some(tid), 200).unwrap_or_default();
+            findings.sort_by(|a, b| {
+                let sa = crate::plain_report::score_finding_for_report(a, retests.get(&a.id));
+                let sb = crate::plain_report::score_finding_for_report(b, retests.get(&b.id));
+                sb.cmp(&sa).then_with(|| b.id.cmp(&a.id))
+            });
+            let goal_lines: Vec<String> = ov
+                .goals
+                .iter()
+                .take(8)
+                .map(|g| format!("- goal#{} [{}] {}", g.id, g.state, g.summary))
+                .collect();
+            let finding_lines: Vec<String> = findings
+                .iter()
+                .take(12)
+                .map(|f| {
+                    let rt_tag = retests
+                        .get(&f.id)
+                        .map(|r| format!("retest={}", r.verdict))
+                        .unwrap_or_else(|| "unverified".into());
+                    format!(
+                        "- finding#{} [{}/{}|{}] {}: {}",
+                        f.id,
+                        f.severity.as_str(),
+                        f.status,
+                        rt_tag,
+                        f.title,
+                        truncate_utf8(&f.summary, 180)
+                    )
+                })
+                .collect();
+            let fact_lines: Vec<String> = ov
+                .facts
+                .iter()
+                .rev()
+                .take(10)
+                .map(|f| format!("- fact#{} {}", f.id, truncate_utf8(&f.summary, 140)))
+                .collect();
+            let act_lines: Vec<String> = self
+                .storage
+                .list_activity(tid, 8)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|a| format!("- [{}|{}] {}", a.worker, a.tool, truncate_utf8(&a.summary, 120)))
+                .collect();
+
             format!(
-                "绑定任务 #{}「{}」(status={:?}, 覆盖={:.1}%, 漏洞={})",
+                "当前绑定任务 #{}「{}」\n\
+                 - 状态：{:?} | 第 {} 轮 | 并发：{}W | 覆盖：{}/{} ({:.1}%)\n\
+                 - 原始总目标：{}\n\
+                 - 子目标列表：\n{}\n\
+                 - 高优漏洞与战利品（Top 12 / 共 {} 条）：\n{}\n\
+                 - 近期关键事实：\n{}\n\
+                 - 最近执行轨迹：\n{}\n\
+                 ## 任务对话协同规范\n\
+                 - 若任务当前为 paused / stopped / completed / failed / timeout，而用户要求继续、深化、重跑或切换方向，务必调用 `continue_task` 传入 task_id={} 与明确指令将其唤醒续跑！\n\
+                 - 若用户要求核实某条发现/Key 是否可用，调用 `retest_finding` 实测；若要求出简报，调用 `generate_action_report`（设置 `retest_candidates=true`）并全明文汇报。",
                 ov.task.id,
                 ov.task.title,
                 ov.task.status,
+                ov.task.round_no,
+                ov.task.max_workers,
+                ov.coverage.tested_total,
+                ov.coverage.scoped_total,
                 ov.coverage.coverage_pct,
-                ov.findings.len()
+                ov.task.goal,
+                if goal_lines.is_empty() { "- 暂无".into() } else { goal_lines.join("\n") },
+                findings.len(),
+                if finding_lines.is_empty() { "- 暂无".into() } else { finding_lines.join("\n") },
+                if fact_lines.is_empty() { "- 暂无".into() } else { fact_lines.join("\n") },
+                if act_lines.is_empty() { "- 暂无".into() } else { act_lines.join("\n") },
+                ov.task.id,
             )
         } else {
             format!(
@@ -983,6 +1210,30 @@ impl ExplorationEngine {
                                         .as_deref()
                                         != Some("0");
                                     let prov_opt = eng_cleanup.provider_for_task(task_id);
+                                    let auto_retest = eng_cleanup
+                                        .storage
+                                        .get_setting("auto_retest_on_report")
+                                        .ok()
+                                        .flatten()
+                                        .as_deref()
+                                        != Some("0");
+                                    if auto_rpt && auto_retest && let Some(ref p) = prov_opt {
+                                        let (proxy_addr, ca_pem) = eng_cleanup.proxy_settings();
+                                        let _ = crate::retester::retest_top_candidates_for_report(
+                                            eng_cleanup.storage.clone(),
+                                            eng_cleanup.guard.clone(),
+                                            eng_cleanup.processes.clone(),
+                                            eng_cleanup.http_client.clone(),
+                                            p.clone(),
+                                            Some(task_id),
+                                            3,
+                                            proxy_addr,
+                                            ca_pem,
+                                            eng_cleanup.skill_dir.clone(),
+                                            eng_cleanup.data_dir.clone(),
+                                        )
+                                        .await;
+                                    }
                                     if auto_rpt
                                         && let Ok(rpt) = crate::plain_report::generate_plain_report(
                                             &eng_cleanup.storage,
@@ -1362,8 +1613,16 @@ impl EngineControl for ExplorationEngine {
 
     fn revive_task(&self, task_id: i64) {
         if let Ok(Some(t)) = self.storage.get_task(task_id)
-            && t.status.is_terminal()
+            && (t.status.is_terminal() || t.status == TaskStatus::Paused)
         {
+            if let Some(weak) = self.self_weak.lock().expect("weak lock").clone()
+                && let Some(eng) = weak.upgrade()
+            {
+                tokio::spawn(async move {
+                    let _ = eng.resume_task(task_id).await;
+                });
+                return;
+            }
             let _ = self.storage.update_task_status(task_id, TaskStatus::Running);
         }
         if self.runtimes.contains_key(&task_id) {
@@ -1436,5 +1695,30 @@ impl EngineControl for ExplorationEngine {
             }
         });
         Ok(())
+    }
+
+    fn continue_task_ctrl(
+        &self,
+        task_id: i64,
+        instruction: Option<String>,
+        max_workers: Option<usize>,
+    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
+        let weak = self.self_weak.lock().expect("weak lock").clone();
+        Box::pin(async move {
+            let Some(eng) = weak.and_then(|w| w.upgrade()) else {
+                return Err("engine runtime unavailable".into());
+            };
+            let out = eng
+                .continue_task(task_id, instruction.as_deref(), max_workers)
+                .await?;
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        })
+    }
+
+    fn provider_for_task_ctrl(&self, task_id: Option<i64>) -> Option<DynProvider> {
+        task_id
+            .filter(|&id| id > 0)
+            .and_then(|id| self.provider_for_task(id))
+            .or_else(|| self.provider())
     }
 }

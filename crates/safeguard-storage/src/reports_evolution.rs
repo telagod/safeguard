@@ -4,6 +4,30 @@ use serde::{Deserialize, Serialize};
 use crate::db::Storage;
 use crate::error::{Result, StorageError};
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct VerifiedLootItem {
+    #[serde(default)]
+    pub finding_id: Option<i64>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub secret_plain: String,
+    #[serde(default)]
+    pub capability: String,
+    #[serde(default)]
+    pub verify_cmd: String,
+    #[serde(default)]
+    pub verify_status: String,
+    #[serde(default)]
+    pub verify_proof: String,
+    #[serde(default)]
+    pub retested_at: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionReport {
     pub id: i64,
@@ -14,6 +38,8 @@ pub struct ActionReport {
     pub asset_count: i64,
     pub finding_count: i64,
     pub asset_ids: Vec<i64>,
+    #[serde(default)]
+    pub loot_items: Vec<VerifiedLootItem>,
     pub what_is_it: String,
     pub what_can_it_do: String,
     pub how_to_use: String,
@@ -24,7 +50,7 @@ pub struct ActionReport {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct NewActionReport {
     pub task_id: Option<i64>,
     pub title: String,
@@ -32,6 +58,8 @@ pub struct NewActionReport {
     pub asset_count: i64,
     pub finding_count: i64,
     pub asset_ids: Vec<i64>,
+    #[serde(default)]
+    pub loot_items: Vec<VerifiedLootItem>,
     pub what_is_it: String,
     pub what_can_it_do: String,
     pub how_to_use: String,
@@ -124,6 +152,8 @@ impl Storage {
         let risk = normalize_risk(&req.risk_level);
         let asset_ids_json =
             serde_json::to_string(&req.asset_ids).unwrap_or_else(|_| "[]".into());
+        let loot_items_json =
+            serde_json::to_string(&req.loot_items).unwrap_or_else(|_| "[]".into());
         let gen_by = if req.generated_by.trim().is_empty() {
             "reporter"
         } else {
@@ -135,8 +165,8 @@ impl Storage {
                 "INSERT INTO action_reports(
                     task_id, title, risk_level, status, asset_count, finding_count,
                     asset_ids_json, what_is_it, what_can_it_do, how_to_use, next_steps,
-                    markdown, generated_by, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, 'unread', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+                    markdown, generated_by, loot_items_json, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, 'unread', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
                 params![
                     req.task_id,
                     title,
@@ -150,6 +180,7 @@ impl Storage {
                     req.next_steps,
                     req.markdown,
                     gen_by,
+                    loot_items_json,
                     now
                 ],
             )?;
@@ -157,7 +188,7 @@ impl Storage {
             conn.query_row(
                 "SELECT id, task_id, title, risk_level, status, asset_count, finding_count,
                         asset_ids_json, what_is_it, what_can_it_do, how_to_use, next_steps,
-                        markdown, generated_by, created_at, updated_at
+                        markdown, generated_by, loot_items_json, created_at, updated_at
                  FROM action_reports WHERE id = ?1",
                 [id],
                 scan_report_row,
@@ -197,7 +228,7 @@ impl Storage {
         let sql = format!(
             "SELECT id, task_id, title, risk_level, status, asset_count, finding_count,
                     asset_ids_json, what_is_it, what_can_it_do, how_to_use, next_steps,
-                    markdown, generated_by, created_at, updated_at
+                    markdown, generated_by, loot_items_json, created_at, updated_at
              FROM action_reports{where_clause} ORDER BY id DESC LIMIT ?{}",
             binds.len()
         );
@@ -215,7 +246,7 @@ impl Storage {
             conn.query_row(
                 "SELECT id, task_id, title, risk_level, status, asset_count, finding_count,
                         asset_ids_json, what_is_it, what_can_it_do, how_to_use, next_steps,
-                        markdown, generated_by, created_at, updated_at
+                        markdown, generated_by, loot_items_json, created_at, updated_at
                  FROM action_reports WHERE id = ?1",
                 [id],
                 scan_report_row,
@@ -239,7 +270,7 @@ impl Storage {
             conn.query_row(
                 "SELECT id, task_id, title, risk_level, status, asset_count, finding_count,
                         asset_ids_json, what_is_it, what_can_it_do, how_to_use, next_steps,
-                        markdown, generated_by, created_at, updated_at
+                        markdown, generated_by, loot_items_json, created_at, updated_at
                  FROM action_reports WHERE id = ?1",
                 [id],
                 scan_report_row,
@@ -404,6 +435,8 @@ impl Storage {
 fn scan_report_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActionReport> {
     let aids_raw: String = r.get(7)?;
     let asset_ids: Vec<i64> = serde_json::from_str(&aids_raw).unwrap_or_default();
+    let loot_raw: String = r.get(14)?;
+    let loot_items: Vec<VerifiedLootItem> = serde_json::from_str(&loot_raw).unwrap_or_default();
     Ok(ActionReport {
         id: r.get(0)?,
         task_id: r.get(1)?,
@@ -413,14 +446,15 @@ fn scan_report_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActionReport> {
         asset_count: r.get(5)?,
         finding_count: r.get(6)?,
         asset_ids,
+        loot_items,
         what_is_it: r.get(8)?,
         what_can_it_do: r.get(9)?,
         how_to_use: r.get(10)?,
         next_steps: r.get(11)?,
         markdown: r.get(12)?,
         generated_by: r.get(13)?,
-        created_at: r.get(14)?,
-        updated_at: r.get(15)?,
+        created_at: r.get(15)?,
+        updated_at: r.get(16)?,
     })
 }
 

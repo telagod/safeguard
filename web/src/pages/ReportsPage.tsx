@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Archive,
+  ArrowRight,
   Bug,
   Check,
   CheckCircle2,
@@ -9,9 +10,12 @@ import {
   Eye,
   FilePlus2,
   FileText,
+  KeyRound,
   Play,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Terminal,
   Trash2,
@@ -20,7 +24,7 @@ import { CodeBlock } from "../components/CodeBlock";
 import { Modal } from "../components/Modal";
 import { api, getToken } from "../lib/api";
 import { formatDateTime, formatTimeAgo, RISK_BADGE } from "../lib/format";
-import { ActionReport, Finding, Task } from "../types";
+import { ActionReport, Finding, FindingRetest, Task, VerifiedLootItem } from "../types";
 
 type ReportsTab = "plain" | "findings";
 
@@ -34,13 +38,45 @@ interface ReportsResp {
   };
 }
 
-interface RetestRow {
-  id: number;
-  finding_id: number;
-  status: string;
-  still_vulnerable?: boolean;
-  summary: string;
-  created_at: number;
+const LOOT_STATUS_META: Record<string, { label: string; cls: string }> = {
+  retest_verified: {
+    label: "已复测可用",
+    cls: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35",
+  },
+  observed_usable: {
+    label: "实测可用",
+    cls: "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35",
+  },
+  invalid: {
+    label: "已失效",
+    cls: "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/35",
+  },
+  unverified: {
+    label: "待复测",
+    cls: "bg-[#EEEAE0] text-[#4E4A42] dark:bg-[#24221F] dark:text-[#C5BEB2] border-slate-300 dark:border-slate-700",
+  },
+};
+
+const VERDICT_META: Record<string, { label: string; cls: string }> = {
+  reproducible: {
+    label: "复测可用",
+    cls: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35",
+  },
+  fixed: {
+    label: "已修复",
+    cls: "bg-[#EEEAE0] text-[#4E4A42] dark:bg-[#24221F] dark:text-[#C5BEB2] border-slate-300 dark:border-slate-700",
+  },
+  inconclusive: {
+    label: "待确认",
+    cls: "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35",
+  },
+};
+
+function hasRetestEvidence(ev: unknown): boolean {
+  if (ev === undefined || ev === null) return false;
+  if (typeof ev === "string") return ev.trim().length > 0;
+  if (typeof ev === "object") return Object.keys(ev as Record<string, unknown>).length > 0;
+  return true;
 }
 
 const REPORT_STATUS_META: Record<string, { label: string; cls: string }> = {
@@ -82,9 +118,11 @@ function parseHowToSegments(text: string): Array<{ kind: "text" | "code"; value:
 
 export function ReportsPage({
   onRefreshGlobal,
+  onJumpTask,
   notify,
 }: {
   onRefreshGlobal: () => void;
+  onJumpTask?: (taskId: number) => void;
   notify: (kind: "success" | "error" | "info", msg: string) => void;
 }) {
   const [tab, setTab] = useState<ReportsTab>("plain");
@@ -99,6 +137,12 @@ export function ReportsPage({
   const [copiedMd, setCopiedMd] = useState(false);
   const [confirmDeleteReportId, setConfirmDeleteReportId] = useState<number | null>(null);
 
+  // Plaintext loot & retest refresh state
+  const [retestCandidates, setRetestCandidates] = useState(true);
+  const [refreshReportBusy, setRefreshReportBusy] = useState(false);
+  const [lootCopiedKey, setLootCopiedKey] = useState<string | null>(null);
+  const [retestingLootFid, setRetestingLootFid] = useState<number | null>(null);
+
   // Generate report modal
   const [genOpen, setGenOpen] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -112,9 +156,10 @@ export function ReportsPage({
   const [findingFilter, setFindingFilter] = useState<string>("all");
   const [findingSearch, setFindingSearch] = useState<string>("");
   const [selectedFindingId, setSelectedFindingId] = useState<number | null>(null);
-  const [retests, setRetests] = useState<RetestRow[]>([]);
+  const [retests, setRetests] = useState<FindingRetest[]>([]);
   const [retestNote, setRetestNote] = useState("");
   const [retestBusy, setRetestBusy] = useState(false);
+  const [deepening, setDeepening] = useState(false);
   const [findingReportMd, setFindingReportMd] = useState<string>("");
   const [findingReportBusy, setFindingReportBusy] = useState(false);
   const [confirmDeleteFindingId, setConfirmDeleteFindingId] = useState<number | null>(null);
@@ -203,7 +248,7 @@ export function ReportsPage({
     }
     setFindingReportMd(selectedFinding.report_md || "");
     api
-      .get<{ items: RetestRow[] }>(`/findings/${selectedFinding.id}/retests`)
+      .get<{ items: FindingRetest[] }>(`/findings/${selectedFinding.id}/retests`)
       .then((res) => setRetests(res.items || []))
       .catch(() => setRetests([]));
   }, [selectedFinding]);
@@ -224,7 +269,15 @@ export function ReportsPage({
     e.preventDefault();
     setGenBusy(true);
     try {
-      const payload: { task_id?: number; title?: string } = {};
+      const payload: {
+        task_id?: number;
+        title?: string;
+        retest_candidates?: boolean;
+        max_retests?: number;
+      } = {
+        retest_candidates: retestCandidates,
+      };
+      if (retestCandidates) payload.max_retests = 3;
       if (genTaskId.trim()) payload.task_id = Number(genTaskId);
       if (genTitle.trim()) payload.title = genTitle.trim();
       const created = await api.post<ActionReport>("/reports/generate", payload);
@@ -237,6 +290,69 @@ export function ReportsPage({
       notify("error", err instanceof Error ? err.message : "生成简报失败");
     } finally {
       setGenBusy(false);
+    }
+  };
+
+  const handleRefreshSelectedReportWithRetest = async (report: ActionReport) => {
+    setRefreshReportBusy(true);
+    try {
+      const payload: {
+        task_id?: number;
+        title?: string;
+        retest_candidates: boolean;
+        max_retests: number;
+      } = {
+        retest_candidates: true,
+        max_retests: 3,
+      };
+      if (report.task_id) payload.task_id = report.task_id;
+      if (report.title) payload.title = report.title;
+      const created = await api.post<ActionReport>("/reports/generate", payload);
+      await loadReports();
+      setSelectedReportId(created.id);
+      onRefreshGlobal();
+      notify("success", `已完成复测并生成最新明文简报「${created.title}」`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "复测并刷新简报失败");
+    } finally {
+      setRefreshReportBusy(false);
+    }
+  };
+
+  const handleCopyPlainSecret = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setLootCopiedKey(key);
+      setTimeout(() => setLootCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+      notify("success", "已复制明文战利品");
+    } catch {
+      notify("error", "剪贴板复制失败");
+    }
+  };
+
+  const handleRetestLootItem = async (item: VerifiedLootItem, report: ActionReport) => {
+    if (!item.finding_id) {
+      notify("error", "该战利品暂无关联漏洞 ID，无法单独复测");
+      return;
+    }
+    setRetestingLootFid(item.finding_id);
+    try {
+      await api.post(`/findings/${item.finding_id}/retests`, {
+        note: "从人话简报明文战利品区发起实测复验，确认当前是否可用并输出明文结果",
+      });
+      const updated = await api.post<ActionReport>("/reports/generate", {
+        task_id: report.task_id ?? undefined,
+        title: report.title || undefined,
+        retest_candidates: false,
+      });
+      await loadReports();
+      setSelectedReportId(updated.id);
+      onRefreshGlobal();
+      notify("success", `已完成 #${item.finding_id} 实测复验并同步明文简报`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "实测复验失败");
+    } finally {
+      setRetestingLootFid(null);
     }
   };
 
@@ -313,12 +429,31 @@ export function ReportsPage({
       await api.post(`/findings/${findingId}/retests`, { note: retestNote.trim() });
       setRetestNote("");
       notify("success", "已完成复测并记录结果");
-      const res = await api.get<{ items: RetestRow[] }>(`/findings/${findingId}/retests`);
+      const res = await api.get<{ items: FindingRetest[] }>(`/findings/${findingId}/retests`);
       setRetests(res.items || []);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "复测执行失败");
     } finally {
       setRetestBusy(false);
+    }
+  };
+
+  const handleDeepenFinding = async (finding: Finding) => {
+    setDeepening(true);
+    try {
+      const res = await api.post<{ task_id?: number }>(`/findings/${finding.id}/deepen`, {
+        note: retestNote.trim(),
+      });
+      const tid = res?.task_id ?? finding.task_id;
+      notify("success", tid ? `已派发漏洞 #${finding.id} 至任务 #${tid} 续跑深挖` : "已派发深挖任务");
+      onRefreshGlobal();
+      if (tid && onJumpTask) {
+        onJumpTask(tid);
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "在任务中续跑深挖失败");
+    } finally {
+      setDeepening(false);
     }
   };
 
@@ -528,6 +663,11 @@ export function ReportsPage({
                       <div className="flex items-center justify-between gap-2 mt-2 text-[11px] text-slate-400">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className={`px-1.5 py-0.5 rounded border ${st.cls}`}>{st.label}</span>
+                          {Array.isArray(r.loot_items) && r.loot_items.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium">
+                              战利品 {r.loot_items.length}
+                            </span>
+                          )}
                           <span>资产 {r.asset_count}</span>
                           <span>发现 {r.finding_count}</span>
                         </div>
@@ -586,6 +726,25 @@ export function ReportsPage({
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    <button
+                      type="button"
+                      disabled={refreshReportBusy}
+                      onClick={() => handleRefreshSelectedReportWithRetest(selectedReport)}
+                      className="sg-btn-primary text-xs px-2.5 py-1.5"
+                    >
+                      <RotateCcw className={`w-3.5 h-3.5 ${refreshReportBusy ? "animate-spin" : ""}`} />
+                      <span>{refreshReportBusy ? "复测中..." : "复测并刷新简报"}</span>
+                    </button>
+                    {selectedReport.task_id && onJumpTask && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpTask(selectedReport.task_id!)}
+                        className="sg-btn-secondary text-xs px-2.5 py-1.5"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" />
+                        <span>打开任务续跑</span>
+                      </button>
+                    )}
                     {selectedReport.status !== "read" && (
                       <button
                         type="button"
@@ -648,6 +807,167 @@ export function ReportsPage({
                     )}
                   </div>
                 </div>
+
+                {/* Section 0: Verified Plaintext Loot */}
+                <section className="rounded-xl border border-[#D9D2C4] dark:border-[#34302A] bg-[#FAF8F4] dark:bg-[#191815] p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-[#F3EFE6]">
+                        复测可用战利品（明文直出）
+                      </span>
+                      <span className="px-2 py-0.5 text-[11px] font-mono rounded-full bg-[#EEEAE0] text-[#1A1917] dark:bg-[#24221F] dark:text-[#F3EFE6] border border-[#D9D2C4] dark:border-[#34302A]">
+                        {(selectedReport.loot_items ?? []).length} 项
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      凭据 / Token / 接口载荷默认完整明文直出，不掩码截断
+                    </span>
+                  </div>
+
+                  {(selectedReport.loot_items ?? []).length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-[#D9D2C4] dark:border-[#34302A] bg-[#F6F3EC] dark:bg-[#141311] p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        当前简报暂无结构化明文战利品（可能尚无确认凭据，或为旧版简报）。可点击右侧按钮实测复验 Top 候选漏洞并提取明文战利品。
+                      </p>
+                      <button
+                        type="button"
+                        disabled={refreshReportBusy}
+                        onClick={() => handleRefreshSelectedReportWithRetest(selectedReport)}
+                        className="sg-btn-primary text-xs px-3 py-1.5 shrink-0"
+                      >
+                        <RotateCcw className={`w-3.5 h-3.5 ${refreshReportBusy ? "animate-spin" : ""}`} />
+                        <span>{refreshReportBusy ? "实测复验中..." : "复测候选并生成明文战利品简报"}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {(selectedReport.loot_items ?? []).map((item, idx) => {
+                        const stMeta = LOOT_STATUS_META[item.verify_status] || LOOT_STATUS_META.unverified;
+                        const copyKey = `${selectedReport.id}-${item.finding_id ?? idx}-${idx}`;
+                        const isCopied = lootCopiedKey === copyKey;
+                        const isRetesting =
+                          item.finding_id !== null &&
+                          item.finding_id !== undefined &&
+                          retestingLootFid === item.finding_id;
+                        return (
+                          <div
+                            key={copyKey}
+                            className="rounded-xl border border-[#DCD5C7] dark:border-[#302D27] bg-[#FCFBF8] dark:bg-[#141311] p-3.5 space-y-2.5"
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${stMeta.cls}`}>
+                                    {stMeta.label}
+                                  </span>
+                                  {item.kind && (
+                                    <span className="px-1.5 py-0.5 text-[11px] font-mono rounded bg-[#EEEAE0] text-[#3B3831] dark:bg-[#24221F] dark:text-[#D5CFC4]">
+                                      {item.kind}
+                                    </span>
+                                  )}
+                                  {item.finding_id ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setTab("findings");
+                                        setSelectedFindingId(item.finding_id);
+                                      }}
+                                      className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-[#D9D2C4] dark:border-[#34302A] text-slate-600 dark:text-slate-300 hover:bg-[#EEEAE0] dark:hover:bg-[#24221F]"
+                                    >
+                                      #{item.finding_id}
+                                    </button>
+                                  ) : null}
+                                  <span className="font-semibold text-sm text-slate-900 dark:text-[#F3EFE6] break-words">
+                                    {item.title || "已验证战利品"}
+                                  </span>
+                                </div>
+                                {item.target && (
+                                  <div className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all">
+                                    目标：{item.target}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                                {item.finding_id ? (
+                                  <button
+                                    type="button"
+                                    disabled={isRetesting}
+                                    onClick={() => handleRetestLootItem(item, selectedReport)}
+                                    className="sg-btn-secondary text-xs px-2.5 py-1"
+                                  >
+                                    <RotateCcw className={`w-3 h-3 ${isRetesting ? "animate-spin" : ""}`} />
+                                    <span>{isRetesting ? "复验中..." : "立即实测复验"}</span>
+                                  </button>
+                                ) : null}
+                                {selectedReport.task_id && onJumpTask && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onJumpTask(selectedReport.task_id!)}
+                                    className="sg-btn-secondary text-xs px-2.5 py-1"
+                                  >
+                                    <ArrowRight className="w-3 h-3" />
+                                    <span>回任务续跑</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {item.secret_plain && (
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                                    <KeyRound className="w-3 h-3" />
+                                    <span>明文凭据 / 核心载荷</span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyPlainSecret(copyKey, item.secret_plain)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded border border-[#D9D2C4] dark:border-[#34302A] bg-[#EEEAE0] dark:bg-[#24221F] text-slate-800 dark:text-[#F3EFE6] hover:opacity-90"
+                                  >
+                                    {isCopied ? (
+                                      <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                    ) : (
+                                      <ClipboardCopy className="w-3 h-3" />
+                                    )}
+                                    <span>{isCopied ? "已复制" : "复制明文"}</span>
+                                  </button>
+                                </div>
+                                <pre className="p-2.5 rounded-lg font-mono text-xs bg-[#161513] text-[#F2EFE9] border border-[#2C2924] whitespace-pre-wrap break-all select-all">
+                                  {item.secret_plain}
+                                </pre>
+                              </div>
+                            )}
+
+                            {(item.capability || item.verify_proof) && (
+                              <div className="grid grid-cols-1 gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                                {item.capability && (
+                                  <div className="break-words">
+                                    <span className="font-semibold text-slate-900 dark:text-[#F3EFE6]">权限与能力：</span>
+                                    {item.capability}
+                                  </div>
+                                )}
+                                {item.verify_proof && (
+                                  <div className="break-words">
+                                    <span className="font-semibold text-slate-900 dark:text-[#F3EFE6]">实测证明：</span>
+                                    <span className="font-mono text-[11px] whitespace-pre-wrap break-all">
+                                      {item.verify_proof}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {item.verify_cmd && (
+                              <CodeBlock code={item.verify_cmd} label="复测 / 利用命令" />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
 
                 {/* Section 1: What is it */}
                 <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] p-4">
@@ -871,6 +1191,16 @@ export function ReportsPage({
                         <span>查看 PoC</span>
                       </button>
 
+                      <button
+                        type="button"
+                        disabled={deepening}
+                        onClick={() => handleDeepenFinding(selectedFinding)}
+                        className="sg-btn-primary text-xs px-2.5 py-1.5"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" />
+                        <span>{deepening ? "派发中..." : "在任务中续跑深挖"}</span>
+                      </button>
+
                       {confirmDeleteFindingId === selectedFinding.id ? (
                         <div className="inline-flex items-center gap-1">
                           <button
@@ -943,23 +1273,47 @@ export function ReportsPage({
                       onChange={(e) => setRetestNote(e.target.value)}
                     />
                     {retests.length > 0 && (
-                      <div className="space-y-2 max-h-40 overflow-y-auto">
-                        {retests.map((rt) => (
-                          <div
-                            key={rt.id}
-                            className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#1A1917] text-xs"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                {rt.status}
-                              </span>
-                              <span className="text-slate-400">{formatDateTime(rt.created_at)}</span>
+                      <div className="space-y-2.5 max-h-80 overflow-y-auto">
+                        {retests.map((rt) => {
+                          const vMeta = rt.verdict ? VERDICT_META[rt.verdict] : undefined;
+                          return (
+                            <div
+                              key={rt.id}
+                              className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#1A1917] text-xs space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                    {rt.status}
+                                  </span>
+                                  {vMeta ? (
+                                    <span className={`px-1.5 py-0.5 text-[11px] font-medium rounded border ${vMeta.cls}`}>
+                                      {vMeta.label}
+                                    </span>
+                                  ) : rt.verdict ? (
+                                    <span className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                                      {rt.verdict}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <span className="text-slate-400">{formatDateTime(rt.created_at)}</span>
+                              </div>
+                              <p className="text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-words">
+                                {rt.summary}
+                              </p>
+                              {hasRetestEvidence(rt.evidence) && (
+                                <CodeBlock
+                                  label="retest-evidence.json"
+                                  code={
+                                    typeof rt.evidence === "string"
+                                      ? rt.evidence
+                                      : JSON.stringify(rt.evidence, null, 2)
+                                  }
+                                />
+                              )}
                             </div>
-                            <p className="text-slate-600 dark:text-slate-300 mt-1 whitespace-pre-wrap break-words">
-                              {rt.summary}
-                            </p>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1032,6 +1386,17 @@ export function ReportsPage({
               onChange={(e) => setGenTitle(e.target.value)}
             />
           </div>
+          <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#DCD5C7] dark:border-[#302D27] bg-[#FAF8F4] dark:bg-[#191815] cursor-pointer">
+            <input
+              type="checkbox"
+              className="mt-0.5 rounded border-slate-400 accent-[#1A1917]"
+              checked={retestCandidates}
+              onChange={(e) => setRetestCandidates(e.target.checked)}
+            />
+            <span className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+              生成前先实测复验 Top 候选战利品（明文直出可用结果）
+            </span>
+          </label>
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"

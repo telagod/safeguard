@@ -110,6 +110,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/{id}/intents/{iid}", delete(routes::tasks::delete_intent))
         .route("/tasks/{id}/workspace", get(routes::tasks::workspace_get).post(routes::tasks::workspace_write))
         .route("/tasks/{id}/chat", post(routes::tasks::chat))
+        .route("/tasks/{id}/continue", post(routes::tasks::continue_task))
+        .route("/tasks/{id}/conversation", post(routes::phase4::ensure_task_conversation))
         .route("/tasks/{id}/archive", post(routes::tasks::export_archive))
         .route("/tasks/{id}/archive-save", post(routes::phase4::save_managed_archive))
         .route("/tasks/restore", post(routes::tasks::restore_archive))
@@ -1135,7 +1137,8 @@ mod tests {
         assert!(!ftree["items"].as_array().unwrap().is_empty());
         let (st, poc) = json_req(&app, "GET", &format!("/api/v1/findings/{}/poc?lang=curl", f.id), Some(&token), None).await;
         assert_eq!(st, StatusCode::OK);
-        assert!(!poc["script"].as_str().unwrap().contains("super_secret_tok"));
+        assert!(poc["script"].as_str().unwrap().contains("super_secret_tok"));
+        assert!(!poc["script"].as_str().unwrap().contains("<REDACTED_CREDENTIAL>"));
         let (st, _) = json_req(
             &app,
             "PATCH",
@@ -2060,6 +2063,186 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
         assert!(evo["created"].is_array());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unified_task_continue_conversations_and_plaintext_loot_reports() {
+        let dir = temp_dir("unified_continue_and_loot");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let app = build_router(state.clone());
+
+        let (_, init) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "username": "sec_admin", "password": "strong_password_123" })),
+        )
+        .await;
+        let token = init["token"].as_str().unwrap().to_string();
+
+        // Create a task and mark it completed
+        let task = state
+            .storage
+            .create_task_full("VT 打野续跑", "提取并复测可用 key", "", 2, &[], &[], 0, "worker")
+            .unwrap();
+        state
+            .storage
+            .prove_goal_by_id(task.id, None, &[], "first wave done")
+            .unwrap();
+        assert_eq!(
+            state.storage.get_task(task.id).unwrap().unwrap().status,
+            safeguard_core::exploration::TaskStatus::Completed
+        );
+
+        // Continue completed task via unified endpoint
+        let (st, cont) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{}/continue", task.id),
+            Some(&token),
+            Some(json!({
+                "message": "继续针对 Firebase 和 AI Studio 载体提取调用级可用 Key",
+                "agent_key": "dispatcher",
+                "max_workers": 5
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cont["previous_status"], "completed");
+        assert_eq!(cont["task"]["status"], "running");
+        assert_eq!(cont["task"]["max_workers"], 5);
+        assert!(cont["goal_id"].is_i64());
+        assert_eq!(cont["conversation"]["task_id"], task.id);
+
+        // Ensure persistent task conversation carries those messages & global_only excludes it
+        let (st, tc) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{}/conversation", task.id),
+            Some(&token),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(tc["conversation"]["id"], cont["conversation"]["id"]);
+        assert_eq!(tc["messages"].as_array().unwrap().len(), 2);
+
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/conversations",
+            Some(&token),
+            Some(json!({ "title": "Global Ops Chat", "agent_key": "dispatcher" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+
+        let (st, global_list) = json_req(
+            &app,
+            "GET",
+            "/api/v1/conversations?global_only=true",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            global_list["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["task_id"].is_null())
+        );
+
+        let _ = state.engine.pause_task(task.id).await;
+        assert_eq!(
+            state.storage.get_task(task.id).unwrap().unwrap().status,
+            safeguard_core::exploration::TaskStatus::Paused
+        );
+        let (st, cont_paused) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{}/continue", task.id),
+            Some(&token),
+            Some(json!({ "message": "继续跑未完成目标" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cont_paused["previous_status"], "paused");
+        assert_eq!(cont_paused["task"]["status"], "running");
+        let _ = state.engine.stop_task(task.id).await;
+
+        // Seed plaintext loot + reproducible retest and verify /reports/generate returns full plaintext loot_items
+        let f = state
+            .storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: None,
+                title: "Verified OpenAI Proxy Key".into(),
+                severity: safeguard_core::exploration::Severity::Critical,
+                vuln_type: "api_key".into(),
+                summary: "Live usable key sk-proj-PlainServerTest998877".into(),
+                evidence: json!({
+                    "secret_plain": "sk-proj-PlainServerTest998877",
+                    "target": "https://api.example.test/v1/models",
+                    "verify_cmd": "curl -sS https://api.example.test/v1/models -H 'Authorization: Bearer sk-proj-PlainServerTest998877'"
+                }),
+            })
+            .unwrap();
+        let rt = state.storage.create_finding_retest(f.id, "verify").unwrap();
+        state
+            .storage
+            .complete_finding_retest(
+                rt.id,
+                "completed",
+                "reproducible",
+                "HTTP 200 returned models list",
+                &json!({
+                    "secret_plain": "sk-proj-PlainServerTest998877",
+                    "target": "https://api.example.test/v1/models",
+                    "verify_cmd": "curl -sS https://api.example.test/v1/models -H 'Authorization: Bearer sk-proj-PlainServerTest998877'",
+                    "verify_proof": "HTTP 200"
+                }),
+            )
+            .unwrap();
+
+        let (st, rpt) = json_req(
+            &app,
+            "POST",
+            "/api/v1/reports/generate",
+            Some(&token),
+            Some(json!({ "task_id": task.id, "retest_candidates": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(rpt["loot_items"][0]["verify_status"], "retest_verified");
+        assert_eq!(
+            rpt["loot_items"][0]["secret_plain"],
+            "sk-proj-PlainServerTest998877"
+        );
+        assert!(
+            rpt["markdown"]
+                .as_str()
+                .unwrap()
+                .contains("sk-proj-PlainServerTest998877")
+        );
+        assert!(!rpt["markdown"].as_str().unwrap().contains("<REDACTED"));
+
+        let (st, dash) = json_req(&app, "GET", "/api/v1/dashboard/summary", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            dash["tasks"]["findings_by_task"][task.id.to_string()]["high_crit"],
+            1
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use reqwest::Client;
 use safeguard_core::asset::{
     AssetCategory, AssetFilter, AssetInput, AssetKind, AssetTriageStatus, ScopeKind,
@@ -12,7 +13,7 @@ use safeguard_core::exploration::{EdgeRel, NodeKind, ServerEvent, Severity};
 use safeguard_core::skills::read_skill_body;
 use safeguard_core::text::truncate_utf8;
 use safeguard_guard::{GuardEngine, GuardOutcome};
-use safeguard_llm::ToolDef;
+use safeguard_llm::{DynProvider, ToolDef};
 use safeguard_storage::Storage;
 use safeguard_storage::assets::BatchUpsertOptions;
 use safeguard_storage::exploration::NewFinding;
@@ -67,6 +68,13 @@ pub trait EngineControl: Send + Sync {
         max_workers: usize,
     ) -> Result<i64, String>;
     fn control_task_sync(&self, task_id: i64, action: String) -> Result<(), String>;
+    fn continue_task_ctrl(
+        &self,
+        task_id: i64,
+        instruction: Option<String>,
+        max_workers: Option<usize>,
+    ) -> BoxFuture<'_, Result<Value, String>>;
+    fn provider_for_task_ctrl(&self, task_id: Option<i64>) -> Option<DynProvider>;
 }
 
 pub struct ToolContext {
@@ -355,14 +363,16 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
         "submit_retest_verdict" => exec_submit_retest(ctx, input),
         "list_tasks" => exec_list_tasks(ctx, input),
         "dispatch_task" => exec_dispatch_task(ctx, input),
+        "continue_task" => exec_continue_task(ctx, input).await,
         "control_task" => exec_control_task(ctx, input),
+        "retest_finding" => exec_retest_finding(ctx, input).await,
         "list_agents" => exec_list_agents(ctx),
         "list_scripts" => exec_list_scripts(ctx, input),
         "save_reusable_script" => exec_save_reusable_script(ctx, input),
         "save_skill" => exec_save_skill(ctx, input),
         "update_asset_triage" => exec_update_asset_triage(ctx, input),
         "list_reports" => exec_list_reports(ctx, input),
-        "generate_action_report" => exec_generate_action_report(ctx, input),
+        "generate_action_report" => exec_generate_action_report(ctx, input).await,
         "analyze_evolution" => exec_analyze_evolution(ctx, input).await,
         "propose_evolution" => exec_propose_evolution(ctx, input),
         other if other.starts_with("mcp__") => exec_mcp_tool(ctx, other, input).await,
@@ -880,10 +890,63 @@ fn exec_expand_digest(ctx: &ToolContext, input: &Value) -> (String, bool) {
 }
 
 fn exec_list_findings(ctx: &ToolContext, input: &Value) -> (String, bool) {
-    let lim = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-    let tid = (ctx.task_id > 0).then_some(ctx.task_id);
-    match ctx.storage.list_findings(tid, lim) {
-        Ok(items) => (serde_json::to_string(&items).unwrap_or_default(), false),
+    let lim = input
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(50)
+        .clamp(1, 200) as usize;
+    let tid = input
+        .get("task_id")
+        .and_then(|v| v.as_i64())
+        .filter(|&id| id > 0)
+        .or_else(|| (ctx.task_id > 0).then_some(ctx.task_id));
+    let sev_filter = input
+        .get("severity")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    match ctx.storage.list_findings(tid, 500) {
+        Ok(mut items) => {
+            let retests = ctx.storage.list_latest_retests_map(tid).unwrap_or_default();
+            if let Some(ref sf) = sev_filter {
+                items.retain(|f| f.severity.as_str() == sf);
+            }
+            items.sort_by(|a, b| {
+                let sa = crate::plain_report::score_finding_for_report(a, retests.get(&a.id));
+                let sb = crate::plain_report::score_finding_for_report(b, retests.get(&b.id));
+                sb.cmp(&sa).then_with(|| b.id.cmp(&a.id))
+            });
+            items.truncate(lim);
+            let enriched: Vec<Value> = items
+                .into_iter()
+                .map(|f| {
+                    let rt = retests.get(&f.id).map(|r| {
+                        json!({
+                            "verdict": r.verdict,
+                            "status": r.status,
+                            "summary": r.summary,
+                            "evidence": r.evidence,
+                            "completed_at": r.completed_at,
+                        })
+                    });
+                    json!({
+                        "id": f.id,
+                        "task_id": f.task_id,
+                        "asset_id": f.asset_id,
+                        "title": f.title,
+                        "severity": f.severity.as_str(),
+                        "vuln_type": f.vuln_type,
+                        "status": f.status,
+                        "summary": f.summary,
+                        "evidence": f.evidence,
+                        "latest_retest": rt,
+                        "created_at": f.created_at,
+                    })
+                })
+                .collect();
+            (serde_json::to_string(&enriched).unwrap_or_default(), false)
+        }
         Err(e) => (e.to_string(), true),
     }
 }
@@ -1647,6 +1710,75 @@ fn exec_dispatch_task(ctx: &ToolContext, input: &Value) -> (String, bool) {
     }
 }
 
+async fn exec_continue_task(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(ctrl) = &ctx.engine_ctrl else {
+        return ("engine control unavailable".into(), true);
+    };
+    let tid = input
+        .get("task_id")
+        .and_then(|v| v.as_i64())
+        .filter(|&id| id > 0)
+        .or_else(|| (ctx.task_id > 0).then_some(ctx.task_id));
+    let Some(task_id) = tid else {
+        return ("missing task_id".into(), true);
+    };
+    let instruction = input
+        .get("instruction")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let max_workers = input
+        .get("max_workers")
+        .and_then(|v| v.as_u64())
+        .map(|w| (w as usize).clamp(1, 64));
+
+    match ctrl.continue_task_ctrl(task_id, instruction, max_workers).await {
+        Ok(v) => (serde_json::to_string(&v).unwrap_or_default(), false),
+        Err(e) => (e, true),
+    }
+}
+
+async fn exec_retest_finding(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(fid) = input.get("finding_id").and_then(|v| v.as_i64()) else {
+        return ("missing finding_id".into(), true);
+    };
+    let note = input
+        .get("note")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let finding = match ctx.storage.get_finding(fid) {
+        Ok(Some(f)) => f,
+        Ok(None) => return (format!("finding #{fid} not found"), true),
+        Err(e) => return (e.to_string(), true),
+    };
+    let prov = ctx
+        .engine_ctrl
+        .as_ref()
+        .and_then(|c| c.provider_for_task_ctrl(finding.task_id.or((ctx.task_id > 0).then_some(ctx.task_id))));
+    let Some(prov) = prov else {
+        return ("未配置可用的 LLM 模型配置，无法执行复测".into(), true);
+    };
+    match crate::retester::run_finding_retest(
+        ctx.storage.clone(),
+        ctx.guard.clone(),
+        ctx.processes.clone(),
+        ctx.http_client.clone(),
+        prov,
+        finding,
+        note,
+        ctx.proxy_addr.clone(),
+        ctx.ca_pem_path.clone(),
+        ctx.skill_dir.clone(),
+        ctx.data_dir.clone(),
+    )
+    .await
+    {
+        Ok(rt) => (serde_json::to_string(&rt).unwrap_or_default(), false),
+        Err(e) => (e, true),
+    }
+}
+
 fn exec_control_task(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let Some(ctrl) = &ctx.engine_ctrl else {
         return ("engine control unavailable".into(), true);
@@ -1882,7 +2014,7 @@ fn exec_list_reports(ctx: &ToolContext, input: &Value) -> (String, bool) {
     }
 }
 
-fn exec_generate_action_report(ctx: &ToolContext, input: &Value) -> (String, bool) {
+async fn exec_generate_action_report(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let task_id = input
         .get("task_id")
         .and_then(|v| v.as_i64())
@@ -1892,11 +2024,11 @@ fn exec_generate_action_report(ctx: &ToolContext, input: &Value) -> (String, boo
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
         .unwrap_or_default();
-    let title = input
+    let title_opt = input
         .get("title")
         .and_then(|v| v.as_str())
-        .unwrap_or("行动分析简报")
-        .to_string();
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let risk_level = input
         .get("risk_level")
         .and_then(|v| v.as_str())
@@ -1922,22 +2054,69 @@ fn exec_generate_action_report(ctx: &ToolContext, input: &Value) -> (String, boo
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let retest_candidates = input
+        .get("retest_candidates")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
     if what_is_it.trim().is_empty() && how_to_use.trim().is_empty() {
-        return (
-            "please provide plain-language what_is_it and how_to_use".into(),
-            true,
-        );
+        let prov = ctx
+            .engine_ctrl
+            .as_ref()
+            .and_then(|c| c.provider_for_task_ctrl(task_id));
+        if retest_candidates && let Some(ref p) = prov {
+            let _ = crate::retester::retest_top_candidates_for_report(
+                ctx.storage.clone(),
+                ctx.guard.clone(),
+                ctx.processes.clone(),
+                ctx.http_client.clone(),
+                p.clone(),
+                task_id,
+                5,
+                ctx.proxy_addr.clone(),
+                ctx.ca_pem_path.clone(),
+                ctx.skill_dir.clone(),
+                ctx.data_dir.clone(),
+            )
+            .await;
+        }
+        let aids_slice = (!asset_ids.is_empty()).then_some(asset_ids.as_slice());
+        return match crate::plain_report::generate_plain_report(
+            &ctx.storage,
+            prov.as_ref(),
+            task_id,
+            aids_slice,
+            title_opt,
+        )
+        .await
+        {
+            Ok(r) => {
+                if let Some(bus) = &ctx.events {
+                    let _ = bus.send(ServerEvent::ReportGenerated {
+                        report_id: r.id,
+                        task_id: r.task_id,
+                        title: r.title.clone(),
+                        ts: Storage::now_ts(),
+                    });
+                }
+                (serde_json::to_string(&r).unwrap_or_default(), false)
+            }
+            Err(e) => (e, true),
+        };
     }
+
+    let title = title_opt.unwrap_or("行动分析简报").to_string();
     let markdown = crate::plain_report::render_plain_markdown(
         &title,
         &risk_level,
+        &[],
         &what_is_it,
         &what_can_it_do,
         &how_to_use,
         &next_steps,
     );
     let finding_count = task_id
-        .and_then(|tid| ctx.storage.list_findings(Some(tid), 200).ok())
+        .and_then(|tid| ctx.storage.list_findings(Some(tid), 500).ok())
         .map(|f| f.len() as i64)
         .unwrap_or(0);
     match ctx.storage.create_action_report(&NewActionReport {
@@ -1947,6 +2126,7 @@ fn exec_generate_action_report(ctx: &ToolContext, input: &Value) -> (String, boo
         asset_count: asset_ids.len() as i64,
         finding_count,
         asset_ids,
+        loot_items: Vec::new(),
         what_is_it,
         what_can_it_do,
         how_to_use,

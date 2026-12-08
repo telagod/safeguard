@@ -101,8 +101,8 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
     CapabilityGroupMeta {
         key: "dispatch",
         label: "任务调度与协同",
-        description: "查看任务列表、指派指定 Agent 处理资产/目标，并支持暂停/恢复/停止任务。",
-        tools: &["list_tasks", "dispatch_task", "control_task", "list_agents"],
+        description: "查看任务列表、指派指定 Agent 处理资产/目标，并支持继续/唤醒、暂停/恢复/停止任务及触发复测。",
+        tools: &["list_tasks", "dispatch_task", "continue_task", "control_task", "list_agents", "retest_finding"],
     },
     CapabilityGroupMeta {
         key: "scripts",
@@ -119,8 +119,8 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
     CapabilityGroupMeta {
         key: "report",
         label: "人话简报与漏洞汇总",
-        description: "查看已确认漏洞与资产，并生成「是什么、能做什么、怎么用」大白话简报。",
-        tools: &["list_reports", "generate_action_report", "list_findings"],
+        description: "查看已确认漏洞与资产，触发单漏洞实测复验，并生成含完整明文战利品的大白话行动简报。",
+        tools: &["list_reports", "generate_action_report", "list_findings", "retest_finding"],
     },
     CapabilityGroupMeta {
         key: "evolution",
@@ -131,8 +131,8 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
     CapabilityGroupMeta {
         key: "retest",
         label: "漏洞复测裁决",
-        description: "独立复现验证漏洞修复状况并提交 reproducible / fixed / inconclusive 结论。",
-        tools: &["submit_retest_verdict"],
+        description: "独立复现验证漏洞/战利品当前可用性并提交 reproducible / fixed / inconclusive 结论。",
+        tools: &["submit_retest_verdict", "retest_finding"],
     },
 ];
 
@@ -166,6 +166,30 @@ pub fn extra_platform_tool_defs() -> Vec<ToolDef> {
                     "only_unprocessed":{"type":"boolean"},
                     "collection_ids":{"type":"array","items":{"type":"integer"}},
                     "max_workers":{"type":"integer"}
+                }
+            }),
+        ),
+        tool_def(
+            "continue_task",
+            "唤醒并继续执行任意任务（支持 paused/stopped/completed/failed/timeout/running 状态）：向任务追加目标/战略提示，清理过期超时线并立即启动 Planner 与 Workers。",
+            json!({
+                "type":"object",
+                "properties":{
+                    "task_id":{"type":"integer","description":"目标任务 ID，对话已绑定任务时可省略"},
+                    "instruction":{"type":"string","description":"需要补充或纠偏的新指令、新目标或下一步验证方向"},
+                    "max_workers":{"type":"integer","description":"可选调整该任务的并发 Worker 数 (1-64)"}
+                }
+            }),
+        ),
+        tool_def(
+            "retest_finding",
+            "对指定漏洞/战利品执行实时无害复测，核验当前是否真实可用并返回完整明文证据（reproducible/fixed/inconclusive）。",
+            json!({
+                "type":"object",
+                "required":["finding_id"],
+                "properties":{
+                    "finding_id":{"type":"integer"},
+                    "note":{"type":"string","description":"可选复测要点或指定验证方式"}
                 }
             }),
         ),
@@ -244,7 +268,7 @@ pub fn extra_platform_tool_defs() -> Vec<ToolDef> {
         ),
         tool_def(
             "generate_action_report",
-            "为指定任务或一组资产生成大白话行动简报（只讲清楚：是什么、能做什么、怎么用）。",
+            "为指定任务或一组资产生成大白话战利品简报（优先汇报已复测可用的完整明文战利品，禁止打码脱敏；若只传 task_id 且省略正文段落，会自动拉取全部高优发现并生成简报）。",
             json!({
                 "type":"object",
                 "properties":{
@@ -252,6 +276,7 @@ pub fn extra_platform_tool_defs() -> Vec<ToolDef> {
                     "asset_ids":{"type":"array","items":{"type":"integer"}},
                     "title":{"type":"string"},
                     "risk_level":{"type":"string","enum":["critical","high","medium","low","info"]},
+                    "retest_candidates":{"type":"boolean","description":"生成前是否自动先实测复验 Top 候选战利品"},
                     "what_is_it":{"type":"string"},
                     "what_can_it_do":{"type":"string"},
                     "how_to_use":{"type":"string"},

@@ -297,6 +297,7 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("llm_profiles", "extra_body_json", "TEXT NOT NULL DEFAULT '{}'")?;
     ensure_col("llm_profiles", "input_modalities_json", "TEXT NOT NULL DEFAULT '[\"text\"]'")?;
     ensure_col("llm_profiles", "reasoning_efforts_json", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("action_reports", "loot_items_json", "TEXT NOT NULL DEFAULT '[]'")?;
     migrate_match_target_check(
         conn,
         "intercept_rules",

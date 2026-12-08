@@ -201,11 +201,7 @@ fn render_poc_from_traffic(
             ) {
                 continue;
             }
-            let val = if matches!(kl.as_str(), "authorization" | "cookie" | "x-api-key") {
-                "<REDACTED_CREDENTIAL>".to_string()
-            } else {
-                v.trim().to_string()
-            };
+            let val = v.trim().to_string();
             headers.push((k.trim().to_string(), val));
         }
     }

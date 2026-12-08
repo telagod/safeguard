@@ -510,10 +510,11 @@ CREATE TABLE IF NOT EXISTS action_reports (
     what_can_it_do TEXT NOT NULL DEFAULT '',
     how_to_use     TEXT NOT NULL DEFAULT '',
     next_steps     TEXT NOT NULL DEFAULT '',
-    markdown       TEXT NOT NULL DEFAULT '',
-    generated_by   TEXT NOT NULL DEFAULT 'reporter',
-    created_at     INTEGER NOT NULL,
-    updated_at     INTEGER NOT NULL
+    markdown        TEXT NOT NULL DEFAULT '',
+    generated_by    TEXT NOT NULL DEFAULT 'reporter',
+    loot_items_json TEXT NOT NULL DEFAULT '[]',
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_action_reports_ts ON action_reports(id DESC);
 CREATE INDEX IF NOT EXISTS idx_action_reports_task ON action_reports(task_id, id DESC);

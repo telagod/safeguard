@@ -204,27 +204,80 @@ impl Storage {
     }
 
     pub fn list_conversations_filtered(&self, agent_key: Option<&str>) -> Result<Vec<Conversation>> {
+        self.list_conversations_scoped(agent_key, None, false)
+    }
+
+    pub fn list_conversations_scoped(
+        &self,
+        agent_key: Option<&str>,
+        task_id: Option<i64>,
+        global_only: bool,
+    ) -> Result<Vec<Conversation>> {
+        use rusqlite::ToSql;
         self.with_reader(|conn| {
-            let ak_opt = agent_key.map(str::trim).filter(|s| !s.is_empty());
-            let mut stmt = if ak_opt.is_some() {
-                conn.prepare_cached(
-                    "SELECT id, title, profile_id, task_id, agent_key, created_at, updated_at
-                     FROM conversations WHERE agent_key = ?1 ORDER BY updated_at DESC, id DESC",
-                )?
+            let ak_opt = agent_key
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let mut conds: Vec<String> = Vec::new();
+            let mut binds: Vec<Box<dyn ToSql>> = Vec::new();
+            if let Some(tid) = task_id {
+                binds.push(Box::new(tid));
+                conds.push(format!("task_id = ?{}", binds.len()));
+            } else if global_only {
+                conds.push("task_id IS NULL".to_string());
+            }
+            if let Some(ak) = ak_opt {
+                binds.push(Box::new(ak));
+                conds.push(format!("agent_key = ?{}", binds.len()));
+            }
+            let where_sql = if conds.is_empty() {
+                String::new()
             } else {
-                conn.prepare_cached(
-                    "SELECT id, title, profile_id, task_id, agent_key, created_at, updated_at
-                     FROM conversations ORDER BY updated_at DESC, id DESC",
-                )?
+                format!(" WHERE {}", conds.join(" AND "))
             };
-            let rows = if let Some(ak) = ak_opt {
-                stmt.query_map([ak], scan_conv_row)?
-            } else {
-                stmt.query_map([], scan_conv_row)?
-            };
+            let sql = format!(
+                "SELECT id, title, profile_id, task_id, agent_key, created_at, updated_at
+                 FROM conversations{where_sql} ORDER BY updated_at DESC, id DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let refs: Vec<&dyn ToSql> = binds.iter().map(|b| b.as_ref()).collect();
+            let rows = stmt.query_map(refs.as_slice(), scan_conv_row)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
         })
+    }
+
+    pub fn get_or_create_task_conversation(
+        &self,
+        task_id: i64,
+        title: &str,
+        agent_key: &str,
+    ) -> Result<Conversation> {
+        let existing = self.with_reader(|conn| {
+            conn.query_row(
+                "SELECT id, title, profile_id, task_id, agent_key, created_at, updated_at
+                 FROM conversations WHERE task_id = ?1 ORDER BY updated_at DESC, id DESC LIMIT 1",
+                [task_id],
+                scan_conv_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })?;
+        if let Some(conv) = existing {
+            return Ok(conv);
+        }
+        let eff_title = if title.trim().is_empty() {
+            format!("任务 #{task_id} 对话")
+        } else {
+            title.trim().to_string()
+        };
+        let eff_ak = if agent_key.trim().is_empty() {
+            "dispatcher"
+        } else {
+            agent_key.trim()
+        };
+        self.create_conversation_for_agent(&eff_title, None, Some(task_id), eff_ak)
     }
 
     pub fn create_conversation(

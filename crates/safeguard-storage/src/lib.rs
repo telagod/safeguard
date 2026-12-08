@@ -677,6 +677,7 @@ mod tests {
                 asset_count: 1,
                 finding_count: 1,
                 asset_ids: vec![rep.asset_ids[1]],
+                loot_items: vec![],
                 what_is_it: "10.0.0.10 的 6379 端口直接裸露 Redis，没有密码。".into(),
                 what_can_it_do: "可直接连上去读写缓存数据甚至写 SSH 公钥。".into(),
                 how_to_use: "redis-cli -h 10.0.0.10 -p 6379 INFO".into(),
@@ -930,6 +931,109 @@ mod tests {
                 reasoning_efforts_json: r#"{"off":null}"#.into(),
             })
             .is_err()
+        );
+
+        // 7. Reopen/revive paused task goal, reproducible retest confirmed status, task conversations & loot_items persistence
+        let t_paused = st2
+            .create_task_full("paused-t", "paused goal", "", 2, &[], &[], 0, "worker")
+            .unwrap();
+        st2.update_task_status(t_paused.id, safeguard_core::exploration::TaskStatus::Paused)
+            .unwrap();
+        let added_g = st2
+            .add_task_goal(t_paused.id, "continue paused task", "", true)
+            .unwrap();
+        assert_eq!(added_g.state, "open");
+        assert_eq!(
+            st2.get_task(t_paused.id).unwrap().unwrap().status,
+            safeguard_core::exploration::TaskStatus::Running
+        );
+
+        st2.prove_goal_by_id(t_done.id, None, &[], "met once").unwrap();
+        assert_eq!(st2.count_open_goals(t_done.id).unwrap(), 0);
+        let reopened = st2
+            .reopen_latest_goal_or_create(t_done.id, "fallback goal")
+            .unwrap();
+        assert_eq!(reopened.state, "open");
+        assert_eq!(st2.count_open_goals(t_done.id).unwrap(), 1);
+
+        let f_retest = st2
+            .create_finding(&exploration::NewFinding {
+                task_id: Some(t_paused.id),
+                node_id: None,
+                asset_id: None,
+                title: "Usable key".into(),
+                severity: safeguard_core::exploration::Severity::Critical,
+                vuln_type: "api_key".into(),
+                summary: "AIzaSyTestPlainKeyValue".into(),
+                evidence: serde_json::json!({"secret_plain": "AIzaSyTestPlainKeyValue"}),
+            })
+            .unwrap();
+        let rt = st2.create_finding_retest(f_retest.id, "verify").unwrap();
+        st2.complete_finding_retest(
+            rt.id,
+            "completed",
+            "reproducible",
+            "live verified AIzaSyTestPlainKeyValue",
+            &serde_json::json!({"secret_plain": "AIzaSyTestPlainKeyValue"}),
+        )
+        .unwrap();
+        assert_eq!(st2.get_finding(f_retest.id).unwrap().unwrap().status, "confirmed");
+        let latest_rt = st2.list_latest_retests_map(Some(t_paused.id)).unwrap();
+        assert_eq!(latest_rt.get(&f_retest.id).unwrap().verdict, "reproducible");
+        let counts_map = st2.task_finding_counts_map().unwrap();
+        assert_eq!(counts_map.get(&t_paused.id), Some(&(1, 1)));
+
+        let rpt = st2
+            .create_action_report(&reports_evolution::NewActionReport {
+                task_id: Some(t_paused.id),
+                title: "Plaintext Loot Report".into(),
+                risk_level: "critical".into(),
+                asset_count: 1,
+                finding_count: 1,
+                asset_ids: vec![],
+                loot_items: vec![reports_evolution::VerifiedLootItem {
+                    finding_id: Some(f_retest.id),
+                    kind: "api_key".into(),
+                    title: "Gemini Key".into(),
+                    target: "https://generativelanguage.googleapis.com".into(),
+                    secret_plain: "AIzaSyTestPlainKeyValue".into(),
+                    capability: "Direct Gemini call".into(),
+                    verify_cmd: "curl 'https://example.com?key=AIzaSyTestPlainKeyValue'".into(),
+                    verify_status: "retest_verified".into(),
+                    verify_proof: "HTTP 200".into(),
+                    retested_at: Some(1_700_000_000),
+                }],
+                what_is_it: "test".into(),
+                what_can_it_do: "test".into(),
+                how_to_use: "test".into(),
+                next_steps: "test".into(),
+                markdown: "md".into(),
+                generated_by: "reporter-auto".into(),
+            })
+            .unwrap();
+        assert_eq!(rpt.loot_items.len(), 1);
+        assert_eq!(rpt.loot_items[0].secret_plain, "AIzaSyTestPlainKeyValue");
+
+        let tc1 = st2
+            .get_or_create_task_conversation(t_paused.id, "Task chat", "dispatcher")
+            .unwrap();
+        let tc2 = st2
+            .get_or_create_task_conversation(t_paused.id, "Ignored title", "dispatcher")
+            .unwrap();
+        assert_eq!(tc1.id, tc2.id);
+        let global_c = st2.create_conversation("Global chat", None, None).unwrap();
+        assert!(global_c.task_id.is_none());
+        assert_eq!(
+            st2.list_conversations_scoped(None, Some(t_paused.id), false)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            st2.list_conversations_scoped(None, None, true)
+                .unwrap()
+                .iter()
+                .all(|c| c.task_id.is_none())
         );
 
         drop(st2);

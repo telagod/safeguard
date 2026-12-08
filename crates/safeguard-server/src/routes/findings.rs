@@ -201,6 +201,7 @@ pub async fn start_retest(
         proxy_addr,
         ca_pem,
         state.engine.skill_dir().clone(),
+        state.engine.data_dir().clone(),
     )
     .await
     {

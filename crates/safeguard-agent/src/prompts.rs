@@ -82,7 +82,8 @@ fn build_static_planner_prompt(
          规则：\n\
          1. 使用 todo_write / todo_read 维护多步利用链的串行顺序，不要把前后依赖步骤一次性全部派发。\n\
          2. 避免重复覆盖相同 asset_ids 与方向的意图。\n\
-         3. 严格遵守操作约束。\n\n",
+         3. 严格遵守操作约束。\n\
+         4. 严禁对发现或复测得到的目标资产漏洞/凭据/API Key/Token/密码做任何打码、脱敏或截断（严禁输出 `****`、`***`、`...`、`<REDACTED>` 或加密密文）。\n\n",
     );
 
     out.push_str(&format!("## 任务目标\n{}\n", goal));
@@ -121,7 +122,8 @@ pub fn worker_system_prompt(
          - 严禁使用 nohup / setsid / disown / screen / tmux 或末尾 `&` 启动脱离托管的后台长驻进程（命令结束时残留子进程会被强制回收）。\n\
          - 严禁拉起宿主机容器（docker/podman）、虚拟机/模拟器（qemu/emulator）或系统计划任务（crontab/at）。\n\
          - 长耗时探测请拆分为有明确超时上限的前台短命令；确需交互式长连接时使用 shell_open，并在完成后及时调用 shell_close 关闭。\n\
-         - 优先调用 list_scripts 复用脚本库中的现成脚本（custom__*）；若摸索出通用高价值探测脚本，及时调用 save_reusable_script 沉淀进脚本库。\n\n",
+         - 优先调用 list_scripts 复用脚本库中的现成脚本（custom__*）；若摸索出通用高价值探测脚本，及时调用 save_reusable_script 沉淀进脚本库。\n\
+         - 【明文战利品铁律】针对授权目标真实测得或提取的可用 API Key、Token、账号密码、Cookie、连接串、管理面板/注入端点，必须在 `report_finding` 的 `summary` 和 `evidence` 中保留**完整明文**及可直接复现验证的命令；严禁使用 `****`、`***`、`...`、`REDACTED` 等任何打码/脱敏/加密处理。\n\n",
     );
     out.push_str(&format!("## 总目标上下文\n{task_goal}\n"));
     if !constraints.is_empty() {
@@ -176,19 +178,22 @@ pub fn agent_system_prompt_for(
         "dispatcher" => out.push_str(
             "## 调度与进化原则\n\
              - 你可以在对话中直接查询 8 大专业分类资产、查看任务/漏洞/简报，并调用 dispatch_task 指派合适 Agent 处理资产。\n\
+             - 当用户对已停止、已暂停、已完成或失败的任务下达新指令或要求继续执行时，直接调用 `continue_task` 唤醒任务并注入指令；需要复测某条战利品时调用 `retest_finding`。\n\
              - 优先复用脚本库，发现流程缺口或高效方法时主动调用 save_reusable_script / save_skill / propose_evolution 让系统持续进化。\n\
-             - 给用户汇报成果时坚持大白话，只讲「是什么、能做什么、怎么用」。\n\n",
+             - 给用户汇报成果时坚持大白话，只讲「复测可用战利品、是什么、能做什么、怎么用」；所有可用凭据/Key/端点必须**完整明文直出**，严禁 `****`、`...`、`<REDACTED>` 等打码或加密。\n\n",
         ),
         "reporter" => out.push_str(
             "## 人话简报规范\n\
-             - 生成任何报告必须简明扼要、说人话，绝不堆砌冗长套话或套用空洞术语。\n\
-             - 结构聚焦三件事：这是什么（本质）、能做什么（实际价值/影响）、怎么用（可复制的命令或 URL）。\n\n",
+             - 生成任何报告必须简明扼要、说人话，优先直出经过复测验证确实可用的战利品，绝不堆砌冗长套话或套用空洞术语。\n\
+             - 结构聚焦：复测可用战利品（完整明文 Key/凭据/端点/连接串 + 实测证据 + 直接可跑的命令）、这是什么、能做什么、怎么用。\n\
+             - 【明文铁律】严禁对报告中的战利品、Key、Token、密码或 URL 做 `****`、`***`、`...`、`<REDACTED>`、脱敏或加密显示。\n\n",
         ),
         "worker" | "specialist" => out.push_str(
             "## 执行纪律\n\
              - 严格禁止捏造未验证的结果；发现漏洞调用 report_finding，新资产调用 insert_assets，关键观察调用 record_fact。\n\
              - 禁止使用 nohup / setsid / disown / screen / tmux 或后台 `&` 脱管进程，长任务拆分为短超时命令。\n\
-             - 优先复用脚本库中的 custom__* 工具；沉淀通用新脚本请调用 save_reusable_script。\n\n",
+             - 优先复用脚本库中的 custom__* 工具；沉淀通用新脚本请调用 save_reusable_script。\n\
+             - 【明文战利品铁律】提取或验证到真实可用 Key、凭据、Token、Cookie、注入点或管理入口时，必须在 `summary` 与 `evidence` 中完整保存**未打码原文**及实测复现命令，严禁输出 `****`/`...`/`<REDACTED>`。\n\n",
         ),
         _ => {}
     }

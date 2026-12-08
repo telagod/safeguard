@@ -46,6 +46,30 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
         .iter()
         .filter(|t| t.status == TaskStatus::Completed)
         .count();
+    let stopped = tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Stopped)
+        .count();
+    let failed = tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Failed)
+        .count();
+    let timeout = tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Timeout)
+        .count();
+    let findings_by_task: HashMap<String, Value> = state
+        .storage
+        .task_finding_counts_map()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(tid, (total, high_crit))| {
+            (
+                tid.to_string(),
+                json!({ "total": total, "high_crit": high_crit }),
+            )
+        })
+        .collect();
     let active_tasks: Vec<_> = tasks
         .iter()
         .filter(|t| !t.status.is_terminal())
@@ -120,8 +144,12 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
             "queued": queued,
             "paused": paused,
             "completed": completed,
+            "stopped": stopped,
+            "failed": failed,
+            "timeout": timeout,
             "concurrency_limit": conc_limit,
             "default_workers": default_workers,
+            "findings_by_task": findings_by_task,
             "active": active_tasks,
             "recent": tasks.into_iter().take(50).collect::<Vec<_>>(),
         },
@@ -625,6 +653,9 @@ pub struct GenerateReportReq {
     #[serde(default)]
     pub asset_ids: Vec<i64>,
     pub title: Option<String>,
+    #[serde(default)]
+    pub retest_candidates: bool,
+    pub max_retests: Option<usize>,
 }
 
 pub async fn generate_report(
@@ -635,6 +666,25 @@ pub async fn generate_report(
         .task_id
         .and_then(|tid| state.engine.provider_for_task(tid))
         .or_else(|| state.engine.provider());
+    if req.retest_candidates
+        && let Some(ref p) = prov
+    {
+        let (proxy_addr, ca_pem) = state.engine.proxy_settings();
+        let _ = safeguard_agent::retester::retest_top_candidates_for_report(
+            state.storage.clone(),
+            state.guard.clone(),
+            state.engine.processes(),
+            state.http_client.clone(),
+            p.clone(),
+            req.task_id,
+            req.max_retests.unwrap_or(5).clamp(1, 8),
+            proxy_addr,
+            ca_pem,
+            state.engine.skill_dir().clone(),
+            state.engine.data_dir().clone(),
+        )
+        .await;
+    }
     let aids = (!req.asset_ids.is_empty()).then_some(req.asset_ids.as_slice());
     match generate_plain_report(
         &state.storage,
