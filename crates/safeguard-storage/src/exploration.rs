@@ -170,8 +170,8 @@ impl Storage {
         self.with_writer(|conn| {
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO tasks(title, goal, description, status, round_no, max_workers, timeout_seconds, agent_key, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, 'running', 0, ?4, ?5, ?6, ?7, ?7)",
+                "INSERT INTO tasks(title, goal, description, status, round_no, max_workers, timeout_seconds, agent_key, last_active_at, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'running', 0, ?4, ?5, ?6, ?7, ?7, ?7)",
                 params![title.trim(), goal.trim(), description.trim(), workers, timeout_sec, clean_agent, now],
             )?;
             let task_id = tx.last_insert_rowid();
@@ -236,23 +236,20 @@ impl Storage {
 
     pub fn get_task(&self, task_id: i64) -> Result<Option<Task>> {
         self.with_reader(|conn| {
-            conn.query_row(
-                "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, agent_key, created_at, updated_at
-                 FROM tasks WHERE id = ?1",
-                [task_id],
-                scan_task_row,
-            )
-            .optional()
-            .map_err(Into::into)
+            let sql = format!("SELECT {TASK_SELECT_COLS} FROM tasks WHERE id = ?1");
+            conn.query_row(&sql, [task_id], scan_task_row)
+                .optional()
+                .map_err(Into::into)
         })
     }
 
     pub fn list_tasks(&self) -> Result<Vec<Task>> {
         self.with_reader(|conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, agent_key, created_at, updated_at
-                 FROM tasks ORDER BY id DESC",
-            )?;
+            let sql = format!(
+                "SELECT {TASK_SELECT_COLS} FROM tasks
+                 ORDER BY MAX(last_active_at, updated_at, created_at) DESC, id DESC"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
             let rows = stmt.query_map([], scan_task_row)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
@@ -273,10 +270,24 @@ impl Storage {
 
     pub fn update_task_status(&self, task_id: i64, status: TaskStatus) -> Result<bool> {
         let now = Self::now_ts();
+        let wakes_task = matches!(status, TaskStatus::Running | TaskStatus::Queued);
+        self.with_writer(|conn| {
+            let sql = if wakes_task {
+                "UPDATE tasks SET status = ?2, updated_at = ?3, last_active_at = MAX(last_active_at, ?3), archived = 0, archived_at = NULL WHERE id = ?1"
+            } else {
+                "UPDATE tasks SET status = ?2, updated_at = ?3, last_active_at = MAX(last_active_at, ?3) WHERE id = ?1"
+            };
+            let changed = conn.execute(sql, params![task_id, status.as_str(), now])?;
+            Ok(changed > 0)
+        })
+    }
+
+    pub fn set_task_archived(&self, task_id: i64, archived: bool) -> Result<bool> {
+        let archived_at = if archived { Some(Self::now_ts()) } else { None };
         self.with_writer(|conn| {
             let changed = conn.execute(
-                "UPDATE tasks SET status = ?2, updated_at = ?3 WHERE id = ?1",
-                params![task_id, status.as_str(), now],
+                "UPDATE tasks SET archived = ?2, archived_at = ?3 WHERE id = ?1",
+                params![task_id, if archived { 1 } else { 0 }, archived_at],
             )?;
             Ok(changed > 0)
         })
@@ -401,8 +412,19 @@ impl Storage {
             }
             if revive {
                 tx.execute(
-                    "UPDATE tasks SET status = 'running', deadline_at = NULL, updated_at = ?2
-                     WHERE id = ?1 AND status IN ('paused','completed','stopped','failed','timeout')",
+                    "UPDATE tasks
+                     SET status = CASE WHEN status IN ('paused','completed','stopped','failed','timeout') THEN 'running' ELSE status END,
+                         deadline_at = CASE WHEN status IN ('paused','completed','stopped','failed','timeout') THEN NULL ELSE deadline_at END,
+                         updated_at = ?2,
+                         last_active_at = MAX(last_active_at, ?2),
+                         archived = 0,
+                         archived_at = NULL
+                     WHERE id = ?1",
+                    params![task_id, now],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE tasks SET last_active_at = MAX(last_active_at, ?2) WHERE id = ?1",
                     params![task_id, now],
                 )?;
             }
@@ -1587,6 +1609,10 @@ impl Storage {
                 ],
             )?;
             let id = tx.last_insert_rowid();
+            tx.execute(
+                "UPDATE tasks SET last_active_at = MAX(last_active_at, ?2) WHERE id = ?1",
+                params![ev.task_id, now],
+            )?;
             tx.commit()?;
 
             Ok(ActivityEvent {
@@ -2448,17 +2474,14 @@ impl Storage {
     }
 }
 
+pub(crate) const TASK_SELECT_COLS: &str = "id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, agent_key, created_at, updated_at, archived, archived_at, MAX(last_active_at, updated_at, created_at)";
+
 fn scan_task_tx(conn: &Connection, id: i64) -> Result<Task> {
-    conn.query_row(
-        "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, agent_key, created_at, updated_at
-         FROM tasks WHERE id = ?1",
-        [id],
-        scan_task_row,
-    )
-    .map_err(Into::into)
+    let sql = format!("SELECT {TASK_SELECT_COLS} FROM tasks WHERE id = ?1");
+    conn.query_row(&sql, [id], scan_task_row).map_err(Into::into)
 }
 
-fn scan_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+pub(crate) fn scan_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     let st: String = r.get(4)?;
     let ak: String = r.get(12)?;
     Ok(Task {
@@ -2481,6 +2504,9 @@ fn scan_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         },
         created_at: r.get(13)?,
         updated_at: r.get(14)?,
+        archived: r.get::<_, i64>(15)? != 0,
+        archived_at: r.get(16)?,
+        last_active_at: r.get(17)?,
     })
 }
 

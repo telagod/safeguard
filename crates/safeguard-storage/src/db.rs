@@ -285,11 +285,28 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("assets", "category_locked", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_col("assets", "triage_status", "TEXT NOT NULL DEFAULT 'unprocessed'")?;
     ensure_col("assets", "tags_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    ensure_col("tasks", "archived", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("tasks", "archived_at", "INTEGER")?;
+    ensure_col("tasks", "last_active_at", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("conversations", "archived", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("conversations", "archived_at", "INTEGER")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_assets_category ON assets(category, id DESC);
          CREATE INDEX IF NOT EXISTS idx_assets_triage ON assets(triage_status, id DESC);
          CREATE INDEX IF NOT EXISTS idx_activity_created ON activity(created_at DESC);
-         CREATE INDEX IF NOT EXISTS idx_activity_task_worker ON activity(task_id, worker, id DESC);",
+         CREATE INDEX IF NOT EXISTS idx_activity_task_worker ON activity(task_id, worker, id DESC);
+         CREATE INDEX IF NOT EXISTS idx_activity_task_created ON activity(task_id, created_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_tasks_archived_active ON tasks(archived, last_active_at DESC, updated_at DESC, id DESC);
+         CREATE INDEX IF NOT EXISTS idx_conversations_archived_upd ON conversations(archived, updated_at DESC, id DESC);
+         CREATE INDEX IF NOT EXISTS idx_conversations_task_upd ON conversations(task_id, updated_at DESC, id DESC);
+         UPDATE tasks
+         SET last_active_at = MAX(
+             created_at,
+             updated_at,
+             COALESCE((SELECT MAX(a.created_at) FROM activity a WHERE a.task_id = tasks.id), 0),
+             COALESCE((SELECT MAX(c.updated_at) FROM conversations c WHERE c.task_id = tasks.id), 0)
+         )
+         WHERE last_active_at = 0;",
     )?;
     ensure_col("custom_tools", "category", "TEXT NOT NULL DEFAULT 'general'")?;
     ensure_col("custom_tools", "language", "TEXT NOT NULL DEFAULT 'bash'")?;

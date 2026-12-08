@@ -7,8 +7,11 @@ import {
   useState,
 } from "react";
 import {
+  Archive,
+  ArchiveRestore,
   Layers,
   ListChecks,
+  MessageSquare,
   MessageSquarePlus,
   PanelLeft,
   Pause,
@@ -73,8 +76,24 @@ interface LiveTaskTicker {
   ts: number;
 }
 
-type SidebarTaskFilter = "all" | "running" | "paused" | "completed";
+type SidebarThreadFilter = "all" | "running" | "chat" | "task" | "archived";
 type ComposerSendMode = "chat" | "continue";
+
+type UnifiedThreadItem =
+  | {
+      kind: "task";
+      key: string;
+      workTs: number;
+      archived: boolean;
+      task: Task;
+    }
+  | {
+      kind: "conv";
+      key: string;
+      workTs: number;
+      archived: boolean;
+      conv: Conversation;
+    };
 
 const SEVERITY_ORDER: Record<string, number> = {
   critical: 5,
@@ -180,7 +199,7 @@ export function CommandCenterPage({
 
   // Sidebar threads & filtering
   const [threadSearch, setThreadSearch] = useState("");
-  const [missionFilter, setMissionFilter] = useState<SidebarTaskFilter>("all");
+  const [threadFilter, setThreadFilter] = useState<SidebarThreadFilter>("all");
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
   const [allTasks, setAllTasks] = useState<Task[]>([]);
   const [loadingTasks, setLoadingTasks] = useState(false);
@@ -273,6 +292,11 @@ export function CommandCenterPage({
     if (selectedTaskId || !activeConvId) return null;
     return conversations.find((c) => c.id === activeConvId) ?? null;
   }, [selectedTaskId, activeConvId, conversations]);
+
+  const selectedTaskRef = useRef<Task | null>(null);
+  const activeGlobalConvRef = useRef<Conversation | null>(null);
+  selectedTaskRef.current = selectedTask;
+  activeGlobalConvRef.current = activeGlobalConv;
 
   const runningIntents = useMemo(
     () => (taskOverview?.intents ?? []).filter((it) => it.state === "running"),
@@ -634,9 +658,20 @@ export function CommandCenterPage({
       if (evType === "task_status") {
         const tid = Number(ev.task_id || 0);
         const st = String(ev.status || "");
+        const ts = Number(ev.ts || Math.floor(Date.now() / 1000));
         if (tid && st) {
+          const wakesTask = st === "running" || st === "queued";
           setAllTasks((prev) =>
-            prev.map((t) => (t.id === tid ? { ...t, status: st } : t))
+            prev.map((t) =>
+              t.id === tid
+                ? {
+                    ...t,
+                    status: st,
+                    last_active_at: Math.max(t.last_active_at ?? 0, ts),
+                    ...(wakesTask ? { archived: false, archived_at: null } : {}),
+                  }
+                : t
+            )
           );
         }
         return;
@@ -1125,13 +1160,87 @@ export function CommandCenterPage({
     }
   }, [loadTaskLoot, onRefresh, notify]);
 
+  const handleSetTaskArchived = useCallback(
+    async (tid: number, nextArchived: boolean) => {
+      const archTs = nextArchived ? Math.floor(Date.now() / 1000) : null;
+      setAllTasks((prev) =>
+        prev.map((t) =>
+          t.id === tid
+            ? { ...t, archived: nextArchived, archived_at: archTs }
+            : t
+        )
+      );
+      try {
+        const updated = await api.patch<Task>(`/tasks/${tid}`, {
+          archived: nextArchived,
+        });
+        if (updated && typeof updated.id === "number") {
+          setAllTasks((prev) =>
+            prev.map((t) => (t.id === tid ? updated : t))
+          );
+        }
+        notify(
+          "info",
+          nextArchived ? `任务 #${tid} 已归档` : `任务 #${tid} 已取消归档`
+        );
+        onRefresh();
+      } catch (err) {
+        await loadAllTasks();
+        notify("error", err instanceof Error ? err.message : "更新归档状态失败");
+      }
+    },
+    [loadAllTasks, onRefresh, notify]
+  );
+
+  const handleSetConvArchived = useCallback(
+    async (convId: number, nextArchived: boolean) => {
+      const archTs = nextArchived ? Math.floor(Date.now() / 1000) : null;
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === convId
+            ? { ...c, archived: nextArchived, archived_at: archTs }
+            : c
+        )
+      );
+      try {
+        await api.patch<{ ok: boolean; conversation?: Conversation }>(
+          `/conversations/${convId}`,
+          { archived: nextArchived }
+        );
+        await loadGlobalConversations();
+        notify("info", nextArchived ? "对话已归档" : "对话已取消归档");
+        onRefresh();
+      } catch (err) {
+        await loadGlobalConversations();
+        notify("error", err instanceof Error ? err.message : "更新归档状态失败");
+      }
+    },
+    [loadGlobalConversations, onRefresh, notify]
+  );
+
   const handleExecuteSlashAction = useCallback(
     async (rawCommand: string): Promise<boolean> => {
-      const tid = selectedTaskIdRef.current;
-      if (!tid) return false;
       const trimmed = rawCommand.trim();
       const [cmd, ...rest] = trimmed.split(/\s+/);
       const arg = rest.join(" ").trim();
+      const tid = selectedTaskIdRef.current;
+
+      if (cmd === "/archive") {
+        setChatInput("");
+        const curTask = selectedTaskRef.current;
+        if (curTask) {
+          await handleSetTaskArchived(curTask.id, !curTask.archived);
+          return true;
+        }
+        const curConv = activeGlobalConvRef.current;
+        if (curConv) {
+          await handleSetConvArchived(curConv.id, !curConv.archived);
+          return true;
+        }
+        return false;
+      }
+
+      if (!tid) return false;
 
       if (cmd === "/pause") {
         await handleTaskAction(tid, "pause");
@@ -1171,6 +1280,8 @@ export function CommandCenterPage({
       handleRerunBlockedIntents,
       handleGenerateTaskLootReport,
       submitGoalText,
+      handleSetTaskArchived,
+      handleSetConvArchived,
     ]
   );
 
@@ -1241,6 +1352,36 @@ export function CommandCenterPage({
       }
       setScrollTriggerToken((v) => v + 1);
 
+      const optNow = Math.floor(Date.now() / 1000);
+      if (selectedTaskId) {
+        setAllTasks((prev) =>
+          prev.map((t) =>
+            t.id === selectedTaskId
+              ? {
+                  ...t,
+                  archived: false,
+                  archived_at: null,
+                  updated_at: Math.max(t.updated_at || 0, optNow),
+                  last_active_at: Math.max(t.last_active_at || 0, optNow),
+                }
+              : t
+          )
+        );
+      } else {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  archived: false,
+                  archived_at: null,
+                  updated_at: Math.max(c.updated_at || 0, optNow),
+                }
+              : c
+          )
+        );
+      }
+
       const res = await api.post<{
         user_message: ConversationMessage;
         assistant_message: ConversationMessage;
@@ -1274,7 +1415,7 @@ export function CommandCenterPage({
     const raw = chatInput.trim();
     if (!raw || sending || continuingTask) return;
 
-    if (selectedTask && raw.startsWith("/")) {
+    if (raw.startsWith("/")) {
       const handled = await handleExecuteSlashAction(raw);
       if (handled) return;
     }
@@ -1382,30 +1523,81 @@ export function CommandCenterPage({
 
   const searchNeedle = threadSearch.trim().toLowerCase();
 
-  const filteredConversations = useMemo(() => {
-    if (!searchNeedle) return conversations;
-    return conversations.filter(
-      (c) =>
-        c.title.toLowerCase().includes(searchNeedle) ||
-        c.agent_key.toLowerCase().includes(searchNeedle)
-    );
-  }, [conversations, searchNeedle]);
+  const unifiedThreads = useMemo<UnifiedThreadItem[]>(() => {
+    const items: UnifiedThreadItem[] = [];
+    for (const c of conversations) {
+      items.push({
+        kind: "conv",
+        key: `conv-${c.id}`,
+        workTs: Math.max(c.updated_at || 0, c.created_at || 0),
+        archived: Boolean(c.archived),
+        conv: c,
+      });
+    }
+    for (const t of missionTasks) {
+      const tk = liveTaskTicker[t.id];
+      items.push({
+        kind: "task",
+        key: `task-${t.id}`,
+        workTs: Math.max(
+          t.last_active_at || 0,
+          t.updated_at || 0,
+          t.created_at || 0,
+          tk?.ts || 0
+        ),
+        archived: Boolean(t.archived),
+        task: t,
+      });
+    }
+    items.sort((a, b) => {
+      if (b.workTs !== a.workTs) return b.workTs - a.workTs;
+      const bId = b.kind === "task" ? b.task.id : b.conv.id;
+      const aId = a.kind === "task" ? a.task.id : a.conv.id;
+      if (bId !== aId) return bId - aId;
+      return a.kind === b.kind ? 0 : a.kind === "task" ? -1 : 1;
+    });
+    return items;
+  }, [conversations, missionTasks, liveTaskTicker]);
 
-  const filteredMissionTasks = useMemo(() => {
-    return missionTasks.filter((t) => {
-      if (missionFilter === "running") {
-        if (t.status !== "running" && t.status !== "settling") return false;
-      } else if (missionFilter !== "all" && t.status !== missionFilter) {
-        return false;
+  const archivedCount = useMemo(
+    () => unifiedThreads.filter((u) => u.archived).length,
+    [unifiedThreads]
+  );
+
+  const filteredThreads = useMemo(() => {
+    return unifiedThreads.filter((u) => {
+      if (threadFilter === "archived") {
+        if (!u.archived) return false;
+      } else {
+        if (u.archived) return false;
+        if (threadFilter === "running") {
+          if (
+            u.kind !== "task" ||
+            (u.task.status !== "running" && u.task.status !== "settling")
+          ) {
+            return false;
+          }
+        } else if (threadFilter === "chat") {
+          if (u.kind !== "conv") return false;
+        } else if (threadFilter === "task") {
+          if (u.kind !== "task") return false;
+        }
       }
       if (!searchNeedle) return true;
+      if (u.kind === "conv") {
+        return (
+          u.conv.title.toLowerCase().includes(searchNeedle) ||
+          u.conv.agent_key.toLowerCase().includes(searchNeedle)
+        );
+      }
+      const t = u.task;
       return (
         `#${t.id}`.includes(searchNeedle) ||
         t.title.toLowerCase().includes(searchNeedle) ||
         t.goal.toLowerCase().includes(searchNeedle)
       );
     });
-  }, [missionTasks, missionFilter, searchNeedle]);
+  }, [unifiedThreads, threadFilter, searchNeedle]);
 
   const toggleSidebar = () => {
     if (typeof window !== "undefined" && window.innerWidth >= 1024) {
@@ -1461,22 +1653,43 @@ export function CommandCenterPage({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-4 min-h-0">
-        {/* Global Conversations */}
-        <div className="space-y-1">
-          <div className="px-2 flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            <span>全局对话 ({filteredConversations.length})</span>
-            <button
-              type="button"
-              onClick={startNewGlobalChat}
-              className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-              title="开启空白对话"
-            >
-              <Plus className="w-3 h-3" />
-            </button>
-          </div>
+      <div className="px-2 py-2 border-b border-slate-200/70 dark:border-slate-800/70 flex items-center gap-1 flex-wrap shrink-0">
+        {(
+          [
+            { key: "all", label: "全部" },
+            { key: "running", label: "运行" },
+            { key: "chat", label: "对话" },
+            { key: "task", label: "任务" },
+            { key: "archived", label: `已归档 (${archivedCount})` },
+          ] as const
+        ).map((chip) => (
+          <button
+            key={chip.key}
+            type="button"
+            data-testid={`thread-filter-${chip.key}`}
+            onClick={() => setThreadFilter(chip.key)}
+            className={`px-2 py-0.5 rounded text-[10.5px] font-medium tabular-nums transition-colors ${
+              threadFilter === chip.key
+                ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
+                : "text-slate-500 dark:text-slate-400 hover:bg-[#EEEAE0]/80 dark:hover:bg-[#1E1D1A]"
+            }`}
+          >
+            {chip.label}
+          </button>
+        ))}
+      </div>
 
-          {filteredConversations.length === 0 ? (
+      <div className="flex-1 overflow-y-auto px-2 py-2 space-y-0.5 min-h-0" data-testid="unified-thread-list">
+        {filteredThreads.length === 0 ? (
+          threadFilter === "archived" ? (
+            <div className="py-8 px-2 text-center text-[11px] text-slate-400">
+              {searchNeedle ? "无匹配归档会话或任务" : "暂无已归档会话或任务"}
+            </div>
+          ) : threadFilter === "running" ? (
+            <div className="py-8 px-2 text-center text-[11px] text-slate-400">
+              当前暂无运行中任务
+            </div>
+          ) : (
             <button
               type="button"
               onClick={startNewGlobalChat}
@@ -1486,15 +1699,24 @@ export function CommandCenterPage({
                   : "text-slate-500 dark:text-slate-400 hover:bg-[#EEEAE0]/70 dark:hover:bg-[#1E1D1A]"
               }`}
             >
-              {searchNeedle ? "无匹配对话" : "开始新对话 · 全局总控"}
+              {searchNeedle
+                ? "无匹配对话或任务"
+                : loadingTasks
+                ? "加载线程中..."
+                : "开始新对话 · 全局总控"}
             </button>
-          ) : (
-            filteredConversations.map((c) => {
+          )
+        ) : (
+          filteredThreads.map((u) => {
+            if (u.kind === "conv") {
+              const c = u.conv;
               const active = selectedTaskId === null && activeConvId === c.id;
               return (
                 <div
-                  key={c.id}
-                  className={`group flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition-colors ${
+                  key={u.key}
+                  data-testid={`thread-item-conv-${c.id}`}
+                  data-work-ts={u.workTs}
+                  className={`group relative rounded-lg px-2.5 py-2 transition-colors ${
                     active
                       ? "bg-[#E9E4DA] dark:bg-[#24221F] text-slate-900 dark:text-[#F3EFE6]"
                       : "text-slate-700 dark:text-slate-300 hover:bg-[#EEEAE0]/70 dark:hover:bg-[#1E1D1A]"
@@ -1511,115 +1733,148 @@ export function CommandCenterPage({
                       setContextRef(null);
                       setMobileSidebarOpen(false);
                     }}
-                    className="flex-1 min-w-0 text-left"
+                    className="w-full min-w-0 text-left block"
                   >
-                    <div className="text-xs font-medium truncate">{c.title}</div>
-                    <div className="text-[10.5px] text-slate-400 flex items-center gap-1.5 truncate">
-                      <span>@{c.agent_key || "dispatcher"}</span>
-                      <span>·</span>
-                      <span>{formatTimeAgo(c.updated_at)}</span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <MessageSquare className="w-3 h-3 text-slate-400 shrink-0" />
+                      <span className="text-xs font-medium truncate flex-1">
+                        {c.title}
+                      </span>
+                      <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0 group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
+                        {u.workTs > 0 ? formatTimeAgo(u.workTs) : ""}
+                      </span>
+                    </div>
+                    <div className="pl-[18px] mt-0.5 text-[10.5px] text-slate-400 truncate">
+                      @{c.agent_key || "dispatcher"} · 全局对话
+                      {c.archived ? " · 已归档" : ""}
                     </div>
                   </button>
+
+                  <div
+                    className={`absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded px-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-within:opacity-100 transition-opacity ${
+                      active
+                        ? "bg-[#E9E4DA] dark:bg-[#24221F]"
+                        : "bg-[#EEEAE0] dark:bg-[#1E1D1A]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleSetConvArchived(c.id, !c.archived);
+                      }}
+                      className="p-1 rounded text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                      title={c.archived ? "取消归档对话" : "归档对话"}
+                      aria-label={
+                        c.archived
+                          ? `取消归档对话 ${c.title}`
+                          : `归档对话 ${c.title}`
+                      }
+                    >
+                      {c.archived ? (
+                        <ArchiveRestore className="w-3 h-3" />
+                      ) : (
+                        <Archive className="w-3 h-3" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteGlobalConversation(c.id);
+                      }}
+                      className="p-1 rounded text-slate-400 hover:text-rose-500 transition-colors"
+                      title="删除对话"
+                      aria-label={`删除对话 ${c.title}`}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+
+            const t = u.task;
+            const active = selectedTaskId === t.id;
+            const fStat = summary?.tasks.findings_by_task?.[String(t.id)];
+            const tk = liveTaskTicker[t.id];
+            const isRunning = t.status === "running" || t.status === "settling";
+            return (
+              <div
+                key={u.key}
+                data-testid={`thread-item-task-${t.id}`}
+                data-work-ts={u.workTs}
+                className={`group relative rounded-lg px-2.5 py-2 transition-colors ${
+                  active
+                    ? "bg-[#E9E4DA] dark:bg-[#24221F] text-slate-900 dark:text-[#F3EFE6]"
+                    : "text-slate-700 dark:text-slate-300 hover:bg-[#EEEAE0]/70 dark:hover:bg-[#1E1D1A]"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => selectTask(t.id, t.status)}
+                  className="w-full min-w-0 text-left block"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${taskStatusDotClass(
+                        t.status
+                      )}`}
+                    />
+                    <span className="text-xs font-medium truncate flex-1">
+                      #{t.id} {t.title}
+                    </span>
+                    <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0 group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
+                      {u.workTs > 0 ? formatTimeAgo(u.workTs) : ""}
+                    </span>
+                  </div>
+                  <div className="pl-3 mt-0.5 text-[10.5px] truncate">
+                    {isRunning && tk ? (
+                      <span className="font-mono text-emerald-700 dark:text-emerald-300">
+                        {tk.worker} · {tk.tool || tk.kind}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 tabular-nums font-mono">
+                        第{t.round_no}轮 · {t.max_workers}W
+                        {fStat && fStat.total > 0 ? ` · ${fStat.total}发现` : ""}
+                        {t.archived ? " · 已归档" : ""}
+                      </span>
+                    )}
+                  </div>
+                </button>
+
+                <div
+                  className={`absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded px-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-within:opacity-100 transition-opacity ${
+                    active
+                      ? "bg-[#E9E4DA] dark:bg-[#24221F]"
+                      : "bg-[#EEEAE0] dark:bg-[#1E1D1A]"
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void deleteGlobalConversation(c.id);
+                      void handleSetTaskArchived(t.id, !t.archived);
                     }}
-                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-slate-400 hover:text-rose-500 transition-opacity shrink-0"
-                    title="删除对话"
-                    aria-label={`删除对话 ${c.title}`}
+                    className="p-1 rounded text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                    title={t.archived ? "取消归档任务" : "归档任务"}
+                    aria-label={
+                      t.archived
+                        ? `取消归档任务 #${t.id}`
+                        : `归档任务 #${t.id}`
+                    }
                   >
-                    <Trash2 className="w-3 h-3" />
+                    {t.archived ? (
+                      <ArchiveRestore className="w-3 h-3" />
+                    ) : (
+                      <Archive className="w-3 h-3" />
+                    )}
                   </button>
                 </div>
-              );
-            })
-          )}
-        </div>
-
-        {/* Task Threads */}
-        <div className="space-y-1.5">
-          <div className="px-2 flex items-center justify-between gap-1">
-            <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-              任务线程 ({missionTasks.length})
-            </span>
-          </div>
-
-          <div className="px-1 flex items-center gap-1 flex-wrap">
-            {(
-              [
-                { key: "all", label: "全部" },
-                { key: "running", label: "运行" },
-                { key: "paused", label: "暂停" },
-                { key: "completed", label: "完成" },
-              ] as const
-            ).map((chip) => (
-              <button
-                key={chip.key}
-                type="button"
-                onClick={() => setMissionFilter(chip.key)}
-                className={`px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors ${
-                  missionFilter === chip.key
-                    ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
-                    : "text-slate-500 dark:text-slate-400 hover:bg-[#EEEAE0]/80 dark:hover:bg-[#1E1D1A]"
-                }`}
-              >
-                {chip.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="space-y-0.5">
-            {filteredMissionTasks.length === 0 ? (
-              <div className="py-6 text-center text-[11px] text-slate-400">
-                {loadingTasks ? "加载任务中..." : "暂无匹配任务"}
               </div>
-            ) : (
-              filteredMissionTasks.map((t) => {
-                const active = selectedTaskId === t.id;
-                const fStat = summary?.tasks.findings_by_task?.[String(t.id)];
-                const tk = liveTaskTicker[t.id];
-                const isRunning = t.status === "running" || t.status === "settling";
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => selectTask(t.id, t.status)}
-                    className={`w-full px-2.5 py-2 rounded-lg text-left transition-colors min-w-0 ${
-                      active
-                        ? "bg-[#E9E4DA] dark:bg-[#24221F] text-slate-900 dark:text-[#F3EFE6]"
-                        : "text-slate-700 dark:text-slate-300 hover:bg-[#EEEAE0]/70 dark:hover:bg-[#1E1D1A]"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${taskStatusDotClass(
-                          t.status
-                        )}`}
-                      />
-                      <span className="text-xs font-medium truncate flex-1">
-                        #{t.id} {t.title}
-                      </span>
-                    </div>
-                    <div className="pl-3.5 mt-0.5 text-[10.5px] truncate">
-                      {isRunning && tk ? (
-                        <span className="font-mono text-emerald-700 dark:text-emerald-300">
-                          {tk.worker} · {tk.tool || tk.kind}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 tabular-nums font-mono">
-                          第{t.round_no}轮 · {t.max_workers}W
-                          {fStat && fStat.total > 0 ? ` · ${fStat.total}发现` : ""}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
+            );
+          })
+        )}
       </div>
 
       <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 shrink-0">
@@ -1891,9 +2146,67 @@ export function CommandCenterPage({
                   <ListChecks className="w-3.5 h-3.5" />
                   <span className="hidden md:inline">目标与意图</span>
                 </button>
+
+                <button
+                  type="button"
+                  data-testid="topbar-archive-btn"
+                  onClick={() =>
+                    void handleSetTaskArchived(
+                      selectedTask.id,
+                      !selectedTask.archived
+                    )
+                  }
+                  className="sg-btn-secondary text-xs py-1 px-2"
+                  title={selectedTask.archived ? "取消归档当前任务" : "归档当前任务"}
+                  aria-label={
+                    selectedTask.archived ? "取消归档当前任务" : "归档当前任务"
+                  }
+                >
+                  {selectedTask.archived ? (
+                    <ArchiveRestore className="w-3.5 h-3.5" />
+                  ) : (
+                    <Archive className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden xl:inline">
+                    {selectedTask.archived ? "恢复" : "归档"}
+                  </span>
+                </button>
               </>
             ) : (
               <>
+                {activeGlobalConv && (
+                  <button
+                    type="button"
+                    data-testid="topbar-archive-btn"
+                    onClick={() =>
+                      void handleSetConvArchived(
+                        activeGlobalConv.id,
+                        !activeGlobalConv.archived
+                      )
+                    }
+                    className="sg-btn-secondary text-xs py-1 px-2"
+                    title={
+                      activeGlobalConv.archived
+                        ? "取消归档当前对话"
+                        : "归档当前对话"
+                    }
+                    aria-label={
+                      activeGlobalConv.archived
+                        ? "取消归档当前对话"
+                        : "归档当前对话"
+                    }
+                  >
+                    {activeGlobalConv.archived ? (
+                      <ArchiveRestore className="w-3.5 h-3.5" />
+                    ) : (
+                      <Archive className="w-3.5 h-3.5" />
+                    )}
+                    <span className="hidden xl:inline">
+                      {activeGlobalConv.archived ? "恢复" : "归档"}
+                    </span>
+                  </button>
+                )}
+
                 {runningTasks.length > 0 && (
                   <div className="relative">
                     <button
@@ -1970,6 +2283,38 @@ export function CommandCenterPage({
               className="text-xs font-semibold underline text-amber-900 dark:text-amber-100 shrink-0"
             >
               前往设置
+            </button>
+          </div>
+        )}
+
+        {/* Slim Archived Thread Banner */}
+        {(selectedTask?.archived || activeGlobalConv?.archived) && (
+          <div
+            data-testid="archived-thread-banner"
+            className="px-4 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-[#EFECE3] dark:bg-[#1E1C19] flex items-center justify-between gap-3 text-xs shrink-0"
+          >
+            <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 truncate">
+              <Archive className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+              <span className="truncate">
+                {selectedTask
+                  ? `任务 #${selectedTask.id} 已归档（新消息或唤醒续跑会自动恢复至活跃列表）`
+                  : "此全局对话已归档（发送新消息会自动恢复至活跃列表）"}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="archived-banner-restore-btn"
+              onClick={() =>
+                selectedTask
+                  ? void handleSetTaskArchived(selectedTask.id, false)
+                  : activeGlobalConv
+                  ? void handleSetConvArchived(activeGlobalConv.id, false)
+                  : undefined
+              }
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] text-[11px] font-medium shrink-0 hover:opacity-90 transition-opacity"
+            >
+              <ArchiveRestore className="w-3 h-3" />
+              <span>取消归档</span>
             </button>
           </div>
         )}
@@ -2072,6 +2417,7 @@ export function CommandCenterPage({
           onSubmit={() => void handleComposerSubmit()}
           onSendQuickPrompt={(q) => void sendMessage(q)}
           onExecuteSlashAction={handleExecuteSlashAction}
+          canArchiveGlobalConv={!selectedTask && Boolean(activeGlobalConv)}
           sending={sending}
           continuingTask={continuingTask}
           onOpenLootReport={() => {

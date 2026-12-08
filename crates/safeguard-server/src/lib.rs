@@ -2432,6 +2432,85 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(stop_idle["stopped"], false);
 
+        // Verify task & conversation archiving and archived filter via HTTP APIs
+        let orig_task_upd = task.updated_at;
+        let (st, arch_task) = json_req(
+            &app,
+            "PATCH",
+            &format!("/api/v1/tasks/{}", task.id),
+            Some(&token),
+            Some(json!({ "archived": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(arch_task["archived"], true);
+        assert!(arch_task["archived_at"].as_i64().is_some());
+        assert_eq!(arch_task["updated_at"].as_i64(), Some(orig_task_upd));
+
+        let (st, unarch_task) = json_req(
+            &app,
+            "PATCH",
+            &format!("/api/v1/tasks/{}", task.id),
+            Some(&token),
+            Some(json!({ "archived": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(unarch_task["archived"], false);
+        assert!(unarch_task["archived_at"].is_null());
+
+        let (st, created_conv) = json_req(
+            &app,
+            "POST",
+            "/api/v1/conversations",
+            Some(&token),
+            Some(json!({ "title": "api-archive-conv", "agent_key": "dispatcher" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let conv_id = created_conv["id"].as_i64().unwrap();
+        let (st, arch_conv) = json_req(
+            &app,
+            "PATCH",
+            &format!("/api/v1/conversations/{conv_id}"),
+            Some(&token),
+            Some(json!({ "archived": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(arch_conv["ok"], true);
+        assert_eq!(arch_conv["conversation"]["archived"], true);
+
+        let (st, arch_list) = json_req(
+            &app,
+            "GET",
+            "/api/v1/conversations?global_only=true&archived=true",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(arch_list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"].as_i64() == Some(conv_id)));
+
+        let (st, active_list) = json_req(
+            &app,
+            "GET",
+            "/api/v1/conversations?global_only=true&archived=false",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!active_list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"].as_i64() == Some(conv_id)));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

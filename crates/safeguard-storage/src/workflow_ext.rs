@@ -318,7 +318,8 @@ impl Storage {
             };
             conn.execute(
                 "UPDATE tasks SET title = ?2, goal = ?3, description = ?4, max_workers = ?5,
-                    timeout_seconds = ?6, token_budget = ?7, category_id = ?8, updated_at = ?9
+                    timeout_seconds = ?6, token_budget = ?7, category_id = ?8, updated_at = ?9,
+                    last_active_at = MAX(last_active_at, ?9)
                  WHERE id = ?1",
                 params![
                     task_id,

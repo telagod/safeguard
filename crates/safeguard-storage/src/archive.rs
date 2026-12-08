@@ -189,36 +189,11 @@ impl Storage {
                 )?;
             }
 
-            let task = tx.query_row(
-                "SELECT id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, agent_key, created_at, updated_at
-                 FROM tasks WHERE id = ?1",
-                [new_task_id],
-                |r| {
-                    let st: String = r.get(4)?;
-                    let ak: String = r.get(12)?;
-                    Ok(Task {
-                        id: r.get(0)?,
-                        title: r.get(1)?,
-                        goal: r.get(2)?,
-                        description: r.get(3)?,
-                        status: TaskStatus::parse_str(&st),
-                        round_no: r.get(5)?,
-                        max_workers: r.get::<_, i64>(6)?.max(1) as usize,
-                        timeout_seconds: r.get(7)?,
-                        deadline_at: r.get(8)?,
-                        category_id: r.get(9)?,
-                        llm_profile_id: r.get(10)?,
-                        token_budget: r.get(11)?,
-                        agent_key: if ak.trim().is_empty() {
-                            "worker".to_string()
-                        } else {
-                            ak
-                        },
-                        created_at: r.get(13)?,
-                        updated_at: r.get(14)?,
-                    })
-                },
-            )?;
+            let sql = format!(
+                "SELECT {} FROM tasks WHERE id = ?1",
+                crate::exploration::TASK_SELECT_COLS
+            );
+            let task = tx.query_row(&sql, [new_task_id], crate::exploration::scan_task_row)?;
             tx.commit()?;
             Ok(task)
         })

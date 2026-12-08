@@ -1434,4 +1434,122 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn tasks_and_conversations_sort_by_recent_work_and_archive_cleanly() {
+        let dir = temp_dir("sort_and_archive");
+        let st = Storage::open(&dir, 4, 4).unwrap();
+        let t1 = st.create_task("older-id", "g1", "", 2, &[]).unwrap();
+        let t2 = st.create_task("newer-id", "g2", "", 2, &[]).unwrap();
+        st.with_writer(|conn| {
+            conn.execute(
+                "UPDATE tasks SET created_at = 100, updated_at = 100, last_active_at = 100 WHERE id = ?1",
+                [t1.id],
+            )?;
+            conn.execute(
+                "UPDATE tasks SET created_at = 200, updated_at = 200, last_active_at = 200 WHERE id = ?1",
+                [t2.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let listed = st.list_tasks().unwrap();
+        assert_eq!(listed.iter().map(|t| t.id).collect::<Vec<_>>(), vec![t2.id, t1.id]);
+
+        // Activity on older-id task bumps its last_active_at above t2
+        st.record_activity(&exploration::NewActivity {
+            task_id: t1.id,
+            node_id: None,
+            worker: "worker-1".into(),
+            kind: "tool_use".into(),
+            tool: "Bash".into(),
+            is_error: false,
+            summary: "recent work".into(),
+            detail: "recent work".into(),
+            input_tokens: 1,
+            output_tokens: 1,
+            cache_read_tokens: 0,
+        })
+        .unwrap();
+        let listed_after_act = st.list_tasks().unwrap();
+        assert_eq!(
+            listed_after_act.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![t1.id, t2.id]
+        );
+
+        // Pure archive must not bump updated_at or last_active_at
+        st.with_writer(|conn| {
+            conn.execute(
+                "UPDATE tasks SET updated_at = 300, last_active_at = 300 WHERE id = ?1",
+                [t1.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(st.set_task_archived(t1.id, true).unwrap());
+        let t1_arch = st.get_task(t1.id).unwrap().unwrap();
+        assert!(t1_arch.archived);
+        assert!(t1_arch.archived_at.is_some());
+        assert_eq!(t1_arch.updated_at, 300);
+        assert_eq!(t1_arch.last_active_at, 300);
+
+        // Global conversation archive & scoped filtering + message auto-unarchive
+        let c1 = st.create_conversation("conv-1", None, None).unwrap();
+        let c2 = st.create_conversation("conv-2", None, None).unwrap();
+        st.with_writer(|conn| {
+            conn.execute("UPDATE conversations SET updated_at = 300 WHERE id = ?1", [c1.id])?;
+            conn.execute("UPDATE conversations SET updated_at = 400 WHERE id = ?1", [c2.id])?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(st.set_conversation_archived(c1.id, true).unwrap());
+        let c1_arch = st.get_conversation(c1.id).unwrap().unwrap();
+        assert!(c1_arch.archived);
+        assert!(c1_arch.archived_at.is_some());
+        assert_eq!(c1_arch.updated_at, 300);
+
+        let active_globals = st.list_conversations_scoped_ex(None, None, true, Some(false)).unwrap();
+        assert_eq!(active_globals.iter().map(|c| c.id).collect::<Vec<_>>(), vec![c2.id]);
+        let arch_globals = st.list_conversations_scoped_ex(None, None, true, Some(true)).unwrap();
+        assert_eq!(arch_globals.iter().map(|c| c.id).collect::<Vec<_>>(), vec![c1.id]);
+
+        st.append_conversation_message(c1.id, "user", "wake global conv").unwrap();
+        let c1_woken = st.get_conversation(c1.id).unwrap().unwrap();
+        assert!(!c1_woken.archived);
+        assert!(c1_woken.archived_at.is_none());
+        assert!(c1_woken.updated_at > 400);
+
+        let globals_reordered = st.list_conversations_scoped(None, None, true).unwrap();
+        assert_eq!(
+            globals_reordered.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![c1.id, c2.id]
+        );
+
+        // Task-bound conversation message auto-unarchives both conversation and task
+        let tc1 = st
+            .get_or_create_task_conversation(t1.id, "task chat", "dispatcher")
+            .unwrap();
+        st.append_conversation_message(tc1.id, "user", "wake archived task")
+            .unwrap();
+        let t1_woken = st.get_task(t1.id).unwrap().unwrap();
+        assert!(!t1_woken.archived);
+        assert!(t1_woken.archived_at.is_none());
+        assert!(t1_woken.last_active_at > 300);
+
+        // Pausing stays archived, whereas running or add_task_goal(revive=true) auto-unarchives
+        assert!(st.set_task_archived(t2.id, true).unwrap());
+        assert!(st.update_task_status(t2.id, safeguard_core::exploration::TaskStatus::Paused).unwrap());
+        assert!(st.get_task(t2.id).unwrap().unwrap().archived);
+
+        assert!(st.update_task_status(t2.id, safeguard_core::exploration::TaskStatus::Running).unwrap());
+        assert!(!st.get_task(t2.id).unwrap().unwrap().archived);
+
+        assert!(st.set_task_archived(t2.id, true).unwrap());
+        st.add_task_goal(t2.id, "follow up goal", "", true).unwrap();
+        assert!(!st.get_task(t2.id).unwrap().unwrap().archived);
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

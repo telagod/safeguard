@@ -602,6 +602,7 @@ pub struct PatchTaskReq {
     pub timeout_seconds: Option<i64>,
     pub token_budget: Option<i64>,
     pub category_id: Option<Option<i64>>,
+    pub archived: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -735,19 +736,41 @@ pub async fn patch_task(
     Path(id): Path<i64>,
     Json(req): Json<PatchTaskReq>,
 ) -> impl IntoResponse {
-    match state.storage.update_task_metadata(
-        id,
-        req.title.as_deref(),
-        req.goal.as_deref(),
-        req.description.as_deref(),
-        req.max_workers,
-        req.timeout_seconds,
-        req.token_budget,
-        req.category_id,
-    ) {
-        Ok(true) => Json(state.storage.get_task(id).ok().flatten()).into_response(),
-        Ok(false) => err_resp(StatusCode::NOT_FOUND, "task not found"),
-        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    let has_meta = req.title.is_some()
+        || req.goal.is_some()
+        || req.description.is_some()
+        || req.max_workers.is_some()
+        || req.timeout_seconds.is_some()
+        || req.token_budget.is_some()
+        || req.category_id.is_some();
+    if has_meta {
+        match state.storage.update_task_metadata(
+            id,
+            req.title.as_deref(),
+            req.goal.as_deref(),
+            req.description.as_deref(),
+            req.max_workers,
+            req.timeout_seconds,
+            req.token_budget,
+            req.category_id,
+        ) {
+            Ok(true) => {}
+            Ok(false) => return err_resp(StatusCode::NOT_FOUND, "task not found"),
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
+        }
+    }
+    if let Some(arch) = req.archived {
+        match state.storage.set_task_archived(id, arch) {
+            Ok(true) => {}
+            Ok(false) => return err_resp(StatusCode::NOT_FOUND, "task not found"),
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
+        }
+    }
+    state.invalidate_summary_cache();
+    match state.storage.get_task(id) {
+        Ok(Some(task)) => Json(Some(task)).into_response(),
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "task not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
@@ -1238,6 +1261,7 @@ pub struct UpdateConversationReq {
     pub title: Option<String>,
     pub profile_id: Option<Option<i64>>,
     pub agent_key: Option<String>,
+    pub archived: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1245,6 +1269,7 @@ pub struct ListConversationsQuery {
     pub agent_key: Option<String>,
     pub task_id: Option<i64>,
     pub global_only: Option<bool>,
+    pub archived: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1279,8 +1304,9 @@ pub async fn list_conversations(
     let agent_key = q.agent_key;
     let task_id = q.task_id;
     let global_only = q.global_only.unwrap_or(false);
+    let archived = q.archived;
     match tokio::task::spawn_blocking(move || {
-        storage.list_conversations_scoped(agent_key.as_deref(), task_id, global_only)
+        storage.list_conversations_scoped_ex(agent_key.as_deref(), task_id, global_only, archived)
     })
     .await
     {
@@ -1363,15 +1389,30 @@ pub async fn update_conversation(
     Path(id): Path<i64>,
     Json(req): Json<UpdateConversationReq>,
 ) -> impl IntoResponse {
-    match state.storage.update_conversation_full(
-        id,
-        req.title.as_deref(),
-        req.profile_id,
-        req.agent_key.as_deref(),
-    ) {
-        Ok(true) => Json(json!({ "ok": true })).into_response(),
-        Ok(false) => err_resp(StatusCode::NOT_FOUND, "conversation not found"),
-        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    let has_meta = req.title.is_some() || req.profile_id.is_some() || req.agent_key.is_some();
+    if has_meta {
+        match state.storage.update_conversation_full(
+            id,
+            req.title.as_deref(),
+            req.profile_id,
+            req.agent_key.as_deref(),
+        ) {
+            Ok(true) => {}
+            Ok(false) => return err_resp(StatusCode::NOT_FOUND, "conversation not found"),
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
+        }
+    }
+    if let Some(arch) = req.archived {
+        match state.storage.set_conversation_archived(id, arch) {
+            Ok(true) => {}
+            Ok(false) => return err_resp(StatusCode::NOT_FOUND, "conversation not found"),
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
+        }
+    }
+    match state.storage.get_conversation(id) {
+        Ok(Some(conv)) => Json(json!({ "ok": true, "conversation": conv })).into_response(),
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "conversation not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 

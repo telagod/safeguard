@@ -239,6 +239,9 @@ export interface Task {
   llm_profile_id: number | null;
   token_budget: number;
   agent_key: string;
+  archived?: boolean;
+  archived_at?: number | null;
+  last_active_at?: number;
   created_at: number;
   updated_at: number;
 }
@@ -318,6 +321,8 @@ export interface Conversation {
   profile_id: number | null;
   task_id: number | null;
   agent_key: string;
+  archived?: boolean;
+  archived_at?: number | null;
   created_at: number;
   updated_at: number;
 }

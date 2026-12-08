@@ -42,6 +42,11 @@ const TASK_SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: "/stop", label: "/stop", desc: "停止当前任务" },
   { cmd: "/rerun", label: "/rerun", desc: "重跑所有阻塞意图" },
   { cmd: "/report", label: "/report", desc: "实测复测候选并生成明文战利品简报" },
+  { cmd: "/archive", label: "/archive", desc: "归档或恢复当前任务会话" },
+];
+
+const GLOBAL_SLASH_COMMANDS: SlashCommandItem[] = [
+  { cmd: "/archive", label: "/archive", desc: "归档或恢复当前全局对话" },
 ];
 
 export const OmniComposer = memo(function OmniComposer({
@@ -72,6 +77,7 @@ export const OmniComposer = memo(function OmniComposer({
   onSubmit,
   onSendQuickPrompt,
   onExecuteSlashAction,
+  canArchiveGlobalConv = false,
   sending,
   continuingTask,
   onOpenLootReport,
@@ -103,6 +109,7 @@ export const OmniComposer = memo(function OmniComposer({
   onSubmit: () => void;
   onSendQuickPrompt: (prompt: string) => void;
   onExecuteSlashAction: (rawCommand: string) => Promise<boolean>;
+  canArchiveGlobalConv?: boolean;
   sending: boolean;
   continuingTask: boolean;
   onOpenLootReport: () => void;
@@ -153,19 +160,21 @@ export const OmniComposer = memo(function OmniComposer({
     return [...workerItems, ...mentions];
   }, [selectedTask, chatInput, sortedRunningWorkers, mentions]);
 
-  // Slash command filter
+  // Slash command filter (supported in tasks and active global conversations)
+  const canUseSlash = selectedTask !== null || canArchiveGlobalConv;
+  const slashPool = selectedTask ? TASK_SLASH_COMMANDS : GLOBAL_SLASH_COMMANDS;
   const slashQuery = chatInput.startsWith("/") ? chatInput.trim().toLowerCase() : null;
   const filteredSlashCommands = useMemo(() => {
-    if (!selectedTask || slashQuery === null) return [];
+    if (!canUseSlash || slashQuery === null) return [];
     if (slashQuery.includes(" ")) return [];
-    return TASK_SLASH_COMMANDS.filter((c) =>
+    return slashPool.filter((c) =>
       c.cmd.toLowerCase().startsWith(slashQuery)
     );
-  }, [selectedTask, slashQuery]);
+  }, [canUseSlash, slashPool, slashQuery]);
 
   const showSlashPalette =
-    selectedTask !== null &&
-    (slashPickWorkerOpen ||
+    canUseSlash &&
+    ((selectedTask !== null && slashPickWorkerOpen) ||
       (slashQuery !== null &&
         !slashQuery.includes(" ") &&
         filteredSlashCommands.length > 0));
@@ -637,7 +646,7 @@ export const OmniComposer = memo(function OmniComposer({
             </button>
 
             {/* / Slash Command Trigger */}
-            {selectedTask && (
+            {canUseSlash && (
               <button
                 type="button"
                 onClick={() => {

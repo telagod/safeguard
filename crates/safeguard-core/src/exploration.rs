@@ -163,6 +163,12 @@ pub struct Task {
     pub token_budget: i64,
     #[serde(default = "default_agent_key")]
     pub agent_key: String,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub archived_at: Option<i64>,
+    #[serde(default)]
+    pub last_active_at: i64,
     pub created_at: i64,
     pub updated_at: i64,
 }

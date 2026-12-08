@@ -81,9 +81,13 @@ CREATE TABLE IF NOT EXISTS tasks (
     llm_profile_id  INTEGER,
     token_budget    INTEGER NOT NULL DEFAULT 0,
     agent_key       TEXT NOT NULL DEFAULT 'worker',
+    archived        INTEGER NOT NULL DEFAULT 0,
+    archived_at     INTEGER,
+    last_active_at  INTEGER NOT NULL DEFAULT 0,
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_tasks_archived_active ON tasks(archived, last_active_at DESC, updated_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS task_scopes (
     id      INTEGER PRIMARY KEY,
@@ -458,10 +462,14 @@ CREATE TABLE IF NOT EXISTS conversations (
     title      TEXT NOT NULL DEFAULT '新对话',
     profile_id INTEGER,
     task_id    INTEGER,
-    agent_key  TEXT NOT NULL DEFAULT 'dispatcher',
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    agent_key   TEXT NOT NULL DEFAULT 'dispatcher',
+    archived    INTEGER NOT NULL DEFAULT 0,
+    archived_at INTEGER,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_conversations_archived_upd ON conversations(archived, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_conversations_task_upd ON conversations(task_id, updated_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS conversation_messages (
     id              INTEGER PRIMARY KEY,

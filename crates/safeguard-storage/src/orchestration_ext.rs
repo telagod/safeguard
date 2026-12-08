@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use crate::db::Storage;
 use crate::error::{Result, StorageError};
 
+const CONV_SELECT_COLS: &str =
+    "id, title, profile_id, task_id, agent_key, archived, archived_at, created_at, updated_at";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Conversation {
     pub id: i64,
@@ -11,6 +14,8 @@ pub struct Conversation {
     pub profile_id: Option<i64>,
     pub task_id: Option<i64>,
     pub agent_key: String,
+    pub archived: bool,
+    pub archived_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -213,6 +218,16 @@ impl Storage {
         task_id: Option<i64>,
         global_only: bool,
     ) -> Result<Vec<Conversation>> {
+        self.list_conversations_scoped_ex(agent_key, task_id, global_only, None)
+    }
+
+    pub fn list_conversations_scoped_ex(
+        &self,
+        agent_key: Option<&str>,
+        task_id: Option<i64>,
+        global_only: bool,
+        archived: Option<bool>,
+    ) -> Result<Vec<Conversation>> {
         use rusqlite::ToSql;
         self.with_reader(|conn| {
             let ak_opt = agent_key
@@ -231,13 +246,17 @@ impl Storage {
                 binds.push(Box::new(ak));
                 conds.push(format!("agent_key = ?{}", binds.len()));
             }
+            if let Some(arch) = archived {
+                binds.push(Box::new(if arch { 1_i64 } else { 0_i64 }));
+                conds.push(format!("archived = ?{}", binds.len()));
+            }
             let where_sql = if conds.is_empty() {
                 String::new()
             } else {
                 format!(" WHERE {}", conds.join(" AND "))
             };
             let sql = format!(
-                "SELECT id, title, profile_id, task_id, agent_key, created_at, updated_at
+                "SELECT {CONV_SELECT_COLS}
                  FROM conversations{where_sql} ORDER BY updated_at DESC, id DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -255,14 +274,13 @@ impl Storage {
         agent_key: &str,
     ) -> Result<Conversation> {
         let existing = self.with_reader(|conn| {
-            conn.query_row(
-                "SELECT id, title, profile_id, task_id, agent_key, created_at, updated_at
-                 FROM conversations WHERE task_id = ?1 ORDER BY updated_at DESC, id DESC LIMIT 1",
-                [task_id],
-                scan_conv_row,
-            )
-            .optional()
-            .map_err(Into::into)
+            let sql = format!(
+                "SELECT {CONV_SELECT_COLS}
+                 FROM conversations WHERE task_id = ?1 ORDER BY updated_at DESC, id DESC LIMIT 1"
+            );
+            conn.query_row(&sql, [task_id], scan_conv_row)
+                .optional()
+                .map_err(Into::into)
         })?;
         if let Some(conv) = existing {
             return Ok(conv);
@@ -314,24 +332,29 @@ impl Storage {
                 params![t, profile_id, task_id, ak, now],
             )?;
             let id = conn.last_insert_rowid();
-            conn.query_row(
-                "SELECT id, title, profile_id, task_id, agent_key, created_at, updated_at FROM conversations WHERE id = ?1",
-                [id],
-                scan_conv_row,
-            )
-            .map_err(Into::into)
+            let sql = format!("SELECT {CONV_SELECT_COLS} FROM conversations WHERE id = ?1");
+            conn.query_row(&sql, [id], scan_conv_row)
+                .map_err(Into::into)
         })
     }
 
     pub fn get_conversation(&self, id: i64) -> Result<Option<Conversation>> {
         self.with_reader(|conn| {
-            conn.query_row(
-                "SELECT id, title, profile_id, task_id, agent_key, created_at, updated_at FROM conversations WHERE id = ?1",
-                [id],
-                scan_conv_row,
-            )
-            .optional()
-            .map_err(Into::into)
+            let sql = format!("SELECT {CONV_SELECT_COLS} FROM conversations WHERE id = ?1");
+            conn.query_row(&sql, [id], scan_conv_row)
+                .optional()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn set_conversation_archived(&self, id: i64, archived: bool) -> Result<bool> {
+        let archived_at = if archived { Some(Self::now_ts()) } else { None };
+        self.with_writer(|conn| {
+            let n = conn.execute(
+                "UPDATE conversations SET archived = ?2, archived_at = ?3 WHERE id = ?1",
+                params![id, if archived { 1 } else { 0 }, archived_at],
+            )?;
+            Ok(n > 0)
         })
     }
 
@@ -437,16 +460,27 @@ impl Storage {
         };
         let tc_json = serde_json::to_string(tool_calls).unwrap_or_else(|_| "[]".into());
         self.with_writer(|conn| {
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 "INSERT INTO conversation_messages(conversation_id, role, content, tool_calls_json, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![conv_id, clean_role, content, tc_json, now],
             )?;
-            let id = conn.last_insert_rowid();
-            conn.execute(
-                "UPDATE conversations SET updated_at = ?2 WHERE id = ?1",
+            let id = tx.last_insert_rowid();
+            tx.execute(
+                "UPDATE conversations SET updated_at = ?2, archived = 0, archived_at = NULL WHERE id = ?1",
                 params![conv_id, now],
             )?;
+            tx.execute(
+                "UPDATE tasks
+                 SET updated_at = MAX(updated_at, ?2),
+                     last_active_at = MAX(last_active_at, ?2),
+                     archived = 0,
+                     archived_at = NULL
+                 WHERE id = (SELECT task_id FROM conversations WHERE id = ?1 AND task_id IS NOT NULL)",
+                params![conv_id, now],
+            )?;
+            tx.commit()?;
             Ok(ConversationMessage {
                 id,
                 conversation_id: conv_id,
@@ -1138,8 +1172,10 @@ fn scan_conv_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         } else {
             ak
         },
-        created_at: r.get(5)?,
-        updated_at: r.get(6)?,
+        archived: r.get::<_, i64>(5)? != 0,
+        archived_at: r.get(6)?,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
     })
 }
 
