@@ -9,7 +9,6 @@ import {
   Play,
   Plus,
   Send,
-  Sparkles,
   Trash2,
   Wand2,
   Wrench,
@@ -464,16 +463,6 @@ export function AgentsPage({
             >
               <Plus className="w-3.5 h-3.5" />
               <span>新建 Skill</span>
-            </button>
-          )}
-          {tab === "evolution" && (
-            <button
-              onClick={handleAnalyzeEvolution}
-              disabled={analyzingEvo}
-              className="sg-btn-primary text-xs"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{analyzingEvo ? "分析中..." : "立即复盘并生成进化建议"}</span>
             </button>
           )}
         </div>
