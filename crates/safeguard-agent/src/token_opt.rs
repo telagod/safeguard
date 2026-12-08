@@ -25,7 +25,7 @@ impl TokenOptConfig {
             planner_idle_skip: AtomicBool::new(true),
             tool_output_distill: AtomicBool::new(true),
             tool_dedup_enabled: AtomicBool::new(true),
-            context_fold_chars: AtomicUsize::new(48_000),
+            context_fold_chars: AtomicUsize::new(128_000),
         }
     }
 
@@ -59,7 +59,7 @@ impl TokenOptConfig {
         self.tool_dedup_enabled
             .store(tool_dedup_enabled, Ordering::Relaxed);
         self.context_fold_chars
-            .store(context_fold_chars.clamp(12_000, 256_000), Ordering::Relaxed);
+            .store(context_fold_chars.clamp(12_000, 512_000), Ordering::Relaxed);
     }
 }
 

@@ -83,7 +83,8 @@ fn build_static_planner_prompt(
          1. 使用 todo_write / todo_read 维护多步利用链的串行顺序，不要把前后依赖步骤一次性全部派发。\n\
          2. 避免重复覆盖相同 asset_ids 与方向的意图。\n\
          3. 严格遵守操作约束。\n\
-         4. 严禁对发现或复测得到的目标资产漏洞/凭据/API Key/Token/密码做任何打码、脱敏或截断（严禁输出 `****`、`***`、`...`、`<REDACTED>` 或加密密文）。\n\n",
+         4. 严禁对发现或复测得到的目标资产漏洞/凭据/API Key/Token/密码做任何打码、脱敏或截断（严禁输出 `****`、`***`、`...`、`<REDACTED>` 或加密密文）。\n\
+         5. spawn_intent 的 summary 控制在 200 字以内概括目标与方法，结构化坐标/参数放入 payload。\n\n",
     );
 
     out.push_str(&format!("## 任务目标\n{}\n", goal));
@@ -145,14 +146,8 @@ pub fn main_agent_system_prompt(overview: &GraphOverview) -> String {
     format!(
         "你是 Safeguard 的人在环路主控助手（MainAgent）。\n\
          当前任务 #{}「{}」，目标：{}\n\
-         覆盖率：{}/{} ({:.1}%)\n\
          你可以查询探索图与资产、补充战略提示（add_hint）、新增测试目标、或协助分析发现。",
-        overview.task.id,
-        overview.task.title,
-        overview.task.goal,
-        overview.coverage.tested_total,
-        overview.coverage.scoped_total,
-        overview.coverage.coverage_pct
+        overview.task.id, overview.task.title, overview.task.goal,
     )
 }
 
@@ -205,17 +200,19 @@ pub fn agent_system_prompt_for(
     }
 
     if !scripts.is_empty() {
-        out.push_str("## 可复用脚本库 (优先调用 custom__*)\n");
-        for s in scripts.iter().take(24) {
-            if !s.enabled {
-                continue;
+        let mut enabled_scripts: Vec<&CustomTool> =
+            scripts.iter().filter(|s| s.enabled).collect();
+        enabled_scripts.sort_by(|a, b| a.key.cmp(&b.key));
+        if !enabled_scripts.is_empty() {
+            out.push_str("## 可复用脚本库 (优先调用 custom__*)\n");
+            for s in enabled_scripts.into_iter().take(24) {
+                out.push_str(&format!(
+                    "- `custom__{}` [{}]: {}\n",
+                    s.key, s.category, s.description
+                ));
             }
-            out.push_str(&format!(
-                "- `custom__{}` [{} | 用过{}次]: {}\n",
-                s.key, s.category, s.use_count, s.description
-            ));
+            out.push('\n');
         }
-        out.push('\n');
     }
 
     if !skills.is_empty() {
@@ -233,4 +230,62 @@ pub fn agent_system_prompt_for(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_system_prompt_is_deterministic_across_script_use_count_and_order() {
+        let agent = AgentRecord {
+            key: "dispatcher".into(),
+            name: "总调度官".into(),
+            role: "dispatcher".into(),
+            description: "desc".into(),
+            avatar: "compass".into(),
+            color: "cyan".into(),
+            is_builtin: true,
+            enabled: true,
+            system_prompt: String::new(),
+            wrapup_prompt: String::new(),
+            tool_groups: Vec::new(),
+            tools: Vec::new(),
+            scripts: Vec::new(),
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            llm_profile_id: None,
+            max_turns: 16,
+            timeout_seconds: 300,
+            config: serde_json::json!({}),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let mk_script = |key: &str, use_count: i64| CustomTool {
+            key: key.into(),
+            name: key.into(),
+            description: format!("desc-{key}"),
+            command_template: "{{script}}".into(),
+            params_schema_json: "{}".into(),
+            enabled: true,
+            timeout_seconds: 30,
+            category: "web".into(),
+            language: "bash".into(),
+            script_body: "echo ok".into(),
+            tags: Vec::new(),
+            use_count,
+            success_count: use_count,
+            avg_duration_ms: 10,
+            last_used_at: 0,
+            source: "manual".into(),
+            updated_at: 0,
+        };
+        let scripts_a = vec![mk_script("zeta", 1), mk_script("alpha", 500)];
+        let scripts_b = vec![mk_script("alpha", 2), mk_script("zeta", 9999)];
+        let p_a = agent_system_prompt_for(&agent, "", &[], &scripts_a);
+        let p_b = agent_system_prompt_for(&agent, "", &[], &scripts_b);
+        assert_eq!(p_a, p_b);
+        assert!(!p_a.contains("## 当前实时态势"));
+        assert!(!p_a.contains("用过"));
+    }
 }

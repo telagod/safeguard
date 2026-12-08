@@ -27,7 +27,60 @@ pub fn is_prompt_cache_enabled() -> bool {
 fn sorted_tools(tools: &[ToolDef]) -> Vec<&ToolDef> {
     let mut out: Vec<&ToolDef> = tools.iter().collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.dedup_by(|a, b| a.name == b.name);
     out
+}
+
+fn derive_prompt_cache_key(session_id: Option<&str>) -> Option<String> {
+    let raw = session_id.map(str::trim).filter(|s| !s.is_empty())?;
+    let key = format!("sg:{raw}");
+    if key.len() <= 64 {
+        return Some(key);
+    }
+    let mut end = 64;
+    while end > 0 && !key.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(key[..end].to_string())
+}
+
+fn should_strip_prompt_cache_key(status: u16, err_body: &str) -> bool {
+    if !matches!(status, 400 | 422) {
+        return false;
+    }
+    let low = err_body.to_ascii_lowercase();
+    if low.contains("prompt_cache_key") {
+        return true;
+    }
+    let extra_rejected = low.contains("extra inputs")
+        || low.contains("unrecognized")
+        || low.contains("unknown field")
+        || low.contains("unexpected");
+    extra_rejected
+        && !low.contains("reasoning_effort")
+        && !low.contains("reasoning.effort")
+        && !low.contains("reasoning effort")
+        && !low.contains("stream_options")
+}
+
+fn mark_last_cacheable_block(msg: &mut Value) {
+    let Some(arr) = msg.get_mut("content").and_then(|v| v.as_array_mut()) else {
+        return;
+    };
+    for blk in arr.iter_mut().rev() {
+        let Some(obj) = blk.as_object_mut() else {
+            continue;
+        };
+        let is_empty_text = obj.get("type").and_then(|v| v.as_str()) == Some("text")
+            && obj
+                .get("text")
+                .and_then(|v| v.as_str())
+                .is_none_or(|s| s.is_empty());
+        if !is_empty_text {
+            obj.insert("cache_control".into(), json!({"type": "ephemeral"}));
+            return;
+        }
+    }
 }
 
 fn extract_openai_cached_tokens(u: Option<&Value>) -> i64 {
@@ -244,6 +297,7 @@ pub struct HttpLlmProvider {
     rate_gate: Mutex<RateGate>,
     anthropic_cache_ok: AtomicBool,
     openai_stream_usage_ok: AtomicBool,
+    openai_prompt_cache_key_ok: AtomicBool,
     reasoning_effort_override: std::sync::RwLock<Option<Option<String>>>,
 }
 
@@ -289,6 +343,7 @@ impl HttpLlmProvider {
             }),
             anthropic_cache_ok: AtomicBool::new(true),
             openai_stream_usage_ok: AtomicBool::new(true),
+            openai_prompt_cache_key_ok: AtomicBool::new(true),
             reasoning_effort_override: std::sync::RwLock::new(None),
         })
     }
@@ -428,6 +483,7 @@ impl HttpLlmProvider {
         req: &LlmRequest,
         msgs: &[Value],
         include_stream_usage: bool,
+        include_prompt_cache_key: bool,
     ) -> Value {
         let mut body = serde_json::Map::new();
         body.insert("model".into(), json!(self.cfg.model));
@@ -468,6 +524,11 @@ impl HttpLlmProvider {
         }
         if let Some(wire) = self.effective_reasoning_wire() {
             body.insert("reasoning_effort".into(), json!(wire));
+        }
+        if include_prompt_cache_key
+            && let Some(cache_key) = derive_prompt_cache_key(req.session_id.as_deref())
+        {
+            body.insert("prompt_cache_key".into(), json!(cache_key));
         }
         self.merge_extra_body(&mut body, &["model", "messages"]);
 
@@ -567,11 +628,14 @@ impl HttpLlmProvider {
         let msgs = self.build_openai_messages(req);
 
         let mut final_resp = None;
-        for attempt in 0..3 {
+        for attempt in 0..4 {
             let include_usage =
                 self.cfg.streaming && self.openai_stream_usage_ok.load(Ordering::Relaxed);
+            let send_cache_key = self.effective_prompt_cache()
+                && self.openai_prompt_cache_key_ok.load(Ordering::Relaxed)
+                && derive_prompt_cache_key(req.session_id.as_deref()).is_some();
             let current_wire = self.effective_reasoning_wire();
-            let body = self.build_openai_body(req, &msgs, include_usage);
+            let body = self.build_openai_body(req, &msgs, include_usage, send_cache_key);
             let rb = self
                 .client
                 .post(&url)
@@ -588,12 +652,22 @@ impl HttpLlmProvider {
                 break;
             }
             let txt = resp.text().await.unwrap_or_default();
-            if attempt < 2 {
+            if attempt < 3 {
                 if status == 400
                     && include_usage
                     && txt.to_ascii_lowercase().contains("stream_options")
                 {
                     self.openai_stream_usage_ok.store(false, Ordering::Relaxed);
+                    continue;
+                }
+                if send_cache_key && should_strip_prompt_cache_key(status, &txt) {
+                    self.openai_prompt_cache_key_ok
+                        .store(false, Ordering::Relaxed);
+                    tracing::warn!(
+                        profile = %self.cfg.name,
+                        model = %self.cfg.model,
+                        "upstream rejected prompt_cache_key; disabling for this provider and retrying"
+                    );
                     continue;
                 }
                 if matches!(status, 400 | 422)
@@ -676,14 +750,12 @@ impl HttpLlmProvider {
             msgs.push(json!({"role": role_s, "content": blocks}));
         }
 
-        if use_cache && msgs.len() >= 2 {
-            let pen_idx = msgs.len() - 2;
-            if let Some(arr) = msgs[pen_idx]
-                .get_mut("content")
-                .and_then(|v| v.as_array_mut())
-                && let Some(last_blk) = arr.last_mut().and_then(|v| v.as_object_mut())
-            {
-                last_blk.insert("cache_control".into(), json!({"type":"ephemeral"}));
+        if use_cache && !msgs.is_empty() {
+            let last_idx = msgs.len() - 1;
+            mark_last_cacheable_block(&mut msgs[last_idx]);
+            if msgs.len() >= 3 {
+                let anchor_idx = msgs.len() - 3;
+                mark_last_cacheable_block(&mut msgs[anchor_idx]);
             }
         }
 
@@ -795,7 +867,11 @@ impl HttpLlmProvider {
         }
     }
 
-    fn build_openai_responses_body(&self, req: &LlmRequest) -> Value {
+    fn build_openai_responses_body(
+        &self,
+        req: &LlmRequest,
+        include_prompt_cache_key: bool,
+    ) -> Value {
         let image_ok = self.supports_image();
         let mut input_items = Vec::new();
         for m in &req.messages {
@@ -896,6 +972,11 @@ impl HttpLlmProvider {
         if let Some(wire) = self.effective_reasoning_wire() {
             body.insert("reasoning".into(), json!({ "effort": wire }));
         }
+        if include_prompt_cache_key
+            && let Some(cache_key) = derive_prompt_cache_key(req.session_id.as_deref())
+        {
+            body.insert("prompt_cache_key".into(), json!(cache_key));
+        }
         self.merge_extra_body(&mut body, &["model", "input"]);
         Value::Object(body)
     }
@@ -903,9 +984,12 @@ impl HttpLlmProvider {
     async fn call_openai_responses(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
         let url = resolve_openai_responses_url(&self.cfg.base_url);
         let mut final_resp = None;
-        for attempt in 0..2 {
+        for attempt in 0..3 {
+            let send_cache_key = self.effective_prompt_cache()
+                && self.openai_prompt_cache_key_ok.load(Ordering::Relaxed)
+                && derive_prompt_cache_key(req.session_id.as_deref()).is_some();
             let current_wire = self.effective_reasoning_wire();
-            let payload = self.build_openai_responses_body(req);
+            let payload = self.build_openai_responses_body(req, send_cache_key);
 
             let rb = self
                 .client
@@ -924,22 +1008,33 @@ impl HttpLlmProvider {
                 break;
             }
             let txt = resp.text().await.unwrap_or_default();
-            if attempt == 0
-                && matches!(status, 400 | 422)
-                && let Some(ref wire) = current_wire
-                && let Some(next_ov) = negotiate_reasoning_fallback(wire, &txt)
-            {
-                if let Ok(mut guard) = self.reasoning_effort_override.write() {
-                    *guard = Some(next_ov.clone());
+            if attempt < 2 {
+                if send_cache_key && should_strip_prompt_cache_key(status, &txt) {
+                    self.openai_prompt_cache_key_ok
+                        .store(false, Ordering::Relaxed);
+                    tracing::warn!(
+                        profile = %self.cfg.name,
+                        model = %self.cfg.model,
+                        "upstream rejected responses prompt_cache_key; disabling and retrying"
+                    );
+                    continue;
                 }
-                tracing::warn!(
-                    profile = %self.cfg.name,
-                    model = %self.cfg.model,
-                    from = %wire,
-                    to = ?next_ov,
-                    "upstream rejected reasoning_effort; adapting and retrying"
-                );
-                continue;
+                if matches!(status, 400 | 422)
+                    && let Some(ref wire) = current_wire
+                    && let Some(next_ov) = negotiate_reasoning_fallback(wire, &txt)
+                {
+                    if let Ok(mut guard) = self.reasoning_effort_override.write() {
+                        *guard = Some(next_ov.clone());
+                    }
+                    tracing::warn!(
+                        profile = %self.cfg.name,
+                        model = %self.cfg.model,
+                        from = %wire,
+                        to = ?next_ov,
+                        "upstream rejected reasoning_effort; adapting and retrying"
+                    );
+                    continue;
+                }
             }
             return Err(LlmError::http(status, txt));
         }
@@ -1328,19 +1423,25 @@ pub fn parse_anthropic_json(v: &Value) -> Result<LlmResponse, LlmError> {
         }
     }
     let u = v.get("usage");
+    let raw_in = u
+        .and_then(|x| x.get("input_tokens"))
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
+    let cache_read = u
+        .and_then(|x| x.get("cache_read_input_tokens"))
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
+    let cache_create = u
+        .and_then(|x| x.get("cache_creation_input_tokens"))
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
     let usage = Usage {
-        input_tokens: u
-            .and_then(|x| x.get("input_tokens"))
-            .and_then(|x| x.as_i64())
-            .unwrap_or(0),
+        input_tokens: raw_in + cache_read + cache_create,
         output_tokens: u
             .and_then(|x| x.get("output_tokens"))
             .and_then(|x| x.as_i64())
             .unwrap_or(0),
-        cache_read_tokens: u
-            .and_then(|x| x.get("cache_read_input_tokens"))
-            .and_then(|x| x.as_i64())
-            .unwrap_or(0),
+        cache_read_tokens: cache_read,
     };
     let stop_reason = v
         .get("stop_reason")
@@ -1673,19 +1774,57 @@ mod tests {
                     description: "a".into(),
                     parameters: json!({"type":"object"}),
                 },
+                ToolDef {
+                    name: "a_tool".into(),
+                    description: "a dup".into(),
+                    parameters: json!({"type":"object"}),
+                },
             ],
             max_tokens: None,
             session_id: None,
         };
         let body = prov.build_anthropic_body(&req, true);
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["tools"].as_array().unwrap().len(), 2);
         assert_eq!(body["tools"][0]["name"], "a_tool");
         assert_eq!(body["tools"][1]["name"], "z_tool");
         assert_eq!(body["tools"][1]["cache_control"]["type"], "ephemeral");
         assert_eq!(
-            body["messages"][1]["content"][0]["cache_control"]["type"],
+            body["messages"][0]["content"][0]["cache_control"]["type"],
             "ephemeral"
         );
+        assert!(body["messages"][1]["content"][0].get("cache_control").is_none());
+        assert_eq!(
+            body["messages"][2]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+
+        let turn1_req = LlmRequest {
+            system: "Static sys prompt".into(),
+            messages: vec![Message::user("turn 1")],
+            tools: Vec::new(),
+            max_tokens: None,
+            session_id: None,
+        };
+        let turn1_body = prov.build_anthropic_body(&turn1_req, true);
+        assert_eq!(
+            turn1_body["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+
+        let ant_cached = json!({
+            "content": [{ "type": "text", "text": "ok" }],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 15,
+                "cache_read_input_tokens": 80,
+                "cache_creation_input_tokens": 5,
+                "output_tokens": 10
+            }
+        });
+        let ant_parsed = parse_anthropic_json(&ant_cached).unwrap();
+        assert_eq!(ant_parsed.usage.input_tokens, 100);
+        assert_eq!(ant_parsed.usage.cache_read_tokens, 80);
 
         let ds = json!({
             "choices": [{
@@ -1769,12 +1908,20 @@ mod tests {
             None,
         )
         .unwrap();
-        let oa_body = prov_oa.build_openai_body(&req, &[json!({"role":"user","content":"hi"})], false);
+        let oa_body =
+            prov_oa.build_openai_body(&req, &[json!({"role":"user","content":"hi"})], false, false);
         assert_eq!(oa_body["max_completion_tokens"], 2048);
         assert_eq!(oa_body["reasoning_effort"], "high");
         assert_eq!(oa_body["temperature"], 0.3);
         assert_eq!(oa_body["top_p"], 0.85);
         assert_eq!(oa_body["model"], "claude-sonnet");
+        assert!(oa_body.get("prompt_cache_key").is_none());
+
+        let mut oa_req_sid = req.clone();
+        oa_req_sid.session_id = Some("task-10-intent-758".into());
+        let oa_cached_body =
+            prov_oa.build_openai_body(&oa_req_sid, &[json!({"role":"user","content":"hi"})], false, true);
+        assert_eq!(oa_cached_body["prompt_cache_key"], "sg:task-10-intent-758");
 
         // Multimodal image blocks + reasoning_efforts custom wire mapping
         let mm_req = LlmRequest {
@@ -1812,7 +1959,7 @@ mod tests {
         assert_eq!(oa_mm_msgs[0]["content"], "sys");
         assert_eq!(oa_mm_msgs[1]["content"][1]["type"], "image_url");
         assert_eq!(oa_mm_msgs[1]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
-        let oa_mm_body = prov_vision.build_openai_body(&mm_req, &oa_mm_msgs, false);
+        let oa_mm_body = prov_vision.build_openai_body(&mm_req, &oa_mm_msgs, false, false);
         assert_eq!(oa_mm_body["reasoning_effort"], "ultra");
 
         let prov_text_only = HttpLlmProvider::new(
@@ -2011,5 +2158,126 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("reasoning tokens"), "got: {msg}");
         assert!(msg.contains("finish_reason=length"), "got: {msg}");
+    }
+
+    #[tokio::test]
+    async fn openai_prompt_cache_key_sent_and_auto_falls_back_on_rejection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let req_count = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen_keys = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let req_count_srv = req_count.clone();
+        let seen_srv = seen_keys.clone();
+
+        let srv_handle = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let hdr_s = String::from_utf8_lossy(&buf[..hdr_end]);
+                        let clen = hdr_s
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= hdr_end + 4 + clen {
+                            let body_slice = &buf[hdr_end + 4..hdr_end + 4 + clen];
+                            let body_json: Value =
+                                serde_json::from_slice(body_slice).unwrap_or_default();
+                            let pck = body_json
+                                .get("prompt_cache_key")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string);
+                            seen_srv.lock().unwrap().push(pck.clone());
+                            req_count_srv.fetch_add(1, Ordering::SeqCst);
+
+                            let (status_line, resp_body) = if pck.is_some() {
+                                (
+                                    "HTTP/1.1 400 Bad Request",
+                                    r#"{"error":{"code":400,"message":"Unknown field prompt_cache_key"}}"#,
+                                )
+                            } else {
+                                (
+                                    "HTTP/1.1 200 OK",
+                                    r#"{"choices":[{"finish_reason":"stop","message":{"content":"ok no key"}}],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#,
+                                )
+                            };
+                            let wire_resp = format!(
+                                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                                resp_body.len()
+                            );
+                            sock.write_all(wire_resp.as_bytes()).await.unwrap();
+                            sock.shutdown().await.unwrap();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let cfg = ProfileConfig {
+            id: 3,
+            name: "oa-cache-fallback".into(),
+            format: "openai".into(),
+            base_url: format!("http://{addr}/v1"),
+            proxy: String::new(),
+            model: "qwen4".into(),
+            api_key: "sk-test".into(),
+            rate_per_second: 0.0,
+            rate_per_minute: 0.0,
+            context_window_k: 128,
+            max_tokens: 1024,
+            max_tokens_field: String::new(),
+            session_header_key: String::new(),
+            streaming: false,
+            timeout_secs: 30,
+            temperature: None,
+            reasoning_effort: String::new(),
+            prompt_cache_mode: "on".into(),
+            extra_headers: Vec::new(),
+            extra_body: serde_json::Map::new(),
+            input_modalities: vec!["text".into()],
+            reasoning_efforts: Vec::new(),
+        };
+        let prov = HttpLlmProvider::new(cfg, None).unwrap();
+        let long_sid = format!("task-10-{}", "x".repeat(80));
+        let req = LlmRequest {
+            system: "sys".into(),
+            messages: vec![Message::user("hi")],
+            tools: Vec::new(),
+            max_tokens: None,
+            session_id: Some(long_sid),
+        };
+
+        let r1 = prov.complete(&req).await.unwrap();
+        assert_eq!(r1.message.text(), "ok no key");
+        let r2 = prov.complete(&req).await.unwrap();
+        assert_eq!(r2.message.text(), "ok no key");
+
+        srv_handle.await.unwrap();
+        assert_eq!(req_count.load(Ordering::SeqCst), 3);
+        let keys = seen_keys.lock().unwrap();
+        assert_eq!(keys.len(), 3);
+        let first_key = keys[0].as_ref().expect("first call must carry prompt_cache_key");
+        assert!(first_key.starts_with("sg:task-10-"));
+        assert!(first_key.len() <= 64);
+        assert!(keys[1].is_none(), "retry must strip prompt_cache_key");
+        assert!(keys[2].is_none(), "subsequent call must keep prompt_cache_key disabled");
     }
 }

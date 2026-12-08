@@ -121,7 +121,7 @@ fn settings_payload(state: &AppState) -> Value {
     let conc_limit = read_usize(state, "task_concurrency_limit", 5);
     let digest_min = read_usize(state, "notify_digest_interval_min", 15);
     let cmd_timeout = read_usize(state, "sandbox_cmd_timeout_secs", 120);
-    let fold_chars = read_usize(state, "context_fold_chars", 48_000).clamp(12_000, 256_000);
+    let fold_chars = read_usize(state, "context_fold_chars", 128_000).clamp(12_000, 512_000);
     let soft_trip_after = read_usize(state, "llm_breaker_soft_trip_after", 3).clamp(1, 20);
     let cooldown_secs = state
         .storage
@@ -243,7 +243,7 @@ pub async fn get_settings_schema() -> impl IntoResponse {
                             { "key": "planner_idle_skip", "label": "开启零消耗调度门控 (无变更或积压时跳过空转规划)", "type": "boolean", "default": true },
                             { "key": "tool_output_distill", "label": "工具输出智能蒸馏 (过滤噪声并保留首尾关键信息)", "type": "boolean", "default": true },
                             { "key": "tool_dedup_enabled", "label": "只读工具短期去重缓存 (90秒 TTL)", "type": "boolean", "default": true },
-                            { "key": "context_fold_chars", "label": "长对话自动折叠阈值 (字符数)", "type": "number", "min": 12000, "max": 256000, "default": 48000 },
+                            { "key": "context_fold_chars", "label": "长对话自动折叠阈值 (字符数)", "type": "number", "min": 12000, "max": 512000, "default": 128000 },
                             { "key": "sandbox_cmd_timeout_secs", "label": "单命令默认超时 (秒)", "type": "number", "min": 5, "max": 600, "default": 120 },
                             { "key": "auto_plain_report", "label": "任务完成后自动生成人话简报", "type": "boolean", "default": true },
                             { "key": "auto_evolve", "label": "任务完成后自动复盘并提出进化建议", "type": "boolean", "default": true },
@@ -429,8 +429,8 @@ pub async fn put_settings(
     }
 
     if let Some(chars) = req.context_fold_chars {
-        if !(12_000..=256_000).contains(&chars) {
-            return bad_req("context_fold_chars 需在 12000 到 256000 之间");
+        if !(12_000..=512_000).contains(&chars) {
+            return bad_req("context_fold_chars 需在 12000 到 512000 之间");
         }
         if let Err(e) = state
             .storage

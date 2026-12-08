@@ -113,7 +113,7 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
     let in_tok = tokens.as_ref().map(|t| t.input_tokens).unwrap_or(0);
     let out_tok = tokens.as_ref().map(|t| t.output_tokens).unwrap_or(0);
     let cache_tok = tokens.as_ref().map(|t| t.cache_read_tokens).unwrap_or(0);
-    let cache_denom = in_tok + cache_tok;
+    let cache_denom = in_tok.max(cache_tok);
     let cache_hit_pct = if cache_denom > 0 {
         ((cache_tok as f64 / cache_denom as f64) * 1000.0).round() / 10.0
     } else {

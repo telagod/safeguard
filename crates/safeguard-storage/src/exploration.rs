@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 fn collapse_ws_lower(s: &str) -> String {
     s.split_whitespace()
@@ -15,13 +15,21 @@ use safeguard_core::exploration::{
     ActivityEvent, EdgeRel, ExplorationEdge, ExplorationNode, Finding, NodeKind, Severity, Task,
     TaskConstraint, TaskCoverage, TaskStatus,
 };
-use safeguard_core::text::finding_dedup_hash;
+use safeguard_core::text::{finding_dedup_hash, truncate_utf8};
 use serde::Serialize;
 
 use crate::blob::{ACTIVITY_INLINE_MAX, compress_inline, decompress_inline};
 use crate::db::Storage;
 use crate::error::{Result, StorageError};
 use crate::traffic::TrafficSummary;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlannerDelta {
+    pub payload: serde_json::Value,
+    pub max_node_id: i64,
+    pub max_finding_id: i64,
+    pub intent_states: HashMap<i64, String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FindingRetest {
@@ -1258,6 +1266,7 @@ impl Storage {
                  WHERE task_id = ?1 AND state != 'deleted'
                  ORDER BY id DESC",
             )?;
+            let mut max_node_id = 0i64;
             let mut goals = Vec::new();
             let mut open_intents = Vec::new();
             let mut running_intents = Vec::new();
@@ -1271,6 +1280,9 @@ impl Storage {
             let mut rows = stmt.query([task_id])?;
             while let Some(r) = rows.next()? {
                 let id: i64 = r.get(0)?;
+                if id > max_node_id {
+                    max_node_id = id;
+                }
                 let kind: String = r.get(1)?;
                 let state: String = r.get(2)?;
                 let priority: i32 = r.get(3)?;
@@ -1280,19 +1292,19 @@ impl Storage {
                     "goal" => goals.push(serde_json::json!({
                         "id": id,
                         "state": state,
-                        "summary": summary
+                        "summary": truncate_utf8(&summary, 320)
                     })),
                     "intent" => match state.as_str() {
                         "open" if open_intents.len() < 20 => open_intents.push(serde_json::json!({
                             "id": id,
                             "priority": priority,
-                            "summary": summary
+                            "summary": truncate_utf8(&summary, 360)
                         })),
                         "running" if running_intents.len() < 20 => {
                             running_intents.push(serde_json::json!({
                                 "id": id,
                                 "owner": owner,
-                                "summary": summary
+                                "summary": truncate_utf8(&summary, 360)
                             }))
                         }
                         "done" | "exhausted" | "blocked" => {
@@ -1301,7 +1313,7 @@ impl Storage {
                                 recent_done.push(serde_json::json!({
                                     "id": id,
                                     "state": state,
-                                    "summary": summary
+                                    "summary": truncate_utf8(&summary, 260)
                                 }));
                             }
                         }
@@ -1312,44 +1324,54 @@ impl Storage {
                         if recent_facts.len() < 12 {
                             recent_facts.push(serde_json::json!({
                                 "id": id,
-                                "summary": summary
+                                "summary": truncate_utf8(&summary, 260)
                             }));
                         }
                     }
                     "hint" if state == "active" && active_hints.len() < 8 => {
-                        active_hints.push(summary);
+                        active_hints.push(truncate_utf8(&summary, 260).to_string());
                     }
                     "digest" if digests.len() < 4 => {
-                        digests.push(summary);
+                        digests.push(truncate_utf8(&summary, 360).to_string());
                     }
                     _ => {}
                 }
             }
             goals.reverse();
+            open_intents.reverse();
+            running_intents.reverse();
+            recent_done.reverse();
+            recent_facts.reverse();
+            active_hints.reverse();
+            digests.reverse();
 
-            let findings_total: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM findings WHERE task_id = ?1",
+            let (findings_total, max_finding_id): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM findings WHERE task_id = ?1",
                 [task_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let mut f_stmt = conn.prepare_cached(
                 "SELECT id, LOWER(severity), title FROM findings WHERE task_id = ?1 ORDER BY id DESC LIMIT 12",
             )?;
-            let recent_findings: Vec<serde_json::Value> = f_stmt
+            let mut recent_findings: Vec<serde_json::Value> = f_stmt
                 .query_map([task_id], |r| {
+                    let title: String = r.get(2)?;
                     Ok(serde_json::json!({
                         "id": r.get::<_, i64>(0)?,
                         "severity": r.get::<_, String>(1)?,
-                        "title": r.get::<_, String>(2)?,
+                        "title": truncate_utf8(&title, 200),
                     }))
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
+            recent_findings.reverse();
 
             Ok(serde_json::json!({
                 "task_id": task.id,
                 "round_no": task.round_no,
                 "goal": task.goal,
                 "coverage": coverage,
+                "max_node_id": max_node_id,
+                "max_finding_id": max_finding_id,
                 "goals": goals,
                 "open_intents": open_intents,
                 "running_intents": running_intents,
@@ -1362,6 +1384,167 @@ impl Storage {
                 "active_hints": active_hints,
                 "digests": digests,
             }))
+        })
+    }
+
+    pub fn task_intent_states(&self, task_id: i64) -> Result<HashMap<i64, String>> {
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, state FROM exploration_nodes
+                 WHERE task_id = ?1 AND kind = 'intent' AND state != 'deleted'",
+            )?;
+            let mut map = HashMap::new();
+            let mut rows = stmt.query([task_id])?;
+            while let Some(r) = rows.next()? {
+                map.insert(r.get(0)?, r.get(1)?);
+            }
+            Ok(map)
+        })
+    }
+
+    pub fn planner_delta_digest(
+        &self,
+        task_id: i64,
+        since_node_id: i64,
+        since_finding_id: i64,
+        prev_intent_states: &HashMap<i64, String>,
+    ) -> Result<PlannerDelta> {
+        let task = self
+            .get_task(task_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("task {task_id} not found")))?;
+        let coverage = self.task_coverage(task_id)?;
+
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, kind, state, summary, owner
+                 FROM exploration_nodes
+                 WHERE task_id = ?1 AND state != 'deleted'
+                 ORDER BY id ASC",
+            )?;
+            let mut max_node_id = since_node_id;
+            let mut intent_states = HashMap::new();
+            let mut open_intent_ids = Vec::new();
+            let mut running_intents = Vec::new();
+            let mut changed_intents: Vec<serde_json::Value> = Vec::new();
+            let mut new_facts: Vec<serde_json::Value> = Vec::new();
+            let mut new_goals = Vec::new();
+            let mut new_hints = Vec::new();
+
+            let mut rows = stmt.query([task_id])?;
+            while let Some(r) = rows.next()? {
+                let id: i64 = r.get(0)?;
+                if id > max_node_id {
+                    max_node_id = id;
+                }
+                let kind: String = r.get(1)?;
+                let state: String = r.get(2)?;
+                let summary: String = r.get(3)?;
+                let owner: String = r.get(4)?;
+
+                match kind.as_str() {
+                    "intent" => {
+                        intent_states.insert(id, state.clone());
+                        if state == "open" {
+                            open_intent_ids.push(id);
+                        } else if state == "running" {
+                            running_intents.push(serde_json::json!({
+                                "id": id,
+                                "owner": owner
+                            }));
+                        }
+                        let transitioned = prev_intent_states
+                            .get(&id)
+                            .is_some_and(|old| old != &state)
+                            || (id > since_node_id
+                                && matches!(state.as_str(), "done" | "exhausted" | "blocked"));
+                        if transitioned {
+                            changed_intents.push(serde_json::json!({
+                                "id": id,
+                                "state": state,
+                                "summary": truncate_utf8(&summary, 200)
+                            }));
+                        }
+                    }
+                    "fact" if id > since_node_id => {
+                        new_facts.push(serde_json::json!({
+                            "id": id,
+                            "summary": truncate_utf8(&summary, 260)
+                        }));
+                    }
+                    "goal" if id > since_node_id => {
+                        new_goals.push(serde_json::json!({
+                            "id": id,
+                            "state": state,
+                            "summary": truncate_utf8(&summary, 320)
+                        }));
+                    }
+                    "hint" if id > since_node_id && state == "active" => {
+                        new_hints.push(truncate_utf8(&summary, 260).to_string());
+                    }
+                    _ => {}
+                }
+            }
+
+            if changed_intents.len() > 24 {
+                let start = changed_intents.len() - 24;
+                changed_intents.drain(..start);
+            }
+            if new_facts.len() > 16 {
+                let start = new_facts.len() - 16;
+                new_facts.drain(..start);
+            }
+
+            let mut f_stmt = conn.prepare_cached(
+                "SELECT id, LOWER(severity), title
+                 FROM findings
+                 WHERE task_id = ?1 AND id > ?2
+                 ORDER BY id ASC",
+            )?;
+            let mut max_finding_id = since_finding_id;
+            let mut new_findings: Vec<serde_json::Value> = f_stmt
+                .query_map(params![task_id, since_finding_id], |r| {
+                    let id: i64 = r.get(0)?;
+                    let sev: String = r.get(1)?;
+                    let title: String = r.get(2)?;
+                    Ok((id, sev, title))
+                })?
+                .filter_map(|res| res.ok())
+                .map(|(id, sev, title)| {
+                    if id > max_finding_id {
+                        max_finding_id = id;
+                    }
+                    serde_json::json!({
+                        "id": id,
+                        "severity": sev,
+                        "title": truncate_utf8(&title, 200)
+                    })
+                })
+                .collect();
+            if new_findings.len() > 16 {
+                let start = new_findings.len() - 16;
+                new_findings.drain(..start);
+            }
+
+            let payload = serde_json::json!({
+                "round_no": task.round_no,
+                "coverage": coverage,
+                "max_node_id": max_node_id,
+                "max_finding_id": max_finding_id,
+                "open_intent_ids": open_intent_ids,
+                "running_intents": running_intents,
+                "changed_intents": changed_intents,
+                "new_goals": new_goals,
+                "new_hints": new_hints,
+                "new_facts": new_facts,
+                "new_findings": new_findings,
+            });
+
+            Ok(PlannerDelta {
+                payload,
+                max_node_id,
+                max_finding_id,
+                intent_states,
+            })
         })
     }
 

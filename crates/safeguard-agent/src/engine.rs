@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -12,7 +12,7 @@ use safeguard_core::exploration::{EdgeRel, NodeKind, ServerEvent, Task, TaskStat
 use safeguard_core::skills::load_skills;
 use safeguard_core::text::truncate_utf8;
 use safeguard_guard::GuardEngine;
-use safeguard_llm::{DynProvider, Message, ToolDef};
+use safeguard_llm::{ContentBlock, DynProvider, Message, Role, ToolDef};
 use safeguard_storage::Storage;
 use safeguard_storage::exploration::NewActivity;
 use safeguard_storage::orchestration_ext::ConversationMessage;
@@ -27,7 +27,10 @@ use crate::prompts::{
     agent_system_prompt_for, main_agent_system_prompt_for, planner_system_prompt_static,
     worker_system_prompt_for,
 };
-use crate::runner::{RunOptions, ToolTraceEntry, run_agent_loop, run_agent_loop_with_messages};
+use crate::runner::{
+    RunOptions, ToolTraceEntry, estimate_messages_chars, run_agent_loop,
+    run_agent_loop_with_messages,
+};
 use crate::shell::ShellManager;
 use crate::token_opt::{
     ReadToolCache, TokenEfficiencySnapshot, TokenEfficiencyStats, TokenOptConfig,
@@ -967,9 +970,13 @@ impl ExplorationEngine {
             }
         }
 
-        let system = agent_system_prompt_for(&agent, &ctx_summary, &skills, &scripts);
-        let tail_start = history.len().saturating_sub(24);
-        let msgs: Vec<Message> = history[tail_start..]
+        let system = agent_system_prompt_for(&agent, "", &skills, &scripts);
+        let tail_start = if history.len() > 24 {
+            (history.len() - 24).div_ceil(8) * 8
+        } else {
+            0
+        };
+        let mut msgs: Vec<Message> = history[tail_start..]
             .iter()
             .map(|m| {
                 if m.role == "assistant" {
@@ -979,6 +986,20 @@ impl ExplorationEngine {
                 }
             })
             .collect();
+        if !ctx_summary.trim().is_empty() {
+            let snap = format!("\n\n[当前实时态势快照]\n{}", ctx_summary.trim());
+            if let Some(last) = msgs.last_mut()
+                && last.role == Role::User
+            {
+                if let Some(ContentBlock::Text { text }) = last.blocks.last_mut() {
+                    text.push_str(&snap);
+                } else {
+                    last.blocks.push(ContentBlock::Text { text: snap });
+                }
+            } else {
+                msgs.push(Message::user(snap));
+            }
+        }
 
         let eff_tid = task_id.unwrap_or(0);
         let wake = task_id
@@ -1031,6 +1052,13 @@ impl ExplorationEngine {
             .graph_overview(task_id)
             .map_err(|e| e.to_string())?;
         let system = main_agent_system_prompt_for(&self.storage, &overview);
+        let prompt = format!(
+            "[当前覆盖率] {}/{} ({:.1}%)\n\n{}",
+            overview.coverage.tested_total,
+            overview.coverage.scoped_total,
+            overview.coverage.coverage_pct,
+            user_message
+        );
         let wake = self
             .runtimes
             .get(&task_id)
@@ -1049,7 +1077,7 @@ impl ExplorationEngine {
         let report = run_agent_loop(
             prov,
             system,
-            user_message,
+            prompt,
             main_agent_tool_defs(),
             ctx,
             RunOptions {
@@ -1076,6 +1104,12 @@ impl ExplorationEngine {
         mut paused_rx: watch::Receiver<bool>,
     ) {
         let mut last_fp: Option<u64> = None;
+        let mut planner_messages: Vec<Message> = Vec::new();
+        let mut planner_epoch_rounds: usize = 0;
+        let mut planner_prefix_fp: u64 = 0;
+        let mut last_node_id: i64 = 0;
+        let mut last_finding_id: i64 = 0;
+        let mut last_intent_states: HashMap<i64, String> = HashMap::new();
         loop {
             if *cancel_rx.borrow() || self.deleting_tasks.contains_key(&task_id) {
                 break;
@@ -1126,20 +1160,77 @@ impl ExplorationEngine {
             if !skip_round {
                 let round_no = self.storage.increment_task_round(task_id).unwrap_or(0);
                 let _ = self.storage.compact_cold_nodes(task_id, round_no, 5);
-                if let Ok(digest) = self.storage.compact_graph_digest(task_id) {
-                    let constraints = self.storage.list_task_constraints(task_id).unwrap_or_default();
-                    let skills = load_skills(&self.skill_dir);
-                    let sys = planner_system_prompt_static(
-                        &self.storage,
-                        &task.goal,
-                        &task.description,
-                        &constraints,
-                        &skills,
-                    );
-                    let prompt = format!(
-                        "请检查当前探索态势并决定下一步派发或收尾：\n{}",
-                        serde_json::to_string(&digest).unwrap_or_default()
-                    );
+                let constraints = self.storage.list_task_constraints(task_id).unwrap_or_default();
+                let skills = load_skills(&self.skill_dir);
+                let sys = planner_system_prompt_static(
+                    &self.storage,
+                    &task.goal,
+                    &task.description,
+                    &constraints,
+                    &skills,
+                );
+                let tools = planner_tool_defs_with_mcp(&self.storage);
+                let cur_prefix_fp = compute_prefix_fp(&sys, &tools);
+                let fold_cap = (self.token_opt.context_fold_chars() * 60 / 100).max(24_000);
+                let start_fresh = planner_messages.is_empty()
+                    || planner_epoch_rounds >= 8
+                    || estimate_messages_chars(&planner_messages) >= fold_cap
+                    || cur_prefix_fp != planner_prefix_fp;
+
+                struct PlannerRoundInput {
+                    msgs: Vec<Message>,
+                    next_nid: i64,
+                    next_fid: i64,
+                    next_states: HashMap<i64, String>,
+                }
+                let round_input: Option<PlannerRoundInput> = if start_fresh {
+                    self.storage.compact_graph_digest(task_id).ok().map(|digest| {
+                        let next_nid = digest["max_node_id"].as_i64().unwrap_or(0);
+                        let next_fid = digest["max_finding_id"].as_i64().unwrap_or(0);
+                        let next_states =
+                            self.storage.task_intent_states(task_id).unwrap_or_default();
+                        let prompt = format!(
+                            "请检查当前探索态势并决定下一步派发或收尾：\n{}",
+                            serde_json::to_string(&digest).unwrap_or_default()
+                        );
+                        PlannerRoundInput {
+                            msgs: vec![Message::user(prompt)],
+                            next_nid,
+                            next_fid,
+                            next_states,
+                        }
+                    })
+                } else {
+                    self.storage
+                        .planner_delta_digest(
+                            task_id,
+                            last_node_id,
+                            last_finding_id,
+                            &last_intent_states,
+                        )
+                        .ok()
+                        .map(|delta| {
+                            let mut msgs = planner_messages.clone();
+                            msgs.push(Message::user(format!(
+                                "【增量探索态势更新】\n{}",
+                                serde_json::to_string(&delta.payload).unwrap_or_default()
+                            )));
+                            PlannerRoundInput {
+                                msgs,
+                                next_nid: delta.max_node_id,
+                                next_fid: delta.max_finding_id,
+                                next_states: delta.intent_states,
+                            }
+                        })
+                };
+
+                if let Some(PlannerRoundInput {
+                    msgs: round_msgs,
+                    next_nid,
+                    next_fid,
+                    next_states,
+                }) = round_input
+                {
                     let (round_c_tx, round_c_rx) =
                         watch::channel(*cancel_rx.borrow() || *paused_rx.borrow());
                     let mut pc = cancel_rx.clone();
@@ -1164,11 +1255,11 @@ impl ExplorationEngine {
                         todolist.clone(),
                         round_c_rx.clone(),
                     );
-                    let res = run_agent_loop(
+                    let res = run_agent_loop_with_messages(
                         prov,
                         sys,
-                        prompt,
-                        planner_tool_defs_with_mcp(&self.storage),
+                        round_msgs,
+                        tools,
                         ctx,
                         RunOptions {
                             max_turns: 10,
@@ -1187,6 +1278,26 @@ impl ExplorationEngine {
 
                     match res {
                         Ok(rep) => {
+                            let clean_end = !rep.aborted
+                                && rep.messages.last().is_some_and(|m| {
+                                    m.role == Role::Assistant && m.tool_uses().is_empty()
+                                });
+                            if clean_end {
+                                if start_fresh {
+                                    planner_epoch_rounds = 1;
+                                    planner_prefix_fp = cur_prefix_fp;
+                                } else {
+                                    planner_epoch_rounds += 1;
+                                }
+                                planner_messages = rep.messages;
+                                last_node_id = next_nid;
+                                last_finding_id = next_fid;
+                                last_intent_states = next_states;
+                            } else {
+                                planner_messages.clear();
+                                planner_epoch_rounds = 0;
+                            }
+
                             if rep.counters.goal_met {
                                 info!(task_id, reason = %rep.counters.goal_met_reason, "task completed by planner");
                                 let _ = self.storage.mark_task_assets_done(task_id);
@@ -1285,6 +1396,8 @@ impl ExplorationEngine {
                             }
                         }
                         Err(e) => {
+                            planner_messages.clear();
+                            planner_epoch_rounds = 0;
                             warn!(task_id, error = %e, "planner round failed");
                         }
                     }
@@ -1400,10 +1513,27 @@ impl ExplorationEngine {
                 .list_active_hints(task_id)
                 .unwrap_or_default();
 
-            let mut prompt = format!(
-                "已领取意图 #{}: {}\n锚定资产 IDs: {:?}\nPayload: {}",
-                intent.id, intent.summary, anchors, intent.payload
-            );
+            let payload_str = intent.payload.to_string();
+            let payload_trimmed = payload_str.trim();
+            let omit_payload = intent.payload.is_null()
+                || intent.payload.as_object().is_some_and(|m| m.is_empty())
+                || intent
+                    .payload
+                    .as_str()
+                    .is_some_and(|s| s.trim().is_empty() || s.trim() == intent.summary.trim())
+                || payload_trimmed == intent.summary.trim();
+            let mut prompt = if omit_payload {
+                format!(
+                    "已领取意图 #{}: {}\n锚定资产 IDs: {:?}",
+                    intent.id, intent.summary, anchors
+                )
+            } else {
+                let capped_payload = truncate_utf8(payload_trimmed, 4_000);
+                format!(
+                    "已领取意图 #{}: {}\n锚定资产 IDs: {:?}\nPayload: {}",
+                    intent.id, intent.summary, anchors, capped_payload
+                )
+            };
             if !anchor_assets.is_empty() {
                 prompt.push_str("\n\n[预加载锚定资产详情]");
                 for a in &anchor_assets {
@@ -1721,4 +1851,19 @@ impl EngineControl for ExplorationEngine {
             .and_then(|id| self.provider_for_task(id))
             .or_else(|| self.provider())
     }
+}
+
+fn compute_prefix_fp(sys: &str, tools: &[ToolDef]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    sys.hash(&mut h);
+    let mut sorted: Vec<&ToolDef> = tools.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    sorted.dedup_by(|a, b| a.name == b.name);
+    for t in sorted {
+        t.name.hash(&mut h);
+        t.description.hash(&mut h);
+        t.parameters.to_string().hash(&mut h);
+    }
+    h.finish()
 }

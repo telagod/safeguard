@@ -32,7 +32,7 @@ impl Default for RunOptions {
         Self {
             max_turns: 24,
             timeout: Duration::from_secs(300),
-            context_window_chars: 48_000,
+            context_window_chars: 128_000,
             max_tokens: None,
             distill_outputs: true,
             stats: None,
@@ -56,6 +56,7 @@ pub struct RunReport {
     pub counters: RunCounters,
     pub aborted: bool,
     pub tool_traces: Vec<ToolTraceEntry>,
+    pub messages: Vec<Message>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -106,8 +107,12 @@ pub async fn run_agent_loop_with_messages(
     let mut consecutive_waf_blocks = 0usize;
     let mut loop_breaker_trips = 0usize;
 
-    let model_char_cap = (provider.context_window_k().max(4) as usize).saturating_mul(1800);
+    let model_char_cap = (provider.context_window_k().max(4) as usize).saturating_mul(2200);
     let effective_fold_chars = opts.context_window_chars.min(model_char_cap).max(8_000);
+    let hard_ceiling = (effective_fold_chars.saturating_mul(135) / 100)
+        .min(model_char_cap)
+        .max(effective_fold_chars);
+    let mut compaction_state = CompactionState::default();
     let record_full = ctx
         .storage
         .get_setting("llm_record")
@@ -141,6 +146,7 @@ pub async fn run_agent_loop_with_messages(
                 counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
                 aborted: *cancel_rx.borrow(),
                 tool_traces,
+                messages,
             });
         }
 
@@ -152,9 +158,12 @@ pub async fn run_agent_loop_with_messages(
             }
         }
 
-        compact_messages_if_needed(
+        compact_messages_with_hysteresis(
             &mut messages,
             effective_fold_chars,
+            hard_ceiling,
+            turn,
+            &mut compaction_state,
             opts.stats.as_deref(),
         );
 
@@ -217,6 +226,7 @@ pub async fn run_agent_loop_with_messages(
                     counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
                     aborted: true,
                     tool_traces,
+                    messages,
                 });
             }
         };
@@ -366,6 +376,7 @@ pub async fn run_agent_loop_with_messages(
                     counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
                     aborted: true,
                     tool_traces,
+                    messages,
                 });
             };
             let tool_ms = tool_t0.elapsed().as_millis() as u64;
@@ -453,6 +464,7 @@ pub async fn run_agent_loop_with_messages(
         counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
         aborted: false,
         tool_traces,
+        messages,
     })
 }
 
@@ -491,17 +503,13 @@ async fn run_settlement_turns(
     total_usage: &mut Usage,
     final_text: &mut String,
 ) {
-    let writeback_tools: Vec<ToolDef> = all_tools
-        .iter()
-        .filter(|t| {
-            matches!(
-                t.name.as_str(),
-                "record_fact" | "insert_assets" | "report_finding" | "prove_goal" | "spawn_intent"
-            )
-        })
-        .cloned()
-        .collect();
-    if writeback_tools.is_empty() {
+    let has_writeback = all_tools.iter().any(|t| {
+        matches!(
+            t.name.as_str(),
+            "record_fact" | "insert_assets" | "report_finding" | "prove_goal" | "spawn_intent"
+        )
+    });
+    if !has_writeback {
         return;
     }
 
@@ -513,7 +521,7 @@ async fn run_settlement_turns(
         let req = LlmRequest {
             system: system.to_string(),
             messages: messages.clone(),
-            tools: writeback_tools.clone(),
+            tools: all_tools.to_vec(),
             max_tokens: None,
             session_id: (!opts.session_id.is_empty()).then(|| opts.session_id.clone()),
         };
@@ -526,6 +534,7 @@ async fn run_settlement_turns(
         };
         total_usage.input_tokens += resp.usage.input_tokens;
         total_usage.output_tokens += resp.usage.output_tokens;
+        total_usage.cache_read_tokens += resp.usage.cache_read_tokens;
         let t = resp.message.text();
         if !t.is_empty() {
             *final_text = t;
@@ -542,7 +551,24 @@ async fn run_settlement_turns(
         }
         let mut results = Vec::new();
         for (cid, tname, inp) in calls {
-            let (out, is_err) = execute_tool(ctx, &tname, &inp).await;
+            let allowed = matches!(
+                tname.as_str(),
+                "record_fact"
+                    | "insert_assets"
+                    | "report_finding"
+                    | "prove_goal"
+                    | "spawn_intent"
+                    | "add_hint"
+                    | "todo_write"
+            );
+            let (out, is_err) = if allowed {
+                execute_tool(ctx, &tname, &inp).await
+            } else {
+                (
+                    "【预算收尾轮限制】禁止执行新探测，仅允许调用 record_fact / insert_assets / report_finding / prove_goal / spawn_intent 写回已有结论。".to_string(),
+                    true,
+                )
+            };
             results.push(ContentBlock::ToolResult {
                 tool_use_id: cid,
                 content: out,
@@ -556,12 +582,13 @@ async fn run_settlement_turns(
     }
 }
 
-fn compact_messages_if_needed(
-    messages: &mut [Message],
-    max_chars: usize,
-    stats: Option<&TokenEfficiencyStats>,
-) {
-    let total: usize = messages
+#[derive(Debug, Default)]
+struct CompactionState {
+    last_fold_turn: Option<usize>,
+}
+
+pub(crate) fn estimate_messages_chars(messages: &[Message]) -> usize {
+    messages
         .iter()
         .map(|m| {
             m.blocks
@@ -574,9 +601,26 @@ fn compact_messages_if_needed(
                 })
                 .sum::<usize>()
         })
-        .sum();
+        .sum()
+}
 
-    if total <= max_chars || messages.len() <= 6 {
+fn compact_messages_with_hysteresis(
+    messages: &mut [Message],
+    high_watermark: usize,
+    hard_ceiling: usize,
+    turn: usize,
+    state: &mut CompactionState,
+    stats: Option<&TokenEfficiencyStats>,
+) {
+    if messages.len() <= 8 {
+        return;
+    }
+    let total = estimate_messages_chars(messages);
+    if total <= high_watermark {
+        return;
+    }
+    let in_cooldown = state.last_fold_turn.is_some_and(|t| turn < t + 5);
+    if in_cooldown && total <= hard_ceiling {
         return;
     }
 
@@ -586,7 +630,8 @@ fn compact_messages_if_needed(
     for msg in messages[1..keep_tail_start].iter_mut() {
         for block in &mut msg.blocks {
             if let ContentBlock::ToolResult { content, .. } = block
-                && content.len() > 240
+                && content.len() > 260
+                && !content.ends_with("...[folded]")
             {
                 let before = content.chars().count();
                 truncate_utf8_in_place(content, 200);
@@ -599,8 +644,35 @@ fn compact_messages_if_needed(
             }
         }
     }
-    if folded_any && let Some(st) = stats {
-        st.inc_context_fold();
+
+    if estimate_messages_chars(messages) > (high_watermark.saturating_mul(60) / 100) {
+        for msg in messages[1..keep_tail_start].iter_mut() {
+            if msg.role != Role::Assistant {
+                continue;
+            }
+            for block in &mut msg.blocks {
+                if let ContentBlock::Text { text } = block
+                    && text.len() > 640
+                    && !text.ends_with("...[folded]")
+                {
+                    let before = text.chars().count();
+                    truncate_utf8_in_place(text, 400);
+                    text.push_str("...[folded]");
+                    let after = text.chars().count();
+                    if let Some(st) = stats {
+                        st.add_chars_distilled(before.saturating_sub(after));
+                    }
+                    folded_any = true;
+                }
+            }
+        }
+    }
+
+    if folded_any {
+        state.last_fold_turn = Some(turn);
+        if let Some(st) = stats {
+            st.inc_context_fold();
+        }
     }
 }
 
@@ -661,4 +733,228 @@ fn truncate(s: &str, max_chars: usize) -> String {
         .take(max_chars)
         .collect();
     clean
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use safeguard_guard::GuardEngine;
+    use safeguard_llm::client::BoxFuture;
+    use safeguard_llm::{LlmProvider, LlmResponse};
+    use std::sync::Mutex;
+
+    #[test]
+    fn hysteresis_compaction_respects_cooldown_and_folds_to_stable_epoch() {
+        let mut msgs = vec![Message::user("GOAL")];
+        for i in 0..5 {
+            msgs.push(Message::assistant_text(format!("a-{i}-{}", "X".repeat(700))));
+            msgs.push(Message {
+                role: Role::User,
+                blocks: vec![ContentBlock::ToolResult {
+                    tool_use_id: format!("c-{i}"),
+                    content: format!("res-{i}-{}", "Y".repeat(900)),
+                    is_error: false,
+                }],
+            });
+        }
+        assert_eq!(msgs.len(), 11);
+
+        let stats = TokenEfficiencyStats::default();
+        let mut state = CompactionState::default();
+        let high = 3000;
+        let hard = 12000;
+
+        compact_messages_with_hysteresis(&mut msgs, high, hard, 5, &mut state, Some(&stats));
+        assert_eq!(state.last_fold_turn, Some(5));
+        assert_eq!(stats.snapshot().context_folds, 1);
+
+        // Middle tool results and large assistant turns were folded cleanly
+        let mid_snap: Vec<String> = msgs[1..7]
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap())
+            .collect();
+        assert!(mid_snap[0].ends_with("...[folded]\"}]}"));
+        assert!(mid_snap[1].contains("...[folded]"));
+
+        // Add one more assistant + large tool result at turn 6 -> stays inside cooldown and below hard_ceiling
+        msgs.push(Message::assistant_text("a-5"));
+        msgs.push(Message {
+            role: Role::User,
+            blocks: vec![ContentBlock::ToolResult {
+                tool_use_id: "c-5".into(),
+                content: "Z".repeat(2500),
+                is_error: false,
+            }],
+        });
+        compact_messages_with_hysteresis(&mut msgs, high, hard, 6, &mut state, Some(&stats));
+        assert_eq!(state.last_fold_turn, Some(5));
+        assert_eq!(stats.snapshot().context_folds, 1);
+        for (i, snap) in mid_snap.iter().enumerate() {
+            assert_eq!(serde_json::to_string(&msgs[1 + i]).unwrap(), *snap);
+        }
+
+        // At turn 10 (cooldown elapsed), compaction triggers again cleanly
+        compact_messages_with_hysteresis(&mut msgs, high, hard, 10, &mut state, Some(&stats));
+        assert_eq!(state.last_fold_turn, Some(10));
+        assert_eq!(stats.snapshot().context_folds, 2);
+    }
+
+    struct MockSettlementProvider {
+        seen_tools: Arc<Mutex<Vec<Vec<String>>>>,
+        turn: Arc<Mutex<usize>>,
+    }
+
+    impl LlmProvider for MockSettlementProvider {
+        fn complete<'a>(
+            &'a self,
+            req: &'a LlmRequest,
+        ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+            Box::pin(async move {
+                let names: Vec<String> = req.tools.iter().map(|t| t.name.clone()).collect();
+                self.seen_tools.lock().unwrap().push(names);
+                let mut t = self.turn.lock().unwrap();
+                *t += 1;
+                if *t == 1 {
+                    Ok(LlmResponse {
+                        message: Message {
+                            role: Role::Assistant,
+                            blocks: vec![
+                                ContentBlock::ToolUse {
+                                    id: "t1".into(),
+                                    name: "Bash".into(),
+                                    input: serde_json::json!({"command":"echo bad"}),
+                                },
+                                ContentBlock::ToolUse {
+                                    id: "t2".into(),
+                                    name: "record_fact".into(),
+                                    input: serde_json::json!({"summary":"verified fact"}),
+                                },
+                            ],
+                        },
+                        usage: Usage {
+                            input_tokens: 100,
+                            output_tokens: 20,
+                            cache_read_tokens: 90,
+                        },
+                        stop_reason: "tool_use".into(),
+                    })
+                } else {
+                    Ok(LlmResponse {
+                        message: Message::assistant_text("settled"),
+                        usage: Usage {
+                            input_tokens: 120,
+                            output_tokens: 10,
+                            cache_read_tokens: 110,
+                        },
+                        stop_reason: "stop".into(),
+                    })
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn settlement_turns_preserve_tools_and_block_non_writeback_calls() {
+        let dir = std::env::temp_dir().join(format!(
+            "sg_settle_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(Storage::open(&dir, 4, 4).unwrap());
+        let task = storage
+            .create_task_full("t", "g", "", 1, &[], &[], 0, "worker")
+            .unwrap();
+        let guard = Arc::new(GuardEngine::new(storage.clone(), None).unwrap());
+        let procs = Arc::new(crate::process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(crate::shell::ShellManager::with_processes(procs.clone()));
+        let (_c_tx, c_rx) = watch::channel(false);
+        let ctx = Arc::new(ToolContext {
+            storage,
+            guard,
+            shells,
+            processes: procs,
+            http_client: reqwest::Client::new(),
+            task_id: task.id,
+            owner_node_id: None,
+            worker_name: "worker-1".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: Mutex::new(RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            cancel_rx: c_rx,
+        });
+
+        let seen_tools = Arc::new(Mutex::new(Vec::new()));
+        let prov: DynProvider = Arc::new(MockSettlementProvider {
+            seen_tools: seen_tools.clone(),
+            turn: Arc::new(Mutex::new(0)),
+        });
+        let all_tools = vec![
+            ToolDef {
+                name: "Bash".into(),
+                description: "shell".into(),
+                parameters: serde_json::json!({"type":"object"}),
+            },
+            ToolDef {
+                name: "record_fact".into(),
+                description: "fact".into(),
+                parameters: serde_json::json!({"type":"object"}),
+            },
+        ];
+        let mut msgs = vec![Message::user("start")];
+        let mut usage = Usage::default();
+        let mut final_text = String::new();
+        let opts = RunOptions::default();
+
+        run_settlement_turns(
+            &prov,
+            "sys",
+            &mut msgs,
+            &all_tools,
+            &ctx,
+            &opts,
+            &mut usage,
+            &mut final_text,
+        )
+        .await;
+
+        assert_eq!(final_text, "settled");
+        assert_eq!(usage.cache_read_tokens, 200);
+        let calls = seen_tools.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], vec!["Bash", "record_fact"]);
+        assert_eq!(calls[1], vec!["Bash", "record_fact"]);
+
+        // Verify Bash call returned synthetic error block while record_fact succeeded
+        let tool_res_msg = &msgs[3];
+        assert_eq!(tool_res_msg.blocks.len(), 2);
+        match &tool_res_msg.blocks[0] {
+            ContentBlock::ToolResult {
+                content, is_error, ..
+            } => {
+                assert!(*is_error);
+                assert!(content.contains("预算收尾轮限制"));
+            }
+            _ => panic!("expected ToolResult"),
+        }
+        match &tool_res_msg.blocks[1] {
+            ContentBlock::ToolResult { is_error, .. } => assert!(!*is_error),
+            _ => panic!("expected ToolResult"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

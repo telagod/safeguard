@@ -254,7 +254,7 @@ impl AppState {
             .flatten()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .filter(|&n| n >= 12_000)
-            .unwrap_or(48_000);
+            .unwrap_or(128_000);
         self.engine
             .token_opt()
             .apply(planner_skip, distill, dedup, fold_chars);

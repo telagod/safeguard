@@ -1068,4 +1068,131 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn compact_graph_digest_bounds_summaries_and_delta_digest_tracks_changes() {
+        let dir = temp_dir("digest_delta");
+        let st = Storage::open(&dir, 4, 4).unwrap();
+        let task = st
+            .create_task_full("t-digest", "g", "", 2, &[], &[], 0, "worker")
+            .unwrap();
+
+        let long_fact_1 = format!("fact1-{}", "A".repeat(1200));
+        let long_fact_2 = format!("fact2-{}", "B".repeat(1200));
+        let i1 = st
+            .add_exploration_node(
+                task.id,
+                safeguard_core::exploration::NodeKind::Intent,
+                "open",
+                50,
+                &format!("intent1-{}", "I".repeat(900)),
+                &serde_json::json!({}),
+                "",
+                &[],
+                safeguard_core::exploration::EdgeRel::Spawns,
+                &[],
+            )
+            .unwrap();
+        let i2 = st
+            .add_exploration_node(
+                task.id,
+                safeguard_core::exploration::NodeKind::Intent,
+                "open",
+                40,
+                "intent2 short",
+                &serde_json::json!({}),
+                "",
+                &[],
+                safeguard_core::exploration::EdgeRel::Spawns,
+                &[],
+            )
+            .unwrap();
+        let _f1 = st
+            .add_exploration_node(
+                task.id,
+                safeguard_core::exploration::NodeKind::Fact,
+                "confirmed",
+                10,
+                &long_fact_1,
+                &serde_json::json!({}),
+                "worker-1",
+                &[],
+                safeguard_core::exploration::EdgeRel::Yields,
+                &[],
+            )
+            .unwrap();
+        let _f2 = st
+            .add_exploration_node(
+                task.id,
+                safeguard_core::exploration::NodeKind::Fact,
+                "confirmed",
+                10,
+                &long_fact_2,
+                &serde_json::json!({}),
+                "worker-1",
+                &[],
+                safeguard_core::exploration::EdgeRel::Yields,
+                &[],
+            )
+            .unwrap();
+
+        let digest = st.compact_graph_digest(task.id).unwrap();
+        let open = digest["open_intents"].as_array().unwrap();
+        assert_eq!(open.len(), 2);
+        assert!(open[0]["id"].as_i64().unwrap() < open[1]["id"].as_i64().unwrap());
+        assert!(open[0]["summary"].as_str().unwrap().len() <= 360);
+
+        let facts = digest["recent_facts"].as_array().unwrap();
+        assert_eq!(facts.len(), 2);
+        assert!(facts[0]["id"].as_i64().unwrap() < facts[1]["id"].as_i64().unwrap());
+        assert!(facts[0]["summary"].as_str().unwrap().len() <= 260);
+
+        let max_nid = digest["max_node_id"].as_i64().unwrap();
+        let max_fid = digest["max_finding_id"].as_i64().unwrap();
+        let prev_intents = st.task_intent_states(task.id).unwrap();
+
+        // Advance graph: i1 -> done, new fact f3, new finding
+        st.update_node_state(i1.id, "done").unwrap();
+        let _f3 = st
+            .add_exploration_node(
+                task.id,
+                safeguard_core::exploration::NodeKind::Fact,
+                "confirmed",
+                10,
+                "new-fact-3",
+                &serde_json::json!({}),
+                "worker-1",
+                &[],
+                safeguard_core::exploration::EdgeRel::Yields,
+                &[],
+            )
+            .unwrap();
+        let _finding = st
+            .create_finding(&exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: Some(i1.id),
+                asset_id: None,
+                title: "Found token".into(),
+                severity: safeguard_core::exploration::Severity::High,
+                vuln_type: "secret".into(),
+                summary: "plain".into(),
+                evidence: serde_json::json!({}),
+            })
+            .unwrap();
+
+        let delta = st
+            .planner_delta_digest(task.id, max_nid, max_fid, &prev_intents)
+            .unwrap();
+        assert_eq!(delta.payload["new_facts"].as_array().unwrap().len(), 1);
+        assert_eq!(delta.payload["new_facts"][0]["summary"], "new-fact-3");
+        assert_eq!(delta.payload["new_findings"].as_array().unwrap().len(), 1);
+        assert_eq!(delta.payload["new_findings"][0]["title"], "Found token");
+        assert_eq!(delta.payload["changed_intents"].as_array().unwrap().len(), 1);
+        assert_eq!(delta.payload["changed_intents"][0]["id"], i1.id);
+        assert_eq!(delta.payload["changed_intents"][0]["state"], "done");
+        assert_eq!(delta.payload["open_intent_ids"], serde_json::json!([i2.id]));
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
