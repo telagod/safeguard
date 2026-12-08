@@ -743,7 +743,55 @@ mod tests {
                     last_seen INTEGER NOT NULL
                 );
                 INSERT INTO assets(kind, dedup_hash, host, port, proto_or_method, path, status_code, title, first_seen, last_seen)
-                VALUES (4, X'0102030405060708090a0b0c0d0e0f10', 'api.legacy.example', 443, 'https', '/api/v1/info', 200, 'Swagger UI', 1700000000, 1700000000);",
+                VALUES (4, X'0102030405060708090a0b0c0d0e0f10', 'api.legacy.example', 443, 'https', '/api/v1/info', 200, 'Swagger UI', 1700000000, 1700000000);
+                CREATE TABLE tasks (
+                    id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    goal TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'paused',
+                    round_no INTEGER NOT NULL DEFAULT 1,
+                    max_workers INTEGER NOT NULL DEFAULT 3,
+                    timeout_seconds INTEGER NOT NULL DEFAULT 0,
+                    deadline_at INTEGER,
+                    category_id INTEGER,
+                    llm_profile_id INTEGER,
+                    token_budget INTEGER NOT NULL DEFAULT 0,
+                    agent_key TEXT NOT NULL DEFAULT 'worker',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO tasks(id, title, goal, status, created_at, updated_at)
+                VALUES (42, 'legacy-task', 'legacy goal', 'paused', 1700000000, 1700000000);
+                CREATE TABLE activity (
+                    id INTEGER PRIMARY KEY,
+                    task_id INTEGER NOT NULL,
+                    node_id INTEGER,
+                    worker TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL,
+                    tool TEXT NOT NULL DEFAULT '',
+                    is_error INTEGER NOT NULL DEFAULT 0,
+                    summary TEXT NOT NULL DEFAULT '',
+                    detail_inline TEXT,
+                    detail_blob BLOB,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO activity(task_id, worker, kind, summary, created_at)
+                VALUES (42, 'worker-1', 'tool_use', 'legacy act', 1700000500);
+                CREATE TABLE conversations (
+                    id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '新对话',
+                    profile_id INTEGER,
+                    task_id INTEGER,
+                    agent_key TEXT NOT NULL DEFAULT 'dispatcher',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO conversations(id, title, task_id, agent_key, created_at, updated_at)
+                VALUES (7, 'legacy-conv', NULL, 'dispatcher', 1700000100, 1700000200);",
             )
             .unwrap();
         }
@@ -752,6 +800,17 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].category, safeguard_core::asset::AssetCategory::ApiService);
         assert_eq!(all[0].triage_status, "unprocessed");
+
+        let legacy_tasks = st.list_tasks().unwrap();
+        assert_eq!(legacy_tasks.len(), 1);
+        assert_eq!(legacy_tasks[0].id, 42);
+        assert!(!legacy_tasks[0].archived);
+        assert_eq!(legacy_tasks[0].last_active_at, 1700000500);
+
+        let legacy_convs = st.list_conversations_scoped(None, None, true).unwrap();
+        assert_eq!(legacy_convs.len(), 1);
+        assert_eq!(legacy_convs[0].id, 7);
+        assert!(!legacy_convs[0].archived);
 
         // Also test compact_graph_digest, planner_state_snapshot, findings_open_count & legacy cleanups
         st.with_writer(|conn| {

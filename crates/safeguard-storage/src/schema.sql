@@ -87,7 +87,6 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_tasks_archived_active ON tasks(archived, last_active_at DESC, updated_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS task_scopes (
     id      INTEGER PRIMARY KEY,
@@ -468,8 +467,6 @@ CREATE TABLE IF NOT EXISTS conversations (
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_conversations_archived_upd ON conversations(archived, updated_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_conversations_task_upd ON conversations(task_id, updated_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS conversation_messages (
     id              INTEGER PRIMARY KEY,
