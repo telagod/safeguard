@@ -901,14 +901,26 @@ impl Storage {
 
     pub fn prune_noisy_evolution_signals(&self) -> Result<usize> {
         self.with_writer(|conn| {
-            // Remove fragmented free-text `vuln:*` unmatched_verifier noise that cannot map to a deterministic HTTP verifier,
-            // while preserving structured secret signatures (`secret:*`, `secret_prefix:*`), high-noise warnings,
-            // agent capability gaps, and retest_to_verifier drafts.
+            // Remove fragmented `vuln:*` noise, web-port `service_port:*` false positives,
+            // and `secret:*` entries already handled by builtin Stage 2 Rust verifiers.
             let deleted = conn.execute(
                 "DELETE FROM evolution_signals
                  WHERE signal_kind = 'unmatched_verifier'
-                   AND signature LIKE 'vuln:%'
-                   AND status IN ('open','dismissed')",
+                   AND status IN ('open','dismissed')
+                   AND (
+                     signature LIKE 'vuln:%'
+                     OR signature LIKE 'service_port:%'
+                     OR signature IN (
+                       'secret:openai',
+                       'secret:anthropic',
+                       'secret:openrouter',
+                       'secret:deepseek',
+                       'secret:gemini',
+                       'secret:azure_openai',
+                       'secret:github_pat',
+                       'secret:gitlab_pat'
+                     )
+                   )",
                 [],
             )?;
             Ok(deleted)

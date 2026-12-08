@@ -479,9 +479,12 @@ impl VerificationDispatcher {
     }
 
     fn emit_unmatched_signal(&self, ctx: &CandidateContext) {
+        // Skip signaling if a builtin verifier already handles this finding type.
+        if select_builtin_verifier(&self.storage, ctx).is_some() {
+            return;
+        }
         // Strict Signal Hygiene: only emit `unmatched_verifier` for concrete, machine-verifiable
-        // credential formats or non-HTTP service ports. Never pollute the radar with generic
-        // free-text vulnerability labels (e.g. `vuln:information_disclosure`, `vuln:account_takeover`).
+        // credential formats or known non-HTTP infrastructure ports (without an HTTP base_url).
         let sig = if let Some(ref sk) = ctx.secret_kind {
             format!("secret:{sk}")
         } else if let Some(ref s) = ctx.secret {
@@ -495,8 +498,43 @@ impl VerificationDispatcher {
             } else {
                 return;
             }
-        } else if let Some(port) = ctx.target_port
-            && !matches!(port, 80 | 443 | 8080 | 8443)
+        } else if ctx.base_url.is_none()
+            && let Some(port) = ctx.target_port
+            && matches!(
+                port,
+                21 | 22
+                    | 23
+                    | 25
+                    | 110
+                    | 143
+                    | 389
+                    | 445
+                    | 873
+                    | 1080
+                    | 1433
+                    | 1521
+                    | 1883
+                    | 2049
+                    | 2181
+                    | 2375
+                    | 2376
+                    | 3306
+                    | 3389
+                    | 4222
+                    | 5432
+                    | 5672
+                    | 5900
+                    | 6333
+                    | 6379
+                    | 6443
+                    | 8883
+                    | 9092
+                    | 9200
+                    | 10250
+                    | 11211
+                    | 11434
+                    | 27017
+            )
         {
             format!("service_port:{port}")
         } else {

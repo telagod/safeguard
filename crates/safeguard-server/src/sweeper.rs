@@ -2,7 +2,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream::{self, StreamExt};
-use safeguard_agent::evolution::{analyze_and_propose, run_evolution_hygiene};
+use safeguard_agent::evolution::{
+    analyze_and_propose_report, repair_corrupted_custom_scripts, run_evolution_hygiene,
+};
 use safeguard_agent::retester::run_finding_retest;
 use safeguard_core::exploration::{FindingLiveness, FindingStage, Severity};
 use safeguard_storage::Storage;
@@ -74,6 +76,7 @@ impl EvolutionJobTracker {
             st.finished_at = Some(Storage::now_ts());
             let _ = Self::persist_raw(storage, &st);
         }
+        let _ = repair_corrupted_custom_scripts(storage);
         Self {
             running: AtomicBool::new(false),
             status: Mutex::new(st),
@@ -189,7 +192,7 @@ impl EvolutionJobTracker {
 
             // Stage 2: Portfolio Architect synthesis
             let provider = state.engine.provider_for_task(task_id.unwrap_or(0));
-            let res = analyze_and_propose(
+            let res = analyze_and_propose_report(
                 &state.storage,
                 &state.cfg.skill_dir,
                 provider.as_ref(),
@@ -198,26 +201,39 @@ impl EvolutionJobTracker {
             .await;
 
             match res {
-                Ok(created) => {
-                    let ids: Vec<i64> = created.iter().map(|p| p.id).collect();
+                Ok(rep) => {
+                    let ids: Vec<i64> = rep.created.iter().map(|p| p.id).collect();
                     let cnt = ids.len();
                     state.invalidate_summary_cache();
                     tracker.update_and_persist(&state.storage, |s| {
                         s.running = false;
-                        s.phase = "completed".into();
                         s.progress_pct = 100;
                         s.finished_at = Some(Storage::now_ts());
                         s.created_count = cnt;
                         s.created_ids = ids;
-                        s.error = None;
-                        s.message = if cnt > 0 {
-                            format!(
-                                "智能诊断完成：新生成 {} 条高价值提案（可点击「一键全部采纳」生效）",
-                                cnt
-                            )
+                        if let Some(ref err) = rep.llm_error {
+                            s.error = Some(err.clone());
+                            if cnt == 0 {
+                                s.phase = "failed".into();
+                                s.message = format!("智能诊断失败：{err}");
+                            } else {
+                                s.phase = "completed".into();
+                                s.message = format!(
+                                    "LLM 合成降级，已按兜底规则生成 {cnt} 条提案（可点击「一键全部采纳」生效）"
+                                );
+                            }
                         } else {
-                            "智能诊断完成：当前 Skill / 验证器 / 脚本均已收敛，暂无新增冗余提案".into()
-                        };
+                            s.phase = "completed".into();
+                            s.error = None;
+                            s.message = if cnt > 0 {
+                                format!(
+                                    "智能诊断完成：新生成 {cnt} 条高价值提案（可点击「一键全部采纳」生效）"
+                                )
+                            } else {
+                                "智能诊断完成：当前 Skill / 验证器 / 脚本均已收敛，暂无新增冗余提案"
+                                    .into()
+                            };
+                        }
                     });
                 }
                 Err(err) => {

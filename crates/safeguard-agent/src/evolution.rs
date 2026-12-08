@@ -44,6 +44,143 @@ pub struct HygieneReport {
     pub zombie_scripts_detected: usize,
 }
 
+const YAML_VERIFIER_SCHEMA_HINT: &str = "\
+`after_text` 为 YAML 验证器时必须严格符合以下 Schema：\n\
+```yaml\n\
+id: unique_snake_case_id\n\
+name: Human Readable Name\n\
+domain: ai-llm|cloud-iam|web-api|data-infra|net-iot|general\n\
+description: One-line summary\n\
+match:\n\
+  secret_regex: \"optional-regex\" # 或 target_regex / vuln_types / keywords\n\
+  requires_secret: true\n\
+  requires_base_url: false\n\
+steps:\n\
+  - id: probe\n\
+    method: GET # 仅 GET|POST|HEAD|OPTIONS\n\
+    url: \"https://api.example.com/v1/auth\" # 或 \"{{base_url}}/path\"\n\
+    headers:\n\
+      Authorization: \"Bearer {{secret}}\"\n\
+    timeout_secs: 8\n\
+classify:\n\
+  - when: \"steps.probe.status == 401\"\n\
+    liveness: revoked\n\
+    value_tier: P3\n\
+    summary: \"Invalid or revoked token\"\n\
+  - when: \"steps.probe.status == 200\"\n\
+    liveness: live\n\
+    value_tier: P1\n\
+    summary: \"Active verified credential or endpoint\"\n\
+```";
+
+fn strip_leading_pipefail_lines(body: &str) -> (usize, &str) {
+    let mut rest = body;
+    let mut removed = 0usize;
+    loop {
+        let trimmed_line = rest.lines().next().map(str::trim).unwrap_or("");
+        if matches!(trimmed_line, "set -o pipefail" | "set -euo pipefail")
+            && let Some(idx) = rest.find('\n')
+        {
+            rest = &rest[idx + 1..];
+            removed += 1;
+            continue;
+        }
+        break;
+    }
+    (removed, rest)
+}
+
+pub fn effective_shebang(body: &str) -> Option<&str> {
+    let (_, after) = strip_leading_pipefail_lines(body);
+    let first = after.trim_start().lines().next()?;
+    first.starts_with("#!").then_some(first)
+}
+
+pub fn is_python_script(language: &str, body: &str) -> bool {
+    let lang = language.trim();
+    lang.eq_ignore_ascii_case("python")
+        || lang.eq_ignore_ascii_case("py")
+        || effective_shebang(body).is_some_and(|s| s.to_ascii_lowercase().contains("python"))
+}
+
+pub fn repair_corrupted_pipefail_shebang(body: &str) -> Option<String> {
+    let (removed, rest) = strip_leading_pipefail_lines(body);
+    let trimmed_rest = rest.trim_start();
+    if trimmed_rest.starts_with("#!") && removed > 0 {
+        let mut lines = trimmed_rest.lines();
+        let shebang = lines.next().unwrap_or_default();
+        let tail = lines.collect::<Vec<_>>().join("\n");
+        let is_bash = shebang.to_ascii_lowercase().contains("bash");
+        let has_pipefail_after = trimmed_rest
+            .lines()
+            .skip(1)
+            .take(5)
+            .any(|l| matches!(l.trim(), "set -o pipefail" | "set -euo pipefail"));
+        let mut out = if is_bash && !has_pipefail_after {
+            if tail.is_empty() {
+                format!("{shebang}\nset -o pipefail")
+            } else {
+                format!("{shebang}\nset -o pipefail\n{tail}")
+            }
+        } else if tail.is_empty() {
+            shebang.to_string()
+        } else {
+            format!("{shebang}\n{tail}")
+        };
+        if body.ends_with('\n') && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        return Some(out);
+    }
+    if removed >= 2 {
+        let mut out = format!("set -o pipefail\n{rest}");
+        if body.ends_with('\n') && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        return Some(out);
+    }
+    None
+}
+
+pub fn harden_shell_script(body: &str, language: &str) -> Option<String> {
+    let repaired = repair_corrupted_pipefail_shebang(body);
+    let working = repaired.as_deref().unwrap_or(body);
+    if is_python_script(language, working) {
+        return repaired;
+    }
+    let lang = language.trim();
+    if lang.eq_ignore_ascii_case("sh")
+        || effective_shebang(working)
+            .is_some_and(|s| s.ends_with("/sh") || s.split_whitespace().last() == Some("sh"))
+    {
+        return repaired;
+    }
+    if working
+        .lines()
+        .take(8)
+        .any(|l| l.trim().contains("pipefail") || l.trim().starts_with("set -euo pipefail"))
+    {
+        return repaired;
+    }
+    let trimmed = working.trim_start();
+    let mut out = if trimmed.starts_with("#!") {
+        let mut lines = trimmed.lines();
+        let shebang = lines.next().unwrap_or_default();
+        let tail = lines.collect::<Vec<_>>().join("\n");
+        if tail.is_empty() {
+            format!("{shebang}\nset -o pipefail")
+        } else {
+            format!("{shebang}\nset -o pipefail\n{tail}")
+        }
+    } else {
+        format!("set -o pipefail\n{working}")
+    };
+    if body.ends_with('\n') && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
+}
+
 /// Detect auto-generated hollow/stub skills that bloat the prompt without adding real value.
 fn is_hollow_or_stub_skill(skill_dir: &Path, meta: &SkillMeta) -> Option<&'static str> {
     if PROTECTED_CORE_SKILLS.contains(&meta.name.as_str()) {
@@ -65,12 +202,52 @@ fn is_hollow_or_stub_skill(skill_dir: &Path, meta: &SkillMeta) -> Option<&'stati
     None
 }
 
+/// Auto-repair corrupted shebangs (leading `set -o pipefail` before `#!...`) and mismatched `python` language metadata.
+pub fn repair_corrupted_custom_scripts(storage: &Storage) -> usize {
+    let scripts = storage.list_custom_tools().unwrap_or_default();
+    let mut fixed = 0usize;
+    for sc in &scripts {
+        let repaired_body = repair_corrupted_pipefail_shebang(&sc.script_body);
+        let working_body = repaired_body.as_deref().unwrap_or(&sc.script_body);
+        let fixed_lang = if is_python_script(&sc.language, working_body)
+            && !sc.language.eq_ignore_ascii_case("python")
+        {
+            Some("python".to_string())
+        } else {
+            None
+        };
+        if repaired_body.is_some() || fixed_lang.is_some() {
+            if let Err(e) = storage.save_custom_tool(&SaveCustomTool {
+                key: sc.key.clone(),
+                name: sc.name.clone(),
+                description: sc.description.clone(),
+                command_template: sc.command_template.clone(),
+                params_schema_json: sc.params_schema_json.clone(),
+                enabled: sc.enabled,
+                timeout_seconds: sc.timeout_seconds,
+                category: sc.category.clone(),
+                language: fixed_lang.unwrap_or_else(|| sc.language.clone()),
+                script_body: working_body.to_string(),
+                tags: sc.tags.clone(),
+                source: sc.source.clone(),
+            }) {
+                tracing::warn!(script = %sc.key, error = %e, "failed auto-repairing custom script");
+            } else {
+                fixed += 1;
+                tracing::info!(script = %sc.key, "auto-repaired custom script shebang/language");
+            }
+        }
+    }
+    fixed
+}
+
 /// Run anti-bloat hygiene: prune noisy `vuln:*` signals and generate `skill_prune` / `script_prune`
 /// proposals for hollow stub skills and zombie unused scripts.
 pub fn run_evolution_hygiene(storage: &Storage, skill_dir: &Path) -> Result<HygieneReport, String> {
     let noisy_signals_pruned = storage
         .prune_noisy_evolution_signals()
         .map_err(|e| e.to_string())?;
+    let _ = repair_corrupted_custom_scripts(storage);
 
     let skills = load_skills(skill_dir);
     let scripts = storage.list_custom_tools().unwrap_or_default();
@@ -149,18 +326,98 @@ pub fn run_evolution_hygiene(storage: &Storage, skill_dir: &Path) -> Result<Hygi
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct EvolutionAnalyzeReport {
+    pub created: Vec<EvolutionProposal>,
+    pub llm_error: Option<String>,
+}
+
+fn collect_deterministic_fallback_candidates(
+    tool_stats: &[safeguard_storage::platform_ext::ToolStatRow],
+    scripts: &[safeguard_storage::orchestration_ext::CustomTool],
+    missing_skills: &[safeguard_storage::orchestration_ext::MissingSkillRow],
+    existing_skill_names: &HashSet<String>,
+    task_id: Option<i64>,
+) -> Vec<(NewEvolutionProposal, Option<i64>)> {
+    let mut candidates = Vec::new();
+    for st in tool_stats {
+        if st.total_calls >= 4
+            && st.error_calls * 2 >= st.total_calls
+            && let Some(script_key) = st.tool.strip_prefix("custom__")
+            && let Some(cur) = scripts.iter().find(|s| s.key == script_key)
+        {
+            let improved_body = if cur.script_body.trim().is_empty() {
+                format!("set -euo pipefail\n{}", cur.command_template)
+            } else if let Some(hardened) = harden_shell_script(&cur.script_body, &cur.language) {
+                hardened
+            } else {
+                continue;
+            };
+            candidates.push((
+                NewEvolutionProposal {
+                    kind: "script_improve".into(),
+                    target_key: script_key.to_string(),
+                    title: format!("加固高失败率脚本 `{script_key}`"),
+                    rationale: format!(
+                        "脚本 `{script_key}` 最近 {} 次调用失败 {} 次，建议增加参数校验与容错退出码。",
+                        st.total_calls, st.error_calls
+                    ),
+                    evidence: json!({ "total": st.total_calls, "errors": st.error_calls }),
+                    before_text: if cur.script_body.is_empty() {
+                        cur.command_template.clone()
+                    } else {
+                        cur.script_body.clone()
+                    },
+                    after_text: improved_body,
+                    payload: json!({ "key": script_key }),
+                    source_task_id: task_id,
+                },
+                None,
+            ));
+        }
+    }
+    for ms in missing_skills.iter().take(2) {
+        let clean_name = sanitize_key(&ms.name);
+        if clean_name.is_empty() || existing_skill_names.contains(&clean_name) {
+            continue;
+        }
+        candidates.push((
+            NewEvolutionProposal {
+                kind: "skill_create".into(),
+                target_key: clean_name.clone(),
+                title: format!("补充高频缺失 Skill：{clean_name}"),
+                rationale: format!(
+                    "Agent 在任务中主动请求 `{}` 共 {} 次但不存在。",
+                    ms.name, ms.hit_count
+                ),
+                evidence: json!({ "missing_skill": ms.name, "hit_count": ms.hit_count }),
+                before_text: String::new(),
+                after_text: format!(
+                    "---\nname: {clean_name}\ndomain: general\ndescription: 针对 {clean_name} 场景的标准化探测与验证指南\n---\n\n\
+                     # {clean_name}\n\n\
+                     1. 优先调用内置纯 Rust 工具与 `run_verifier` 验证目标。\n\
+                     2. 使用短超时命令采集真实响应并保留 `proof_traffic_id`。\n"
+                ),
+                payload: json!({ "name": clean_name }),
+                source_task_id: task_id,
+            },
+            None,
+        ));
+    }
+    candidates
+}
+
 /// Smart Portfolio Evolution Architect:
 /// 1) Auto-cleans noisy `vuln:*` signals & detects bloated/hollow skills/scripts first.
 /// 2) Feeds the COMPLETE inventory (existing skills, verifiers, scripts, tool stats, top denoised radar signals)
 ///    into one holistic LLM review with strict Patch-First / Anti-Bloat rules.
-/// 3) Never dumps boilerplate stub skills or fake `GET {{base_url}}/` YAML fallbacks.
-pub async fn analyze_and_propose(
+/// 3) Degrades gracefully to deterministic fallback on LLM failures while reporting `llm_error`.
+pub async fn analyze_and_propose_report(
     storage: &Arc<Storage>,
     skill_dir: &Path,
     provider: Option<&DynProvider>,
     task_id: Option<i64>,
-) -> Result<Vec<EvolutionProposal>, String> {
-    // Step 1: Prune noisy `vuln:*` signals first so the architect sees clean signal
+) -> Result<EvolutionAnalyzeReport, String> {
     let _ = storage.prune_noisy_evolution_signals();
 
     let tool_stats = storage.tool_call_stats().unwrap_or_default();
@@ -181,8 +438,8 @@ pub async fn analyze_and_propose(
         .collect();
 
     let mut candidates: Vec<(NewEvolutionProposal, Option<i64>)> = Vec::new();
+    let mut llm_error: Option<String> = None;
 
-    // Step 2: Anti-bloat pruning comes FIRST (keep skills & scripts lean!)
     for sk in &existing_skills {
         if let Some(reason) = is_hollow_or_stub_skill(skill_dir, sk) {
             let body = read_skill_body(skill_dir, &sk.name).unwrap_or_default();
@@ -203,9 +460,8 @@ pub async fn analyze_and_propose(
         }
     }
 
-    // Step 3: Holistic LLM Portfolio Architect (inspects ALL existing skills + verifiers + scripts + signals!)
     if let Some(prov) = provider {
-        if let Some(llm_props) = try_llm_portfolio_proposals(
+        match try_llm_portfolio_proposals(
             prov,
             storage,
             skill_dir,
@@ -219,83 +475,31 @@ pub async fn analyze_and_propose(
         )
         .await
         {
-            candidates.extend(llm_props);
-        }
-    } else {
-        // Offline / no-LLM deterministic checks ONLY for genuinely concrete high-signal issues:
-        // a) High-failure custom scripts -> script_improve
-        for st in &tool_stats {
-            if st.total_calls >= 4
-                && st.error_calls * 2 >= st.total_calls
-                && let Some(script_key) = st.tool.strip_prefix("custom__")
-                && let Some(cur) = scripts.iter().find(|s| s.key == script_key)
-            {
-                let improved_body = if cur.script_body.is_empty() {
-                    format!("set -euo pipefail\n{}", cur.command_template)
-                } else {
-                    format!(
-                        "set -o pipefail\n{}\n# 进化建议：增加超时与空参数兜底",
-                        cur.script_body
-                    )
-                };
-                candidates.push((
-                    NewEvolutionProposal {
-                        kind: "script_improve".into(),
-                        target_key: script_key.to_string(),
-                        title: format!("加固高失败率脚本 `{script_key}`"),
-                        rationale: format!(
-                            "脚本 `{script_key}` 最近 {} 次调用失败 {} 次，建议增加参数校验与容错退出码。",
-                            st.total_calls, st.error_calls
-                        ),
-                        evidence: json!({ "total": st.total_calls, "errors": st.error_calls }),
-                        before_text: if cur.script_body.is_empty() {
-                            cur.command_template.clone()
-                        } else {
-                            cur.script_body.clone()
-                        },
-                        after_text: improved_body,
-                        payload: json!({ "key": script_key }),
-                        source_task_id: task_id,
-                    },
-                    None,
+            Ok(llm_props) => candidates.extend(llm_props),
+            Err(err) => {
+                llm_error = Some(err);
+                candidates.extend(collect_deterministic_fallback_candidates(
+                    &tool_stats,
+                    &scripts,
+                    &missing_skills,
+                    &existing_skill_names,
+                    task_id,
                 ));
             }
         }
-        // b) Explicitly requested missing skills
-        for ms in missing_skills.iter().take(2) {
-            let clean_name = sanitize_key(&ms.name);
-            if clean_name.is_empty() || existing_skill_names.contains(&clean_name) {
-                continue;
-            }
-            candidates.push((
-                NewEvolutionProposal {
-                    kind: "skill_create".into(),
-                    target_key: clean_name.clone(),
-                    title: format!("补充高频缺失 Skill：{clean_name}"),
-                    rationale: format!(
-                        "Agent 在任务中主动请求 `{}` 共 {} 次但不存在。",
-                        ms.name, ms.hit_count
-                    ),
-                    evidence: json!({ "missing_skill": ms.name, "hit_count": ms.hit_count }),
-                    before_text: String::new(),
-                    after_text: format!(
-                        "---\nname: {clean_name}\ndomain: general\ndescription: 针对 {clean_name} 场景的标准化探测与验证指南\n---\n\n\
-                         # {clean_name}\n\n\
-                         1. 优先调用内置纯 Rust 工具与 `run_verifier` 验证目标。\n\
-                         2. 使用短超时命令采集真实响应并保留 `proof_traffic_id`。\n"
-                    ),
-                    payload: json!({ "name": clean_name }),
-                    source_task_id: task_id,
-                },
-                None,
-            ));
-        }
+    } else {
+        candidates.extend(collect_deterministic_fallback_candidates(
+            &tool_stats,
+            &scripts,
+            &missing_skills,
+            &existing_skill_names,
+            task_id,
+        ));
     }
 
     let mut created = Vec::new();
     let mut seen = pending_existing;
     for (cand, source_sig_id) in candidates {
-        // Strict quality gate: validate YAML verifiers before storing
         if matches!(cand.kind.as_str(), "verifier_create" | "verifier_improve")
             && parse_and_validate_yaml_verifier(&cand.after_text).is_err()
         {
@@ -315,7 +519,18 @@ pub async fn analyze_and_propose(
             break;
         }
     }
-    Ok(created)
+    Ok(EvolutionAnalyzeReport { created, llm_error })
+}
+
+pub async fn analyze_and_propose(
+    storage: &Arc<Storage>,
+    skill_dir: &Path,
+    provider: Option<&DynProvider>,
+    task_id: Option<i64>,
+) -> Result<Vec<EvolutionProposal>, String> {
+    analyze_and_propose_report(storage, skill_dir, provider, task_id)
+        .await
+        .map(|r| r.created)
 }
 
 /// Convert a single Evolution Radar signal into a smart, Patch-First proposal.
@@ -394,18 +609,22 @@ async fn build_smart_proposal_for_signal(
         .collect();
 
     // 1. With LLM configured: let the Architect choose the smartest non-bloating action!
+    let mut llm_failure: Option<String> = None;
     if let Some(prov) = provider {
         let primary_skill = domain_skills.first().copied();
         let primary_skill_body = primary_skill
             .and_then(|s| read_skill_body(skill_dir, &s.name).ok())
             .unwrap_or_default();
 
-        let sys = "你是 Safeguard 自我进化架构师。针对单条进化雷达信号，结合当前领域已有 Skill 与 Verifier 清单，产出**1 条最精准、零废话、防膨胀**的改进提案。\n\
-                   【防膨胀铁律】：\n\
-                   1. 若信号是具体 Key/服务形态且可用 HTTP 只读探测验活：输出 `verifier_create`（或 `verifier_improve`），`after_text` 必须是严格合法的纯 YAML Verifier（含 id/name/domain/description/match/steps/classify，method 仅限 GET/POST/HEAD/OPTIONS，url 以 http://、https:// 或 {{base_url}} 开头）。\n\
-                   2. 若信号是高死链率或方法论缺口，且该领域已有核心 Skill：**必须优先输出 `skill_improve`** 在现有 Skill 正文上增量补强，严禁新建重复碎片 Skill！\n\
-                   3. 仅返回单个 JSON 对象（不要 markdown 包裹）：\n\
-                      {\"kind\":\"verifier_create|verifier_improve|skill_improve|prompt_improve|skill_create\",\"target_key\":\"...\",\"title\":\"...\",\"rationale\":\"...\",\"after_text\":\"...\",\"payload\":{}}";
+        let sys = format!(
+            "你是 Safeguard 自我进化架构师。针对单条进化雷达信号，结合当前领域已有 Skill 与 Verifier 清单，产出**1 条最精准、零废话、防膨胀**的改进提案。\n\
+             【防膨胀铁律】：\n\
+             1. 若信号是具体 Key/服务形态且可用 HTTP 只读探测验活：输出 `verifier_create`（或 `verifier_improve`），`after_text` 必须是严格合法的纯 YAML Verifier。\n\
+             {YAML_VERIFIER_SCHEMA_HINT}\n\
+             2. 若信号是高死链率或方法论缺口，且该领域已有核心 Skill：**必须优先输出 `skill_improve`** 在现有 Skill 正文上增量补强，严禁新建重复碎片 Skill！\n\
+             3. 仅返回单个 JSON 对象（不要 markdown 包裹）：\n\
+                {{\"kind\":\"verifier_create|verifier_improve|skill_improve|script_create|script_improve|prompt_improve|skill_create\",\"target_key\":\"...\",\"title\":\"...\",\"rationale\":\"...\",\"after_text\":\"...\",\"payload\":{{}}}}"
+        );
 
         let prompt = json!({
             "signal": {
@@ -431,96 +650,177 @@ async fn build_smart_proposal_for_signal(
         .to_string();
 
         let req = LlmRequest {
-            system: sys.into(),
+            system: sys,
             messages: vec![Message::user(prompt)],
             tools: Vec::new(),
-            max_tokens: Some(1800),
+            max_tokens: None,
             session_id: Some(format!("evo-smart-sig-{}", sig.id)),
         };
 
-        if let Ok(resp) = prov.complete(&req).await {
-            let raw = resp.message.text();
-            if let Some(obj) = extract_json_object(&raw)
-                && let Some(kind) = obj.get("kind").and_then(|v| v.as_str())
-                && let Some(title) = obj.get("title").and_then(|v| v.as_str())
-                && let Some(after_raw) = obj.get("after_text").and_then(|v| v.as_str())
-            {
-                let after_text = if matches!(kind, "verifier_create" | "verifier_improve") {
-                    strip_code_fences(after_raw)
-                } else {
-                    after_raw.trim().to_string()
+        match prov.complete(&req).await {
+            Err(e) => {
+                tracing::warn!(signal_id = sig.id, error = %e, "propose_from_signal LLM call failed");
+                llm_failure = Some(format!("LLM 调用失败: {e}"));
+            }
+            Ok(resp) => {
+                let raw = resp.message.text();
+                let Some(obj) = extract_json_object(&raw) else {
+                    let preview: String = raw.chars().take(220).collect();
+                    tracing::warn!(signal_id = sig.id, preview = %preview, "propose_from_signal returned non-JSON output");
+                    llm_failure = Some("LLM 未返回合法 JSON 对象".into());
+                    // fall through to Patch-First fallback / explicit error
+                    return finalize_or_fallback_signal(
+                        skill_dir,
+                        domain,
+                        domain_skills.first().copied(),
+                        sig,
+                        llm_failure,
+                    );
                 };
-                let valid = if matches!(kind, "verifier_create" | "verifier_improve") {
-                    parse_and_validate_yaml_verifier(&after_text).is_ok()
+                let kind = obj.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                let title = obj.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let after_raw = obj.get("after_text").and_then(|v| v.as_str()).unwrap_or("");
+                if title.trim().is_empty() || after_raw.trim().is_empty() {
+                    llm_failure = Some("LLM 返回提案缺少 title 或 after_text".into());
+                } else if !matches!(
+                    kind,
+                    "verifier_create"
+                        | "verifier_improve"
+                        | "skill_improve"
+                        | "skill_create"
+                        | "script_create"
+                        | "script_improve"
+                        | "prompt_improve"
+                ) {
+                    llm_failure = Some(format!("LLM 返回不支持的提案类型: `{kind}`"));
                 } else {
-                    after_text.len() >= 80
-                };
-                if valid
-                    && matches!(
-                        kind,
-                        "verifier_create"
-                            | "verifier_improve"
-                            | "skill_improve"
-                            | "skill_create"
-                            | "prompt_improve"
-                    )
-                {
-                    let target_key = if matches!(kind, "verifier_create" | "verifier_improve") {
-                        parse_and_validate_yaml_verifier(&after_text)
-                            .map(|s| s.id)
-                            .unwrap_or_else(|_| {
-                                sanitize_key(
-                                    obj.get("target_key")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or(""),
-                                )
-                            })
-                    } else {
-                        sanitize_key(
-                            obj.get("target_key")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or(primary_skill.map(|s| s.name.as_str()).unwrap_or("")),
-                        )
-                    };
-                    let before_text = if kind == "skill_improve" {
-                        read_skill_body(skill_dir, &target_key).unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    let mut payload = obj.get("payload").cloned().unwrap_or_else(|| json!({}));
-                    if let Some(m) = payload.as_object_mut() {
-                        m.insert("source_signal_id".into(), json!(sig.id));
-                        m.insert("domain".into(), json!(domain));
+                    let mut after_text =
+                        if matches!(kind, "verifier_create" | "verifier_improve") {
+                            strip_code_fences(after_raw)
+                        } else {
+                            after_raw.trim().to_string()
+                        };
+                    let mut valid = true;
+                    if matches!(kind, "verifier_create" | "verifier_improve") {
+                        if let Err(yaml_err) = parse_and_validate_yaml_verifier(&after_text) {
+                            // 1-shot YAML self-repair attempt
+                            if let Some(repaired_yaml) =
+                                try_repair_verifier_yaml(prov, sig.id, &after_text, &yaml_err).await
+                            {
+                                after_text = repaired_yaml;
+                            } else {
+                                tracing::warn!(
+                                    signal_id = sig.id,
+                                    error = %yaml_err,
+                                    "verifier YAML validation failed even after repair"
+                                );
+                                llm_failure = Some(format!("YAML Verifier 校验失败: {yaml_err}"));
+                                valid = false;
+                            }
+                        }
+                    } else if after_text.len() < 40 {
+                        llm_failure = Some("提案正文过短（< 40 字符）".into());
+                        valid = false;
                     }
-                    return Ok(NewEvolutionProposal {
-                        kind: kind.to_string(),
-                        target_key,
-                        title: title.trim().to_string(),
-                        rationale: obj
-                            .get("rationale")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(&sig.suggested_direction)
-                            .to_string(),
-                        evidence: json!({
-                            "source_signal_id": sig.id,
-                            "signal_kind": sig.signal_kind,
-                            "signature": sig.signature,
-                            "hit_count": sig.hit_count,
-                            "synthesized_by": "llm_portfolio_architect",
-                        }),
-                        before_text,
-                        after_text,
-                        payload,
-                        source_task_id: sig.sample_task_id,
-                    });
+
+                    if valid {
+                        let target_key = if matches!(kind, "verifier_create" | "verifier_improve") {
+                            parse_and_validate_yaml_verifier(&after_text)
+                                .map(|s| s.id)
+                                .unwrap_or_else(|_| {
+                                    sanitize_key(
+                                        obj.get("target_key")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or(""),
+                                    )
+                                })
+                        } else {
+                            sanitize_key(
+                                obj.get("target_key")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(primary_skill.map(|s| s.name.as_str()).unwrap_or("")),
+                            )
+                        };
+                        let before_text = if kind == "skill_improve" {
+                            read_skill_body(skill_dir, &target_key).unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        let mut payload =
+                            obj.get("payload").cloned().unwrap_or_else(|| json!({}));
+                        if let Some(m) = payload.as_object_mut() {
+                            m.insert("source_signal_id".into(), json!(sig.id));
+                            m.insert("domain".into(), json!(domain));
+                        }
+                        return Ok(NewEvolutionProposal {
+                            kind: kind.to_string(),
+                            target_key,
+                            title: title.trim().to_string(),
+                            rationale: obj
+                                .get("rationale")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&sig.suggested_direction)
+                                .to_string(),
+                            evidence: json!({
+                                "source_signal_id": sig.id,
+                                "signal_kind": sig.signal_kind,
+                                "signature": sig.signature,
+                                "hit_count": sig.hit_count,
+                                "synthesized_by": "llm_portfolio_architect",
+                            }),
+                            before_text,
+                            after_text,
+                            payload,
+                            source_task_id: sig.sample_task_id,
+                        });
+                    }
                 }
             }
         }
     }
 
-    // 2. Patch-First fallback (NO stub creation!): only patch an existing canonical domain skill if one exists
+    finalize_or_fallback_signal(
+        skill_dir,
+        domain,
+        domain_skills.first().copied(),
+        sig,
+        llm_failure,
+    )
+}
+
+async fn try_repair_verifier_yaml(
+    prov: &DynProvider,
+    signal_id: i64,
+    bad_yaml: &str,
+    validation_err: &str,
+) -> Option<String> {
+    let req = LlmRequest {
+        system: format!(
+            "你是 YAML Verifier 修复器。下面这份声明式 YAML Verifier 校验未通过，请仅输出修复后的纯 YAML 正文（不要 markdown 代码块或额外解释）：\n{YAML_VERIFIER_SCHEMA_HINT}"
+        ),
+        messages: vec![Message::user(format!(
+            "校验错误信息：{validation_err}\n\n原始 YAML 草案：\n{bad_yaml}"
+        ))],
+        tools: Vec::new(),
+        max_tokens: None,
+        session_id: Some(format!("evo-yaml-repair-{signal_id}")),
+    };
+    let resp = prov.complete(&req).await.ok()?;
+    let candidate = strip_code_fences(&resp.message.text());
+    parse_and_validate_yaml_verifier(&candidate).ok()?;
+    Some(candidate)
+}
+
+fn finalize_or_fallback_signal(
+    skill_dir: &Path,
+    domain: &str,
+    target_skill: Option<&SkillMeta>,
+    sig: &EvolutionSignal,
+    llm_failure: Option<String>,
+) -> Result<NewEvolutionProposal, String> {
+    // Patch-First deterministic fallback (NO stub creation!) when an existing canonical domain skill applies
     if sig.signal_kind == "high_noise_detector"
-        && let Some(target_sk) = domain_skills.first()
+        && let Some(target_sk) = target_skill
     {
         let cur = read_skill_body(skill_dir, &target_sk.name).unwrap_or_default();
         let addendum = format!(
@@ -548,10 +848,14 @@ async fn build_smart_proposal_for_signal(
         }
     }
 
-    Err(format!(
-        "方向 #{}（{}）需要激活 LLM 模型进行智能方案合成，或该方向无须新建冗余文件（已开启防膨胀拦截）",
-        sig.id, sig.signature
-    ))
+    if let Some(reason) = llm_failure {
+        Err(format!("方向 #{}（{}）合成失败：{reason}", sig.id, sig.signature))
+    } else {
+        Err(format!(
+            "方向 #{}（{}）需要激活 LLM 模型进行智能方案合成，或该方向无须新建冗余文件（已开启防膨胀拦截）",
+            sig.id, sig.signature
+        ))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -566,14 +870,17 @@ async fn try_llm_portfolio_proposals(
     missing_skills: &[safeguard_storage::orchestration_ext::MissingSkillRow],
     open_signals: &[EvolutionSignal],
     task_id: Option<i64>,
-) -> Option<Vec<(NewEvolutionProposal, Option<i64>)>> {
-    let sys = "你是 Safeguard 首席自我进化架构师。你将审视平台当前的全部 Skills、纯 Rust/YAML Verifiers、复用脚本与进化雷达信号，给出 **2~4 条含金量最高、零废话的演进提案**。\n\
-               【核心原则（严控膨胀）】：\n\
-               1. **优先修补现有资产（Patch-First）**：若某领域已有核心 Skill（如 `ai-key-valuation`、`api-recon`），优先使用 `skill_improve` 增量增强，严禁为同类问题再造碎片 Skill。\n\
-               2. **主动清理冗余（Prune-First）**：若发现重复/重叠/空洞 Skill 或 0 次调用的僵尸脚本，果断输出 `skill_prune` 或 `script_prune`。\n\
-               3. **优先沉淀 0-Token YAML Verifier**：对高频 `secret:*` / 明确 HTTP 探测缺口，输出严格合法的 `verifier_create`（YAML 含 id/name/domain/description/match/steps/classify，method 仅限 GET/POST/HEAD/OPTIONS，url 以 http://、https:// 或 {{base_url}} 开头）。\n\
-               4. 若某提案解决了一条雷达信号，必须在 `source_signal_id` 字段填入该信号 ID 以便审批后自动闭环。\n\
-               只返回 JSON 数组：[{\"kind\":\"verifier_create|verifier_improve|skill_improve|skill_prune|script_prune|prompt_improve|skill_create|workflow_tune\",\"target_key\":\"...\",\"title\":\"...\",\"rationale\":\"...\",\"source_signal_id\":null,\"after_text\":\"...\",\"payload\":{}}]";
+) -> Result<Vec<(NewEvolutionProposal, Option<i64>)>, String> {
+    let sys = format!(
+        "你是 Safeguard 首席自我进化架构师。你将审视平台当前的全部 Skills、纯 Rust/YAML Verifiers、复用脚本与进化雷达信号，给出 **0~4 条含金量最高、零废话的演进提案**（若系统已收敛可返回 `[]`）。\n\
+         【核心原则（严控膨胀）】：\n\
+         1. **优先修补现有资产（Patch-First）**：若某领域已有核心 Skill（如 `ai-key-valuation`、`api-recon`），优先使用 `skill_improve` 增量增强，严禁为同类问题再造碎片 Skill。\n\
+         2. **主动清理冗余（Prune-First）**：若发现重复/重叠/空洞 Skill 或 0 次调用的僵尸脚本，果断输出 `skill_prune` 或 `script_prune`。\n\
+         3. **优先沉淀 0-Token YAML Verifier**：对高频 `secret:*` / 明确 HTTP 探测缺口，输出严格合法的 `verifier_create`。\n\
+         {YAML_VERIFIER_SCHEMA_HINT}\n\
+         4. 若某提案解决了一条雷达信号，必须在 `source_signal_id` 字段填入该信号 ID 以便审批后自动闭环。\n\
+         只返回 JSON 数组：[{{\"kind\":\"verifier_create|verifier_improve|skill_improve|skill_prune|script_prune|prompt_improve|skill_create|workflow_tune\",\"target_key\":\"...\",\"title\":\"...\",\"rationale\":\"...\",\"source_signal_id\":null,\"after_text\":\"...\",\"payload\":{{}}}}]"
+    );
 
     let skills_inventory: Vec<Value> = existing_skills
         .iter()
@@ -649,16 +956,25 @@ async fn try_llm_portfolio_proposals(
     .to_string();
 
     let req = LlmRequest {
-        system: sys.into(),
+        system: sys,
         messages: vec![Message::user(prompt)],
         tools: Vec::new(),
-        max_tokens: Some(2400),
+        max_tokens: None,
         session_id: Some("evolution-portfolio-architect".into()),
     };
-    let resp = provider.complete(&req).await.ok()?;
+    let resp = provider.complete(&req).await.map_err(|e| {
+        tracing::warn!(error = %e, "evolution portfolio architect LLM call failed");
+        format!("LLM 进化架构师调用失败: {e}")
+    })?;
     let raw = resp.message.text();
-    let arr_val = extract_json_array(&raw)?;
-    let arr = arr_val.as_array()?;
+    let arr_val = extract_json_array(&raw).ok_or_else(|| {
+        let preview: String = raw.chars().take(240).collect();
+        tracing::warn!(preview = %preview, "evolution portfolio architect returned non-array response");
+        "LLM 进化架构师返回格式异常（未解析到 JSON 数组）".to_string()
+    })?;
+    let arr = arr_val
+        .as_array()
+        .ok_or_else(|| "LLM 进化架构师返回值不是 JSON 数组".to_string())?;
     let mut out = Vec::new();
     for item in arr.iter().take(5) {
         let Some(kind) = item.get("kind").and_then(|v| v.as_str()) else {
@@ -704,8 +1020,9 @@ async fn try_llm_portfolio_proposals(
             after_raw.trim().to_string()
         };
         if matches!(kind, "verifier_create" | "verifier_improve")
-            && parse_and_validate_yaml_verifier(&after_text).is_err()
+            && let Err(e) = parse_and_validate_yaml_verifier(&after_text)
         {
+            tracing::warn!(target_key = %target_key, error = %e, "portfolio verifier YAML rejected");
             continue;
         }
         let source_sig_id = item.get("source_signal_id").and_then(|v| v.as_i64());
@@ -746,7 +1063,7 @@ async fn try_llm_portfolio_proposals(
             source_sig_id,
         ));
     }
-    Some(out)
+    Ok(out)
 }
 
 /// Apply multiple proposals (or all pending proposals when `ids` is empty & `all_pending == true`) in one click.
@@ -1049,4 +1366,31 @@ fn extract_json_array(raw: &str) -> Option<Value> {
     serde_json::from_str::<Value>(&cleaned[start..=end])
         .ok()
         .filter(|v| v.is_array())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{harden_shell_script, is_python_script, repair_corrupted_pipefail_shebang};
+
+    #[test]
+    fn repairs_corrupted_pipefail_before_shebang_and_hardens_idempotently() {
+        let corrupted = "set -o pipefail\nset -o pipefail\nset -o pipefail\n#!/bin/bash\necho \"$1\"\n";
+        let repaired = repair_corrupted_pipefail_shebang(corrupted).expect("should repair");
+        assert_eq!(repaired, "#!/bin/bash\nset -o pipefail\necho \"$1\"\n");
+        assert!(harden_shell_script(&repaired, "bash").is_none());
+
+        let clean_bash = "#!/usr/bin/env bash\ncurl -s \"$1\"\n";
+        let hardened = harden_shell_script(clean_bash, "bash").expect("should insert after shebang");
+        assert_eq!(hardened, "#!/usr/bin/env bash\nset -o pipefail\ncurl -s \"$1\"\n");
+        assert!(harden_shell_script(&hardened, "bash").is_none());
+
+        let py_corrupted = "set -o pipefail\n#!/usr/bin/env python3\nimport sys\nprint(sys.argv)\n";
+        let py_fixed = repair_corrupted_pipefail_shebang(py_corrupted).expect("should strip pipefail from py");
+        assert_eq!(py_fixed, "#!/usr/bin/env python3\nimport sys\nprint(sys.argv)\n");
+        assert!(is_python_script("bash", &py_fixed));
+        assert!(harden_shell_script(&py_fixed, "bash").is_none());
+
+        let sh_script = "#!/bin/sh\necho ok\n";
+        assert!(harden_shell_script(sh_script, "sh").is_none());
+    }
 }

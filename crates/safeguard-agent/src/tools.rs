@@ -1944,14 +1944,13 @@ async fn exec_custom_tool_record(
         }
 
         let ws = task_workspace_root(&ctx.data_dir, ctx.task_id);
-        let ext = if tool.language.eq_ignore_ascii_case("python") {
-            "py"
-        } else {
-            "sh"
-        };
+        let repaired_body = crate::evolution::repair_corrupted_pipefail_shebang(&tool.script_body);
+        let staged_body = repaired_body.as_deref().unwrap_or(&tool.script_body);
+        let is_py = crate::evolution::is_python_script(&tool.language, staged_body);
+        let ext = if is_py { "py" } else { "sh" };
         let safe_key = sanitize_mcp_part(&tool.key);
         let rel = format!(".scripts/{safe_key}.{ext}");
-        if let Err(e) = ws_write(&ws, &rel, &tool.script_body) {
+        if let Err(e) = ws_write(&ws, &rel, staged_body) {
             return (format!("failed to stage script body: {e}"), true);
         }
         let abs = ws.join(&rel);
@@ -1971,10 +1970,12 @@ async fn exec_custom_tool_record(
                 true,
             );
         }
-        let runner = match tool.language.trim().to_ascii_lowercase().as_str() {
-            "python" | "py" => py_bin,
-            "sh" => "sh".to_string(),
-            _ => "bash".to_string(),
+        let runner = if is_py {
+            py_bin
+        } else if tool.language.trim().eq_ignore_ascii_case("sh") {
+            "sh".to_string()
+        } else {
+            "bash".to_string()
         };
         let run_expr = format!(
             "{} {}",

@@ -369,6 +369,19 @@ impl HttpLlmProvider {
         }
     }
 
+    fn resolve_openai_max_tokens(&self, req_cap: Option<i32>) -> Option<i32> {
+        if self.effective_reasoning_wire().is_some()
+            && let Some(r) = req_cap.filter(|&v| v > 64)
+        {
+            return if self.cfg.max_tokens > 0 {
+                Some(self.cfg.max_tokens.max(r))
+            } else {
+                None
+            };
+        }
+        Self::resolve_max_tokens(req_cap, self.cfg.max_tokens)
+    }
+
     fn merge_extra_body(&self, body: &mut serde_json::Map<String, Value>, reserved: &[&str]) {
         for (k, v) in &self.cfg.extra_body {
             if !reserved.contains(&k.as_str()) {
@@ -514,7 +527,7 @@ impl HttpLlmProvider {
             body.insert("tools".into(), Value::Array(tools));
         }
 
-        if let Some(m) = Self::resolve_max_tokens(req.max_tokens, self.cfg.max_tokens) {
+        if let Some(m) = self.resolve_openai_max_tokens(req.max_tokens) {
             let field = if self.cfg.max_tokens_field.trim().is_empty() {
                 "max_tokens"
             } else {
@@ -983,7 +996,7 @@ impl HttpLlmProvider {
                 .collect();
             body.insert("tools".into(), Value::Array(tools));
         }
-        if let Some(m) = Self::resolve_max_tokens(req.max_tokens, self.cfg.max_tokens) {
+        if let Some(m) = self.resolve_openai_max_tokens(req.max_tokens) {
             body.insert("max_output_tokens".into(), json!(m));
         }
         if let Some(t) = self.cfg.temperature {
@@ -2080,6 +2093,64 @@ mod tests {
         );
         assert_eq!(ant_txt_body["thinking"]["budget_tokens"], 32768);
         assert_eq!(ant_txt_body["max_tokens"], 33792);
+    }
+
+    #[test]
+    fn reasoning_mode_avoids_small_max_tokens_exhaustion() {
+        let base_cfg = ProfileConfig {
+            id: 1,
+            name: "qwen".into(),
+            format: "openai".into(),
+            base_url: "https://example.invalid/v1".into(),
+            proxy: String::new(),
+            model: "qwen4".into(),
+            api_key: "sk-test".into(),
+            rate_per_second: 0.0,
+            rate_per_minute: 0.0,
+            context_window_k: 128,
+            max_tokens: 0,
+            max_tokens_field: String::new(),
+            session_header_key: String::new(),
+            streaming: true,
+            timeout_secs: 60,
+            temperature: None,
+            reasoning_effort: "high".into(),
+            prompt_cache_mode: "auto".into(),
+            extra_headers: Vec::new(),
+            extra_body: serde_json::Map::new(),
+            input_modalities: vec!["text".into()],
+            reasoning_efforts: Vec::new(),
+        };
+        let msgs = vec![json!({"role":"user","content":"hi"})];
+
+        let prov_reason = HttpLlmProvider::new(base_cfg.clone(), None).unwrap();
+        let req_normal = LlmRequest {
+            system: "sys".into(),
+            messages: vec![Message::user("hi")],
+            tools: Vec::new(),
+            max_tokens: Some(1800),
+            session_id: None,
+        };
+        let b1 = prov_reason.build_openai_body(&req_normal, &msgs, false, false);
+        assert!(b1.get("max_tokens").is_none());
+
+        let req_probe = LlmRequest {
+            max_tokens: Some(32),
+            ..req_normal.clone()
+        };
+        let b_probe = prov_reason.build_openai_body(&req_probe, &msgs, false, false);
+        assert_eq!(b_probe["max_tokens"], 32);
+
+        let prov_no_reason = HttpLlmProvider::new(
+            ProfileConfig {
+                reasoning_effort: String::new(),
+                ..base_cfg
+            },
+            None,
+        )
+        .unwrap();
+        let b2 = prov_no_reason.build_openai_body(&req_normal, &msgs, false, false);
+        assert_eq!(b2["max_tokens"], 1800);
     }
 
     #[test]

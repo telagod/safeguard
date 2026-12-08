@@ -5,7 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use safeguard_agent::capabilities::capability_groups_catalog;
-use safeguard_agent::evolution::{analyze_and_propose, apply_evolution_proposal};
+use safeguard_agent::evolution::{analyze_and_propose_report, apply_evolution_proposal};
 use safeguard_agent::plain_report::{extract_json_object, generate_plain_report};
 use safeguard_core::asset::AssetCategory;
 use safeguard_core::exploration::{ServerEvent, TaskStatus};
@@ -874,7 +874,7 @@ pub async fn trigger_evolution_analyze(
     Json(req): Json<AnalyzeEvoReq>,
 ) -> impl IntoResponse {
     let prov = state.engine.provider();
-    match analyze_and_propose(
+    match analyze_and_propose_report(
         &state.storage,
         &state.cfg.skill_dir,
         prov.as_ref(),
@@ -882,14 +882,14 @@ pub async fn trigger_evolution_analyze(
     )
     .await
     {
-        Ok(created) => {
-            if !created.is_empty() {
+        Ok(rep) => {
+            if !rep.created.is_empty() {
                 let _ = state.events.send(ServerEvent::EvolutionProposed {
-                    count: created.len(),
+                    count: rep.created.len(),
                     ts: Storage::now_ts(),
                 });
             }
-            Json(json!({ "created": created })).into_response()
+            Json(json!({ "created": rep.created, "warning": rep.llm_error })).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }

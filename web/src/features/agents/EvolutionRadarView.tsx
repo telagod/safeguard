@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Check,
@@ -123,7 +123,7 @@ export const EvolutionRadarView: React.FC<UnifiedEvolutionPanelProps> = ({
 
   const isJobRunning = Boolean(jobStatus?.running) || startingAnalyze || analyzing;
 
-  const loadRadar = async () => {
+  const loadRadar = useCallback(async () => {
     setLoading(true);
     setErr(null);
     try {
@@ -141,6 +141,21 @@ export const EvolutionRadarView: React.FC<UnifiedEvolutionPanelProps> = ({
     } finally {
       setLoading(false);
     }
+  }, [domainFilter, statusFilter]);
+
+  const latestRef = useRef({
+    evoFilter,
+    onEvoFilterChange,
+    onProposalsMutated,
+    loadRadar,
+    notify,
+  });
+  latestRef.current = {
+    evoFilter,
+    onEvoFilterChange,
+    onProposalsMutated,
+    loadRadar,
+    notify,
   };
 
   useEffect(() => {
@@ -153,16 +168,17 @@ export const EvolutionRadarView: React.FC<UnifiedEvolutionPanelProps> = ({
         wasRunningRef.current = Boolean(st.running);
         setJobStatus(st);
         if (prevRunning && !st.running) {
+          const cur = latestRef.current;
           if (st.phase === "completed") {
-            notify("success", st.message || `智能诊断完成，新生成 ${st.created_count} 条提案`);
-            if (st.created_count > 0 && evoFilter !== "pending" && evoFilter !== "all") {
-              onEvoFilterChange("pending");
+            cur.notify("success", st.message || `智能诊断完成，新生成 ${st.created_count} 条提案`);
+            if (st.created_count > 0 && cur.evoFilter !== "pending" && cur.evoFilter !== "all") {
+              cur.onEvoFilterChange("pending");
             }
           } else if (st.phase === "failed") {
-            notify("error", st.error || st.message || "智能诊断失败");
+            cur.notify("error", st.error || st.message || "智能诊断失败");
           }
-          onProposalsMutated();
-          void loadRadar();
+          cur.onProposalsMutated();
+          void cur.loadRadar();
         }
       } catch {
         // ignore transient poll error
@@ -183,7 +199,7 @@ export const EvolutionRadarView: React.FC<UnifiedEvolutionPanelProps> = ({
 
   useEffect(() => {
     void loadRadar();
-  }, [domainFilter, statusFilter]);
+  }, [loadRadar]);
 
   const handleBatchAnalyze = async () => {
     setStartingAnalyze(true);
@@ -445,6 +461,11 @@ export const EvolutionRadarView: React.FC<UnifiedEvolutionPanelProps> = ({
               ) : null}
             </div>
           </div>
+          {jobStatus.phase === "failed" && jobStatus.error && (
+            <div className="text-[11px] font-mono text-rose-600 dark:text-rose-300 break-words leading-relaxed">
+              {jobStatus.error}
+            </div>
+          )}
           {jobStatus.running && (
             <div className="h-1.5 w-full rounded-full bg-subtle overflow-hidden">
               <div
