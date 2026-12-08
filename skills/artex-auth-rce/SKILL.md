@@ -1,5 +1,6 @@
 ---
 name: artex-auth-rce
+domain: web-api
 description: 当目标疑似运行 ARTEX（AI 渗透平台，典型 :8787、/api/health 返回 service=artex、登录页用户名固定 ARTEX）时调用。检测并在授权范围内验证其被投毒版本的「登录接口 captcha 字段未授权命令执行后门」，以无害命令取证并上报为严重漏洞。
 ---
 

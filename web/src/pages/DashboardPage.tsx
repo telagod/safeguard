@@ -13,6 +13,7 @@ import {
   Sparkles,
   Terminal,
 } from "lucide-react";
+import { FunnelStrip } from "../components/FunnelStrip";
 import { HighPriorityAssetsPanel } from "../components/HighPriorityAssetsPanel";
 import { AllTasksDrawer, CollectionItem, DispatchTaskModal } from "../components/TaskControlModals";
 import { TokenChart } from "../components/ui/TokenChart";
@@ -479,6 +480,14 @@ export function DashboardPage({
           </div>
         </div>
       </section>
+
+      {/* Verification Funnel & In-Loop Radar Telemetry Strip */}
+      <FunnelStrip
+        funnel={summary?.funnel}
+        radar={summary?.evolution?.radar}
+        onOpenFindings={() => onNavigate("reports")}
+        onOpenRadar={() => onNavigate("agents")}
+      />
 
       {/* Row 2 (Above the Fold): High-Priority Targets (Left 7) + Active Tasks & Verified Loot (Right 5) */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">

@@ -639,7 +639,8 @@ impl Storage {
                 "SELECT a.id, a.kind, a.company_id, a.company_src, a.parent_id, a.host,
                         a.ip_bytes, a.port, a.proto_or_method, a.path, a.status_code,
                         a.title, a.props_zstd, a.category, a.category_locked, a.triage_status,
-                        a.tags_json, a.first_seen, a.last_seen
+                        a.tags_json, a.first_seen, a.last_seen,
+                        a.verified_tier, a.live_findings_count, a.dead_findings_count, a.last_verified_at
                  FROM assets a{joins}{where_clause}
                  ORDER BY a.id DESC LIMIT ?{lim_idx}"
             )
@@ -650,7 +651,8 @@ impl Storage {
                 "SELECT a.id, a.kind, a.company_id, a.company_src, a.parent_id, a.host,
                         a.ip_bytes, a.port, a.proto_or_method, a.path, a.status_code,
                         a.title, a.props_zstd, a.category, a.category_locked, a.triage_status,
-                        a.tags_json, a.first_seen, a.last_seen
+                        a.tags_json, a.first_seen, a.last_seen,
+                        a.verified_tier, a.live_findings_count, a.dead_findings_count, a.last_verified_at
                  FROM assets a{joins}{where_clause}
                  ORDER BY a.id DESC LIMIT ?{lim_idx} OFFSET ?{off_idx}"
             )
@@ -1027,7 +1029,8 @@ impl Storage {
                 "SELECT id, kind, company_id, company_src, parent_id, host,
                         ip_bytes, port, proto_or_method, path, status_code,
                         title, props_zstd, category, category_locked, triage_status,
-                        tags_json, first_seen, last_seen
+                        tags_json, first_seen, last_seen,
+                        verified_tier, live_findings_count, dead_findings_count, last_verified_at
                  FROM assets WHERE id = ?1",
                 [id],
                 scan_asset_row,
@@ -1047,7 +1050,8 @@ impl Storage {
                 "SELECT id, kind, company_id, company_src, parent_id, host,
                         ip_bytes, port, proto_or_method, path, status_code,
                         title, props_zstd, category, category_locked, triage_status,
-                        tags_json, first_seen, last_seen
+                        tags_json, first_seen, last_seen,
+                        verified_tier, live_findings_count, dead_findings_count, last_verified_at
                  FROM assets WHERE id = ?1",
             )?;
             for &id in ids {
@@ -1167,6 +1171,10 @@ fn scan_asset_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Asset> {
             triage_status
         },
         tags,
+        verified_tier: r.get(19).unwrap_or_default(),
+        live_findings_count: r.get(20).unwrap_or(0),
+        dead_findings_count: r.get(21).unwrap_or(0),
+        last_verified_at: r.get(22).unwrap_or(None),
         first_seen: r.get(17)?,
         last_seen: r.get(18)?,
     })

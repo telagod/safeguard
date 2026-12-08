@@ -913,14 +913,26 @@ export function AssetsPage({
                             </span>
                           </td>
                           <td className="px-3 py-2.5 max-w-[300px]">
-                            <button
-                              type="button"
-                              onClick={() => setDetailAsset(a)}
-                              className="font-mono text-[12.5px] font-medium text-slate-900 dark:text-[#F3F1EC] hover:underline truncate block max-w-full text-left"
-                              title={targetLabel}
-                            >
-                              {targetLabel}
-                            </button>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => setDetailAsset(a)}
+                                className="font-mono text-[12.5px] font-medium text-slate-900 dark:text-[#F3F1EC] hover:underline truncate text-left"
+                                title={targetLabel}
+                              >
+                                {targetLabel}
+                              </button>
+                              {(a.live_findings_count ?? 0) > 0 && (
+                                <span className="shrink-0 px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                                  LIVE {a.verified_tier || ""} ×{a.live_findings_count}
+                                </span>
+                              )}
+                              {(a.live_findings_count ?? 0) === 0 && (a.dead_findings_count ?? 0) > 0 && (
+                                <span className="shrink-0 px-1.5 py-0.2 rounded text-[10px] font-mono bg-slate-500/10 text-slate-500 dark:text-slate-400 border border-slate-500/20">
+                                  已过滤死链 ×{a.dead_findings_count}
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5 truncate">
                               {priority.reasons.length > 0 && (
                                 <span className="text-slate-600 dark:text-slate-300 font-medium truncate">

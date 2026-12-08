@@ -1,0 +1,39 @@
+id: prometheus_grafana_unauth
+name: Prometheus / Grafana Unauthenticated Exposure
+domain: data-infra
+description: Verifies unauthenticated Prometheus (/api/v1/targets) or Grafana (/api/org) exposure.
+match:
+  keywords: ["prometheus", "grafana", "9090", "3000", "metrics"]
+  requires_secret: false
+  requires_base_url: true
+steps:
+  - id: prom_targets
+    method: GET
+    url: "{{base_url}}/api/v1/targets"
+    timeout_secs: 8
+    extract:
+      prom_status:
+        json: "status"
+  - id: grafana_org
+    method: GET
+    url: "{{base_url}}/api/org"
+    timeout_secs: 8
+    extract:
+      org_name:
+        json: "name"
+classify:
+  - when: "steps.prom_targets.status == 200 && contains(steps.prom_targets.body, 'activeTargets')"
+    liveness: live
+    value_tier: P1
+    provider: prometheus
+    summary: "Unauthenticated Prometheus exposing internal scrape targets"
+  - when: "steps.grafana_org.status == 200 && exists(extracted.org_name)"
+    liveness: live
+    value_tier: P1
+    provider: grafana
+    summary: "Unauthenticated Grafana API exposing organization metadata"
+  - when: "steps.prom_targets.status == 401 || steps.grafana_org.status == 401"
+    liveness: revoked
+    value_tier: P3
+    provider: observability
+    summary: "Observability endpoint requires authentication"

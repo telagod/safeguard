@@ -1416,11 +1416,13 @@ dependencies = [
  "dashmap",
  "futures-util",
  "libc",
+ "regex",
  "reqwest",
  "safeguard-core",
  "safeguard-guard",
  "safeguard-llm",
  "safeguard-storage",
+ "safeguard-verifier",
  "serde",
  "serde_json",
  "thiserror",
@@ -1443,6 +1445,7 @@ dependencies = [
  "safeguard-server",
  "safeguard-storage",
  "safeguard-traffic",
+ "safeguard-verifier",
  "serde",
  "serde_json",
  "tokio",
@@ -1535,6 +1538,7 @@ dependencies = [
  "safeguard-notify",
  "safeguard-storage",
  "safeguard-traffic",
+ "safeguard-verifier",
  "serde",
  "serde_json",
  "sha2",
@@ -1580,6 +1584,25 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "safeguard-verifier"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "dashmap",
+ "regex",
+ "reqwest",
+ "safeguard-core",
+ "safeguard-guard",
+ "safeguard-storage",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "thiserror",
+ "tokio",
  "tracing",
 ]
 
@@ -1653,6 +1676,19 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "serde_yaml_ng"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "ryu",
+ "serde",
+ "unsafe-libyaml",
 ]
 
 [[package]]
@@ -2025,6 +2061,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unsafe-libyaml"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "untrusted"

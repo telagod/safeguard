@@ -11,6 +11,7 @@ safeguard-llm = { path = "../safeguard-llm" }
 safeguard-guard = { path = "../safeguard-guard" }
 safeguard-notify = { path = "../safeguard-notify" }
 safeguard-traffic = { path = "../safeguard-traffic" }
+safeguard-verifier = { path = "../safeguard-verifier" }
 safeguard-agent = { path = "../safeguard-agent" }
 argon2.workspace = true
 axum.workspace = true

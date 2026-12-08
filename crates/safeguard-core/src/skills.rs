@@ -3,15 +3,176 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::asset::AssetCategory;
 use crate::error::{CoreError, Result};
 
 const MAX_SKILL_READ_BYTES: u64 = 512 * 1024;
+
+pub const SECURITY_DOMAINS: &[&str] = &[
+    "ai-llm",
+    "cloud-iam",
+    "web-api",
+    "data-infra",
+    "net-iot",
+    "general",
+];
+
+pub fn normalize_domain(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ai-llm" | "ai" | "llm" | "genai" => "ai-llm",
+        "cloud-iam" | "cloud" | "iam" | "cloud_supply" => "cloud-iam",
+        "web-api" | "web" | "api" | "web_app" | "api_service" | "identity_auth" => "web-api",
+        "data-infra" | "data" | "db" | "database" | "database_cache" | "remote_admin" | "infra" => {
+            "data-infra"
+        }
+        "net-iot" | "iot" | "net" | "network_infra" | "iot_mobile_client" => "net-iot",
+        _ => "general",
+    }
+}
+
+pub fn domains_for_asset_category(cat: AssetCategory) -> &'static [&'static str] {
+    match cat {
+        AssetCategory::WebApp => &["web-api", "ai-llm"],
+        AssetCategory::ApiService => &["web-api", "ai-llm"],
+        AssetCategory::IdentityAuth => &["web-api", "cloud-iam"],
+        AssetCategory::CloudSupply => &["cloud-iam", "data-infra"],
+        AssetCategory::DatabaseCache => &["data-infra"],
+        AssetCategory::RemoteAdmin => &["data-infra", "cloud-iam"],
+        AssetCategory::NetworkInfra => &["net-iot", "web-api"],
+        AssetCategory::IotMobileClient => &["net-iot", "web-api"],
+    }
+}
+
+pub fn infer_skill_domain(name: &str, description: &str) -> &'static str {
+    let hay = format!("{name} {description}").to_ascii_lowercase();
+    if [
+        "openai",
+        "anthropic",
+        "claude",
+        "gemini",
+        "deepseek",
+        "litellm",
+        "ollama",
+        "vllm",
+        "dify",
+        "ai-key",
+        "llm",
+        "openrouter",
+    ]
+    .iter()
+    .any(|k| hay.contains(k))
+    {
+        return "ai-llm";
+    }
+    if [
+        "aws",
+        "azure-ad",
+        "github",
+        "gitlab",
+        "iam",
+        "s3",
+        "minio",
+        "harbor",
+        "registry",
+        "webhook",
+        "cloud",
+        "oss",
+        "cos",
+    ]
+    .iter()
+    .any(|k| hay.contains(k))
+    {
+        return "cloud-iam";
+    }
+    if [
+        "redis",
+        "mongo",
+        "elastic",
+        "mysql",
+        "postgres",
+        "k8s",
+        "kubernetes",
+        "docker",
+        "grafana",
+        "prometheus",
+        "database",
+    ]
+    .iter()
+    .any(|k| hay.contains(k))
+    {
+        return "data-infra";
+    }
+    if [
+        "mqtt",
+        "iot",
+        "satcom",
+        "rtsp",
+        "modbus",
+        "iov",
+        "artex",
+        "firmware",
+        "radio",
+    ]
+    .iter()
+    .any(|k| hay.contains(k))
+    {
+        return "net-iot";
+    }
+    if [
+        "api-recon",
+        "spa",
+        "swagger",
+        "graphql",
+        "playwright",
+        "oauth",
+        "jwt",
+        "actuator",
+        "web",
+        "http",
+        "scopesentry",
+    ]
+    .iter()
+    .any(|k| hay.contains(k))
+    {
+        return "web-api";
+    }
+    "general"
+}
+
+fn default_skill_domain() -> String {
+    "general".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillMeta {
     pub name: String,
     pub description: String,
+    #[serde(default = "default_skill_domain")]
+    pub domain: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub path: String,
+}
+
+/// Filter skills to those matching any target domain plus `general` skills.
+/// If `domains` is empty, returns all skills.
+pub fn filter_skills_for_domains(skills: &[SkillMeta], domains: &[&str]) -> Vec<SkillMeta> {
+    if domains.is_empty() {
+        return skills.to_vec();
+    }
+    let normalized: Vec<&'static str> = domains.iter().map(|d| normalize_domain(d)).collect();
+    let mut out: Vec<SkillMeta> = skills
+        .iter()
+        .filter(|s| {
+            let sd = normalize_domain(&s.domain);
+            sd == "general" || normalized.contains(&sd)
+        })
+        .cloned()
+        .collect();
+    if out.is_empty() {
+        out = skills.to_vec();
+    }
+    out
 }
 
 fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<String> {
@@ -95,10 +256,15 @@ pub fn load_skills(dir: &Path) -> Vec<SkillMeta> {
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_string();
-        let (name, description) = parse_frontmatter(&content, &dir_name);
+        let (name, description, domain_opt, tags) = parse_frontmatter(&content, &dir_name);
+        let domain = domain_opt
+            .map(|d| normalize_domain(&d).to_string())
+            .unwrap_or_else(|| infer_skill_domain(&name, &description).to_string());
         skills.push(SkillMeta {
             name,
             description,
+            domain,
+            tags,
             path: canon_md.display().to_string(),
         });
     }
@@ -173,12 +339,14 @@ pub fn read_skill_file(dir: &Path, name: &str, rel_path: &str) -> Result<String>
     read_bounded_utf8(&canon, MAX_SKILL_READ_BYTES)
 }
 
-fn parse_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {
+fn parse_frontmatter(raw: &str, fallback_name: &str) -> (String, String, Option<String>, Vec<String>) {
     let mut name = fallback_name.to_string();
     let mut description = String::new();
+    let mut domain: Option<String> = None;
+    let mut tags: Vec<String> = Vec::new();
     let lines: Vec<&str> = raw.lines().collect();
     if lines.first().map(|s| s.trim()) != Some("---") {
-        return (name, description);
+        return (name, description, domain, tags);
     }
     // Require a closing `---` within the first 40 lines; otherwise treat as malformed frontmatter.
     let closing = lines
@@ -204,10 +372,19 @@ fn parse_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {
                 name = val.to_string();
             } else if key == "description" && !val.is_empty() {
                 description = val.to_string();
+            } else if key == "domain" && !val.is_empty() {
+                domain = Some(val.to_string());
+            } else if key == "tags" && !val.is_empty() {
+                let inner = val.trim_start_matches('[').trim_end_matches(']');
+                tags = inner
+                    .split(',')
+                    .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
             }
         }
     }
-    (name, description)
+    (name, description, domain, tags)
 }
 
 #[cfg(test)]

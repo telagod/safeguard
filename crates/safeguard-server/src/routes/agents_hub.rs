@@ -272,7 +272,9 @@ fn build_dashboard_summary_json(state: &AppState) -> Value {
         },
         "evolution": {
             "pending_count": pending_evo,
+            "radar": state.storage.evolution_radar_summary().unwrap_or_default(),
         },
+        "funnel": state.storage.funnel_stats(None).unwrap_or_default(),
         "sandbox": state.engine.sandbox_stats(),
         "llm_configured": state.engine.has_provider(),
     })

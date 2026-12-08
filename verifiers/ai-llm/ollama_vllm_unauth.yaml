@@ -1,0 +1,39 @@
+id: ollama_vllm_unauth
+name: Ollama / vLLM Unauthenticated Inference
+domain: ai-llm
+description: Verifies unauthenticated Ollama (/api/tags) or vLLM (/v1/models) inference endpoints and enumerates hosted models.
+match:
+  keywords: ["ollama", "vllm", "11434", "api/tags", "localai", "xinference"]
+  requires_secret: false
+  requires_base_url: true
+steps:
+  - id: ollama_tags
+    method: GET
+    url: "{{base_url}}/api/tags"
+    timeout_secs: 8
+    extract:
+      first_ollama_model:
+        json: "models.0.name"
+  - id: vllm_models
+    method: GET
+    url: "{{base_url}}/v1/models"
+    timeout_secs: 8
+    extract:
+      first_vllm_model:
+        json: "data.0.id"
+classify:
+  - when: "steps.ollama_tags.status == 200 && exists(extracted.first_ollama_model)"
+    liveness: live
+    value_tier: P1
+    provider: ollama
+    summary: "Unauthenticated Ollama inference server exposing hosted models"
+  - when: "steps.vllm_models.status == 200 && exists(extracted.first_vllm_model)"
+    liveness: live
+    value_tier: P1
+    provider: vllm
+    summary: "Unauthenticated vLLM OpenAI-compatible endpoint exposing models"
+  - when: "steps.ollama_tags.status == 401 || steps.ollama_tags.status == 403"
+    liveness: revoked
+    value_tier: P3
+    provider: ollama
+    summary: "Inference endpoint requires authentication"

@@ -74,6 +74,16 @@ enum Commands {
         #[command(subcommand)]
         action: AuthCmd,
     },
+    /// Inspect in-loop Agent evolution radar and capability gap directions
+    Evolve {
+        #[command(subcommand)]
+        action: EvolveCmd,
+    },
+    /// Inspect and manage pure-Rust / YAML domain verifiers
+    Verifier {
+        #[command(subcommand)]
+        action: VerifierCmd,
+    },
     /// Run built-in storage, dedup, Zstd blob, and RegexSet benchmarks
     Bench {
         #[arg(long, default_value_t = 100_000)]
@@ -233,6 +243,30 @@ enum ReportCmd {
 }
 
 #[derive(Subcommand)]
+enum EvolveCmd {
+    /// Display ranked Agent-reported capability gaps, unmatched verifiers, and pending YAML drafts
+    Radar {
+        #[arg(long)]
+        domain: Option<String>,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum VerifierCmd {
+    /// List registered builtin Rust and declarative YAML domain verifiers
+    List {
+        #[arg(long)]
+        domain: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum GuardCmd {
     Test {
         #[arg(long, default_value = "Bash")]
@@ -287,6 +321,8 @@ async fn main() -> Result<()> {
         Commands::Report { action } => handle_report(cfg, action),
         Commands::Guard { action } => handle_guard(cfg, action),
         Commands::Auth { action } => handle_auth(cfg, action),
+        Commands::Evolve { action } => handle_evolve(cfg, action),
+        Commands::Verifier { action } => handle_verifier(cfg, action),
         Commands::MigratePgJson { file } => {
             let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
             let rep = migrate::run_pg_json_migration(&state.storage, &file)?;
@@ -754,6 +790,95 @@ fn handle_auth(cfg: AppConfig, action: AuthCmd) -> Result<()> {
             }
             let epoch = state.bump_token_epoch().map_err(|e| anyhow::anyhow!(e))?;
             println!("Administrator password reset successfully (token_epoch={epoch}; all prior tokens revoked).");
+        }
+    }
+    Ok(())
+}
+
+fn handle_evolve(cfg: AppConfig, action: EvolveCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        EvolveCmd::Radar {
+            domain,
+            limit,
+            json: as_json,
+        } => {
+            let summary = state.storage.evolution_radar_summary()?;
+            let signals = state
+                .storage
+                .list_evolution_signals(domain.as_deref(), None, limit)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "summary": summary,
+                        "signals": signals,
+                    }))?
+                );
+                return Ok(());
+            }
+            println!(
+                "=== Safeguard Evolution Radar (open={}, total_hits={}, est_savable_tokens={}, pending_verifiers={}) ===",
+                summary.open_signals,
+                summary.total_hits,
+                summary.total_savable_tokens,
+                summary.pending_verifier_proposals
+            );
+            for d in &summary.by_domain {
+                println!(
+                    "  [domain={:<10}] open={:<3} hits={:<4} est_tokens={}",
+                    d.domain, d.open_signals, d.total_hits, d.est_tokens_savable
+                );
+            }
+            if signals.is_empty() {
+                println!("\n(No evolution signals recorded yet.)");
+            } else {
+                println!("\nTop Directions:");
+                for s in signals {
+                    println!(
+                        "  #{} [{} | {} | hits={} | ~{} tok] {} -> {}",
+                        s.id,
+                        s.domain,
+                        s.signal_kind,
+                        s.hit_count,
+                        s.est_tokens_savable,
+                        s.title,
+                        s.suggested_direction
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_verifier(cfg: AppConfig, action: VerifierCmd) -> Result<()> {
+    let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        VerifierCmd::List {
+            domain,
+            json: as_json,
+        } => {
+            let list = state.storage.list_verifiers(domain.as_deref(), false)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
+            println!("=== Safeguard Domain Verifiers ({} registered) ===", list.len());
+            for v in list {
+                let state_s = if v.enabled { "ON " } else { "OFF" };
+                println!(
+                    "  [{}] {:<26} domain={:<10} kind={:<7} runs={:<4} live={:<3} dead={:<3} avg={}ms",
+                    state_s,
+                    v.id,
+                    v.domain,
+                    v.kind,
+                    v.run_count,
+                    v.live_count,
+                    v.dead_count,
+                    v.avg_latency_ms
+                );
+            }
         }
     }
     Ok(())

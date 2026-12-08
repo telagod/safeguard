@@ -4,6 +4,7 @@ pub mod blob;
 pub mod db;
 pub mod error;
 pub mod exploration;
+pub mod funnel;
 pub mod guard;
 pub mod llm;
 pub mod mcp;
@@ -1061,6 +1062,7 @@ mod tests {
                     verify_status: "retest_verified".into(),
                     verify_proof: "HTTP 200".into(),
                     retested_at: Some(1_700_000_000),
+                    ..Default::default()
                 }],
                 what_is_it: "test".into(),
                 what_can_it_do: "test".into(),
@@ -1696,6 +1698,144 @@ mod tests {
         assert_eq!(st.stats().unwrap().blob_objects, 0);
         // Daily spend ledger preserved despite task deletion
         assert!(st.today_total_tokens().unwrap() >= 750);
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v2_funnel_verifiers_signals_and_asset_feedback() {
+        use safeguard_core::exploration::{FindingLiveness, FindingStage, ValueTier};
+        let dir = temp_dir("v2_funnel");
+        let st = Storage::open(&dir, 16, 16).unwrap();
+
+        let v = st
+            .upsert_verifier(&funnel::SaveVerifierInput {
+                id: "openai_key".into(),
+                name: "OpenAI Key Verifier".into(),
+                domain: "ai-llm".into(),
+                description: "Checks OpenAI key liveness & models".into(),
+                kind: "builtin".into(),
+                enabled: true,
+                yaml_body: String::new(),
+                source: "builtin".into(),
+            })
+            .unwrap();
+        assert_eq!(v.domain, "ai-llm");
+        st.record_verifier_run("openai_key", FindingLiveness::Live, 180)
+            .unwrap();
+        let v2 = st.get_verifier("openai_key").unwrap().unwrap();
+        assert_eq!(v2.run_count, 1);
+        assert_eq!(v2.live_count, 1);
+        assert_eq!(v2.avg_latency_ms, 180);
+
+        let a_rep = st
+            .upsert_assets_batch(
+                &[AssetInput {
+                    kind: AssetKind::Service,
+                    host: "ai.corp.example".into(),
+                    port: 443,
+                    proto_or_method: "https".into(),
+                    status_code: 200,
+                    title: "AI Portal".into(),
+                    ..Default::default()
+                }],
+                &assets::BatchUpsertOptions::default(),
+            )
+            .unwrap();
+        let asset_id = a_rep.asset_ids[0];
+        let task = st.create_task("FunnelTest", "Verify keys", "", 2, &[]).unwrap();
+
+        let (cand, created) = st
+            .create_candidate_finding(&funnel::NewCandidateFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: Some(asset_id),
+                title: "Leaked OpenAI API Key".into(),
+                severity: Severity::High,
+                vuln_type: "api_key_leak".into(),
+                summary: "Found sk-proj in app.js".into(),
+                evidence: serde_json::json!({"secret": "sk-proj-test1234567890abcdef"}),
+                domain: "ai-llm".into(),
+                stage: FindingStage::Candidate,
+                liveness: FindingLiveness::Unverified,
+                value_tier: ValueTier::P2,
+                lineage: serde_json::json!({"source_asset_id": asset_id, "source_kind": "js"}),
+            })
+            .unwrap();
+        assert!(created);
+        assert_eq!(cand.stage, "candidate");
+        assert_eq!(cand.liveness, "unverified");
+
+        let updated = st
+            .update_finding_verification(
+                cand.id,
+                &funnel::FindingVerificationUpdate {
+                    stage: FindingStage::Verified,
+                    liveness: FindingLiveness::Live,
+                    value_tier: ValueTier::P0,
+                    domain: Some("ai-llm".into()),
+                    verifier_id: "openai_key".into(),
+                    proof_traffic_id: None,
+                    valuation: serde_json::json!({"provider": "openai", "models": ["gpt-4o"]}),
+                    lineage_patch: Some(serde_json::json!({"http_status": 200})),
+                    summary_note: Some("Verified live with gpt-4o access".into()),
+                    status_override: None,
+                    emit_verified_notification: true,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.stage, "verified");
+        assert_eq!(updated.liveness, "live");
+        assert_eq!(updated.value_tier, "P0");
+        assert_eq!(updated.status, "confirmed");
+
+        // Asset priority feedback must be updated atomically
+        let asset = st.get_asset(asset_id).unwrap().unwrap();
+        assert_eq!(asset.verified_tier, "P0");
+        assert_eq!(asset.live_findings_count, 1);
+        assert_eq!(asset.dead_findings_count, 0);
+
+        let stats = st.funnel_stats(Some(task.id)).unwrap();
+        assert_eq!(stats.total, 1);
+        assert_eq!(stats.verified, 1);
+        assert_eq!(stats.live, 1);
+        assert_eq!(stats.p0, 1);
+
+        // Evolution signals deduplicate and aggregate hits
+        st.record_evolution_signal(&funnel::NewEvolutionSignal {
+            domain: "ai-llm".into(),
+            signal_kind: "unmatched_verifier".into(),
+            signature: "prefix:sk-custom".into(),
+            title: "Unmatched sk-custom key format".into(),
+            detail: "Seen on gateway".into(),
+            suggested_direction: "Add YAML verifier for sk-custom".into(),
+            sample_task_id: Some(task.id),
+            sample_finding_id: Some(cand.id),
+            evidence: serde_json::json!({"host": "ai.corp.example"}),
+            est_tokens_savable: 4000,
+            linked_proposal_id: None,
+        })
+        .unwrap();
+        st.record_evolution_signal(&funnel::NewEvolutionSignal {
+            domain: "ai-llm".into(),
+            signal_kind: "unmatched_verifier".into(),
+            signature: "prefix:sk-custom".into(),
+            title: "Unmatched sk-custom key format".into(),
+            detail: "Seen again".into(),
+            suggested_direction: "Add YAML verifier for sk-custom".into(),
+            sample_task_id: Some(task.id),
+            sample_finding_id: Some(cand.id),
+            evidence: serde_json::json!({"host": "ai2.corp.example"}),
+            est_tokens_savable: 4000,
+            linked_proposal_id: None,
+        })
+        .unwrap();
+        let radar = st.evolution_radar_summary().unwrap();
+        assert_eq!(radar.open_signals, 1);
+        assert_eq!(radar.total_hits, 2);
+        assert_eq!(radar.total_savable_tokens, 8000);
 
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);

@@ -4,6 +4,7 @@ pub mod enrich;
 pub mod evolution;
 pub mod goals;
 pub mod mcp;
+pub mod native_recon;
 pub mod plain_report;
 pub mod probe;
 pub mod process;
@@ -511,6 +512,7 @@ mod tests {
             read_cache: None,
             token_opt: None,
             token_stats: None,
+            verifier: None,
             cancel_rx: c_rx,
         });
         let (msg, is_err) = tools::execute_tool(
@@ -734,6 +736,7 @@ mod tests {
             read_cache: None,
             token_opt: None,
             token_stats: None,
+            verifier: None,
             cancel_rx: c_rx.clone(),
         });
 
@@ -834,6 +837,7 @@ mod tests {
             read_cache: None,
             token_opt: None,
             token_stats: None,
+            verifier: None,
             cancel_rx,
         })
     }
@@ -1239,6 +1243,7 @@ mod tests {
             read_cache: None,
             token_opt: None,
             token_stats: None,
+            verifier: None,
             cancel_rx: c_rx,
         });
         let (out, err) =
@@ -1627,6 +1632,7 @@ mod tests {
             read_cache: None,
             token_opt: None,
             token_stats: None,
+            verifier: None,
             cancel_rx: cancel_rx.clone(),
         });
         let prov: DynProvider = Arc::new(SneakyToolLlm {
@@ -1692,6 +1698,7 @@ mod tests {
             read_cache: None,
             token_opt: None,
             token_stats: None,
+            verifier: None,
             cancel_rx,
         });
         let (out, is_err) = tools::execute_tool(

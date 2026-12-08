@@ -131,6 +131,7 @@ pub async fn test_custom_tool(
         read_cache: None,
         token_opt: None,
         token_stats: None,
+        verifier: Some(state.engine.verifier()),
         cancel_rx: c_rx,
     });
     let args = if req.args.is_null() {

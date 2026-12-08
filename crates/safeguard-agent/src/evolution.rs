@@ -2,11 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use safeguard_core::skills::load_skills;
+use safeguard_core::skills::{load_skills, normalize_domain};
 use safeguard_llm::{DynProvider, LlmRequest, Message};
 use safeguard_storage::Storage;
+use safeguard_storage::funnel::SaveVerifierInput;
 use safeguard_storage::orchestration_ext::SaveCustomTool;
 use safeguard_storage::reports_evolution::{EvolutionProposal, NewEvolutionProposal};
+use safeguard_verifier::parse_and_validate_yaml_verifier;
 use serde_json::{Value, json};
 
 pub async fn analyze_and_propose(
@@ -253,7 +255,14 @@ async fn try_llm_evolution_proposals(
         };
         if !matches!(
             kind,
-            "prompt_improve" | "script_create" | "script_improve" | "skill_create" | "skill_improve" | "workflow_tune"
+            "prompt_improve"
+                | "script_create"
+                | "script_improve"
+                | "skill_create"
+                | "skill_improve"
+                | "workflow_tune"
+                | "verifier_create"
+                | "verifier_improve"
         ) {
             continue;
         }
@@ -400,6 +409,33 @@ pub fn apply_evolution_proposal(
             };
             std::fs::write(dir.join("SKILL.md"), content)
                 .map_err(|e| format!("write SKILL.md: {e}"))?;
+        }
+        "verifier_create" | "verifier_improve" => {
+            let spec = parse_and_validate_yaml_verifier(&prop.after_text)
+                .map_err(|e| format!("YAML Verifier 校验失败: {e}"))?;
+            let id = spec.id.clone();
+            storage
+                .upsert_verifier(&SaveVerifierInput {
+                    id: id.clone(),
+                    name: spec.name,
+                    domain: normalize_domain(&spec.domain).to_string(),
+                    description: spec.description,
+                    kind: "yaml".into(),
+                    enabled: true,
+                    yaml_body: prop.after_text.clone(),
+                    source: format!("evolution#{}", prop.id),
+                })
+                .map_err(|e| e.to_string())?;
+            // Resolve any open evolution signals linked to this proposal
+            if let Ok(signals) = storage.list_evolution_signals(None, None, 100) {
+                for s in signals {
+                    if s.linked_proposal_id == Some(prop.id)
+                        || s.signature.ends_with(&format!(":{id}"))
+                    {
+                        let _ = storage.update_evolution_signal_status(s.id, "resolved", Some(prop.id));
+                    }
+                }
+            }
         }
         "workflow_tune" => {
             if let Some(obj) = prop.payload.as_object() {

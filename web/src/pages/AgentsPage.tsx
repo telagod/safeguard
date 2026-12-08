@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { CodeBlock } from "../components/CodeBlock";
+import { EvolutionRadarPanel, VerifiersManagerPanel } from "../components/EvolutionRadarPanel";
 import { Drawer, Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { api } from "../lib/api";
@@ -29,7 +30,7 @@ import {
   MissingSkillRow,
 } from "../types";
 
-export type AgentsTab = "roster" | "builder" | "scripts" | "skills" | "evolution";
+export type AgentsTab = "roster" | "builder" | "verifiers" | "scripts" | "skills" | "radar" | "evolution";
 
 interface PromptVersion {
   id: number;
@@ -381,11 +382,13 @@ export function AgentsPage({
   const tabs: Array<{ id: AgentsTab; label: string }> = [
     { id: "roster", label: `Agent 管理 (${agents.length})` },
     { id: "builder", label: "对话新建 Agent" },
+    { id: "verifiers", label: "领域验证器" },
     { id: "scripts", label: `复用脚本库 (${scripts.length})` },
     { id: "skills", label: `Skills 技能 (${catalog?.skills.length ?? 0})` },
+    { id: "radar", label: "进化方向雷达" },
     {
       id: "evolution",
-      label: `自我进化 (${pendingEvoCount})`,
+      label: `进化提案 (${pendingEvoCount})`,
     },
   ];
 
@@ -892,6 +895,14 @@ export function AgentsPage({
             ))}
           </div>
         </div>
+      )}
+
+      {/* 领域验证器 (Pure-Rust & YAML Verifiers) */}
+      {tab === "verifiers" && <VerifiersManagerPanel />}
+
+      {/* 进化方向雷达 (In-Loop Agent Signals) */}
+      {tab === "radar" && (
+        <EvolutionRadarPanel onJumpProposals={() => switchTab("evolution")} />
       )}
 
       {/* 5. 自我进化中心 */}
