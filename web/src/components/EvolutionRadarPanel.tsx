@@ -105,6 +105,22 @@ classify:
     summary: "Live gateway key with active models"
 `;
 
+interface EvolutionJobStatus {
+  running: boolean;
+  job_kind: string;
+  phase: string;
+  progress_pct: number;
+  message: string;
+  started_at?: number | null;
+  finished_at?: number | null;
+  created_count: number;
+  created_ids?: number[];
+  noisy_signals_pruned: number;
+  hollow_skills_detected: number;
+  zombie_scripts_detected: number;
+  error?: string | null;
+}
+
 interface UnifiedEvolutionPanelProps {
   proposals: EvolutionProposal[];
   pendingCount: number;
@@ -123,7 +139,6 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
   evoFilter,
   onEvoFilterChange,
   analyzing,
-  onRunBatchAnalyze,
   onEvoDecision,
   onProposalsMutated,
   notify,
@@ -137,8 +152,14 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
   const [decidingPropId, setDecidingPropId] = useState<number | null>(null);
   const [batchApplying, setBatchApplying] = useState(false);
   const [hygieneRunning, setHygieneRunning] = useState(false);
+  const [jobStatus, setJobStatus] = useState<EvolutionJobStatus | null>(null);
+  const [startingAnalyze, setStartingAnalyze] = useState(false);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [highlightedPropId, setHighlightedPropId] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const wasRunningRef = React.useRef(false);
+
+  const isJobRunning = Boolean(jobStatus?.running) || startingAnalyze || analyzing;
 
   const loadRadar = async () => {
     setLoading(true);
@@ -160,13 +181,70 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
     }
   };
 
+  // Restore persisted job status on mount (survives page switches & reloads!) and poll while running
+  useEffect(() => {
+    let alive = true;
+    const pollStatus = async () => {
+      try {
+        const st = await api.get<EvolutionJobStatus>("/evolution/analyze/status");
+        if (!alive) return;
+        const prevRunning = wasRunningRef.current;
+        wasRunningRef.current = Boolean(st.running);
+        setJobStatus(st);
+        if (prevRunning && !st.running) {
+          if (st.phase === "completed") {
+            notify("success", st.message || `智能诊断完成，新生成 ${st.created_count} 条提案`);
+            if (st.created_count > 0 && evoFilter !== "pending" && evoFilter !== "all") {
+              onEvoFilterChange("pending");
+            }
+          } else if (st.phase === "failed") {
+            notify("error", st.error || st.message || "智能诊断失败");
+          }
+          onProposalsMutated();
+          void loadRadar();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    };
+    void pollStatus();
+    const timer = setInterval(() => {
+      if (wasRunningRef.current) {
+        setNowSec(Math.floor(Date.now() / 1000));
+        void pollStatus();
+      }
+    }, 1200);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+
   useEffect(() => {
     void loadRadar();
   }, [domainFilter, statusFilter]);
 
   const handleBatchAnalyze = async () => {
-    await onRunBatchAnalyze();
-    await loadRadar();
+    setStartingAnalyze(true);
+    setErr(null);
+    try {
+      const res = await api.post<{ started: boolean; status: EvolutionJobStatus }>(
+        "/evolution/analyze/start",
+        {}
+      );
+      wasRunningRef.current = Boolean(res.status.running);
+      setJobStatus(res.status);
+      setNowSec(Math.floor(Date.now() / 1000));
+      if (!res.started && res.status.running) {
+        notify("info", "后台智能诊断已在运行中，切换页面不会中断");
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErr(msg);
+      notify("error", msg);
+    } finally {
+      setStartingAnalyze(false);
+    }
   };
 
   const handleBatchApplyAll = async () => {
@@ -209,7 +287,11 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
         bloat_proposals_created: number;
         hollow_skills_detected: number;
         zombie_scripts_detected: number;
+        job_status?: EvolutionJobStatus;
       }>("/evolution/hygiene", {});
+      if (rep.job_status) {
+        setJobStatus(rep.job_status);
+      }
       notify(
         "success",
         `防膨胀体检完成：清除 ${rep.noisy_signals_pruned} 条泛化噪音信号，检出 ${rep.hollow_skills_detected} 个冗余 Skill / ${rep.zombie_scripts_detected} 个僵尸脚本（已生成 ${rep.bloat_proposals_created} 条清理提案）`
@@ -330,21 +412,25 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
           <div className="flex flex-col gap-1.5">
             <button
               type="button"
-              disabled={analyzing}
+              disabled={isJobRunning}
               onClick={() => void handleBatchAnalyze()}
               className="sg-btn-primary text-xs py-1.5 px-3 w-full justify-center"
-              title="盘点全部现有 Skill/验证器/脚本与雷达信号，按修补优先与防膨胀原则生成高价值提案"
+              title="后台持久化运行全库盘点与智能诊断，切换页面不中断"
             >
-              {analyzing ? (
+              {isJobRunning ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Wand2 className="w-3.5 h-3.5" />
               )}
-              <span>{analyzing ? "全库盘点分析中..." : "智能诊断生成提案"}</span>
+              <span>
+                {isJobRunning
+                  ? `诊断运行中 (${jobStatus?.progress_pct ?? 15}%)`
+                  : "智能诊断生成提案"}
+              </span>
             </button>
             <button
               type="button"
-              disabled={hygieneRunning}
+              disabled={hygieneRunning || isJobRunning}
               onClick={() => void handleRunHygiene()}
               className="sg-btn-secondary text-[11px] py-1 px-2.5 w-full justify-center"
               title="清理泛化噪音信号，并检测冗余模板 Skill 与 0 调用僵尸脚本"
@@ -359,6 +445,55 @@ export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Persistent Server-Side Progress Bar & Last-Run Status (survives page switches & reloads) */}
+      {jobStatus && jobStatus.phase !== "idle" && (
+        <div
+          className={`sg-card px-4 py-3 space-y-2 border ${
+            jobStatus.running
+              ? "border-emerald-500/35 bg-emerald-500/5"
+              : jobStatus.phase === "failed"
+              ? "border-rose-500/35 bg-rose-500/5"
+              : "border-[var(--border-hairline)]"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              {jobStatus.running ? (
+                <Loader2 className="w-3.5 h-3.5 text-emerald-500 animate-spin shrink-0" />
+              ) : jobStatus.phase === "failed" ? (
+                <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              )}
+              <span className="font-medium text-[var(--text-primary)] truncate">
+                {jobStatus.message || (jobStatus.running ? "后台智能诊断进行中..." : "已完成")}
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5 text-[11px] font-mono text-[var(--text-muted)] shrink-0">
+              {jobStatus.running && jobStatus.started_at ? (
+                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                  {jobStatus.progress_pct}% · 已运行 {Math.max(1, nowSec - jobStatus.started_at)}s
+                  （切页不中断）
+                </span>
+              ) : jobStatus.finished_at ? (
+                <span>
+                  {jobStatus.job_kind === "hygiene" ? "上次体检" : "上次诊断"} ·{" "}
+                  {formatTimeAgo(jobStatus.finished_at)}
+                </span>
+              ) : null}
+            </div>
+          </div>
+          {jobStatus.running && (
+            <div className="h-1.5 w-full rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all duration-500 ease-out"
+                style={{ width: `${Math.max(8, Math.min(100, jobStatus.progress_pct))}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Section A: Unified Actionable Proposals Queue */}
       <div className="sg-card overflow-hidden">

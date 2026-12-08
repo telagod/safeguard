@@ -261,6 +261,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/evolution/proposals", get(routes::agents_hub::list_evolution_proposals))
         .route("/evolution/proposals/apply-batch", post(routes::funnel::apply_evolution_batch))
         .route("/evolution/analyze", post(routes::agents_hub::trigger_evolution_analyze))
+        .route("/evolution/analyze/start", post(routes::funnel::start_evolution_analyze))
+        .route("/evolution/analyze/status", get(routes::funnel::get_evolution_analyze_status))
         .route("/evolution/hygiene", post(routes::funnel::trigger_evolution_hygiene))
         .route("/evolution/proposals/{id}/apply", post(routes::agents_hub::apply_evolution))
         .route("/evolution/proposals/{id}/reject", post(routes::agents_hub::reject_evolution))

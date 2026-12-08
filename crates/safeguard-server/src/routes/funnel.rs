@@ -335,8 +335,42 @@ pub async fn trigger_evolution_hygiene(
 ) -> Result<Json<Value>, ApiError> {
     let report = run_evolution_hygiene(&state.storage, &state.cfg.skill_dir)
         .map_err(ApiError::internal)?;
+    let job_status = state
+        .evo_job
+        .record_hygiene_result(&state.storage, &report);
     state.invalidate_summary_cache();
-    Ok(Json(serde_json::to_value(report).unwrap_or_else(|_| json!({}))))
+    Ok(Json(json!({
+        "noisy_signals_pruned": report.noisy_signals_pruned,
+        "bloat_proposals_created": report.bloat_proposals_created,
+        "skills_total": report.skills_total,
+        "hollow_skills_detected": report.hollow_skills_detected,
+        "zombie_scripts_detected": report.zombie_scripts_detected,
+        "job_status": job_status,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+pub struct StartAnalyzeReq {
+    pub task_id: Option<i64>,
+}
+
+pub async fn start_evolution_analyze(
+    State(state): State<AppState>,
+    body: Option<Json<StartAnalyzeReq>>,
+) -> Result<Json<Value>, ApiError> {
+    let task_id = body.and_then(|b| b.0.task_id);
+    let (started, status) = state.evo_job.spawn_analyze(state.clone(), task_id);
+    Ok(Json(json!({
+        "started": started,
+        "status": status,
+    })))
+}
+
+pub async fn get_evolution_analyze_status(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    let status = state.evo_job.snapshot();
+    Ok(Json(serde_json::to_value(status).unwrap_or_else(|_| json!({}))))
 }
 
 // ── Automatic Legacy Sweep Controls ──────────────────────────────────────

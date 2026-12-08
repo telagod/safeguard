@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream::{self, StreamExt};
+use safeguard_agent::evolution::{analyze_and_propose, run_evolution_hygiene};
 use safeguard_agent::retester::run_finding_retest;
 use safeguard_core::exploration::{FindingLiveness, FindingStage, Severity};
 use safeguard_storage::Storage;
@@ -10,6 +11,232 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use crate::state::AppState;
+
+const SETTING_EVO_JOB_STATUS: &str = "evolution.job_status_json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvolutionJobStatus {
+    pub running: bool,
+    pub job_kind: String,
+    pub phase: String,
+    pub progress_pct: u8,
+    pub message: String,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub created_count: usize,
+    pub created_ids: Vec<i64>,
+    pub noisy_signals_pruned: usize,
+    pub hollow_skills_detected: usize,
+    pub zombie_scripts_detected: usize,
+    pub error: Option<String>,
+}
+
+impl Default for EvolutionJobStatus {
+    fn default() -> Self {
+        Self {
+            running: false,
+            job_kind: "idle".into(),
+            phase: "idle".into(),
+            progress_pct: 0,
+            message: String::new(),
+            started_at: None,
+            finished_at: None,
+            created_count: 0,
+            created_ids: Vec::new(),
+            noisy_signals_pruned: 0,
+            hollow_skills_detected: 0,
+            zombie_scripts_detected: 0,
+            error: None,
+        }
+    }
+}
+
+/// Server-owned, SQLite-persisted async job tracker for Self-Evolution analysis & hygiene.
+/// Survives page switches, browser reloads, and server restarts.
+pub struct EvolutionJobTracker {
+    running: AtomicBool,
+    status: Mutex<EvolutionJobStatus>,
+}
+
+impl EvolutionJobTracker {
+    pub fn load_or_new(storage: &Storage) -> Self {
+        let mut st: EvolutionJobStatus = storage
+            .get_setting(SETTING_EVO_JOB_STATUS)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        if st.running {
+            // Process restarted while a prior job was running -> settle cleanly
+            st.running = false;
+            st.phase = "interrupted".into();
+            st.message = "上次诊断因服务重启中断，可重新触发".into();
+            st.finished_at = Some(Storage::now_ts());
+            let _ = Self::persist_raw(storage, &st);
+        }
+        Self {
+            running: AtomicBool::new(false),
+            status: Mutex::new(st),
+        }
+    }
+
+    pub fn snapshot(&self) -> EvolutionJobStatus {
+        self.status
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    fn persist_raw(storage: &Storage, st: &EvolutionJobStatus) -> Result<(), String> {
+        let raw = serde_json::to_string(st).map_err(|e| e.to_string())?;
+        storage
+            .set_setting(SETTING_EVO_JOB_STATUS, &raw)
+            .map_err(|e| e.to_string())
+    }
+
+    fn update_and_persist<F: FnOnce(&mut EvolutionJobStatus)>(&self, storage: &Storage, f: F) {
+        let snap = {
+            let Ok(mut guard) = self.status.lock() else {
+                return;
+            };
+            f(&mut guard);
+            guard.clone()
+        };
+        let _ = Self::persist_raw(storage, &snap);
+    }
+
+    pub fn record_hygiene_result(
+        &self,
+        storage: &Storage,
+        rep: &safeguard_agent::evolution::HygieneReport,
+    ) -> EvolutionJobStatus {
+        let now = Storage::now_ts();
+        self.update_and_persist(storage, |s| {
+            s.running = false;
+            s.job_kind = "hygiene".into();
+            s.phase = "completed".into();
+            s.progress_pct = 100;
+            s.message = format!(
+                "防膨胀体检完成：清除 {} 条噪音信号，检出 {} 个冗余 Skill / {} 个僵尸脚本（新增 {} 条清理提案）",
+                rep.noisy_signals_pruned,
+                rep.hollow_skills_detected,
+                rep.zombie_scripts_detected,
+                rep.bloat_proposals_created
+            );
+            s.started_at = Some(now);
+            s.finished_at = Some(now);
+            s.created_count = rep.bloat_proposals_created;
+            s.noisy_signals_pruned = rep.noisy_signals_pruned;
+            s.hollow_skills_detected = rep.hollow_skills_detected;
+            s.zombie_scripts_detected = rep.zombie_scripts_detected;
+            s.error = None;
+        });
+        self.snapshot()
+    }
+
+    /// Launch full portfolio evolution diagnosis in background (deduplicated & persisted).
+    pub fn spawn_analyze(
+        self: &Arc<Self>,
+        state: AppState,
+        task_id: Option<i64>,
+    ) -> (bool, EvolutionJobStatus) {
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return (false, self.snapshot());
+        }
+        let now = Storage::now_ts();
+        self.update_and_persist(&state.storage, |s| {
+            *s = EvolutionJobStatus {
+                running: true,
+                job_kind: "analyze".into(),
+                phase: "pruning_noise".into(),
+                progress_pct: 12,
+                message: "正在清理泛化噪音信号并加载全库 Skill / 验证器 / 脚本清单...".into(),
+                started_at: Some(now),
+                finished_at: None,
+                ..Default::default()
+            };
+        });
+
+        let tracker = Arc::clone(self);
+        tokio::spawn(async move {
+            // Stage 1: Hygiene & inventory scan
+            let hygiene_res = run_evolution_hygiene(&state.storage, &state.cfg.skill_dir);
+            let (pruned_noise, hollow_sk, zombie_sc) = match hygiene_res {
+                Ok(ref h) => (
+                    h.noisy_signals_pruned,
+                    h.hollow_skills_detected,
+                    h.zombie_scripts_detected,
+                ),
+                Err(_) => (0, 0, 0),
+            };
+
+            tracker.update_and_persist(&state.storage, |s| {
+                s.phase = "llm_synthesizing".into();
+                s.progress_pct = 45;
+                s.noisy_signals_pruned = pruned_noise;
+                s.hollow_skills_detected = hollow_sk;
+                s.zombie_scripts_detected = zombie_sc;
+                s.message = if state.engine.has_provider() {
+                    "全库盘点完成，正在调用 LLM 进化架构师按「修补优先 / 防膨胀」原则合成高价值提案...".into()
+                } else {
+                    "未激活 LLM，正在执行确定性规则分析与防膨胀审计...".into()
+                };
+            });
+
+            // Stage 2: Portfolio Architect synthesis
+            let provider = state.engine.provider_for_task(task_id.unwrap_or(0));
+            let res = analyze_and_propose(
+                &state.storage,
+                &state.cfg.skill_dir,
+                provider.as_ref(),
+                task_id,
+            )
+            .await;
+
+            match res {
+                Ok(created) => {
+                    let ids: Vec<i64> = created.iter().map(|p| p.id).collect();
+                    let cnt = ids.len();
+                    state.invalidate_summary_cache();
+                    tracker.update_and_persist(&state.storage, |s| {
+                        s.running = false;
+                        s.phase = "completed".into();
+                        s.progress_pct = 100;
+                        s.finished_at = Some(Storage::now_ts());
+                        s.created_count = cnt;
+                        s.created_ids = ids;
+                        s.error = None;
+                        s.message = if cnt > 0 {
+                            format!(
+                                "智能诊断完成：新生成 {} 条高价值提案（可点击「一键全部采纳」生效）",
+                                cnt
+                            )
+                        } else {
+                            "智能诊断完成：当前 Skill / 验证器 / 脚本均已收敛，暂无新增冗余提案".into()
+                        };
+                    });
+                }
+                Err(err) => {
+                    tracker.update_and_persist(&state.storage, |s| {
+                        s.running = false;
+                        s.phase = "failed".into();
+                        s.progress_pct = 100;
+                        s.finished_at = Some(Storage::now_ts());
+                        s.error = Some(err.clone());
+                        s.message = format!("智能诊断失败：{err}");
+                    });
+                }
+            }
+            tracker.running.store(false, Ordering::SeqCst);
+        });
+
+        (true, self.snapshot())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SweepOptions {
