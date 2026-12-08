@@ -896,30 +896,30 @@ export function ReportsPage({
               </div>
             ) : (
               <div className="space-y-5 min-w-0">
-                {/* Report Title + Actions */}
-                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+                {/* Report Title + Actions (2-row stack so title never gets crushed by buttons) */}
+                <div className="flex flex-col gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span
-                        className={`px-2 py-0.5 text-xs font-medium rounded border ${
+                        className={`px-2 py-0.5 text-xs font-medium rounded border whitespace-nowrap ${
                           (RISK_BADGE[selectedReport.risk_level] || RISK_BADGE.info).cls
                         }`}
                       >
                         {(RISK_BADGE[selectedReport.risk_level] || RISK_BADGE.info).label}
                       </span>
                       <span
-                        className={`px-2 py-0.5 text-xs rounded border ${
+                        className={`px-2 py-0.5 text-xs rounded border whitespace-nowrap ${
                           (REPORT_STATUS_META[selectedReport.status] || REPORT_STATUS_META.unread).cls
                         }`}
                       >
                         {(REPORT_STATUS_META[selectedReport.status] || REPORT_STATUS_META.unread).label}
                       </span>
                       {selectedReport.task_id ? (
-                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
                           任务 #{selectedReport.task_id}
                         </span>
                       ) : null}
-                      <span className="text-xs text-slate-400">
+                      <span className="text-xs text-slate-400 whitespace-nowrap">
                         更新于 {formatDateTime(selectedReport.updated_at)}
                       </span>
                     </div>
@@ -933,7 +933,7 @@ export function ReportsPage({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  <div className="flex items-center gap-2 flex-wrap">
                     {onStartFindingConversation &&
                       (() => {
                         const reportFindingIds = Array.from(
@@ -1090,14 +1090,14 @@ export function ReportsPage({
                             key={copyKey}
                             className="rounded-xl border border-[#DCD5C7] dark:border-[#302D27] bg-[#FCFBF8] dark:bg-[#141311] p-3.5 space-y-2.5"
                           >
-                            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                            <div className="flex flex-col gap-2.5">
                               <div className="min-w-0 space-y-1">
                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${stMeta.cls}`}>
+                                  <span className={`px-2 py-0.5 text-[11px] font-semibold rounded border whitespace-nowrap ${stMeta.cls}`}>
                                     {stMeta.label}
                                   </span>
                                   {item.kind && (
-                                    <span className="px-1.5 py-0.5 text-[11px] font-mono rounded bg-[#EEEAE0] text-[#3B3831] dark:bg-[#24221F] dark:text-[#D5CFC4]">
+                                    <span className="px-1.5 py-0.5 text-[11px] font-mono rounded bg-[#EEEAE0] text-[#3B3831] dark:bg-[#24221F] dark:text-[#D5CFC4] whitespace-nowrap">
                                       {item.kind}
                                     </span>
                                   )}
@@ -1108,7 +1108,7 @@ export function ReportsPage({
                                         setTab("findings");
                                         setSelectedFindingId(item.finding_id);
                                       }}
-                                      className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-[#D9D2C4] dark:border-[#34302A] text-slate-600 dark:text-slate-300 hover:bg-[#EEEAE0] dark:hover:bg-[#24221F]"
+                                      className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-[#D9D2C4] dark:border-[#34302A] text-slate-600 dark:text-slate-300 hover:bg-[#EEEAE0] dark:hover:bg-[#24221F] whitespace-nowrap"
                                     >
                                       #{item.finding_id}
                                     </button>
@@ -1124,7 +1124,7 @@ export function ReportsPage({
                                 )}
                               </div>
 
-                              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 {item.finding_id && onStartFindingConversation ? (
                                   <button
                                     type="button"
@@ -1666,11 +1666,11 @@ export function ReportsPage({
                 </div>
               ) : (
                 <div className="space-y-4 min-w-0">
-                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                  <div className="flex flex-col gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span
-                          className={`px-2 py-0.5 text-xs rounded border ${
+                          className={`px-2 py-0.5 text-xs rounded border whitespace-nowrap ${
                             (RISK_BADGE[selectedFinding.severity] || RISK_BADGE.info).cls
                           }`}
                         >
@@ -1680,25 +1680,27 @@ export function ReportsPage({
                           const cat = classifyFinding(selectedFinding);
                           return (
                             <span
-                              className={`px-2 py-0.5 text-xs rounded border font-medium ${cat.tone}`}
+                              className={`px-2 py-0.5 text-xs rounded border font-medium whitespace-nowrap ${cat.tone}`}
                             >
                               {cat.label}
                             </span>
                           );
                         })()}
-                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
                           #{selectedFinding.id} · {selectedFinding.vuln_type}
                         </span>
                         {selectedFinding.task_id && (
-                          <span className="text-xs text-slate-400">任务 #{selectedFinding.task_id}</span>
+                          <span className="text-xs text-slate-400 whitespace-nowrap">
+                            任务 #{selectedFinding.task_id}
+                          </span>
                         )}
                       </div>
-                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 mt-1.5 break-words">
+                      <h3 className="text-base sm:text-[17px] font-bold text-slate-900 dark:text-slate-100 mt-2 leading-snug break-words">
                         {selectedFinding.title}
                       </h3>
                     </div>
 
-                    <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    <div className="flex items-center gap-2 flex-wrap">
                       {onStartFindingConversation && (
                         <button
                           type="button"
