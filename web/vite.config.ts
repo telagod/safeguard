@@ -1,9 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { viteSingleFile } from "vite-plugin-singlefile";
 
 export default defineConfig({
-  plugins: [react(), viteSingleFile()],
+  base: "/",
+  plugins: [react()],
   server: {
     port: 5173,
     proxy: {
@@ -13,11 +13,13 @@ export default defineConfig({
   build: {
     target: "es2020",
     outDir: "dist",
-    assetsInlineLimit: 100000000,
-    cssCodeSplit: false,
+    cssCodeSplit: true,
     rollupOptions: {
       output: {
-        inlineDynamicImports: true,
+        manualChunks: {
+          "react-vendor": ["react", "react-dom"],
+          icons: ["lucide-react"],
+        },
       },
     },
   },

@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::Client;
 use safeguard_core::asset::{AssetInput, AssetKind, AssetProps, Collection};
@@ -94,6 +94,7 @@ pub struct AppState {
     pub proxy_handle: Arc<Mutex<Option<Arc<TrafficProxyHandle>>>>,
     pub jwt_key: Arc<Vec<u8>>,
     pub events: broadcast::Sender<ServerEvent>,
+    pub summary_cache: Arc<Mutex<Option<(Instant, serde_json::Value)>>>,
 }
 
 impl AppState {
@@ -176,11 +177,18 @@ impl AppState {
             proxy_handle: Arc::new(Mutex::new(None)),
             jwt_key,
             events,
+            summary_cache: Arc::new(Mutex::new(None)),
         };
         state.rebuild_llm_pool();
         state.sync_guard_judge_from_settings();
         let _ = state.apply_runtime_settings();
         Ok(state)
+    }
+
+    pub fn invalidate_summary_cache(&self) {
+        if let Ok(mut g) = self.summary_cache.lock() {
+            *g = None;
+        }
     }
 
     pub fn attach_proxy_handle(&self, handle: Arc<TrafficProxyHandle>) {

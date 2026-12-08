@@ -1,4 +1,5 @@
 pub mod auth;
+mod console_assets;
 pub mod fofa;
 pub mod logs;
 pub mod routes;
@@ -106,6 +107,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/{id}/assets/{aid}", delete(routes::phase4::detach_task_asset))
         .route("/tasks/{id}/ask", post(routes::tasks::ask))
         .route("/tasks/{id}/intents/{iid}/steer", post(routes::tasks::steer_intent))
+        .route("/tasks/{id}/intents/{iid}/stop", post(routes::tasks::stop_intent))
         .route("/tasks/{id}/intents/{iid}/rerun", post(routes::tasks::rerun_intent))
         .route("/tasks/{id}/intents/rerun-blocked", post(routes::tasks::rerun_blocked))
         .route("/tasks/{id}/intents/{iid}", delete(routes::tasks::delete_intent))
@@ -281,6 +283,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/", get(routes::system::console))
+        .route("/assets/{*path}", get(routes::system::console_asset))
         .route("/api/health", get(routes::system::health))
         .nest("/api/v1", api)
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
@@ -2309,6 +2312,125 @@ mod tests {
         let (st, f_one) = json_req(&app, "GET", &format!("/api/v1/findings/{}", f.id), Some(&token), None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(f_one["evidence"]["secret_plain"], "sk-proj-PlainServerTest998877");
+
+        // Verify ETag 304 on / and immutable caching on /assets/<chunk>
+        let index_resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(index_resp.status(), StatusCode::OK);
+        let etag_val = index_resp
+            .headers()
+            .get(http::header::ETAG)
+            .expect("missing ETag header")
+            .to_str()
+            .unwrap()
+            .to_string();
+        let index_bytes = axum::body::to_bytes(index_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let index_str = String::from_utf8(index_bytes.to_vec()).unwrap();
+        let asset_marker = "/assets/";
+        let start = index_str.find(asset_marker).expect("missing /assets/ chunk link in index.html");
+        let rest = &index_str[start + asset_marker.len()..];
+        let end = rest.find(['"', '\'']).unwrap();
+        let asset_rel = &rest[..end];
+
+        let not_mod = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(http::header::IF_NONE_MATCH, etag_val.as_str())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
+
+        let chunk_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/assets/{asset_rel}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chunk_resp.status(), StatusCode::OK);
+        assert_eq!(
+            chunk_resp
+                .headers()
+                .get(http::header::CACHE_CONTROL)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+
+        let missing_chunk = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/definitely-not-there.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_chunk.status(), StatusCode::NOT_FOUND);
+
+        // Verify /dashboard/summary?slim=1 strips heavy prompt/markdown fields
+        let (st, slim_dash) = json_req(&app, "GET", "/api/v1/dashboard/summary?slim=1", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            slim_dash["tasks"]["findings_by_task"][task.id.to_string()]["high_crit"],
+            1
+        );
+        if let Some(first_agent) = slim_dash["agents"].as_array().and_then(|a| a.first()) {
+            assert_eq!(first_agent["system_prompt"], "");
+            assert_eq!(first_agent["wrapup_prompt"], "");
+        }
+        if let Some(first_rpt) = slim_dash["reports"]["recent"].as_array().and_then(|a| a.first()) {
+            assert_eq!(first_rpt["markdown"], "");
+        }
+
+        // Verify activity worker filter and intent steer/stop endpoints
+        let (st, act_w) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/tasks/{}/activity?worker=worker-1", task.id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!act_w["items"].as_array().unwrap().is_empty());
+
+        let (st, bad_steer) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{}/intents/999/steer", task.id),
+            Some(&token),
+            Some(json!({ "message": "   " })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(bad_steer["error"].is_string());
+
+        let (st, stop_idle) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/tasks/{}/intents/999/stop", task.id),
+            Some(&token),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(stop_idle["stopped"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

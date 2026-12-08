@@ -1,23 +1,67 @@
 use axum::Json;
-use axum::extract::State;
-use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use safeguard_core::skills::load_skills;
 use serde_json::json;
 
+use crate::console_assets::{INDEX_ETAG, INDEX_HTML, get_asset};
 use crate::state::AppState;
 
-const CONSOLE_HTML: &str = include_str!("../console.html");
+fn etag_matches(headers: &HeaderMap, expected: &str) -> bool {
+    let Some(raw) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    raw.split(',').any(|part| {
+        let tag = part.trim();
+        let norm = tag.strip_prefix("W/").unwrap_or(tag);
+        norm == expected || norm == "*"
+    })
+}
 
-pub async fn console() -> impl IntoResponse {
+pub async fn console(headers: HeaderMap) -> Response {
+    if etag_matches(&headers, INDEX_ETAG) {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, INDEX_ETAG),
+                (header::CACHE_CONTROL, "no-cache"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+        )
+            .into_response();
+    }
     (
+        StatusCode::OK,
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
+            (header::ETAG, INDEX_ETAG),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        CONSOLE_HTML,
+        INDEX_HTML,
     )
+        .into_response()
+}
+
+pub async fn console_asset(Path(path): Path<String>) -> Response {
+    let rel = path.trim_start_matches('/');
+    if rel.is_empty() || rel.contains("..") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some((mime, bytes)) = get_asset(rel) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 pub async fn health(State(state): State<AppState>) -> impl IntoResponse {

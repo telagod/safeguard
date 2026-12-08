@@ -944,11 +944,15 @@ impl Storage {
                 |r| r.get(0),
             )?;
             let tested_total: i64 = conn.query_row(
-                "SELECT COUNT(DISTINCT ta.asset_id)
-                 FROM task_assets ta
-                 INNER JOIN exploration_anchors ea ON ea.asset_id = ta.asset_id
-                 INNER JOIN exploration_nodes n ON n.id = ea.node_id
-                 WHERE ta.task_id = ?1 AND n.task_id = ?1 AND n.kind IN ('intent','fact','finding')",
+                "SELECT COUNT(DISTINCT ea.asset_id)
+                 FROM exploration_nodes n
+                 INNER JOIN exploration_anchors ea ON ea.node_id = n.id
+                 WHERE n.task_id = ?1
+                   AND n.kind IN ('intent','fact','finding')
+                   AND EXISTS (
+                       SELECT 1 FROM task_assets ta
+                       WHERE ta.task_id = ?1 AND ta.asset_id = ea.asset_id
+                   )",
                 [task_id],
                 |r| r.get(0),
             )?;
@@ -1692,6 +1696,52 @@ impl Storage {
             let rows = stmt.query_map(params![task_id, excl, pat, lim], |r| {
                 self.scan_activity_row(r)
             })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn list_activity_by_node_brief(
+        &self,
+        task_id: i64,
+        node_id: i64,
+        limit: usize,
+    ) -> Result<Vec<ActivityEvent>> {
+        let lim = limit.clamp(1, 300) as i64;
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
+                        substr(COALESCE(detail_inline, ''), 1, 320),
+                        CASE WHEN detail_blob IS NOT NULL THEN 1 ELSE 0 END,
+                        input_tokens, output_tokens, cache_read_tokens, created_at
+                 FROM activity
+                 WHERE task_id = ?1 AND node_id = ?2
+                 ORDER BY id DESC LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![task_id, node_id, lim], scan_activity_brief_row)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn list_activity_by_worker_brief(
+        &self,
+        task_id: i64,
+        worker: &str,
+        limit: usize,
+    ) -> Result<Vec<ActivityEvent>> {
+        let lim = limit.clamp(1, 300) as i64;
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
+                        substr(COALESCE(detail_inline, ''), 1, 320),
+                        CASE WHEN detail_blob IS NOT NULL THEN 1 ELSE 0 END,
+                        input_tokens, output_tokens, cache_read_tokens, created_at
+                 FROM activity
+                 WHERE task_id = ?1 AND worker = ?2
+                 ORDER BY id DESC LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![task_id, worker, lim], scan_activity_brief_row)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
         })

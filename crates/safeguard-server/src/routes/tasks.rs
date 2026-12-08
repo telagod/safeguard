@@ -74,6 +74,8 @@ pub struct ActivityQuery {
     pub limit: Option<usize>,
     pub after_id: Option<i64>,
     pub brief: Option<String>,
+    pub node_id: Option<i64>,
+    pub worker: Option<String>,
 }
 
 fn is_truthy_flag(v: Option<&str>) -> bool {
@@ -114,8 +116,14 @@ pub struct WorkspaceWriteReq {
 }
 
 pub async fn list_tasks(State(state): State<AppState>) -> impl IntoResponse {
-    match state.storage.list_tasks() {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+    let storage = state.storage.clone();
+    match tokio::task::spawn_blocking(move || storage.list_tasks()).await {
+        Ok(Ok(items)) => Json(json!({ "items": items })).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -153,6 +161,7 @@ pub async fn create_task(
             if req.auto_start {
                 let _ = state.engine.start_task(task.id).await;
             }
+            state.invalidate_summary_cache();
             (StatusCode::CREATED, Json(task)).into_response()
         }
         Err(e) => (
@@ -197,7 +206,10 @@ pub async fn control_task(
         }
     };
     match res {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => {
+            state.invalidate_summary_cache();
+            Json(json!({ "ok": true })).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -208,7 +220,10 @@ pub async fn control_task(
 
 pub async fn delete_task(State(state): State<AppState>, Path(id): Path<i64>) -> impl IntoResponse {
     match state.engine.delete_task(id).await {
-        Ok(true) => Json(json!({ "deleted": true })).into_response(),
+        Ok(true) => {
+            state.invalidate_summary_cache();
+            Json(json!({ "deleted": true })).into_response()
+        }
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "task not found" })),
@@ -227,17 +242,26 @@ pub async fn graph(
     Path(id): Path<i64>,
     Query(q): Query<GraphQuery>,
 ) -> impl IntoResponse {
-    let res = if is_truthy_flag(q.brief.as_deref()) {
-        state
-            .storage
-            .graph_overview_brief(id, q.intent_limit.unwrap_or(40).clamp(10, 200))
-    } else {
-        state.storage.graph_overview(id)
-    };
+    let brief = is_truthy_flag(q.brief.as_deref());
+    let intent_limit = q.intent_limit.unwrap_or(40).clamp(10, 200);
+    let storage = state.storage.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        if brief {
+            storage.graph_overview_brief(id, intent_limit)
+        } else {
+            storage.graph_overview(id)
+        }
+    })
+    .await;
     match res {
-        Ok(ov) => Json(ov).into_response(),
-        Err(e) => (
+        Ok(Ok(ov)) => Json(ov).into_response(),
+        Ok(Err(e)) => (
             StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
@@ -245,8 +269,14 @@ pub async fn graph(
 }
 
 pub async fn coverage(State(state): State<AppState>, Path(id): Path<i64>) -> impl IntoResponse {
-    match state.storage.task_coverage(id) {
-        Ok(c) => Json(c).into_response(),
+    let storage = state.storage.clone();
+    match tokio::task::spawn_blocking(move || storage.task_coverage(id)).await {
+        Ok(Ok(c)) => Json(c).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -260,15 +290,27 @@ pub async fn activity(
     Path(id): Path<i64>,
     Query(q): Query<ActivityQuery>,
 ) -> impl IntoResponse {
-    let res = if is_truthy_flag(q.brief.as_deref()) || q.after_id.is_some() {
-        state
-            .storage
-            .list_activity_brief(id, q.after_id, q.limit.unwrap_or(80))
-    } else {
-        state.storage.list_activity(id, q.limit.unwrap_or(100))
-    };
+    let storage = state.storage.clone();
+    let brief = is_truthy_flag(q.brief.as_deref()) || q.after_id.is_some();
+    let res = tokio::task::spawn_blocking(move || {
+        if let Some(nid) = q.node_id {
+            storage.list_activity_by_node_brief(id, nid, q.limit.unwrap_or(100))
+        } else if let Some(worker) = q.worker.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            storage.list_activity_by_worker_brief(id, worker, q.limit.unwrap_or(100))
+        } else if brief {
+            storage.list_activity_brief(id, q.after_id, q.limit.unwrap_or(80))
+        } else {
+            storage.list_activity(id, q.limit.unwrap_or(100))
+        }
+    })
+    .await;
     match res {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(Ok(items)) => Json(json!({ "items": items })).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -281,11 +323,17 @@ pub async fn activity_one(
     State(state): State<AppState>,
     Path((task_id, act_id)): Path<(i64, i64)>,
 ) -> impl IntoResponse {
-    match state.storage.get_activity_one(task_id, act_id) {
-        Ok(Some(item)) => Json(item).into_response(),
-        Ok(None) => (
+    let storage = state.storage.clone();
+    match tokio::task::spawn_blocking(move || storage.get_activity_one(task_id, act_id)).await {
+        Ok(Ok(Some(item))) => Json(item).into_response(),
+        Ok(Ok(None)) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "activity not found" })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
         Err(e) => (
@@ -313,11 +361,123 @@ pub async fn add_constraint(
 
 pub async fn steer_intent(
     State(state): State<AppState>,
-    Path((_task_id, iid)): Path<(i64, i64)>,
+    Path((task_id, iid)): Path<(i64, i64)>,
     Json(req): Json<SteerReq>,
 ) -> impl IntoResponse {
-    let sent = state.engine.steer_intent(iid, req.message);
-    Json(json!({ "delivered": sent })).into_response()
+    let trimmed = req.message.trim().to_string();
+    if trimmed.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "steer message is required" })),
+        )
+            .into_response();
+    }
+    let sent = state.engine.steer_intent(iid, trimmed.clone());
+    if !sent {
+        return Json(json!({ "delivered": false })).into_response();
+    }
+    let owner = state
+        .storage
+        .get_node_detail(task_id, iid)
+        .ok()
+        .flatten()
+        .map(|n| n.owner)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "worker".to_string());
+    let act_id = state
+        .storage
+        .record_activity(&safeguard_storage::exploration::NewActivity {
+            task_id,
+            node_id: Some(iid),
+            worker: owner.clone(),
+            kind: "steer_queued".into(),
+            tool: "steer".into(),
+            is_error: false,
+            summary: trimmed.clone(),
+            detail: trimmed.clone(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+        })
+        .ok()
+        .map(|ev| ev.id);
+    let _ = state.events.send(safeguard_core::exploration::ServerEvent::Activity {
+        id: act_id,
+        task_id,
+        node_id: Some(iid),
+        worker: owner.clone(),
+        kind: "steer_queued".into(),
+        tool: "steer".into(),
+        is_error: false,
+        summary: trimmed.clone(),
+        detail_preview: trimmed.chars().take(280).collect(),
+        ts: safeguard_storage::Storage::now_ts(),
+    });
+    Json(json!({
+        "delivered": true,
+        "activity_id": act_id,
+        "worker": owner,
+    }))
+    .into_response()
+}
+
+pub async fn stop_intent(
+    State(state): State<AppState>,
+    Path((task_id, iid)): Path<(i64, i64)>,
+) -> impl IntoResponse {
+    let stopped = state.engine.stop_intent(iid);
+    if stopped {
+        let node = state.storage.get_node_detail(task_id, iid).ok().flatten();
+        let owner = node
+            .as_ref()
+            .map(|n| n.owner.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "worker".to_string());
+        let summary = node
+            .as_ref()
+            .map(|n| n.summary.clone())
+            .unwrap_or_default();
+        let msg = format!("手动终止运行中意图 #{iid}");
+        let act_id = state
+            .storage
+            .record_activity(&safeguard_storage::exploration::NewActivity {
+                task_id,
+                node_id: Some(iid),
+                worker: "operator".into(),
+                kind: "operator_directive".into(),
+                tool: "stop_intent".into(),
+                is_error: false,
+                summary: msg.clone(),
+                detail: msg.clone(),
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+            })
+            .ok()
+            .map(|ev| ev.id);
+        let now = safeguard_storage::Storage::now_ts();
+        let _ = state.events.send(safeguard_core::exploration::ServerEvent::Activity {
+            id: act_id,
+            task_id,
+            node_id: Some(iid),
+            worker: "operator".into(),
+            kind: "operator_directive".into(),
+            tool: "stop_intent".into(),
+            is_error: false,
+            summary: msg.clone(),
+            detail_preview: msg,
+            ts: now,
+        });
+        let _ = state.events.send(safeguard_core::exploration::ServerEvent::IntentUpdate {
+            task_id,
+            intent_id: iid,
+            state: "stopped".into(),
+            owner,
+            summary,
+            ts: now,
+        });
+    }
+    Json(json!({ "stopped": stopped })).into_response()
 }
 
 pub async fn chat(
@@ -526,6 +686,7 @@ pub async fn continue_task(
     if let Ok(Some(refreshed)) = state.storage.get_conversation(conv.id) {
         conv = refreshed;
     }
+    state.invalidate_summary_cache();
 
     Json(json!({
         "task": outcome.task,
@@ -626,6 +787,7 @@ pub async fn add_goal(
     {
         Ok(goal) => {
             let _ = state.engine.start_task(id).await;
+            state.invalidate_summary_cache();
             (StatusCode::CREATED, Json(goal)).into_response()
         }
         Err(e) => (

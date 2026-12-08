@@ -1,6 +1,8 @@
 import { ReactNode, useState } from "react";
 import {
   Bot,
+  ChevronsLeft,
+  ChevronsRight,
   Database,
   FileText,
   LayoutDashboard,
@@ -16,6 +18,8 @@ import {
   X,
 } from "lucide-react";
 import { PageId } from "../types";
+
+const NAV_COMPACT_KEY = "safeguard_nav_compact";
 
 const NAV_ITEMS: Array<{
   id: PageId;
@@ -59,37 +63,80 @@ export function AppShell({
   children: ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [compactPref, setCompactPref] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(NAV_COMPACT_KEY);
+      if (saved === "0") return false;
+      return true;
+    } catch {
+      return true;
+    }
+  });
 
-  const navContent = (
+  const isCompactDesktop = fullBleed && compactPref;
+
+  const toggleCompactPref = () => {
+    setCompactPref((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(NAV_COMPACT_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const renderNavContent = (compact: boolean) => (
     <div className="flex flex-col h-full">
-      <div className="px-4 py-4 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] flex items-center justify-center shrink-0 shadow-sm">
+      <div
+        className={
+          compact
+            ? "py-3.5 border-b border-slate-200 dark:border-slate-800/80 flex flex-col items-center justify-center relative"
+            : "px-4 py-4 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between"
+        }
+      >
+        <div className={`flex items-center ${compact ? "justify-center" : "gap-2.5 min-w-0"}`}>
+          <div
+            className="relative w-8 h-8 rounded-lg bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] flex items-center justify-center shrink-0 shadow-sm"
+            title={sseOnline ? "Safeguard · 实时在线" : "Safeguard · 重连中"}
+          >
             <ShieldCheck className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="font-bold text-sm tracking-tight text-slate-900 dark:text-slate-100 truncate">
-              Safeguard
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
+            {compact && (
               <span
-                className={`w-1.5 h-1.5 rounded-full ${
+                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#FCFBF8] dark:ring-[#161513] ${
                   sseOnline ? "bg-emerald-500" : "bg-amber-400"
                 }`}
               />
-              <span>{sseOnline ? "实时在线" : "重连中"}</span>
-            </div>
+            )}
           </div>
+          {!compact && (
+            <div className="min-w-0">
+              <div className="font-bold text-sm tracking-tight text-slate-900 dark:text-slate-100 truncate">
+                Safeguard
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    sseOnline ? "bg-emerald-500" : "bg-amber-400"
+                  }`}
+                />
+                <span>{sseOnline ? "实时在线" : "重连中"}</span>
+              </div>
+            </div>
+          )}
         </div>
-        <button
-          onClick={() => setMobileOpen(false)}
-          className="lg:hidden p-1 rounded-lg text-slate-400 hover:text-slate-200"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        {!compact && (
+          <button
+            onClick={() => setMobileOpen(false)}
+            className="lg:hidden p-1 rounded-lg text-slate-400 hover:text-slate-200"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
-      <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+      <nav className={`flex-1 overflow-y-auto ${compact ? "py-3 px-2 space-y-2" : "p-3 space-y-1"}`}>
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = page === item.id;
@@ -101,6 +148,42 @@ export function AppShell({
               : item.id === "command"
               ? runningTasks
               : 0;
+          const badgeCls =
+            item.id === "reports"
+              ? "bg-rose-500 text-white"
+              : item.id === "agents"
+              ? "bg-amber-500 text-slate-950"
+              : "bg-emerald-500 text-slate-950";
+
+          if (compact) {
+            return (
+              <button
+                key={item.id}
+                type="button"
+                title={`${item.label} · ${item.desc}`}
+                aria-label={item.label}
+                onClick={() => {
+                  onNavigate(item.id);
+                  setMobileOpen(false);
+                }}
+                className={`relative w-10 h-10 mx-auto rounded-xl flex items-center justify-center transition-all ${
+                  active
+                    ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
+                    : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {badgeCount > 0 && (
+                  <span
+                    className={`absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[9.5px] font-bold tabular-nums flex items-center justify-center ring-2 ring-[#FCFBF8] dark:ring-[#161513] ${badgeCls}`}
+                  >
+                    {badgeCount > 99 ? "99" : badgeCount}
+                  </span>
+                )}
+              </button>
+            );
+          }
+
           return (
             <button
               key={item.id}
@@ -128,15 +211,7 @@ export function AppShell({
                 </div>
               </div>
               {badgeCount > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums ${
-                    item.id === "reports"
-                      ? "bg-rose-500 text-white"
-                      : item.id === "agents"
-                      ? "bg-amber-500 text-slate-950"
-                      : "bg-emerald-500 text-slate-950"
-                  }`}
-                >
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums ${badgeCls}`}>
                   {badgeCount}
                 </span>
               )}
@@ -145,31 +220,87 @@ export function AppShell({
         })}
       </nav>
 
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={onToggleTheme}
-            className="flex-1 sg-btn-secondary text-xs py-1.5"
-            title="切换明暗主题"
-          >
-            {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{theme === "dark" ? "暖白" : "炭黑"}</span>
-          </button>
-          <button
-            onClick={onRefresh}
-            className="sg-btn-secondary px-2.5 py-1.5"
-            title="刷新当前视图数据"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={onLogout}
-            className="sg-btn-secondary px-2.5 py-1.5 text-rose-500 dark:text-rose-400"
-            title="退出登录"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-          </button>
-        </div>
+      <div className={`${compact ? "p-2 space-y-1.5" : "p-3 space-y-2"} border-t border-slate-200 dark:border-slate-800/80`}>
+        {compact ? (
+          <div className="flex flex-col items-center gap-1.5">
+            {fullBleed && (
+              <button
+                type="button"
+                onClick={toggleCompactPref}
+                className="hidden lg:inline-flex w-9 h-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-[#FCFBF8] dark:bg-[#22201D] hover:bg-slate-100 dark:hover:bg-[#2C2925] text-slate-600 dark:text-slate-300 transition-colors"
+                title="展开导航边栏"
+                aria-label="展开导航边栏"
+              >
+                <ChevronsRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="w-9 h-8 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-[#FCFBF8] dark:bg-[#22201D] hover:bg-slate-100 dark:hover:bg-[#2C2925] text-slate-700 dark:text-slate-200 transition-colors"
+              title={theme === "dark" ? "切换为暖白" : "切换为炭黑"}
+              aria-label="切换明暗主题"
+            >
+              {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="w-9 h-8 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-[#FCFBF8] dark:bg-[#22201D] hover:bg-slate-100 dark:hover:bg-[#2C2925] text-slate-700 dark:text-slate-200 transition-colors"
+              title="刷新当前视图数据"
+              aria-label="刷新视图"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="w-9 h-8 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-[#FCFBF8] dark:bg-[#22201D] hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-500 dark:text-rose-400 transition-colors"
+              title="退出登录"
+              aria-label="退出登录"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {fullBleed && (
+              <button
+                type="button"
+                onClick={toggleCompactPref}
+                className="hidden lg:flex w-full sg-btn-secondary text-xs py-1.5 justify-between px-2.5"
+                title="收起为极简图标轨"
+              >
+                <span>收起为图标轨</span>
+                <ChevronsLeft className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <div className="flex items-center gap-2">
+              <button
+                onClick={onToggleTheme}
+                className="flex-1 sg-btn-secondary text-xs py-1.5"
+                title="切换明暗主题"
+              >
+                {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                <span>{theme === "dark" ? "暖白" : "炭黑"}</span>
+              </button>
+              <button
+                onClick={onRefresh}
+                className="sg-btn-secondary px-2.5 py-1.5"
+                title="刷新当前视图数据"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={onLogout}
+                className="sg-btn-secondary px-2.5 py-1.5 text-rose-500 dark:text-rose-400"
+                title="退出登录"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -184,9 +315,13 @@ export function AppShell({
           : "min-h-screen flex bg-[#F6F3EC] dark:bg-[#11100F] text-slate-900 dark:text-slate-100"
       }
     >
-      {/* Desktop Fixed Rail */}
-      <aside className="hidden lg:flex w-56 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#161513] sticky top-0 h-screen">
-        {navContent}
+      {/* Desktop Fixed Rail (60px compact icon rail in fullBleed, 224px otherwise) */}
+      <aside
+        className={`hidden lg:flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#161513] sticky top-0 h-screen transition-[width] duration-150 ${
+          isCompactDesktop ? "w-[60px]" : "w-56"
+        }`}
+      >
+        {renderNavContent(isCompactDesktop)}
       </aside>
 
       {/* Mobile Drawer */}
@@ -197,7 +332,7 @@ export function AppShell({
             onClick={() => setMobileOpen(false)}
           />
           <aside className="relative z-10 w-64 max-w-[80vw] bg-[#FCFBF8] dark:bg-[#161513] border-r border-slate-200 dark:border-slate-800 h-full">
-            {navContent}
+            {renderNavContent(false)}
           </aside>
         </div>
       )}
@@ -210,7 +345,11 @@ export function AppShell({
             : "flex-1 min-w-0 flex flex-col"
         }
       >
-        <header className="sticky top-0 z-30 h-12 px-4 sm:px-5 border-b border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#11100F] flex items-center justify-between gap-3 shrink-0">
+        <header
+          className={`${
+            fullBleed ? "lg:hidden" : ""
+          } sticky top-0 z-30 h-12 px-4 sm:px-5 border-b border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#11100F] flex items-center justify-between gap-3 shrink-0`}
+        >
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setMobileOpen(true)}

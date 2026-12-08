@@ -645,19 +645,38 @@ impl ExplorationEngine {
             ) {
                 hint_id = Some(h.id);
             }
-            let _ = self.storage.record_activity(&NewActivity {
-                task_id,
-                node_id: goal_id.or(hint_id),
-                worker: "operator".into(),
-                kind: "continue".into(),
-                tool: "continue_task".into(),
-                is_error: false,
-                summary: format!("追加续跑指令: {}", truncate_utf8(instr, 160)),
-                detail: instr.to_string(),
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-            });
+            let dir_summary = format!("追加续跑指令: {}", truncate_utf8(instr, 160));
+            let act_id = self
+                .storage
+                .record_activity(&NewActivity {
+                    task_id,
+                    node_id: goal_id.or(hint_id),
+                    worker: "operator".into(),
+                    kind: "operator_directive".into(),
+                    tool: "directive".into(),
+                    is_error: false,
+                    summary: dir_summary.clone(),
+                    detail: instr.to_string(),
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_read_tokens: 0,
+                })
+                .ok()
+                .map(|ev| ev.id);
+            if let Some(bus) = &self.events {
+                let _ = bus.send(ServerEvent::Activity {
+                    id: act_id,
+                    task_id,
+                    node_id: goal_id.or(hint_id),
+                    worker: "operator".into(),
+                    kind: "operator_directive".into(),
+                    tool: "directive".into(),
+                    is_error: false,
+                    summary: dir_summary,
+                    detail_preview: truncate_utf8(instr, 280).to_string(),
+                    ts: Storage::now_ts(),
+                });
+            }
             let active_iids: Vec<i64> = self
                 .running_workers
                 .iter()
@@ -1465,6 +1484,16 @@ impl ExplorationEngine {
                     _ = tokio::time::sleep(Duration::from_millis(250)) => continue,
                 }
             };
+            if let Some(bus) = &self.events {
+                let _ = bus.send(ServerEvent::IntentUpdate {
+                    task_id,
+                    intent_id: intent.id,
+                    state: "running".into(),
+                    owner: worker_name.clone(),
+                    summary: intent.summary.clone(),
+                    ts: Storage::now_ts(),
+                });
+            }
 
             let constraints = self.storage.list_task_constraints(task_id).unwrap_or_default();
             let agent_opt = self.storage.get_agent(&task.agent_key).ok().flatten();
@@ -1682,6 +1711,16 @@ impl ExplorationEngine {
                 }
             };
             let _ = self.storage.update_node_state(intent.id, final_state);
+            if let Some(bus) = &self.events {
+                let _ = bus.send(ServerEvent::IntentUpdate {
+                    task_id,
+                    intent_id: intent.id,
+                    state: final_state.to_string(),
+                    owner: worker_name.clone(),
+                    summary: intent.summary.clone(),
+                    ts: Storage::now_ts(),
+                });
+            }
             wake.notify_one();
         }
     }

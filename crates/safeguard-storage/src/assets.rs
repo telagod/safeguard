@@ -782,6 +782,90 @@ impl Storage {
         })
     }
 
+    /// Single-pass aggregation returning both [`AssetCounts`] and category taxonomy summary.
+    pub fn asset_counts_and_taxonomy(
+        &self,
+        company_id: Option<i64>,
+    ) -> Result<(AssetCounts, Vec<AssetCategorySummary>)> {
+        self.with_reader(|conn| {
+            let mut counts = AssetCounts::default();
+            let mut cat_map: HashMap<String, (u64, u64, u64, u64, u64)> = HashMap::new();
+            let mut stmt = if company_id.is_some() {
+                conn.prepare_cached(
+                    "SELECT kind,
+                            CASE WHEN category = '' THEN 'network_infra' ELSE category END AS cat,
+                            triage_status,
+                            COUNT(*)
+                     FROM assets WHERE company_id = ?1
+                     GROUP BY kind, cat, triage_status",
+                )?
+            } else {
+                conn.prepare_cached(
+                    "SELECT kind,
+                            CASE WHEN category = '' THEN 'network_infra' ELSE category END AS cat,
+                            triage_status,
+                            COUNT(*)
+                     FROM assets
+                     GROUP BY kind, cat, triage_status",
+                )?
+            };
+            let mut rows = if let Some(cid) = company_id {
+                stmt.query([cid])?
+            } else {
+                stmt.query([])?
+            };
+            while let Some(r) = rows.next()? {
+                let kind: i64 = r.get(0)?;
+                let cat: String = r.get(1)?;
+                let ts: String = r.get(2)?;
+                let cnt = r.get::<_, i64>(3)?.max(0) as u64;
+                if cnt == 0 {
+                    continue;
+                }
+                counts.total += cnt;
+                match AssetKind::try_from(kind) {
+                    Ok(AssetKind::RootDomain) => counts.root_domain += cnt,
+                    Ok(AssetKind::Subdomain) => counts.subdomain += cnt,
+                    Ok(AssetKind::Ip) => counts.ip += cnt,
+                    Ok(AssetKind::Service) => counts.service += cnt,
+                    Ok(AssetKind::Endpoint) => counts.endpoint += cnt,
+                    Ok(AssetKind::App) => counts.app += cnt,
+                    Err(_) => {}
+                }
+                *counts.by_category.entry(cat.clone()).or_insert(0) += cnt;
+                *counts.by_triage.entry(ts.clone()).or_insert(0) += cnt;
+
+                let entry = cat_map.entry(cat).or_insert((0, 0, 0, 0, 0));
+                entry.0 += cnt;
+                match ts.as_str() {
+                    "processing" => entry.2 += cnt,
+                    "done" => entry.3 += cnt,
+                    "ignored" => entry.4 += cnt,
+                    _ => entry.1 += cnt,
+                }
+            }
+            let taxonomy = AssetCategory::ALL
+                .iter()
+                .map(|c| {
+                    let key = c.as_str();
+                    let (total, unprocessed, processing, done, ignored) =
+                        cat_map.get(key).copied().unwrap_or((0, 0, 0, 0, 0));
+                    AssetCategorySummary {
+                        category: key.to_string(),
+                        label: c.label_zh().to_string(),
+                        description: c.description_zh().to_string(),
+                        total,
+                        unprocessed,
+                        processing,
+                        done,
+                        ignored,
+                    }
+                })
+                .collect();
+            Ok((counts, taxonomy))
+        })
+    }
+
     pub fn batch_update_assets_triage(
         &self,
         ids: &[i64],

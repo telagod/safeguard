@@ -1195,4 +1195,243 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn task_coverage_rewrite_matches_anchored_subset() {
+        let dir = temp_dir("cov_rewrite");
+        let st = Storage::open(&dir, 4, 4).unwrap();
+        let task = st
+            .create_task_full("t-cov", "g", "", 2, &[], &[], 0, "worker")
+            .unwrap();
+
+        let inputs: Vec<AssetInput> = (0..200)
+            .map(|i| AssetInput {
+                kind: AssetKind::Service,
+                host: format!("svc-{i}.cov.local"),
+                ip: String::new(),
+                port: 443,
+                proto_or_method: "https".into(),
+                path: "/".into(),
+                status_code: 200,
+                title: "Svc".into(),
+                company_id: None,
+                props: AssetProps::default(),
+                ..Default::default()
+            })
+            .collect();
+        let rep = st
+            .upsert_assets_batch(
+                &inputs,
+                &assets::BatchUpsertOptions {
+                    task_id: Some(task.id),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(rep.asset_ids.len(), 200);
+
+        // Anchor 1 asset to intent, 1 to fact, 1 to finding, and 1 to goal (goal must NOT count as tested).
+        let _ = st
+            .add_exploration_node(
+                task.id,
+                NodeKind::Intent,
+                "open",
+                50,
+                "intent-a",
+                &serde_json::json!({}),
+                "planner",
+                &[],
+                EdgeRel::Spawns,
+                &[rep.asset_ids[0]],
+            )
+            .unwrap();
+        let _ = st
+            .add_exploration_node(
+                task.id,
+                NodeKind::Fact,
+                "confirmed",
+                10,
+                "fact-b",
+                &serde_json::json!({}),
+                "worker-1",
+                &[],
+                EdgeRel::Yields,
+                &[rep.asset_ids[1]],
+            )
+            .unwrap();
+        let _ = st
+            .add_exploration_node(
+                task.id,
+                NodeKind::Finding,
+                "confirmed",
+                10,
+                "finding-c",
+                &serde_json::json!({}),
+                "worker-2",
+                &[],
+                EdgeRel::Yields,
+                &[rep.asset_ids[2]],
+            )
+            .unwrap();
+        let _ = st
+            .add_exploration_node(
+                task.id,
+                NodeKind::Goal,
+                "open",
+                100,
+                "goal-ignored",
+                &serde_json::json!({}),
+                "operator",
+                &[],
+                EdgeRel::Spawns,
+                &[rep.asset_ids[3]],
+            )
+            .unwrap();
+
+        let cov = st.task_coverage(task.id).unwrap();
+        assert_eq!(cov.scoped_total, 200);
+        assert_eq!(cov.tested_total, 3);
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn asset_counts_and_taxonomy_matches_separate_queries() {
+        let dir = temp_dir("single_pass_assets");
+        let st = Storage::open(&dir, 4, 4).unwrap();
+        let inputs = vec![
+            AssetInput {
+                kind: AssetKind::Service,
+                host: "api.example.com".into(),
+                ip: String::new(),
+                port: 443,
+                proto_or_method: "https".into(),
+                path: "/v1/users".into(),
+                status_code: 200,
+                title: "API".into(),
+                company_id: None,
+                props: AssetProps::default(),
+                ..Default::default()
+            },
+            AssetInput {
+                kind: AssetKind::Endpoint,
+                host: "auth.example.com".into(),
+                ip: String::new(),
+                port: 443,
+                proto_or_method: "https".into(),
+                path: "/oauth/token".into(),
+                status_code: 200,
+                title: "Login".into(),
+                company_id: None,
+                props: AssetProps::default(),
+                ..Default::default()
+            },
+            AssetInput {
+                kind: AssetKind::RootDomain,
+                host: "example.com".into(),
+                ip: String::new(),
+                port: 0,
+                proto_or_method: String::new(),
+                path: String::new(),
+                status_code: 0,
+                title: String::new(),
+                company_id: None,
+                props: AssetProps::default(),
+                ..Default::default()
+            },
+        ];
+        let rep = st
+            .upsert_assets_batch(&inputs, &assets::BatchUpsertOptions::default())
+            .unwrap();
+        st.batch_update_assets_triage(&[rep.asset_ids[0]], None, Some("done"), None)
+            .unwrap();
+
+        let sep_counts = st.asset_counts(None).unwrap();
+        let sep_tax = st.asset_taxonomy_summary(None).unwrap();
+        let (comb_counts, comb_tax) = st.asset_counts_and_taxonomy(None).unwrap();
+
+        assert_eq!(comb_counts.total, sep_counts.total);
+        assert_eq!(comb_counts.root_domain, sep_counts.root_domain);
+        assert_eq!(comb_counts.service, sep_counts.service);
+        assert_eq!(comb_counts.endpoint, sep_counts.endpoint);
+        assert_eq!(comb_counts.by_category, sep_counts.by_category);
+        assert_eq!(comb_counts.by_triage, sep_counts.by_triage);
+        assert_eq!(comb_tax.len(), sep_tax.len());
+        for (a, b) in comb_tax.iter().zip(sep_tax.iter()) {
+            assert_eq!(a.category, b.category);
+            assert_eq!(a.total, b.total);
+            assert_eq!(a.unprocessed, b.unprocessed);
+            assert_eq!(a.done, b.done);
+        }
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_activity_by_node_and_worker_brief_filters_cleanly() {
+        let dir = temp_dir("act_filters");
+        let st = Storage::open(&dir, 4, 4).unwrap();
+        let task = st.create_task("act", "g", "", 2, &[]).unwrap();
+        let n1 = st
+            .add_exploration_node(
+                task.id,
+                NodeKind::Intent,
+                "open",
+                50,
+                "intent-n1",
+                &serde_json::json!({}),
+                "worker-1",
+                &[],
+                EdgeRel::Spawns,
+                &[],
+            )
+            .unwrap();
+        let n2 = st
+            .add_exploration_node(
+                task.id,
+                NodeKind::Intent,
+                "open",
+                50,
+                "intent-n2",
+                &serde_json::json!({}),
+                "worker-2",
+                &[],
+                EdgeRel::Spawns,
+                &[],
+            )
+            .unwrap();
+        for (nid, w, msg) in [
+            (Some(n1.id), "worker-1", "w1-a"),
+            (Some(n2.id), "worker-2", "w2-a"),
+            (Some(n1.id), "worker-1", "w1-b"),
+            (None, "planner", "plan-a"),
+        ] {
+            st.record_activity(&exploration::NewActivity {
+                task_id: task.id,
+                node_id: nid,
+                worker: w.into(),
+                kind: "tool_use".into(),
+                tool: "Bash".into(),
+                is_error: false,
+                summary: msg.into(),
+                detail: msg.into(),
+                input_tokens: 1,
+                output_tokens: 1,
+                cache_read_tokens: 0,
+            })
+            .unwrap();
+        }
+        let by_node = st.list_activity_by_node_brief(task.id, n1.id, 20).unwrap();
+        assert_eq!(by_node.len(), 2);
+        assert!(by_node.iter().all(|a| a.node_id == Some(n1.id)));
+
+        let by_worker = st.list_activity_by_worker_brief(task.id, "planner", 20).unwrap();
+        assert_eq!(by_worker.len(), 1);
+        assert_eq!(by_worker[0].summary, "plan-a");
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

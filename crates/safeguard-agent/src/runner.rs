@@ -152,8 +152,20 @@ pub async fn run_agent_loop_with_messages(
 
         if let Some(rx) = steer_rx.as_mut() {
             while let Ok(steer) = rx.try_recv() {
-                if !steer.trim().is_empty() {
-                    messages.push(Message::user(format!("[指令修正] {steer}")));
+                let trimmed = steer.trim();
+                if !trimmed.is_empty() {
+                    messages.push(Message::user(format!("[指令修正] {trimmed}")));
+                    emit_activity(
+                        &ctx,
+                        "steer_applied",
+                        "steer",
+                        false,
+                        format!("已采纳纠偏并注入第 {} 轮推理：{}", turn + 1, truncate(trimmed, 160)),
+                        trimmed,
+                        0,
+                        0,
+                        0,
+                    );
                 }
             }
         }
@@ -696,23 +708,29 @@ fn emit_activity(
     output_tokens: i64,
     cache_read_tokens: i64,
 ) {
-    if ctx.task_id > 0 {
-        let _ = ctx.storage.record_activity(&NewActivity {
-            task_id: ctx.task_id,
-            node_id: ctx.owner_node_id,
-            worker: ctx.worker_name.clone(),
-            kind: kind.to_string(),
-            tool: tool.to_string(),
-            is_error,
-            summary: summary.clone(),
-            detail: detail.to_string(),
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-        });
-    }
+    let act_id = if ctx.task_id > 0 {
+        ctx.storage
+            .record_activity(&NewActivity {
+                task_id: ctx.task_id,
+                node_id: ctx.owner_node_id,
+                worker: ctx.worker_name.clone(),
+                kind: kind.to_string(),
+                tool: tool.to_string(),
+                is_error,
+                summary: summary.clone(),
+                detail: detail.to_string(),
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+            })
+            .ok()
+            .map(|ev| ev.id)
+    } else {
+        None
+    };
     if let Some(bus) = &ctx.events {
         let _ = bus.send(ServerEvent::Activity {
+            id: act_id,
             task_id: ctx.task_id,
             node_id: ctx.owner_node_id,
             worker: ctx.worker_name.clone(),
@@ -955,6 +973,139 @@ mod tests {
             _ => panic!("expected ToolResult"),
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct SimpleDoneProvider;
+
+    impl LlmProvider for SimpleDoneProvider {
+        fn complete<'a>(
+            &'a self,
+            _req: &'a LlmRequest,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<LlmResponse, LlmError>> + Send + 'a>> {
+            Box::pin(async {
+                Ok(LlmResponse {
+                    message: Message::assistant_text("done after steer"),
+                    usage: Usage {
+                        input_tokens: 10,
+                        output_tokens: 5,
+                        cache_read_tokens: 0,
+                    },
+                    stop_reason: "stop".into(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn steering_message_persists_and_emits_steer_applied_activity() {
+        let dir = std::env::temp_dir().join(format!(
+            "sg_steer_applied_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(Storage::open(&dir, 4, 4).unwrap());
+        let task = storage
+            .create_task_full("t-steer", "g", "", 1, &[], &[], 0, "worker")
+            .unwrap();
+        let node = storage
+            .add_exploration_node(
+                task.id,
+                safeguard_core::exploration::NodeKind::Intent,
+                "running",
+                50,
+                "check env",
+                &serde_json::json!({}),
+                "worker-1",
+                &[],
+                safeguard_core::exploration::EdgeRel::Spawns,
+                &[],
+            )
+            .unwrap();
+        let guard = Arc::new(GuardEngine::new(storage.clone(), None).unwrap());
+        let procs = Arc::new(crate::process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(crate::shell::ShellManager::with_processes(procs.clone()));
+        let (_c_tx, c_rx) = watch::channel(false);
+        let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel(16);
+        let ctx = Arc::new(ToolContext {
+            storage: storage.clone(),
+            guard,
+            shells,
+            processes: procs,
+            http_client: reqwest::Client::new(),
+            task_id: task.id,
+            owner_node_id: Some(node.id),
+            worker_name: "worker-1".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: Some(ev_tx),
+            counters: Mutex::new(RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            cancel_rx: c_rx.clone(),
+        });
+
+        let (steer_tx, steer_rx) = tokio::sync::mpsc::channel(4);
+        steer_tx
+            .send("skip docs and inspect git .env commits".to_string())
+            .await
+            .unwrap();
+        let prov: DynProvider = Arc::new(SimpleDoneProvider);
+        let rep = run_agent_loop(
+            prov,
+            "sys".into(),
+            "go".into(),
+            Vec::new(),
+            ctx,
+            RunOptions::default(),
+            Some(steer_rx),
+            c_rx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rep.final_text, "done after steer");
+
+        let acts = storage
+            .list_activity_by_node_brief(task.id, node.id, 20)
+            .unwrap();
+        assert!(
+            acts.iter()
+                .any(|a| a.kind == "steer_applied"
+                    && a.detail.contains("skip docs and inspect git .env commits")),
+            "expected steer_applied in activity table, got {acts:?}"
+        );
+
+        let mut saw_sse = false;
+        while let Ok(ev) = ev_rx.try_recv() {
+            if let ServerEvent::Activity {
+                id,
+                kind,
+                node_id,
+                detail_preview,
+                ..
+            } = ev
+                && kind == "steer_applied"
+            {
+                assert!(id.is_some());
+                assert_eq!(node_id, Some(node.id));
+                assert!(detail_preview.contains("skip docs"));
+                saw_sse = true;
+            }
+        }
+        assert!(saw_sse, "expected ServerEvent::Activity(steer_applied)");
+
+        drop(storage);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

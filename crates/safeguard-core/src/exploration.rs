@@ -249,6 +249,8 @@ pub struct TaskCoverage {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
     Activity {
+        #[serde(default)]
+        id: Option<i64>,
         task_id: i64,
         node_id: Option<i64>,
         worker: String,
@@ -259,6 +261,14 @@ pub enum ServerEvent {
         summary: String,
         #[serde(default)]
         detail_preview: String,
+        ts: i64,
+    },
+    IntentUpdate {
+        task_id: i64,
+        intent_id: i64,
+        state: String,
+        owner: String,
+        summary: String,
         ts: i64,
     },
     TaskStatus {

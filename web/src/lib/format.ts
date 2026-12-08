@@ -151,7 +151,8 @@ export function extractActivityTargetPreview(detail?: string): string {
     try {
       const obj = JSON.parse(trimmed) as Record<string, unknown>;
       if (typeof obj.command === "string" && obj.command.trim()) {
-        return `$ ${obj.command.trim().replace(/\s+/g, " ").slice(0, 140)}`;
+        const cleanedCmd = stripWorkspaceCdPrefix(obj.command.trim());
+        return `$ ${cleanedCmd.replace(/\s+/g, " ").slice(0, 140)}`;
       }
       for (const k of ["url", "query", "target", "path", "intent_id", "message"]) {
         const val = obj[k];
@@ -166,8 +167,104 @@ export function extractActivityTargetPreview(detail?: string): string {
       // fall through to plain text preview
     }
   }
-  const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
+  const firstLine = stripWorkspaceCdPrefix(trimmed.split(/\r?\n/)[0]?.trim() ?? "");
   return firstLine.slice(0, 140);
+}
+
+export function stripWorkspaceCdPrefix(cmd: string): string {
+  return cmd.replace(
+    /^cd\s+["']?[^\s;&"']*\/workspaces\/task-\d+["']?\s*(?:&&|;)\s*/i,
+    ""
+  );
+}
+
+export function stripMarkdownNoise(text: string): string {
+  if (!text) return "";
+  return text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .replace(/__([^_\n]+)__/g, "$1")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*]\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function formatReadableAction(act: {
+  kind?: string;
+  tool?: string;
+  summary?: string;
+  detail?: string;
+  is_error?: boolean;
+}): { badge: string; headline: string; subline: string } {
+  const kind = (act.kind || "").trim();
+  const tool = (act.tool || "").trim();
+  const rawSummary = stripMarkdownNoise(act.summary || "");
+  const preview = extractActivityTargetPreview(act.detail);
+
+  if (kind === "steer_queued") {
+    return {
+      badge: "定向纠偏 · 待注入",
+      headline: rawSummary || preview || "已下发纠偏指令",
+      subline: "",
+    };
+  }
+  if (kind === "steer_applied") {
+    return {
+      badge: "已采纳纠偏",
+      headline: rawSummary || "Worker 已将纠偏纳入推理",
+      subline: preview && preview !== rawSummary ? preview : "",
+    };
+  }
+  if (kind === "operator_directive" || kind === "continue") {
+    return {
+      badge: "调度指令",
+      headline: rawSummary || preview || "已下发全局指令",
+      subline: preview && preview !== rawSummary ? preview : "",
+    };
+  }
+  if (kind === "assistant") {
+    const cleanText = stripMarkdownNoise(act.detail || act.summary || "");
+    return {
+      badge: tool || "思考决策",
+      headline: (rawSummary || cleanText || "推理决策").slice(0, 140),
+      subline:
+        cleanText && cleanText !== rawSummary ? cleanText.slice(0, 140) : "",
+    };
+  }
+  if (act.is_error || kind === "error") {
+    return {
+      badge: tool ? `${tool} · 异常` : "执行异常",
+      headline: (rawSummary || preview || "执行遇到错误").slice(0, 140),
+      subline: preview && preview !== rawSummary ? preview : "",
+    };
+  }
+
+  const badge = tool || kind || "执行";
+  const cleanedSummary = stripWorkspaceCdPrefix(rawSummary);
+  if (preview && preview.startsWith("$ ")) {
+    const isGenericBashSummary =
+      !cleanedSummary ||
+      cleanedSummary === `call ${tool}` ||
+      cleanedSummary === "call Bash" ||
+      cleanedSummary.startsWith("{");
+    if (isGenericBashSummary) {
+      return {
+        badge,
+        headline: preview,
+        subline: "",
+      };
+    }
+  }
+  return {
+    badge,
+    headline: (cleanedSummary || preview || "推进步骤").slice(0, 140),
+    subline:
+      preview && preview !== cleanedSummary && !preview.startsWith("{")
+        ? preview.slice(0, 140)
+        : "",
+  };
 }
 
 export function workerOrderWeight(name: string): number {

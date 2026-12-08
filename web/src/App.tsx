@@ -1,15 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "./components/AppShell";
 import { AuthGate } from "./components/AuthGate";
 import { ToastItem, ToastList } from "./components/Toast";
 import { api, getToken, setToken, setUnauthorizedHandler, subscribeEvents } from "./lib/api";
-import { AgentsPage, AgentsTab } from "./pages/AgentsPage";
-import { AssetsPage } from "./pages/AssetsPage";
 import { CommandCenterPage } from "./pages/CommandCenterPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { ReportsPage } from "./pages/ReportsPage";
-import { SettingsPage } from "./pages/SettingsPage";
 import { DashboardSummary, PageId } from "./types";
+
+const DashboardPage = lazy(() =>
+  import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage }))
+);
+const AgentsPage = lazy(() =>
+  import("./pages/AgentsPage").then((m) => ({ default: m.AgentsPage }))
+);
+const AssetsPage = lazy(() =>
+  import("./pages/AssetsPage").then((m) => ({ default: m.AssetsPage }))
+);
+const ReportsPage = lazy(() =>
+  import("./pages/ReportsPage").then((m) => ({ default: m.ReportsPage }))
+);
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
 
 const THEME_KEY = "safeguard_theme_v2";
 
@@ -24,9 +35,10 @@ function parseHashPage(): PageId {
 }
 
 export default function App() {
-  const [authReady, setAuthReady] = useState(false);
+  const hasStoredToken = Boolean(getToken());
+  const [authReady, setAuthReady] = useState<boolean>(hasStoredToken);
   const [initialized, setInitialized] = useState(true);
-  const [authed, setAuthed] = useState<boolean>(() => Boolean(getToken()));
+  const [authed, setAuthed] = useState<boolean>(hasStoredToken);
 
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     try {
@@ -37,7 +49,10 @@ export default function App() {
   });
 
   const [page, setPage] = useState<PageId>(parseHashPage);
-  const [agentsTab, setAgentsTab] = useState<AgentsTab>("roster");
+  const pageRef = useRef<PageId>(page);
+  pageRef.current = page;
+
+  const [agentsTab, setAgentsTab] = useState<"roster" | "builder" | "scripts" | "skills" | "evolution">("roster");
   const [assetInitialCategory, setAssetInitialCategory] = useState<string | null>(null);
   const [focusTaskId, setFocusTaskId] = useState<number | null>(null);
 
@@ -85,13 +100,6 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  const navigate = useCallback((next: PageId) => {
-    setPage(next);
-    if (window.location.hash !== `#${next}`) {
-      window.location.hash = `#${next}`;
-    }
-  }, []);
-
   const checkAuthStatus = useCallback(async () => {
     try {
       const st = await api.get<{ initialized: boolean }>("/auth/status");
@@ -110,32 +118,53 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    checkAuthStatus();
+    void checkAuthStatus();
   }, [checkAuthStatus]);
 
-  const loadSummary = useCallback(async () => {
-    if (!authed) return;
-    try {
-      const data = await api.get<DashboardSummary>("/dashboard/summary");
-      setSummary(data);
-      setSseOnline(true);
-    } catch {
-      setSseOnline(false);
-    }
-  }, [authed]);
+  const loadSummary = useCallback(
+    async (forceFull = false) => {
+      if (!authed) return;
+      const wantFull = forceFull || pageRef.current === "dashboard";
+      const path = wantFull ? "/dashboard/summary" : "/dashboard/summary?slim=1";
+      try {
+        const data = await api.get<DashboardSummary>(path);
+        setSummary(data);
+        setSseOnline(true);
+      } catch {
+        setSseOnline(false);
+      }
+    },
+    [authed]
+  );
+
+  const navigate = useCallback(
+    (next: PageId) => {
+      setPage(next);
+      if (window.location.hash !== `#${next}`) {
+        window.location.hash = `#${next}`;
+      }
+      if (next === "dashboard") {
+        void loadSummary(true);
+      }
+    },
+    [loadSummary]
+  );
 
   const refreshDebounceRef = useRef<number | null>(null);
 
   const triggerRefresh = useCallback(() => {
     setRefreshSignal((n) => n + 1);
-    loadSummary();
+    void loadSummary();
   }, [loadSummary]);
 
   useEffect(() => {
     if (!authed) return;
-    loadSummary();
-    const timer = setInterval(loadSummary, 15000);
-    return () => clearInterval(timer);
+    void loadSummary();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      void loadSummary();
+    }, 25000);
+    return () => window.clearInterval(timer);
   }, [authed, loadSummary]);
 
   // Real-time SSE events subscription (debounced summary/global refresh)
@@ -147,6 +176,9 @@ export default function App() {
     setSseOnline(true);
     const unsub = subscribeEvents((ev) => {
       const t = String(ev.type || "");
+      if (t === "activity" || t === "intent_update") {
+        return;
+      }
       if (t === "report_generated") {
         notify("info", `新的人话简报已生成：${String(ev.title || "")}`);
       } else if (t === "evolution_proposed") {
@@ -166,7 +198,7 @@ export default function App() {
         refreshDebounceRef.current = window.setTimeout(() => {
           refreshDebounceRef.current = null;
           triggerRefresh();
-        }, 1000);
+        }, 2500);
       }
     });
     return () => {
@@ -242,61 +274,67 @@ export default function App() {
           />
         )}
 
-        {page === "dashboard" && (
-          <DashboardPage
-            summary={summary}
-            refreshSignal={refreshSignal}
-            onRefresh={triggerRefresh}
-            onNavigate={navigate}
-            onJumpCategory={(cat) => {
-              setAssetInitialCategory(cat);
-              navigate("assets");
-            }}
-            onJumpTask={(tid) => {
-              setFocusTaskId(tid);
-              navigate("command");
-            }}
-            notify={notify}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="p-8 text-center text-xs text-slate-400">正在加载视图...</div>
+          }
+        >
+          {page === "dashboard" && (
+            <DashboardPage
+              summary={summary}
+              refreshSignal={refreshSignal}
+              onRefresh={triggerRefresh}
+              onNavigate={navigate}
+              onJumpCategory={(cat) => {
+                setAssetInitialCategory(cat);
+                navigate("assets");
+              }}
+              onJumpTask={(tid) => {
+                setFocusTaskId(tid);
+                navigate("command");
+              }}
+              notify={notify}
+            />
+          )}
 
-        {page === "agents" && (
-          <AgentsPage
-            initialTab={agentsTab}
-            onTabChange={setAgentsTab}
-            onRefreshGlobal={triggerRefresh}
-            notify={notify}
-          />
-        )}
+          {page === "agents" && (
+            <AgentsPage
+              initialTab={agentsTab}
+              onTabChange={setAgentsTab}
+              onRefreshGlobal={triggerRefresh}
+              notify={notify}
+            />
+          )}
 
-        {page === "assets" && (
-          <AssetsPage
-            initialCategory={assetInitialCategory}
-            onClearInitialCategory={() => setAssetInitialCategory(null)}
-            onNavigate={navigate}
-            onRefreshGlobal={triggerRefresh}
-            notify={notify}
-          />
-        )}
+          {page === "assets" && (
+            <AssetsPage
+              initialCategory={assetInitialCategory}
+              onClearInitialCategory={() => setAssetInitialCategory(null)}
+              onNavigate={navigate}
+              onRefreshGlobal={triggerRefresh}
+              notify={notify}
+            />
+          )}
 
-        {page === "reports" && (
-          <ReportsPage
-            onRefreshGlobal={triggerRefresh}
-            onJumpTask={(tid) => {
-              setFocusTaskId(tid);
-              navigate("command");
-            }}
-            notify={notify}
-          />
-        )}
+          {page === "reports" && (
+            <ReportsPage
+              onRefreshGlobal={triggerRefresh}
+              onJumpTask={(tid) => {
+                setFocusTaskId(tid);
+                navigate("command");
+              }}
+              notify={notify}
+            />
+          )}
 
-        {page === "settings" && (
-          <SettingsPage
-            onRefreshGlobal={triggerRefresh}
-            onLogout={handleLogout}
-            notify={notify}
-          />
-        )}
+          {page === "settings" && (
+            <SettingsPage
+              onRefreshGlobal={triggerRefresh}
+              onLogout={handleLogout}
+              notify={notify}
+            />
+          )}
+        </Suspense>
       </AppShell>
 
       <ToastList items={toasts} onDismiss={dismissToast} />

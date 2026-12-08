@@ -113,7 +113,10 @@ pub async fn batch_upsert(
             ..Default::default()
         },
     ) {
-        Ok(rep) => Json(rep).into_response(),
+        Ok(rep) => {
+            state.invalidate_summary_cache();
+            Json(rep).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -127,7 +130,10 @@ pub async fn delete_assets(
     Json(req): Json<DeleteAssetsReq>,
 ) -> impl IntoResponse {
     match state.storage.delete_assets(&req.ids) {
-        Ok(n) => Json(json!({ "deleted": n })).into_response(),
+        Ok(n) => {
+            state.invalidate_summary_cache();
+            Json(json!({ "deleted": n })).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -226,7 +232,10 @@ pub async fn enrich(
     )
     .await
     {
-        Ok(rep) => Json(rep).into_response(),
+        Ok(rep) => {
+            state.invalidate_summary_cache();
+            Json(rep).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e })),
@@ -295,7 +304,10 @@ pub async fn batch_triage(
         req.triage_status.as_deref(),
         req.tags.as_deref(),
     ) {
-        Ok(updated) => Json(json!({ "updated": updated })).into_response(),
+        Ok(updated) => {
+            state.invalidate_summary_cache();
+            Json(json!({ "updated": updated })).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),

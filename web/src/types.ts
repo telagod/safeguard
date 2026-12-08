@@ -489,3 +489,50 @@ export interface Finding {
   created_at: number;
   updated_at: number;
 }
+
+export interface ExplorationNodeItem {
+  id: number;
+  kind: string;
+  state: string;
+  priority: number;
+  summary: string;
+  owner: string;
+  created_at: number;
+}
+
+export interface TaskConstraintItem {
+  id: number;
+  kind: string;
+  text: string;
+}
+
+export interface TaskGraphOverview {
+  task: {
+    id: number;
+    max_workers: number;
+  };
+  round_no: number;
+  coverage: { scoped_total: number; tested_total: number; coverage_pct: number };
+  constraints: TaskConstraintItem[];
+  goals: ExplorationNodeItem[];
+  intents: ExplorationNodeItem[];
+  facts: ExplorationNodeItem[];
+  findings: ExplorationNodeItem[];
+  hints: ExplorationNodeItem[];
+}
+
+export interface TaskActivityItem {
+  id?: number;
+  task_id?: number;
+  node_id?: number | null;
+  worker: string;
+  kind: string;
+  tool: string;
+  is_error?: boolean;
+  summary: string;
+  detail?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  created_at: number;
+}

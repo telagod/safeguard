@@ -13,7 +13,7 @@ use crate::error::Result;
 
 const SCHEMA_SQL: &str = include_str!("schema.sql");
 const FTS_SQL: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS traffic_fts USING fts5(content, tokenize='trigram', content='', contentless_delete=1);";
-const READ_POOL_SIZE: usize = 4;
+const READ_POOL_SIZE: usize = 8;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StorageStats {
@@ -48,6 +48,18 @@ impl Storage {
         let writer = open_rw_conn(&db_path, cache_mb)?;
         writer.execute_batch(SCHEMA_SQL)?;
         apply_column_migrations(&writer)?;
+        let has_stat1: i64 = writer
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='sqlite_stat1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_stat1 == 0 {
+            let _ = writer.execute_batch("ANALYZE;");
+        } else {
+            let _ = writer.execute_batch("PRAGMA optimize;");
+        }
         let fts_enabled = writer.execute_batch(FTS_SQL).is_ok();
 
         let mut readers = Vec::with_capacity(READ_POOL_SIZE);
@@ -275,7 +287,9 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("assets", "tags_json", "TEXT NOT NULL DEFAULT '[]'")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_assets_category ON assets(category, id DESC);
-         CREATE INDEX IF NOT EXISTS idx_assets_triage ON assets(triage_status, id DESC);",
+         CREATE INDEX IF NOT EXISTS idx_assets_triage ON assets(triage_status, id DESC);
+         CREATE INDEX IF NOT EXISTS idx_activity_created ON activity(created_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_activity_task_worker ON activity(task_id, worker, id DESC);",
     )?;
     ensure_col("custom_tools", "category", "TEXT NOT NULL DEFAULT 'general'")?;
     ensure_col("custom_tools", "language", "TEXT NOT NULL DEFAULT 'bash'")?;

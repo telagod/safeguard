@@ -23,11 +23,83 @@ fn err_resp(status: StatusCode, msg: impl std::fmt::Display) -> axum::response::
     (status, Json(json!({ "error": msg.to_string() }))).into_response()
 }
 
-pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoResponse {
-    let counts = state.storage.asset_counts(None).unwrap_or_default();
-    let taxonomy = state
+#[derive(Deserialize, Default)]
+pub struct SummaryQuery {
+    pub slim: Option<String>,
+    pub force: Option<String>,
+}
+
+fn flag_is_true(v: Option<&str>) -> bool {
+    v.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+pub async fn dashboard_summary(
+    State(state): State<AppState>,
+    Query(q): Query<SummaryQuery>,
+) -> impl IntoResponse {
+    let slim = flag_is_true(q.slim.as_deref());
+    let force = flag_is_true(q.force.as_deref());
+
+    let cached_payload = if !force {
+        state
+            .summary_cache
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.as_ref()
+                    .filter(|(ts, _)| ts.elapsed() < std::time::Duration::from_secs(5))
+                    .map(|(_, val)| val.clone())
+            })
+    } else {
+        None
+    };
+
+    let full_payload = if let Some(val) = cached_payload {
+        val
+    } else {
+        let st = state.clone();
+        let computed = tokio::task::spawn_blocking(move || build_dashboard_summary_json(&st))
+            .await
+            .unwrap_or_else(|_| json!({ "error": "summary task panicked" }));
+        if let Ok(mut g) = state.summary_cache.lock() {
+            *g = Some((std::time::Instant::now(), computed.clone()));
+        }
+        computed
+    };
+
+    if slim {
+        return Json(slim_dashboard_summary_json(full_payload)).into_response();
+    }
+    Json(full_payload).into_response()
+}
+
+fn slim_dashboard_summary_json(mut v: Value) -> Value {
+    if let Some(arr) = v.get_mut("agents").and_then(|x| x.as_array_mut()) {
+        for item in arr {
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("system_prompt".into(), Value::String(String::new()));
+                obj.insert("wrapup_prompt".into(), Value::String(String::new()));
+            }
+        }
+    }
+    if let Some(arr) = v
+        .get_mut("reports")
+        .and_then(|r| r.get_mut("recent"))
+        .and_then(|x| x.as_array_mut())
+    {
+        for item in arr {
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("markdown".into(), Value::String(String::new()));
+            }
+        }
+    }
+    v
+}
+
+fn build_dashboard_summary_json(state: &AppState) -> Value {
+    let (counts, taxonomy) = state
         .storage
-        .asset_taxonomy_summary(None)
+        .asset_counts_and_taxonomy(None)
         .unwrap_or_default();
     let tasks = state.storage.list_tasks().unwrap_or_default();
     let running = tasks
@@ -131,7 +203,7 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
         .map(|v| v.len())
         .unwrap_or(0);
 
-    Json(json!({
+    json!({
         "assets": {
             "total": counts.total,
             "by_category": counts.by_category,
@@ -196,7 +268,7 @@ pub async fn dashboard_summary(State(state): State<AppState>) -> impl IntoRespon
         },
         "sandbox": state.engine.sandbox_stats(),
         "llm_configured": state.engine.has_provider(),
-    }))
+    })
 }
 
 #[derive(Deserialize)]
@@ -296,6 +368,7 @@ pub async fn dispatch_mission(
     ) {
         Ok(task) => {
             let _ = state.engine.start_task(task.id).await;
+            state.invalidate_summary_cache();
             (
                 StatusCode::CREATED,
                 Json(json!({
@@ -403,7 +476,10 @@ pub async fn create_agent(
     Json(req): Json<SaveAgentInput>,
 ) -> impl IntoResponse {
     match state.storage.save_agent(&req) {
-        Ok(a) => (StatusCode::CREATED, Json(agent_to_api_json(&a, 0))).into_response(),
+        Ok(a) => {
+            state.invalidate_summary_cache();
+            (StatusCode::CREATED, Json(agent_to_api_json(&a, 0))).into_response()
+        }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -415,7 +491,10 @@ pub async fn update_agent(
 ) -> impl IntoResponse {
     req.key = key;
     match state.storage.save_agent(&req) {
-        Ok(a) => Json(agent_to_api_json(&a, 0)).into_response(),
+        Ok(a) => {
+            state.invalidate_summary_cache();
+            Json(agent_to_api_json(&a, 0)).into_response()
+        }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -425,7 +504,10 @@ pub async fn delete_agent(
     Path(key): Path<String>,
 ) -> impl IntoResponse {
     match state.storage.delete_agent(&key) {
-        Ok(true) => Json(json!({ "deleted": true })).into_response(),
+        Ok(true) => {
+            state.invalidate_summary_cache();
+            Json(json!({ "deleted": true })).into_response()
+        }
         Ok(false) => err_resp(StatusCode::NOT_FOUND, "agent not found"),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
@@ -696,6 +778,7 @@ pub async fn generate_report(
     .await
     {
         Ok(rpt) => {
+            state.invalidate_summary_cache();
             let _ = state.events.send(ServerEvent::ReportGenerated {
                 report_id: rpt.id,
                 task_id: rpt.task_id,
@@ -719,7 +802,10 @@ pub async fn patch_report(
     Json(req): Json<PatchReportReq>,
 ) -> impl IntoResponse {
     match state.storage.update_action_report_status(id, &req.status) {
-        Ok(Some(r)) => Json(r).into_response(),
+        Ok(Some(r)) => {
+            state.invalidate_summary_cache();
+            Json(r).into_response()
+        }
         Ok(None) => err_resp(StatusCode::NOT_FOUND, "report not found"),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
@@ -730,7 +816,10 @@ pub async fn delete_report(
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
     match state.storage.delete_action_report(id) {
-        Ok(true) => Json(json!({ "deleted": true })).into_response(),
+        Ok(true) => {
+            state.invalidate_summary_cache();
+            Json(json!({ "deleted": true })).into_response()
+        }
         Ok(false) => err_resp(StatusCode::NOT_FOUND, "report not found"),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -793,7 +882,10 @@ pub async fn apply_evolution(
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
     match apply_evolution_proposal(&state.storage, &state.cfg.skill_dir, id) {
-        Ok(prop) => Json(prop).into_response(),
+        Ok(prop) => {
+            state.invalidate_summary_cache();
+            Json(prop).into_response()
+        }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -803,7 +895,10 @@ pub async fn reject_evolution(
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
     match state.storage.mark_evolution_proposal_status(id, "rejected") {
-        Ok(Some(prop)) => Json(prop).into_response(),
+        Ok(Some(prop)) => {
+            state.invalidate_summary_cache();
+            Json(prop).into_response()
+        }
         Ok(None) => err_resp(StatusCode::NOT_FOUND, "proposal not found"),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }

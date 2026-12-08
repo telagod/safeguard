@@ -1275,12 +1275,17 @@ pub async fn list_conversations(
     State(state): State<AppState>,
     Query(q): Query<ListConversationsQuery>,
 ) -> impl IntoResponse {
-    match state.storage.list_conversations_scoped(
-        q.agent_key.as_deref(),
-        q.task_id,
-        q.global_only.unwrap_or(false),
-    ) {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+    let storage = state.storage.clone();
+    let agent_key = q.agent_key;
+    let task_id = q.task_id;
+    let global_only = q.global_only.unwrap_or(false);
+    match tokio::task::spawn_blocking(move || {
+        storage.list_conversations_scoped(agent_key.as_deref(), task_id, global_only)
+    })
+    .await
+    {
+        Ok(Ok(items)) => Json(json!({ "items": items })).into_response(),
+        Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -1290,44 +1295,48 @@ pub async fn ensure_task_conversation(
     Path(task_id): Path<i64>,
     body: Option<Json<EnsureTaskConvReq>>,
 ) -> impl IntoResponse {
-    let task = match state.storage.get_task(task_id) {
-        Ok(Some(t)) => t,
-        Ok(None) => return err_resp(StatusCode::NOT_FOUND, format!("task {task_id} not found")),
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
     let req_ak = body
         .as_ref()
         .and_then(|b| b.agent_key.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let default_ak = req_ak.unwrap_or("dispatcher");
-    let mut conv = match state.storage.get_or_create_task_conversation(
-        task_id,
-        &format!("任务 #{} · {}", task.id, task.title),
-        default_ak,
-    ) {
-        Ok(c) => c,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    if let Some(ak) = req_ak
-        && conv.agent_key != ak
-    {
-        let _ = state
-            .storage
-            .update_conversation_full(conv.id, None, None, Some(ak));
-        if let Ok(Some(updated)) = state.storage.get_conversation(conv.id) {
-            conv = updated;
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let storage = state.storage.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
+        let task = storage
+            .get_task(task_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("task {task_id} not found")))?;
+        let default_ak = req_ak.as_deref().unwrap_or("dispatcher");
+        let mut conv = storage
+            .get_or_create_task_conversation(
+                task_id,
+                &format!("任务 #{} · {}", task.id, task.title),
+                default_ak,
+            )
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        if let Some(ref ak) = req_ak
+            && conv.agent_key != *ak
+        {
+            let _ = storage.update_conversation_full(conv.id, None, None, Some(ak));
+            if let Ok(Some(updated)) = storage.get_conversation(conv.id) {
+                conv = updated;
+            }
         }
+        let messages = storage
+            .list_conversation_messages(conv.id)
+            .unwrap_or_default();
+        Ok(json!({
+            "conversation": conv,
+            "messages": messages,
+        }))
+    })
+    .await;
+    match res {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err((code, msg))) => err_resp(code, msg),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
-    let messages = state
-        .storage
-        .list_conversation_messages(conv.id)
-        .unwrap_or_default();
-    Json(json!({
-        "conversation": conv,
-        "messages": messages,
-    }))
-    .into_response()
 }
 
 pub async fn create_conversation(

@@ -54,30 +54,46 @@ pub async fn list(
     Query(q): Query<FindingsQuery>,
 ) -> impl IntoResponse {
     let lim = q.limit.unwrap_or(100);
+    let task_id = q.task_id;
     let is_brief = q
         .brief
         .as_deref()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let storage = state.storage.clone();
     if is_brief {
-        match (
-            state.storage.list_findings_brief(q.task_id, lim),
-            state.storage.findings_summary_counts(q.task_id),
-        ) {
-            (Ok(items), Ok((total, severity_counts))) => Json(json!({
+        match tokio::task::spawn_blocking(move || {
+            Ok::<_, safeguard_storage::StorageError>((
+                storage.list_findings_brief(task_id, lim)?,
+                storage.findings_summary_counts(task_id)?,
+            ))
+        })
+        .await
+        {
+            Ok(Ok((items, (total, severity_counts)))) => Json(json!({
                 "items": items,
                 "total": total,
                 "severity_counts": severity_counts,
             }))
             .into_response(),
-            (Err(e), _) | (_, Err(e)) => (
+            Ok(Err(e)) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+            Err(e) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": e.to_string() })),
             )
                 .into_response(),
         }
     } else {
-        match state.storage.list_findings(q.task_id, lim) {
-            Ok(items) => Json(json!({ "items": items })).into_response(),
+        match tokio::task::spawn_blocking(move || storage.list_findings(task_id, lim)).await {
+            Ok(Ok(items)) => Json(json!({ "items": items })).into_response(),
+            Ok(Err(e)) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
             Err(e) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": e.to_string() })),
@@ -109,7 +125,10 @@ pub async fn patch(
     Json(req): Json<PatchFindingReq>,
 ) -> impl IntoResponse {
     match state.storage.update_finding_status(id, &req.status) {
-        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(true) => {
+            state.invalidate_summary_cache();
+            Json(json!({ "ok": true })).into_response()
+        }
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "finding not found" })),
@@ -288,7 +307,10 @@ pub async fn delete_one(
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
     match state.storage.delete_finding(id) {
-        Ok(true) => Json(json!({ "deleted": true })).into_response(),
+        Ok(true) => {
+            state.invalidate_summary_cache();
+            Json(json!({ "deleted": true })).into_response()
+        }
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "finding not found" })),
