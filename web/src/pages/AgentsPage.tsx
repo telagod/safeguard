@@ -13,7 +13,6 @@ import {
   Trash2,
   Wand2,
   Wrench,
-  X,
 } from "lucide-react";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { CodeBlock } from "../components/CodeBlock";
@@ -30,7 +29,7 @@ import {
   MissingSkillRow,
 } from "../types";
 
-export type AgentsTab = "roster" | "builder" | "verifiers" | "scripts" | "skills" | "radar" | "evolution";
+export type AgentsTab = "roster" | "builder" | "verifiers" | "scripts" | "skills" | "evolution";
 
 interface PromptVersion {
   id: number;
@@ -385,10 +384,9 @@ export function AgentsPage({
     { id: "verifiers", label: "领域验证器" },
     { id: "scripts", label: `复用脚本库 (${scripts.length})` },
     { id: "skills", label: `Skills 技能 (${catalog?.skills.length ?? 0})` },
-    { id: "radar", label: "进化方向雷达" },
     {
       id: "evolution",
-      label: `进化提案 (${pendingEvoCount})`,
+      label: `自我进化 (${pendingEvoCount})`,
     },
   ];
 
@@ -900,89 +898,22 @@ export function AgentsPage({
       {/* 领域验证器 (Pure-Rust & YAML Verifiers) */}
       {tab === "verifiers" && <VerifiersManagerPanel />}
 
-      {/* 进化方向雷达 (In-Loop Agent Signals) */}
-      {tab === "radar" && (
-        <EvolutionRadarPanel onJumpProposals={() => switchTab("evolution")} />
-      )}
-
-      {/* 5. 自我进化中心 */}
+      {/* 5. 统一自我进化中心（方向雷达 + 提案审批闭环） */}
       {tab === "evolution" && (
-        <div className="space-y-3">
-          <div className="flex items-center gap-2">
-            {["pending", "applied", "rejected", "all"].map((st) => (
-              <button
-                key={st}
-                onClick={() => setEvoFilter(st)}
-                className={`text-xs px-3 py-1 rounded-lg border ${
-                  evoFilter === st
-                    ? "bg-[#1A1917] text-[#FAF8F4] border-[#1A1917] dark:bg-[#F3EFE6] dark:text-[#141311] dark:border-[#F3EFE6]"
-                    : "border-slate-200 dark:border-slate-800 text-slate-500"
-                }`}
-              >
-                {st === "pending"
-                  ? "待采纳"
-                  : st === "applied"
-                  ? "已生效"
-                  : st === "rejected"
-                  ? "已驳回"
-                  : "全部"}
-              </button>
-            ))}
-          </div>
-
-          {proposals.length === 0 ? (
-            <div className="sg-card p-8 text-center text-sm text-slate-400">
-              当前筛选条件下暂无进化提案，可点击右上角「立即复盘并生成进化建议」。
-            </div>
-          ) : (
-            proposals.map((p) => (
-              <div key={p.id} className="sg-card p-4 space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-mono">
-                        {p.kind}
-                      </span>
-                      <h4 className="text-sm font-semibold">{p.title}</h4>
-                    </div>
-                    <div className="text-xs text-slate-400 mt-0.5">
-                      目标: <span className="font-mono">{p.target_key}</span> ·{" "}
-                      {formatTimeAgo(p.created_at)}
-                    </div>
-                  </div>
-                  {p.status === "pending" ? (
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => handleEvoDecision(p.id, "apply")}
-                        className="sg-btn-primary text-xs py-1"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>采纳生效</span>
-                      </button>
-                      <button
-                        onClick={() => handleEvoDecision(p.id, "reject")}
-                        className="sg-btn-secondary text-xs py-1"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        <span>驳回</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <span className="text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
-                      {p.status}
-                    </span>
-                  )}
-                </div>
-
-                <p className="text-xs text-slate-600 dark:text-slate-300">{p.rationale}</p>
-
-                {p.after_text && (
-                  <CodeBlock code={p.after_text} label={`变更内容 (${p.target_key})`} />
-                )}
-              </div>
-            ))
-          )}
-        </div>
+        <EvolutionRadarPanel
+          proposals={proposals}
+          pendingCount={pendingEvoCount}
+          evoFilter={evoFilter}
+          onEvoFilterChange={setEvoFilter}
+          analyzing={analyzingEvo}
+          onRunBatchAnalyze={handleAnalyzeEvolution}
+          onEvoDecision={handleEvoDecision}
+          onProposalsMutated={() => {
+            loadAll();
+            onRefreshGlobal();
+          }}
+          notify={notify}
+        />
       )}
 
       {/* Agent Pluggable Capability Drawer */}

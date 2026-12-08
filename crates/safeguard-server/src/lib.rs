@@ -265,6 +265,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/evolution/radar", get(routes::funnel::get_evolution_radar))
         .route("/evolution/signals", get(routes::funnel::list_evolution_signals))
         .route("/evolution/signals/{id}/status", post(routes::funnel::update_evolution_signal_status))
+        .route("/evolution/signals/{id}/propose", post(routes::funnel::propose_from_evolution_signal))
         // V2 Verification Funnel & Pure-Rust/YAML Verifiers
         .route("/funnel/stats", get(routes::funnel::get_funnel_stats))
         .route("/funnel/sweep", post(routes::funnel::start_funnel_sweep))

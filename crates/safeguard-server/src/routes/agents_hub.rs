@@ -914,6 +914,7 @@ pub async fn reject_evolution(
 ) -> impl IntoResponse {
     match state.storage.mark_evolution_proposal_status(id, "rejected") {
         Ok(Some(prop)) => {
+            let _ = state.storage.sync_signals_for_proposal(id, "open");
             state.invalidate_summary_cache();
             Json(prop).into_response()
         }

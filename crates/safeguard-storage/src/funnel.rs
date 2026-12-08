@@ -855,6 +855,50 @@ impl Storage {
         })
     }
 
+    pub fn get_evolution_signal(&self, id: i64) -> Result<Option<EvolutionSignal>> {
+        self.with_reader(|conn| {
+            conn.query_row(
+                "SELECT id, domain, signal_kind, signature, title, detail, suggested_direction,
+                        sample_task_id, sample_finding_id, evidence_json,
+                        hit_count, est_tokens_savable, status, linked_proposal_id,
+                        first_seen, last_seen
+                 FROM evolution_signals WHERE id = ?1",
+                [id],
+                scan_signal_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn sync_signals_for_proposal(&self, proposal_id: i64, new_status: &str) -> Result<usize> {
+        let now = Self::now_ts();
+        let st = match new_status {
+            "resolved" => "resolved",
+            "open" => "open",
+            "dismissed" => "dismissed",
+            _ => "proposed",
+        };
+        self.with_writer(|conn| {
+            let changed = if st == "open" {
+                conn.execute(
+                    "UPDATE evolution_signals
+                     SET status = 'open', linked_proposal_id = NULL, last_seen = ?2
+                     WHERE linked_proposal_id = ?1",
+                    params![proposal_id, now],
+                )?
+            } else {
+                conn.execute(
+                    "UPDATE evolution_signals
+                     SET status = ?2, last_seen = ?3
+                     WHERE linked_proposal_id = ?1",
+                    params![proposal_id, st, now],
+                )?
+            };
+            Ok(changed)
+        })
+    }
+
     pub fn update_evolution_signal_status(
         &self,
         id: i64,

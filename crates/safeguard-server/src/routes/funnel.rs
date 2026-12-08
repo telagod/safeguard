@@ -1,5 +1,6 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use safeguard_agent::evolution::propose_from_signal;
 use safeguard_core::skills::normalize_domain;
 use safeguard_storage::funnel::SaveVerifierInput;
 use safeguard_verifier::{CandidateContext, parse_and_validate_yaml_verifier};
@@ -282,6 +283,26 @@ pub async fn update_evolution_signal_status(
         return Err(ApiError::not_found("evolution signal not found"));
     }
     Ok(Json(json!({ "ok": true, "id": id, "status": req.status })))
+}
+
+pub async fn propose_from_evolution_signal(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let provider = state.engine.provider_for_task(0);
+    let (proposal, signal) = propose_from_signal(
+        &state.storage,
+        &state.cfg.skill_dir,
+        provider.as_ref(),
+        id,
+    )
+    .await
+    .map_err(ApiError::bad_request)?;
+    state.invalidate_summary_cache();
+    Ok(Json(json!({
+        "proposal": proposal,
+        "signal": signal,
+    })))
 }
 
 // ── Automatic Legacy Sweep Controls ──────────────────────────────────────

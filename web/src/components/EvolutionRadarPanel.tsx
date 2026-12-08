@@ -1,23 +1,32 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowUpRight,
+  Check,
   CheckCircle2,
   Code2,
   Cpu,
+  Loader2,
   Play,
   Plus,
   Radar,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
+  Wand2,
+  X,
   XCircle,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { formatTimeAgo } from "../lib/format";
 import {
+  EvolutionProposal,
   EvolutionRadarSummary,
   EvolutionSignal,
   VerificationOutcome,
   VerifierRecord,
 } from "../types";
+import { CodeBlock } from "./CodeBlock";
 
 const DOMAIN_OPTIONS = [
   { id: "all", label: "全部领域" },
@@ -52,6 +61,17 @@ const SIGNAL_KIND_BADGE: Record<string, { label: string; cls: string }> = {
   },
 };
 
+const PROPOSAL_KIND_LABEL: Record<string, string> = {
+  verifier_create: "新增 YAML 验证器",
+  verifier_improve: "升级 YAML 验证器",
+  skill_create: "新增领域 Skill",
+  skill_improve: "完善领域 Skill",
+  script_create: "新增复用脚本",
+  script_improve: "加固复用脚本",
+  prompt_improve: "优化提示词",
+  workflow_tune: "流程调优",
+};
+
 const SAMPLE_YAML = `id: custom_gateway_key
 name: Custom AI Gateway Key
 domain: ai-llm
@@ -83,21 +103,40 @@ classify:
     summary: "Live gateway key with active models"
 `;
 
-interface EvolutionRadarPanelProps {
-  onJumpProposals?: () => void;
+interface UnifiedEvolutionPanelProps {
+  proposals: EvolutionProposal[];
+  pendingCount: number;
+  evoFilter: string;
+  onEvoFilterChange: (st: string) => void;
+  analyzing: boolean;
+  onRunBatchAnalyze: () => Promise<void>;
+  onEvoDecision: (id: number, action: "apply" | "reject") => Promise<void>;
+  onProposalsMutated: () => void;
+  notify: (kind: "success" | "error" | "info", msg: string) => void;
 }
 
-export const EvolutionRadarPanel: React.FC<EvolutionRadarPanelProps> = ({
-  onJumpProposals,
+export const EvolutionRadarPanel: React.FC<UnifiedEvolutionPanelProps> = ({
+  proposals,
+  pendingCount,
+  evoFilter,
+  onEvoFilterChange,
+  analyzing,
+  onRunBatchAnalyze,
+  onEvoDecision,
+  onProposalsMutated,
+  notify,
 }) => {
   const [radar, setRadar] = useState<EvolutionRadarSummary | null>(null);
   const [signals, setSignals] = useState<EvolutionSignal[]>([]);
   const [domainFilter, setDomainFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("open");
   const [loading, setLoading] = useState(true);
+  const [proposingSigId, setProposingSigId] = useState<number | null>(null);
+  const [decidingPropId, setDecidingPropId] = useState<number | null>(null);
+  const [highlightedPropId, setHighlightedPropId] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  const load = async () => {
+  const loadRadar = async () => {
     setLoading(true);
     setErr(null);
     try {
@@ -118,27 +157,83 @@ export const EvolutionRadarPanel: React.FC<EvolutionRadarPanelProps> = ({
   };
 
   useEffect(() => {
-    void load();
+    void loadRadar();
   }, [domainFilter, statusFilter]);
+
+  const handleBatchAnalyze = async () => {
+    await onRunBatchAnalyze();
+    await loadRadar();
+  };
+
+  const handleDecision = async (id: number, action: "apply" | "reject") => {
+    setDecidingPropId(id);
+    try {
+      await onEvoDecision(id, action);
+      await loadRadar();
+    } finally {
+      setDecidingPropId(null);
+    }
+  };
+
+  const handleProposeFromSignal = async (sig: EvolutionSignal) => {
+    setProposingSigId(sig.id);
+    setErr(null);
+    try {
+      const res = await api.post<{ proposal: EvolutionProposal; signal: EvolutionSignal }>(
+        `/evolution/signals/${sig.id}/propose`,
+        {}
+      );
+      notify("success", `已从方向 #${sig.id} 生成提案 #${res.proposal.id}，可在上方一键采纳`);
+      if (evoFilter !== "pending" && evoFilter !== "all") {
+        onEvoFilterChange("pending");
+      }
+      setHighlightedPropId(res.proposal.id);
+      onProposalsMutated();
+      await loadRadar();
+      setTimeout(() => {
+        document
+          .getElementById(`evo-prop-${res.proposal.id}`)
+          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 180);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErr(msg);
+      notify("error", msg);
+    } finally {
+      setProposingSigId(null);
+    }
+  };
+
+  const handleJumpProposal = (propId: number) => {
+    if (evoFilter !== "all" && !proposals.some((p) => p.id === propId)) {
+      onEvoFilterChange("all");
+    }
+    setHighlightedPropId(propId);
+    setTimeout(() => {
+      document
+        .getElementById(`evo-prop-${propId}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 120);
+  };
 
   const setSignalStatus = async (id: number, status: string) => {
     try {
       await api.post(`/evolution/signals/${id}/status`, { status });
-      await load();
+      await loadRadar();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {err && (
         <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-300">
           {err}
         </div>
       )}
 
-      {/* Top Radar Telemetry */}
+      {/* Top Closed-Loop Telemetry: Direction Radar -> Pending Proposals -> Est. Savings */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="sg-card p-4">
           <div className="text-[11px] font-medium text-[var(--text-muted)]">开放进化方向</div>
@@ -146,15 +241,17 @@ export const EvolutionRadarPanel: React.FC<EvolutionRadarPanelProps> = ({
             {radar?.open_signals ?? 0}
           </div>
           <div className="mt-1 text-[11px] text-[var(--text-muted)]">
-            Agent 在环自动汇聚信号
+            累计命中 {radar?.total_hits ?? 0} 次
           </div>
         </div>
         <div className="sg-card p-4">
-          <div className="text-[11px] font-medium text-[var(--text-muted)]">累计命中频次</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-            {radar?.total_hits ?? 0}
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">待审批进化提案</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+            {pendingCount}
           </div>
-          <div className="mt-1 text-[11px] text-[var(--text-muted)]">按签名自动去重叠加</div>
+          <div className="mt-1 text-[11px] text-[var(--text-muted)]">
+            采纳后自动生效并关闭来源方向
+          </div>
         </div>
         <div className="sg-card p-4">
           <div className="text-[11px] font-medium text-[var(--text-muted)]">预计可省 Token</div>
@@ -162,36 +259,160 @@ export const EvolutionRadarPanel: React.FC<EvolutionRadarPanelProps> = ({
             {((radar?.total_savable_tokens ?? 0) / 1000).toFixed(1)}K
           </div>
           <div className="mt-1 text-[11px] text-[var(--text-muted)]">
-            固化为 Stage 2 零 Token 验证后
+            固化为 Stage 2 零 Token 验证器后
           </div>
         </div>
         <div className="sg-card p-4 flex flex-col justify-between">
-          <div>
-            <div className="text-[11px] font-medium text-[var(--text-muted)]">
-              待审批 YAML 验证器
-            </div>
-            <div className="mt-1 text-2xl font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-              {radar?.pending_verifier_proposals ?? 0}
-            </div>
-          </div>
-          {onJumpProposals && (
-            <button
-              onClick={onJumpProposals}
-              className="mt-1 text-left text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline font-medium"
-            >
-              前往提案队列审批 →
-            </button>
-          )}
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">闭环一键演进</div>
+          <button
+            type="button"
+            disabled={analyzing}
+            onClick={() => void handleBatchAnalyze()}
+            className="mt-2 sg-btn-primary text-xs py-1.5 px-3 w-full justify-center"
+          >
+            {analyzing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Wand2 className="w-3.5 h-3.5" />
+            )}
+            <span>{analyzing ? "正在从 Top 方向生成提案..." : "从 Top 方向批量生成提案"}</span>
+          </button>
         </div>
       </div>
 
-      {/* Domain Breakdown + Filters */}
+      {/* Section A: Unified Actionable Proposals Queue */}
+      <div className="sg-card overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-amber-500" />
+            <span className="text-sm font-semibold text-[var(--text-primary)]">
+              进化提案审批队列
+            </span>
+            <span className="text-[11px] font-mono text-[var(--text-muted)]">
+              ({proposals.length})
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {["pending", "applied", "rejected", "all"].map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => onEvoFilterChange(st)}
+                className={`text-xs px-2.5 py-1 rounded-md border transition-colors ${
+                  evoFilter === st
+                    ? "bg-[#1A1917] text-[#FAF8F4] border-[#1A1917] dark:bg-[#F3EFE6] dark:text-[#141311] dark:border-[#F3EFE6]"
+                    : "border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {st === "pending"
+                  ? "待采纳"
+                  : st === "applied"
+                  ? "已生效"
+                  : st === "rejected"
+                  ? "已驳回"
+                  : "全部"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {proposals.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[var(--text-muted)]">
+            当前筛选条件下暂无进化提案。点击下方任意雷达方向的「生成提案」或右上角「从 Top 方向批量生成提案」，即可自动产出可审批的 YAML 验证器 / 领域 Skill。
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--border-hairline)]">
+            {proposals.map((p) => {
+              const sourceSigId =
+                typeof p.evidence?.source_signal_id === "number"
+                  ? p.evidence.source_signal_id
+                  : typeof p.payload?.source_signal_id === "number"
+                  ? p.payload.source_signal_id
+                  : null;
+              const isHighlighted = highlightedPropId === p.id;
+              return (
+                <div
+                  key={p.id}
+                  id={`evo-prop-${p.id}`}
+                  className={`p-4 space-y-2.5 transition-colors ${
+                    isHighlighted ? "bg-emerald-500/8" : ""
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-primary)] font-mono border border-[var(--border-hairline)]">
+                          {PROPOSAL_KIND_LABEL[p.kind] || p.kind}
+                        </span>
+                        {sourceSigId && (
+                          <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25 font-mono">
+                            来源方向 #{sourceSigId}
+                          </span>
+                        )}
+                        <h4 className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                          #{p.id} {p.title}
+                        </h4>
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] font-mono">
+                        目标: {p.target_key} · {formatTimeAgo(p.created_at)}
+                      </div>
+                    </div>
+
+                    {p.status === "pending" ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={decidingPropId === p.id}
+                          onClick={() => void handleDecision(p.id, "apply")}
+                          className="sg-btn-primary text-xs py-1 px-2.5"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>采纳生效</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={decidingPropId === p.id}
+                          onClick={() => void handleDecision(p.id, "reject")}
+                          className="sg-btn-secondary text-xs py-1 px-2.5"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>驳回</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <span
+                        className={`text-[11px] px-2 py-0.5 rounded font-mono ${
+                          p.status === "applied"
+                            ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                            : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {p.status === "applied" ? "已采纳生效" : p.status}
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                    {p.rationale}
+                  </p>
+
+                  {p.after_text && (
+                    <CodeBlock code={p.after_text} label={`变更内容 (${p.target_key})`} />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Section B: Agent Evolution Direction Radar (Directly Actionable -> Proposals) */}
       <div className="sg-card overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Radar className="w-4 h-4 text-emerald-500" />
             <span className="text-sm font-semibold text-[var(--text-primary)]">
-              Agent 自主汇报的演进方向排行榜
+              Agent 进化方向雷达（一键转为上方提案）
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -217,7 +438,11 @@ export const EvolutionRadarPanel: React.FC<EvolutionRadarPanelProps> = ({
               <option value="dismissed">已忽略</option>
               <option value="all">全部状态</option>
             </select>
-            <button onClick={() => void load()} className="sg-btn-ghost text-xs py-1 px-2">
+            <button
+              type="button"
+              onClick={() => void loadRadar()}
+              className="sg-btn-ghost text-xs py-1 px-2"
+            >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
           </div>
@@ -225,7 +450,7 @@ export const EvolutionRadarPanel: React.FC<EvolutionRadarPanelProps> = ({
 
         {signals.length === 0 ? (
           <div className="p-8 text-center text-xs text-[var(--text-muted)]">
-            当前筛选条件下暂无进化信号。任务运行中遇到未命中 Stage 2 验证器、高死链率或 Agent 主动上报能力缺口时，将自动聚合展示在这里。
+            当前筛选条件下暂无进化方向信号。
           </div>
         ) : (
           <div className="divide-y divide-[var(--border-hairline)]">
@@ -234,6 +459,7 @@ export const EvolutionRadarPanel: React.FC<EvolutionRadarPanelProps> = ({
                 label: sig.signal_kind,
                 cls: "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20",
               };
+              const isBusy = proposingSigId === sig.id;
               return (
                 <div
                   key={sig.id}
@@ -241,6 +467,9 @@ export const EvolutionRadarPanel: React.FC<EvolutionRadarPanelProps> = ({
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
+                        #{sig.id}
+                      </span>
                       <span
                         className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium ${badge.cls}`}
                       >
@@ -269,28 +498,54 @@ export const EvolutionRadarPanel: React.FC<EvolutionRadarPanelProps> = ({
                         <span>可省 ~{sig.est_tokens_savable} tokens</span>
                       )}
                       {sig.sample_task_id && <span>样本任务 #{sig.sample_task_id}</span>}
-                      {sig.linked_proposal_id && <span>关联提案 #{sig.linked_proposal_id}</span>}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                    {sig.linked_proposal_id ? (
+                      <button
+                        type="button"
+                        onClick={() => handleJumpProposal(sig.linked_proposal_id!)}
+                        className="inline-flex items-center gap-1 text-[11px] py-1 px-2.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium hover:bg-emerald-500/15"
+                      >
+                        <span>查看提案 #{sig.linked_proposal_id}</span>
+                        <ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    ) : (
+                      sig.status === "open" && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleProposeFromSignal(sig)}
+                          className="sg-btn-primary text-[11px] py-1 px-2.5"
+                          title="基于此方向自动合成可审批的 YAML 验证器或领域 Skill 提案"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Wand2 className="w-3 h-3" />
+                          )}
+                          <span>{isBusy ? "生成中..." : "生成提案"}</span>
+                        </button>
+                      )
+                    )}
                     {sig.status !== "resolved" && (
                       <button
+                        type="button"
                         onClick={() => void setSignalStatus(sig.id, "resolved")}
                         className="sg-btn-ghost text-[11px] py-1 px-2 text-emerald-600 dark:text-emerald-400"
                         title="标记为已落地解决"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5 mr-1 inline" />
-                        已解决
+                        <CheckCircle2 className="w-3.5 h-3.5" />
                       </button>
                     )}
                     {sig.status !== "dismissed" && (
                       <button
+                        type="button"
                         onClick={() => void setSignalStatus(sig.id, "dismissed")}
                         className="sg-btn-ghost text-[11px] py-1 px-2 text-[var(--text-muted)]"
                         title="忽略此信号"
                       >
-                        <XCircle className="w-3.5 h-3.5 mr-1 inline" />
-                        忽略
+                        <XCircle className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>
@@ -473,7 +728,8 @@ export const VerifiersManagerPanel: React.FC = () => {
           <div className="p-4 border-b border-[var(--border-hairline)] bg-sky-500/5 space-y-3">
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold text-[var(--text-primary)]">
-                实时干跑测试验证器：<span className="font-mono text-sky-600 dark:text-sky-400">{testingId}</span>
+                实时干跑测试验证器：
+                <span className="font-mono text-sky-600 dark:text-sky-400">{testingId}</span>
               </div>
               <button
                 onClick={() => {
@@ -519,7 +775,9 @@ export const VerifiersManagerPanel: React.FC = () => {
 
         <div className="divide-y divide-[var(--border-hairline)]">
           {loading ? (
-            <div className="p-6 text-center text-xs text-[var(--text-muted)]">加载验证器列表...</div>
+            <div className="p-6 text-center text-xs text-[var(--text-muted)]">
+              加载验证器列表...
+            </div>
           ) : (
             verifiers.map((v) => (
               <div
