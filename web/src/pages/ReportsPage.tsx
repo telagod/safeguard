@@ -5,6 +5,8 @@ import {
   Bug,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ClipboardCopy,
   Download,
   Eye,
@@ -30,10 +32,13 @@ import { api, downloadBlob } from "../lib/api";
 import {
   buildFindingSessionTitle,
   classifyFinding,
-  extractValuationChips,
+  extractPrimaryHighlightChip,
   FINDING_CATEGORIES,
   FindingCategoryId,
   findingFunnelBucket,
+  formatStageLabel,
+  formatValuationDisplay,
+  severityDotClass,
 } from "../lib/findingTaxonomy";
 import { formatDateTime, formatTimeAgo, RISK_BADGE } from "../lib/format";
 import {
@@ -229,6 +234,8 @@ export function ReportsPage({
   const [findingReportMd, setFindingReportMd] = useState<string>("");
   const [findingReportBusy, setFindingReportBusy] = useState(false);
   const [confirmDeleteFindingId, setConfirmDeleteFindingId] = useState<number | null>(null);
+  const [evidenceExpanded, setEvidenceExpanded] = useState(false);
+  const [allPermsExpanded, setAllPermsExpanded] = useState(false);
 
   // PoC Modal
   const [pocModalOpen, setPocModalOpen] = useState(false);
@@ -450,6 +457,8 @@ export function ReportsPage({
     setLoadingFindingDetail(true);
     setSelectedFindingDetail(null);
     setFindingReportMd("");
+    setEvidenceExpanded(false);
+    setAllPermsExpanded(false);
     Promise.all([
       api.get<Finding>(`/findings/${selectedFindingId}`).catch(() => null),
       api
@@ -1483,10 +1492,10 @@ export function ReportsPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-w-0">
-            {/* Checkable Findings List */}
-            <div className="lg:col-span-5 sg-card p-3 flex flex-col gap-2 max-h-[72vh] min-w-0">
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)] shrink-0 text-[11.5px]">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-w-0 items-start">
+            {/* Clean Flush Hairline-Divided Findings List (zero box-in-box clutter) */}
+            <div className="lg:col-span-5 sg-card overflow-hidden flex flex-col max-h-[74vh] min-w-0">
+              <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 flex items-center justify-between gap-2 shrink-0 text-[11.5px]">
                 <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
                   <span className="font-medium tabular-nums">
                     命中 {filteredFindings.length} 条
@@ -1497,32 +1506,32 @@ export function ReportsPage({
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
-                  {filteredFindings.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const slice = filteredFindings.slice(0, 20);
-                        const allIn = slice.every((f) => checkedFindingIds.has(f.id));
-                        if (allIn) {
-                          setCheckedFindingIds(new Set());
-                        } else {
-                          setCheckedFindingIds(new Set(slice.map((f) => f.id)));
-                        }
-                      }}
-                      className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:underline"
-                    >
-                      {checkedFindingIds.size > 0 ? "清空勾选" : "勾选前 20 条"}
-                    </button>
-                  )}
-                </div>
+                {filteredFindings.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const slice = filteredFindings.slice(0, 20);
+                      const allIn = slice.every((f) => checkedFindingIds.has(f.id));
+                      if (allIn) {
+                        setCheckedFindingIds(new Set());
+                      } else {
+                        setCheckedFindingIds(new Set(slice.map((f) => f.id)));
+                      }
+                    }}
+                    className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:underline"
+                  >
+                    {checkedFindingIds.size > 0 ? "清空勾选" : "勾选前 20 条"}
+                  </button>
+                )}
               </div>
 
-              <div className="flex-1 overflow-y-auto space-y-2 pr-0.5 min-h-0">
+              <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)] min-h-0">
                 {loadingFindings && findings.length === 0 ? (
-                  <SkeletonList rows={6} />
+                  <div className="p-3">
+                    <SkeletonList rows={6} />
+                  </div>
                 ) : filteredFindings.length === 0 ? (
-                  <div className="py-12 text-center text-xs text-slate-400">
+                  <div className="py-14 text-center text-xs text-slate-400">
                     当前分类下暂无匹配战果或漏洞记录
                   </div>
                 ) : (
@@ -1530,9 +1539,9 @@ export function ReportsPage({
                     {filteredFindings.slice(0, visibleFindingCap).map((f) => {
                       const active = f.id === selectedFindingId;
                       const checked = checkedFindingIds.has(f.id);
-                      const sev = RISK_BADGE[f.severity] || RISK_BADGE.info;
                       const cat = classifyFinding(f);
-                      const valChips = extractValuationChips(f);
+                      const highlight = extractPrimaryHighlightChip(f);
+                      const isLive = f.liveness === "live";
                       return (
                         <div
                           key={f.id}
@@ -1549,12 +1558,12 @@ export function ReportsPage({
                               setConfirmDeleteFindingId(null);
                             }
                           }}
-                          className={`group relative w-full text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                          className={`group relative w-full text-left px-4 py-3 border-l-[3px] transition-colors cursor-pointer ${
                             active
-                              ? "border-[#1A1917]/75 bg-[#EEEAE0] dark:border-[#E8E2D6]/60 dark:bg-[#24221F]"
+                              ? "border-l-[#141413] dark:border-l-[#F3F1EC] bg-[var(--bg-subtle)]/80"
                               : checked
-                              ? "border-emerald-500/50 bg-emerald-500/[0.04] dark:bg-emerald-500/[0.08]"
-                              : "border-[var(--border-hairline)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                              ? "border-l-emerald-500 bg-emerald-500/[0.04]"
+                              : "border-l-transparent hover:bg-[var(--bg-subtle)]/45"
                           }`}
                         >
                           <div className="flex items-start gap-2.5">
@@ -1567,76 +1576,72 @@ export function ReportsPage({
                               className="mt-1 h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 accent-emerald-600 shrink-0 cursor-pointer"
                             />
                             <div className="min-w-0 flex-1 space-y-1.5">
-                              <div className="flex items-start justify-between gap-2">
-                                <span className="font-semibold text-[13px] text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
-                                  <span className="font-mono text-slate-400 font-normal mr-1">
+                              {/* Line 1: Severity Dot + Clean Title + Quiet Time */}
+                              <div className="flex items-start justify-between gap-2.5">
+                                <div className="flex items-start gap-2 min-w-0 flex-1">
+                                  <span
+                                    className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${severityDotClass(
+                                      f.severity
+                                    )}`}
+                                    title={(RISK_BADGE[f.severity] || RISK_BADGE.info).label}
+                                  />
+                                  <span
+                                    className={`text-[13px] leading-snug line-clamp-2 ${
+                                      active
+                                        ? "font-semibold text-slate-950 dark:text-white"
+                                        : "font-medium text-slate-800 dark:text-slate-100"
+                                    }`}
+                                  >
+                                    {f.title}
+                                  </span>
+                                </div>
+                                <span className="text-[11px] text-slate-400 shrink-0 tabular-nums pt-0.5">
+                                  {formatTimeAgo(f.created_at)}
+                                </span>
+                              </div>
+
+                              {/* Line 2: Calm 3-token metadata + hover chat action */}
+                              <div className="flex items-center justify-between gap-2 pl-4 text-[11px]">
+                                <div className="flex items-center gap-2 min-w-0 text-slate-500 dark:text-slate-400 truncate">
+                                  <span className="font-mono text-slate-400 shrink-0">
                                     #{f.id}
                                   </span>
-                                  {f.title}
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.5 text-[10.5px] rounded border shrink-0 ${sev.cls}`}
-                                >
-                                  {sev.label}
-                                </span>
-                              </div>
-
-                              <div className="flex items-center gap-1.5 flex-wrap text-[10.5px]">
-                                <span
-                                  className={`px-1.5 py-0.2 rounded border font-medium ${cat.tone}`}
-                                >
-                                  {cat.shortLabel}
-                                </span>
-                                {f.liveness && (
-                                  <span
-                                    className={`px-1.5 py-0.2 rounded border font-mono font-medium ${
-                                      (LIVENESS_BADGE[f.liveness] || LIVENESS_BADGE.unverified).cls
-                                    }`}
-                                  >
-                                    {f.value_tier ? `${f.value_tier} · ` : ""}
-                                    {(LIVENESS_BADGE[f.liveness] || LIVENESS_BADGE.unverified).label}
-                                  </span>
-                                )}
-                                {valChips.slice(0, 2).map((chip, idx) => (
-                                  <span
-                                    key={idx}
-                                    className={`px-1.5 py-0.2 rounded font-mono ${
-                                      chip.tone === "emerald"
-                                        ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-semibold"
-                                        : chip.tone === "amber"
-                                        ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
-                                        : chip.tone === "sky"
-                                        ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                                        : "bg-[var(--bg-subtle)] text-slate-500 dark:text-slate-400"
-                                    }`}
-                                  >
-                                    {chip.label}
-                                  </span>
-                                ))}
-                              </div>
-
-                              <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-400">
-                                <span className="font-mono truncate">
-                                  {f.vuln_type || f.domain || "finding"}
-                                  {f.task_id ? ` · Task #${f.task_id}` : ""}
-                                </span>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  {onStartFindingConversation && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        void handleTriggerFindingChat([f]);
-                                      }}
-                                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F] text-[10px] font-medium transition-opacity"
-                                      title="围绕该战果立即开启专项对话"
-                                    >
-                                      <MessageSquare className="w-2.5 h-2.5" />
-                                      <span>对话</span>
-                                    </button>
+                                  {isLive ? (
+                                    <span className="inline-flex items-center gap-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                      {f.value_tier || "P1"} LIVE
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400 shrink-0">
+                                      {(LIVENESS_BADGE[f.liveness || "unverified"] || LIVENESS_BADGE.unverified).label}
+                                    </span>
                                   )}
-                                  <span>{formatTimeAgo(f.created_at)}</span>
+                                  <span className="opacity-35">·</span>
+                                  <span className="truncate">{cat.shortLabel}</span>
+                                  {highlight && (
+                                    <>
+                                      <span className="opacity-35">·</span>
+                                      <span className="font-mono text-slate-700 dark:text-slate-200 truncate">
+                                        {highlight}
+                                      </span>
+                                    </>
+                                  )}
                                 </div>
+
+                                {onStartFindingConversation && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleTriggerFindingChat([f]);
+                                    }}
+                                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F] text-[10.5px] font-medium shrink-0 transition-opacity"
+                                    title="围绕该战果立即开启专项对话"
+                                  >
+                                    <MessageSquare className="w-2.5 h-2.5" />
+                                    <span>对话</span>
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -1645,254 +1650,315 @@ export function ReportsPage({
                     })}
 
                     {filteredFindings.length > visibleFindingCap && (
-                      <button
-                        type="button"
-                        onClick={() => setVisibleFindingCap((n) => n + 100)}
-                        className="w-full py-2 rounded-lg border border-dashed border-[var(--border-strong)] text-xs text-slate-600 dark:text-slate-300 hover:bg-[var(--bg-subtle)] transition-colors"
-                      >
-                        加载更多（剩余 {filteredFindings.length - visibleFindingCap} 条）
-                      </button>
+                      <div className="p-3">
+                        <button
+                          type="button"
+                          onClick={() => setVisibleFindingCap((n) => n + 100)}
+                          className="w-full py-2 rounded-lg border border-dashed border-[var(--border-strong)] text-xs text-slate-600 dark:text-slate-300 hover:bg-[var(--bg-subtle)] transition-colors"
+                        >
+                          加载更多（剩余 {filteredFindings.length - visibleFindingCap} 条）
+                        </button>
+                      </div>
                     )}
                   </>
                 )}
               </div>
             </div>
 
-            {/* Finding Detail + Retest + PoC + Start Conversation */}
-            <div className="lg:col-span-7 sg-card p-4 sm:p-5 min-w-0">
+            {/* Clean Executive Finding Detail Workbench */}
+            <div className="lg:col-span-7 sg-card p-5 sm:p-6 min-w-0">
               {!selectedFinding ? (
-                <div className="py-16 text-center text-sm text-slate-400">
-                  在左侧选择一个战果或漏洞查看证据、PoC 与复测记录
+                <div className="py-20 text-center text-sm text-slate-400">
+                  在左侧选择一个战果或漏洞查看详情与证据
                 </div>
               ) : (
-                <div className="space-y-4 min-w-0">
-                  <div className="flex flex-col gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span
-                          className={`px-2 py-0.5 text-xs rounded border whitespace-nowrap ${
-                            (RISK_BADGE[selectedFinding.severity] || RISK_BADGE.info).cls
-                          }`}
-                        >
+                <div className="space-y-5 min-w-0">
+                  {/* Editorial Header: Breadcrumb -> Strong Title -> Clean Action Bar */}
+                  <div className="space-y-3.5 pb-4 border-b border-[var(--border-hairline)]">
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500 dark:text-slate-400">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                          <span
+                            className={`w-2 h-2 rounded-full ${severityDotClass(
+                              selectedFinding.severity
+                            )}`}
+                          />
                           {(RISK_BADGE[selectedFinding.severity] || RISK_BADGE.info).label}
                         </span>
-                        {(() => {
-                          const cat = classifyFinding(selectedFinding);
-                          return (
-                            <span
-                              className={`px-2 py-0.5 text-xs rounded border font-medium whitespace-nowrap ${cat.tone}`}
-                            >
-                              {cat.label}
-                            </span>
-                          );
-                        })()}
-                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                          #{selectedFinding.id} · {selectedFinding.vuln_type}
+                        <span className="opacity-35">·</span>
+                        <span className="whitespace-nowrap font-medium text-slate-700 dark:text-slate-200">
+                          {classifyFinding(selectedFinding).label}
+                        </span>
+                        <span className="opacity-35">·</span>
+                        <span className="font-mono whitespace-nowrap">
+                          #{selectedFinding.id}
                         </span>
                         {selectedFinding.task_id && (
-                          <span className="text-xs text-slate-400 whitespace-nowrap">
-                            任务 #{selectedFinding.task_id}
+                          <>
+                            <span className="opacity-35">·</span>
+                            <span className="font-mono whitespace-nowrap">
+                              任务 #{selectedFinding.task_id}
+                            </span>
+                          </>
+                        )}
+                        {activeFinding?.liveness === "live" && (
+                          <span className="ml-auto inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-semibold whitespace-nowrap">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                            {activeFinding.value_tier || "P1"} · LIVE 活体
                           </span>
                         )}
                       </div>
-                      <h3 className="text-base sm:text-[17px] font-bold text-slate-900 dark:text-slate-100 mt-2 leading-snug break-words">
+
+                      <h3 className="text-[18px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-[#F8F6F1] leading-snug break-words">
                         {selectedFinding.title}
                       </h3>
                     </div>
 
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {onStartFindingConversation && (
-                        <button
-                          type="button"
-                          disabled={startingChatBusy}
-                          onClick={() => void handleTriggerFindingChat([selectedFinding])}
-                          className="sg-btn-primary text-xs px-3 py-1.5"
-                          title="带着该战果的完整证据、估值和验活工具开启专项 Agent 对话"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5" />
-                          <span>{startingChatBusy ? "创建中..." : "围绕此战果开启对话"}</span>
-                        </button>
-                      )}
-
-                      <select
-                        value={selectedFinding.status}
-                        onChange={(e) => handlePatchFindingStatus(selectedFinding.id, e.target.value)}
-                        className="sg-input py-1 px-2 text-xs w-auto"
-                        aria-label="修改漏洞状态"
-                      >
-                        <option value="open">待确认 (open)</option>
-                        <option value="confirmed">已确认 (confirmed)</option>
-                        <option value="fixed">已修复 (fixed)</option>
-                        <option value="false_positive">误报 (false_positive)</option>
-                      </select>
-
-                      <button
-                        type="button"
-                        disabled={verifyingId === selectedFinding.id}
-                        onClick={() => void handleStage2Verify(selectedFinding.id)}
-                        className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                        title="执行纯 Rust / YAML 确定性验活与查额度（零 LLM 消耗）"
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                        <span>
-                          {verifyingId === selectedFinding.id ? "验活中..." : "Stage 2 验活"}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleOpenPoc(selectedFinding.id)}
-                        className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                      >
-                        <Terminal className="w-3.5 h-3.5" />
-                        <span>查看 PoC</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={deepening}
-                        onClick={() => handleDeepenFinding(selectedFinding)}
-                        className="sg-btn-secondary text-xs px-2.5 py-1.5"
-                      >
-                        <ArrowRight className="w-3.5 h-3.5" />
-                        <span>{deepening ? "派发中..." : "任务续跑深挖"}</span>
-                      </button>
-
-                      {confirmDeleteFindingId === selectedFinding.id ? (
-                        <div className="inline-flex items-center gap-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {onStartFindingConversation && (
                           <button
                             type="button"
-                            onClick={() => handleDeleteFinding(selectedFinding.id)}
-                            className="sg-btn-danger text-xs px-2.5 py-1.5"
+                            disabled={startingChatBusy}
+                            onClick={() => void handleTriggerFindingChat([selectedFinding])}
+                            className="sg-btn-primary text-xs px-3 py-1.5"
+                            title="携带该战果完整证据、估值与验活工具开启专项 Agent 对话"
                           >
-                            确认
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>{startingChatBusy ? "创建中..." : "围绕此战果开启对话"}</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteFindingId(null)}
-                            className="sg-btn-secondary text-xs px-2 py-1.5"
-                          >
-                            取消
-                          </button>
-                        </div>
-                      ) : (
+                        )}
+
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteFindingId(selectedFinding.id)}
-                          className="sg-btn-danger text-xs px-2.5 py-1.5"
-                          aria-label="删除漏洞"
+                          disabled={verifyingId === selectedFinding.id}
+                          onClick={() => void handleStage2Verify(selectedFinding.id)}
+                          className="sg-btn-secondary text-xs px-2.5 py-1.5"
+                          title="执行确定性验活与额度检查（零 LLM 消耗）"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span>
+                            {verifyingId === selectedFinding.id ? "验活中..." : "验活"}
+                          </span>
                         </button>
-                      )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenPoc(selectedFinding.id)}
+                          className="sg-btn-secondary text-xs px-2.5 py-1.5"
+                        >
+                          <Terminal className="w-3.5 h-3.5" />
+                          <span>PoC</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={deepening}
+                          onClick={() => handleDeepenFinding(selectedFinding)}
+                          className="sg-btn-secondary text-xs px-2.5 py-1.5"
+                        >
+                          <ArrowRight className="w-3.5 h-3.5" />
+                          <span>{deepening ? "派发中..." : "续跑深挖"}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <select
+                          value={selectedFinding.status}
+                          onChange={(e) => handlePatchFindingStatus(selectedFinding.id, e.target.value)}
+                          className="sg-input py-1 px-2 text-xs w-auto"
+                          aria-label="修改漏洞状态"
+                        >
+                          <option value="open">待确认</option>
+                          <option value="confirmed">已确认</option>
+                          <option value="fixed">已修复</option>
+                          <option value="false_positive">误报</option>
+                        </select>
+
+                        {confirmDeleteFindingId === selectedFinding.id ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteFinding(selectedFinding.id)}
+                              className="sg-btn-danger text-xs px-2 py-1"
+                            >
+                              确认
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteFindingId(null)}
+                              className="sg-btn-secondary text-xs px-2 py-1"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteFindingId(selectedFinding.id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors"
+                            aria-label="删除漏洞"
+                            title="删除记录"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
 
-                  {/* White-Box Verification Lineage & Valuation Card */}
-                  {activeFinding && (
-                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 p-3.5 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                          白盒验证血缘链 · 活体估值画像
-                        </div>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            className={`px-1.5 py-0.5 rounded border text-[10.5px] font-mono font-semibold ${
-                              (
-                                LIVENESS_BADGE[activeFinding.liveness || "unverified"] ||
-                                LIVENESS_BADGE.unverified
-                              ).cls
-                            }`}
-                          >
-                            {activeFinding.value_tier || "P2"} ·{" "}
-                            {
-                              (
-                                LIVENESS_BADGE[activeFinding.liveness || "unverified"] ||
-                                LIVENESS_BADGE.unverified
-                              ).label
-                            }
-                          </span>
-                          {activeFinding.domain && (
-                            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[10.5px] font-mono text-[var(--text-secondary)]">
-                              domain: {activeFinding.domain}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[var(--text-secondary)]">
-                        <span>
-                          源资产: {activeFinding.asset_id ? `#${activeFinding.asset_id}` : "未绑定"}
-                        </span>
-                        <span className="opacity-40">→</span>
-                        <span>阶段: {activeFinding.stage || "candidate"}</span>
-                        <span className="opacity-40">→</span>
-                        <span>验证器: {activeFinding.verifier_id || "未匹配(待 Stage 3)"}</span>
-                        <span className="opacity-40">→</span>
-                        <span>
-                          流量锚点:{" "}
-                          {activeFinding.proof_traffic_id
-                            ? `Traffic #${activeFinding.proof_traffic_id}`
-                            : "无 HTTP 锚点"}
-                        </span>
-                      </div>
-                      {activeFinding.valuation &&
-                        typeof activeFinding.valuation === "object" &&
-                        Object.keys(activeFinding.valuation).length > 0 && (
-                          <div className="pt-2 border-t border-[var(--border-hairline)] grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
-                            {Object.entries(activeFinding.valuation)
-                              .filter(([k]) => k !== "raw")
-                              .slice(0, 6)
-                              .map(([k, v]) => (
-                                <div key={k} className="min-w-0">
-                                  <div className="text-[10px] font-mono text-[var(--text-muted)]">
-                                    {k}
+                  {/* Clean Structured Valuation & Permissions Overview (zero raw English DB dumps) */}
+                  {activeFinding &&
+                    (() => {
+                      const valDisplay = formatValuationDisplay(activeFinding.valuation);
+                      return (
+                        <div className="space-y-3">
+                          {valDisplay.scalars.length > 0 && (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-xl bg-[var(--bg-subtle)]/55 px-4 py-3">
+                              {valDisplay.scalars.slice(0, 8).map((item) => (
+                                <div key={item.key} className="min-w-0">
+                                  <div className="text-[11px] text-slate-400">
+                                    {item.label}
                                   </div>
-                                  <div className="font-mono text-[var(--text-primary)] truncate">
-                                    {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                                  <div
+                                    className={`mt-0.5 text-[13px] font-semibold font-mono truncate ${
+                                      item.highlight === "emerald"
+                                        ? "text-emerald-700 dark:text-emerald-300"
+                                        : item.highlight === "rose"
+                                        ? "text-rose-600 dark:text-rose-400"
+                                        : item.highlight === "amber"
+                                        ? "text-amber-700 dark:text-amber-300"
+                                        : "text-slate-900 dark:text-[#F3F1EC]"
+                                    }`}
+                                    title={item.value}
+                                  >
+                                    {item.value}
                                   </div>
                                 </div>
                               ))}
-                          </div>
-                        )}
-                    </div>
-                  )}
+                            </div>
+                          )}
 
-                  <div>
-                    <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                      摘要说明
-                    </div>
-                    <p className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
+                          {valDisplay.lists.map((listItem) => {
+                            const cap = allPermsExpanded ? listItem.items.length : 10;
+                            const hidden = Math.max(0, listItem.items.length - cap);
+                            return (
+                              <div key={listItem.key} className="space-y-1.5">
+                                <div className="flex items-center justify-between text-[11.5px] text-slate-500 dark:text-slate-400">
+                                  <span>
+                                    {listItem.label}（{listItem.items.length}）
+                                  </span>
+                                  {listItem.items.length > 10 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setAllPermsExpanded((v) => !v)}
+                                      className="text-[11px] hover:text-slate-900 dark:hover:text-slate-100 hover:underline"
+                                    >
+                                      {allPermsExpanded ? "收起" : `展开全部 ${listItem.items.length} 项`}
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {listItem.items.slice(0, cap).map((tag) => (
+                                    <span
+                                      key={tag}
+                                      className="px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-slate-700 dark:text-slate-200 font-mono text-[11px]"
+                                    >
+                                      {tag}
+                                    </span>
+                                  ))}
+                                  {hidden > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setAllPermsExpanded(true)}
+                                      className="px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 font-mono text-[11px]"
+                                    >
+                                      +{hidden}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+
+                          {/* Quiet 1-line Provenance Footnote */}
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-slate-400 font-mono">
+                            <span>状态：{formatStageLabel(activeFinding.stage)}</span>
+                            {activeFinding.asset_id && <span>源资产 #{activeFinding.asset_id}</span>}
+                            {activeFinding.verifier_id && (
+                              <span>验证器：{activeFinding.verifier_id}</span>
+                            )}
+                            {activeFinding.proof_traffic_id && (
+                              <span>流量锚点 #{activeFinding.proof_traffic_id}</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                  {/* Clean Summary Narrative */}
+                  <div className="pt-4 border-t border-[var(--border-hairline)] space-y-1.5">
+                    <div className="sg-kicker">摘要与影响说明</div>
+                    <p className="text-[13.5px] leading-[1.7] text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
                       {selectedFinding.summary || "暂无摘要"}
                     </p>
                   </div>
 
-                  <div>
-                    <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                      原始证据 (Evidence)
+                  {/* Collapsible Raw Evidence (keeps page clean & airy by default) */}
+                  <div className="pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEvidenceExpanded((v) => !v)}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white"
+                      >
+                        {evidenceExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                        <span>原始证据载荷 (evidence.json)</span>
+                      </button>
+                      {activeFinding?.evidence !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyPlainSecret(
+                              `ev-${selectedFinding.id}`,
+                              JSON.stringify(activeFinding?.evidence ?? {}, null, 2)
+                            )
+                          }
+                          className="text-[11px] text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 inline-flex items-center gap-1"
+                        >
+                          <ClipboardCopy className="w-3 h-3" />
+                          <span>复制 JSON</span>
+                        </button>
+                      )}
                     </div>
-                    {loadingFindingDetail && !selectedFindingDetail ? (
-                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs text-slate-400">
-                        正在按需加载完整证据...
-                      </div>
-                    ) : (
-                      <CodeBlock
-                        label="evidence.json"
-                        code={JSON.stringify((activeFinding?.evidence) ?? {}, null, 2)}
-                      />
-                    )}
+                    {evidenceExpanded &&
+                      (loadingFindingDetail && !selectedFindingDetail ? (
+                        <div className="text-xs text-slate-400 py-2">
+                          正在加载完整证据...
+                        </div>
+                      ) : (
+                        <CodeBlock
+                          label="evidence.json"
+                          code={JSON.stringify(activeFinding?.evidence ?? {}, null, 2)}
+                        />
+                      ))}
                   </div>
 
-                  {/* Retest Box */}
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 bg-slate-50/70 dark:bg-[#151412]">
+                  {/* Clean Hairline-Separated Retest Section (no nested heavy card) */}
+                  <div className="pt-4 border-t border-[var(--border-hairline)] space-y-3">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                        漏洞复测与验证 ({retests.length})
+                      <span className="sg-kicker">
+                        实测复测记录 ({retests.length})
                       </span>
                       <button
                         type="button"
                         disabled={retestBusy}
                         onClick={() => handleRetestFinding(selectedFinding.id)}
-                        className="sg-btn-primary text-xs px-3 py-1"
+                        className="sg-btn-secondary text-xs px-2.5 py-1"
                       >
                         <Play className="w-3 h-3" />
                         <span>{retestBusy ? "复测中..." : "立即复测"}</span>
@@ -1905,14 +1971,11 @@ export function ReportsPage({
                       onChange={(e) => setRetestNote(e.target.value)}
                     />
                     {retests.length > 0 && (
-                      <div className="space-y-2.5 max-h-80 overflow-y-auto">
+                      <div className="divide-y divide-[var(--border-hairline)] max-h-80 overflow-y-auto">
                         {retests.map((rt) => {
                           const vMeta = rt.verdict ? VERDICT_META[rt.verdict] : undefined;
                           return (
-                            <div
-                              key={rt.id}
-                              className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FCFBF8] dark:bg-[#1A1917] text-xs space-y-2"
-                            >
+                            <div key={rt.id} className="py-3 first:pt-1 space-y-2 text-xs">
                               <div className="flex items-center justify-between gap-2 flex-wrap">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <span className="font-semibold text-slate-900 dark:text-slate-100">
@@ -1930,7 +1993,7 @@ export function ReportsPage({
                                 </div>
                                 <span className="text-slate-400">{formatDateTime(rt.created_at)}</span>
                               </div>
-                              <p className="text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-words">
+                              <p className="text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
                                 {rt.summary}
                               </p>
                               {hasRetestEvidence(rt.evidence) && (
@@ -1951,11 +2014,9 @@ export function ReportsPage({
                   </div>
 
                   {/* Single Finding Detail Report */}
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+                  <div className="pt-4 border-t border-[var(--border-hairline)] space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                        AI 详细报告 (Markdown)
-                      </span>
+                      <span className="sg-kicker">AI 详细报告 (Markdown)</span>
                       <button
                         type="button"
                         disabled={findingReportBusy}

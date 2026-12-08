@@ -270,3 +270,145 @@ export function buildFindingSessionTitle(findings: Finding[]): string {
   const prefix = cats.length === 1 ? cats[0] : "战果专项";
   return `${prefix} · ${findings.length} 条战果`;
 }
+
+const VALUATION_KEY_ZH: Record<string, string> = {
+  account: "归属账号",
+  user: "归属用户",
+  username: "归属用户",
+  login: "归属账号",
+  provider: "服务商",
+  high_privilege: "高危权限",
+  is_admin: "管理员权限",
+  balance_usd: "可用余额",
+  remaining_usd: "剩余额度",
+  credits_usd: "可用额度",
+  balance_cny: "可用余额",
+  cny_balance: "可用余额",
+  model_count: "可用模型",
+  tier: "账户等级",
+  org: "所属组织",
+  organization: "所属组织",
+  db_keys: "键值数量",
+  indices_count: "索引数量",
+  status_code: "HTTP 状态",
+  endpoint: "接口地址",
+  region: "区域",
+  role: "角色",
+};
+
+const VALUATION_LIST_KEY_ZH: Record<string, string> = {
+  permissions: "权限范围",
+  scopes: "权限范围",
+  models: "可用模型",
+  roles: "关联角色",
+  indices: "索引列表",
+};
+
+const STAGE_ZH: Record<string, string> = {
+  candidate: "候选",
+  verifying: "验活中",
+  verified: "已实测验证",
+  reported: "已入简报",
+  needs_review: "待复核",
+  archived_dead: "已过滤失效",
+};
+
+export function formatStageLabel(stage?: string): string {
+  if (!stage) return "候选";
+  return STAGE_ZH[stage] || stage;
+}
+
+export interface FormattedValuation {
+  scalars: Array<{ key: string; label: string; value: string; highlight?: "emerald" | "rose" | "amber" }>;
+  lists: Array<{ key: string; label: string; items: string[] }>;
+}
+
+export function formatValuationDisplay(val?: Record<string, unknown> | null): FormattedValuation {
+  const scalars: FormattedValuation["scalars"] = [];
+  const lists: FormattedValuation["lists"] = [];
+  if (!val || typeof val !== "object") return { scalars, lists };
+
+  for (const [k, raw] of Object.entries(val)) {
+    if (k === "raw" || raw === null || raw === undefined || raw === "") continue;
+
+    if (Array.isArray(raw)) {
+      const items = raw
+        .map((x) => (typeof x === "string" ? x.trim() : String(x)))
+        .filter(Boolean);
+      if (items.length > 0) {
+        lists.push({
+          key: k,
+          label: VALUATION_LIST_KEY_ZH[k] || VALUATION_KEY_ZH[k] || k,
+          items,
+        });
+      }
+      continue;
+    }
+
+    if (typeof raw === "string" && (k === "scopes" || k === "permissions")) {
+      const items = raw
+        .split(/[,\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (items.length > 1) {
+        lists.push({ key: k, label: VALUATION_LIST_KEY_ZH[k] || "权限范围", items });
+        continue;
+      }
+    }
+
+    const label = VALUATION_KEY_ZH[k] || k;
+    if (typeof raw === "boolean") {
+      scalars.push({
+        key: k,
+        label,
+        value: raw ? "是" : "否",
+        highlight: raw && (k === "high_privilege" || k === "is_admin") ? "rose" : undefined,
+      });
+    } else if (typeof raw === "number") {
+      if (k === "balance_usd" || k === "remaining_usd" || k === "credits_usd") {
+        scalars.push({
+          key: k,
+          label,
+          value: `$${raw.toFixed(2)}`,
+          highlight: raw > 0 ? "emerald" : "amber",
+        });
+      } else if (k === "balance_cny" || k === "cny_balance") {
+        scalars.push({
+          key: k,
+          label,
+          value: `¥${raw.toFixed(2)}`,
+          highlight: raw > 0 ? "emerald" : "amber",
+        });
+      } else {
+        scalars.push({ key: k, label, value: String(raw) });
+      }
+    } else if (typeof raw === "object") {
+      continue;
+    } else {
+      scalars.push({ key: k, label, value: String(raw) });
+    }
+  }
+
+  return { scalars, lists };
+}
+
+export function extractPrimaryHighlightChip(f: Finding): string | null {
+  const chips = extractValuationChips(f);
+  const meaningful = chips.find(
+    (c) => !c.label.startsWith("流量 #") && c.label !== f.verifier_id
+  );
+  return meaningful ? meaningful.label : null;
+}
+
+const SEVERITY_DOT_CLS: Record<string, string> = {
+  critical: "bg-rose-500",
+  high: "bg-orange-500",
+  medium: "bg-amber-500",
+  low: "bg-sky-500",
+  info: "bg-slate-400",
+};
+
+export function severityDotClass(severity?: string): string {
+  return SEVERITY_DOT_CLS[(severity || "info").toLowerCase()] || SEVERITY_DOT_CLS.info;
+}
+
