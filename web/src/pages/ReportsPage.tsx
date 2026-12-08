@@ -21,11 +21,43 @@ import {
   Trash2,
 } from "lucide-react";
 import { CodeBlock } from "../components/CodeBlock";
+import { FunnelStrip } from "../components/FunnelStrip";
 import { Modal } from "../components/Modal";
 import { SkeletonList } from "../components/ui/Skeleton";
 import { api, downloadBlob } from "../lib/api";
 import { formatDateTime, formatTimeAgo, RISK_BADGE } from "../lib/format";
-import { ActionReport, Finding, FindingRetest, Task, VerifiedLootItem } from "../types";
+import {
+  ActionReport,
+  Finding,
+  FindingRetest,
+  FunnelStats,
+  Task,
+  VerificationOutcome,
+  VerifiedLootItem,
+} from "../types";
+
+const LIVENESS_BADGE: Record<string, { label: string; cls: string }> = {
+  live: {
+    label: "LIVE 活体",
+    cls: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35",
+  },
+  exhausted: {
+    label: "EXHAUSTED 无额",
+    cls: "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30",
+  },
+  revoked: {
+    label: "REVOKED 已吊销",
+    cls: "bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/25",
+  },
+  unreachable: {
+    label: "UNREACHABLE 不可达",
+    cls: "bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/25",
+  },
+  unverified: {
+    label: "待验证",
+    cls: "bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/25",
+  },
+};
 
 type ReportsTab = "plain" | "findings";
 
@@ -153,9 +185,12 @@ export function ReportsPage({
 
   // Findings & Retest state
   const [findings, setFindings] = useState<Finding[]>([]);
+  const [funnelStats, setFunnelStats] = useState<FunnelStats | null>(null);
   const [loadingFindings, setLoadingFindings] = useState(false);
+  const [verifyingId, setVerifyingId] = useState<number | null>(null);
   const [findingFilter, setFindingFilter] = useState<string>("all");
   const [findingStatusFilter, setFindingStatusFilter] = useState<string>("all");
+  const [findingLivenessFilter, setFindingLivenessFilter] = useState<string>("all");
   const [findingSearch, setFindingSearch] = useState<string>("");
   const [selectedFindingId, setSelectedFindingId] = useState<number | null>(null);
   const [selectedFindingDetail, setSelectedFindingDetail] = useState<Finding | null>(null);
@@ -197,9 +232,13 @@ export function ReportsPage({
   const loadFindings = useCallback(async () => {
     setLoadingFindings(true);
     try {
-      const res = await api.get<{ items: Finding[] }>("/findings?brief=1&limit=300");
+      const [res, fStats] = await Promise.all([
+        api.get<{ items: Finding[] }>("/findings?brief=1&limit=300"),
+        api.get<FunnelStats>("/funnel/stats").catch(() => null),
+      ]);
       const items = res.items || [];
       setFindings(items);
+      if (fStats) setFunnelStats(fStats);
       setSelectedFindingId((prev) => {
         if (prev && items.some((f) => f.id === prev)) return prev;
         return items[0]?.id ?? null;
@@ -210,6 +249,32 @@ export function ReportsPage({
       setLoadingFindings(false);
     }
   }, [notify]);
+
+  const handleStage2Verify = async (fid: number) => {
+    setVerifyingId(fid);
+    try {
+      const res = await api.post<{ finding: Finding; outcome: VerificationOutcome }>(
+        `/findings/${fid}/verify`,
+        {}
+      );
+      setSelectedFindingDetail(res.finding);
+      setFindings((prev) => prev.map((f) => (f.id === fid ? { ...f, ...res.finding } : f)));
+      notify(
+        "success",
+        `Stage 2 验证完成：${res.outcome.liveness} / ${res.outcome.value_tier}${
+          res.outcome.verifier_id ? ` (${res.outcome.verifier_id})` : ""
+        }`
+      );
+      api
+        .get<FunnelStats>("/funnel/stats")
+        .then((s) => setFunnelStats(s))
+        .catch(() => {});
+    } catch (e) {
+      notify("error", e instanceof Error ? e.message : "Stage 2 验证失败");
+    } finally {
+      setVerifyingId(null);
+    }
+  };
 
   useEffect(() => {
     loadReports();
@@ -231,14 +296,33 @@ export function ReportsPage({
     return findings.filter((f) => {
       if (findingFilter !== "all" && f.severity !== findingFilter) return false;
       if (findingStatusFilter !== "all" && f.status !== findingStatusFilter) return false;
+      if (findingLivenessFilter === "live" && f.liveness !== "live") return false;
+      if (
+        findingLivenessFilter === "dead" &&
+        !(f.stage === "archived_dead" || f.liveness === "revoked" || f.liveness === "exhausted")
+      ) {
+        return false;
+      }
+      if (
+        findingLivenessFilter === "pending" &&
+        !(
+          !f.liveness ||
+          f.liveness === "unverified" ||
+          f.stage === "candidate" ||
+          f.stage === "needs_review"
+        )
+      ) {
+        return false;
+      }
       if (!kw) return true;
       return (
         (f.title || "").toLowerCase().includes(kw) ||
         (f.vuln_type || "").toLowerCase().includes(kw) ||
-        (f.summary || "").toLowerCase().includes(kw)
+        (f.summary || "").toLowerCase().includes(kw) ||
+        (f.domain || "").toLowerCase().includes(kw)
       );
     });
-  }, [findings, findingFilter, findingStatusFilter, findingSearch]);
+  }, [findings, findingFilter, findingStatusFilter, findingLivenessFilter, findingSearch]);
 
   const selectedFinding = useMemo(
     () => findings.find((f) => f.id === selectedFindingId) || null,
@@ -1050,6 +1134,7 @@ export function ReportsPage({
       {/* Secondary Tab: Findings & Retest */}
       {tab === "findings" && (
         <div className="space-y-4 min-w-0">
+          <FunnelStrip funnel={funnelStats} />
           <div className="sg-card p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
             <div className="flex items-center gap-1.5 flex-wrap">
               {[
@@ -1085,6 +1170,17 @@ export function ReportsPage({
                 <option value="fixed">已修复 (fixed)</option>
                 <option value="false_positive">误报 (fp)</option>
                 <option value="ignored">已忽略</option>
+              </select>
+              <select
+                aria-label="按验证活体筛选"
+                className="sg-input w-auto py-1 text-xs"
+                value={findingLivenessFilter}
+                onChange={(e) => setFindingLivenessFilter(e.target.value)}
+              >
+                <option value="all">全部漏斗层</option>
+                <option value="live">仅实测活体 (LIVE)</option>
+                <option value="pending">待验 / 待复核</option>
+                <option value="dead">已过滤死链 / 无额</option>
               </select>
             </div>
 
@@ -1152,12 +1248,24 @@ export function ReportsPage({
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 mt-2 text-[11px] text-slate-400">
-                        <div className="flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {f.liveness && (
+                            <span
+                              className={`px-1.5 py-0.2 rounded border text-[10px] font-mono font-medium ${
+                                (LIVENESS_BADGE[f.liveness] || LIVENESS_BADGE.unverified).cls
+                              }`}
+                            >
+                              {f.value_tier ? `${f.value_tier} · ` : ""}
+                              {(LIVENESS_BADGE[f.liveness] || LIVENESS_BADGE.unverified).label}
+                            </span>
+                          )}
+                          {f.domain && f.domain !== "general" && (
+                            <span className="px-1.5 py-0.2 rounded bg-[var(--bg-subtle)] text-[10px] font-mono text-slate-600 dark:text-slate-300">
+                              {f.domain}
+                            </span>
+                          )}
                           <span className="font-mono text-slate-500 dark:text-slate-300">
                             {f.vuln_type || "finding"}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                            {f.status}
                           </span>
                         </div>
                         <span>{formatTimeAgo(f.created_at)}</span>
@@ -1213,6 +1321,19 @@ export function ReportsPage({
 
                       <button
                         type="button"
+                        disabled={verifyingId === selectedFinding.id}
+                        onClick={() => void handleStage2Verify(selectedFinding.id)}
+                        className="sg-btn-secondary text-xs px-2.5 py-1.5"
+                        title="执行纯 Rust / YAML 确定性验活与查额度（零 LLM 消耗）"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>
+                          {verifyingId === selectedFinding.id ? "验活中..." : "Stage 2 验活"}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => handleOpenPoc(selectedFinding.id)}
                         className="sg-btn-secondary text-xs px-2.5 py-1.5"
                       >
@@ -1259,6 +1380,75 @@ export function ReportsPage({
                       )}
                     </div>
                   </div>
+
+                  {/* White-Box Verification Lineage & Valuation Card */}
+                  {activeFinding && (
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          白盒验证血缘链 · 活体估值画像
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10.5px] font-mono font-semibold ${
+                              (
+                                LIVENESS_BADGE[activeFinding.liveness || "unverified"] ||
+                                LIVENESS_BADGE.unverified
+                              ).cls
+                            }`}
+                          >
+                            {activeFinding.value_tier || "P2"} ·{" "}
+                            {
+                              (
+                                LIVENESS_BADGE[activeFinding.liveness || "unverified"] ||
+                                LIVENESS_BADGE.unverified
+                              ).label
+                            }
+                          </span>
+                          {activeFinding.domain && (
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[10.5px] font-mono text-[var(--text-secondary)]">
+                              domain: {activeFinding.domain}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[var(--text-secondary)]">
+                        <span>
+                          源资产: {activeFinding.asset_id ? `#${activeFinding.asset_id}` : "未绑定"}
+                        </span>
+                        <span className="opacity-40">→</span>
+                        <span>阶段: {activeFinding.stage || "candidate"}</span>
+                        <span className="opacity-40">→</span>
+                        <span>验证器: {activeFinding.verifier_id || "未匹配(待 Stage 3)"}</span>
+                        <span className="opacity-40">→</span>
+                        <span>
+                          流量锚点:{" "}
+                          {activeFinding.proof_traffic_id
+                            ? `Traffic #${activeFinding.proof_traffic_id}`
+                            : "无 HTTP 锚点"}
+                        </span>
+                      </div>
+                      {activeFinding.valuation &&
+                        typeof activeFinding.valuation === "object" &&
+                        Object.keys(activeFinding.valuation).length > 0 && (
+                          <div className="pt-2 border-t border-[var(--border-hairline)] grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                            {Object.entries(activeFinding.valuation)
+                              .filter(([k]) => k !== "raw")
+                              .slice(0, 6)
+                              .map(([k, v]) => (
+                                <div key={k} className="min-w-0">
+                                  <div className="text-[10px] font-mono text-[var(--text-muted)]">
+                                    {k}
+                                  </div>
+                                  <div className="font-mono text-[var(--text-primary)] truncate">
+                                    {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                    </div>
+                  )}
 
                   <div>
                     <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">

@@ -1,0 +1,58 @@
+id: litellm_proxy_key
+name: LiteLLM / OpenAI-Compatible Proxy Key
+domain: ai-llm
+description: Verifies LiteLLM or custom OpenAI-compatible gateway API keys, inspecting /key/info budget, max_budget, models, and live completion probe.
+match:
+  secret_regex: "(?i)sk-[A-Za-z0-9_\\-]{16,}"
+  keywords: ["litellm", "one-api", "new-api", "openai-compatible", "proxy", "gateway"]
+  requires_secret: true
+  requires_base_url: true
+steps:
+  - id: key_info
+    method: GET
+    url: "{{base_url}}/key/info"
+    headers:
+      Authorization: "Bearer {{secret}}"
+    timeout_secs: 8
+    extract:
+      max_budget:
+        json: "info.max_budget"
+      spend:
+        json: "info.spend"
+      key_alias:
+        json: "info.key_alias"
+  - id: models
+    method: GET
+    url: "{{base_url}}/v1/models"
+    headers:
+      Authorization: "Bearer {{secret}}"
+    timeout_secs: 8
+    extract:
+      first_model:
+        json: "data.0.id"
+classify:
+  - when: "steps.key_info.status == 401 && steps.models.status == 401"
+    liveness: revoked
+    value_tier: P3
+    provider: litellm_proxy
+    summary: "Gateway key rejected with HTTP 401 on /key/info and /v1/models"
+  - when: "contains(steps.key_info.body, 'budget') && contains(steps.key_info.body, 'exceeded')"
+    liveness: exhausted
+    value_tier: P3
+    provider: litellm_proxy
+    summary: "Gateway key budget exhausted"
+  - when: "steps.models.status == 402 || contains(steps.models.body, 'insufficient_quota') || contains(steps.models.body, 'quota')"
+    liveness: exhausted
+    value_tier: P3
+    provider: litellm_proxy
+    summary: "Gateway key quota exhausted"
+  - when: "steps.key_info.status == 200 && extracted.max_budget > 50"
+    liveness: live
+    value_tier: P0
+    provider: litellm_proxy
+    summary: "Live high-budget LiteLLM gateway key"
+  - when: "steps.models.status == 200 && exists(extracted.first_model)"
+    liveness: live
+    value_tier: P1
+    provider: litellm_proxy
+    summary: "Live OpenAI-compatible gateway key with active model catalog"

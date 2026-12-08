@@ -297,6 +297,19 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("assets", "category_locked", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_col("assets", "triage_status", "TEXT NOT NULL DEFAULT 'unprocessed'")?;
     ensure_col("assets", "tags_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    ensure_col("assets", "verified_tier", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("assets", "live_findings_count", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("assets", "dead_findings_count", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("assets", "last_verified_at", "INTEGER")?;
+    ensure_col("findings", "stage", "TEXT NOT NULL DEFAULT 'candidate'")?;
+    ensure_col("findings", "liveness", "TEXT NOT NULL DEFAULT 'unverified'")?;
+    ensure_col("findings", "value_tier", "TEXT NOT NULL DEFAULT 'P2'")?;
+    ensure_col("findings", "domain", "TEXT NOT NULL DEFAULT 'general'")?;
+    ensure_col("findings", "verifier_id", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("findings", "proof_traffic_id", "INTEGER")?;
+    ensure_col("findings", "valuation_json", "TEXT NOT NULL DEFAULT '{}'")?;
+    ensure_col("findings", "lineage_json", "TEXT NOT NULL DEFAULT '{}'")?;
+    ensure_col("findings", "verified_at", "INTEGER")?;
     ensure_col("tasks", "archived", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_col("tasks", "archived_at", "INTEGER")?;
     ensure_col("tasks", "last_active_at", "INTEGER NOT NULL DEFAULT 0")?;
@@ -304,6 +317,7 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("conversations", "archived_at", "INTEGER")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_findings_dedup ON findings(task_id, dedup_hash);
+         CREATE INDEX IF NOT EXISTS idx_findings_funnel ON findings(stage, liveness, value_tier, id DESC);
          CREATE INDEX IF NOT EXISTS idx_assets_category ON assets(category, id DESC);
          CREATE INDEX IF NOT EXISTS idx_assets_triage ON assets(triage_status, id DESC);
          CREATE INDEX IF NOT EXISTS idx_activity_created ON activity(created_at DESC);
@@ -395,7 +409,8 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_task_intercept_rules_tid ON task_intercept_rules(task_id, enabled);
          COMMIT;",
     )?;
-    let _ = conn.execute_batch("PRAGMA user_version = 4;");
+    migrate_evolution_proposals_check(conn)?;
+    let _ = conn.execute_batch("PRAGMA user_version = 5;");
     Ok(())
 }
 
@@ -482,6 +497,56 @@ fn migrate_match_target_check(conn: &Connection, table: &str, rebuild_sql: &str)
     }
     conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
     let res = conn.execute_batch(rebuild_sql);
+    if res.is_err() {
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    let fk_res = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    res?;
+    fk_res?;
+    Ok(())
+}
+
+fn migrate_evolution_proposals_check(conn: &Connection) -> Result<()> {
+    let sql_opt: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'evolution_proposals'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(ddl) = sql_opt else {
+        return Ok(());
+    };
+    if ddl.contains("verifier_create") {
+        return Ok(());
+    }
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let res = conn.execute_batch(
+        "BEGIN;
+         CREATE TABLE evolution_proposals_new (
+             id             INTEGER PRIMARY KEY,
+             kind           TEXT NOT NULL CHECK (kind IN ('prompt_improve','script_create','script_improve','skill_create','skill_improve','workflow_tune','verifier_create','verifier_improve')),
+             target_key     TEXT NOT NULL DEFAULT '',
+             title          TEXT NOT NULL,
+             rationale      TEXT NOT NULL DEFAULT '',
+             evidence_json  TEXT NOT NULL DEFAULT '{}',
+             before_text    TEXT NOT NULL DEFAULT '',
+             after_text     TEXT NOT NULL DEFAULT '',
+             payload_json   TEXT NOT NULL DEFAULT '{}',
+             status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','applied','rejected')),
+             source_task_id INTEGER,
+             created_at     INTEGER NOT NULL,
+             applied_at     INTEGER
+         );
+         INSERT INTO evolution_proposals_new
+             SELECT id, kind, target_key, title, rationale, evidence_json, before_text, after_text,
+                    payload_json, status, source_task_id, created_at, applied_at
+             FROM evolution_proposals;
+         DROP TABLE evolution_proposals;
+         ALTER TABLE evolution_proposals_new RENAME TO evolution_proposals;
+         CREATE INDEX IF NOT EXISTS idx_evolution_status ON evolution_proposals(status, id DESC);
+         COMMIT;",
+    );
     if res.is_err() {
         let _ = conn.execute_batch("ROLLBACK;");
     }

@@ -37,9 +37,17 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
     },
     CapabilityGroupMeta {
         key: "web",
-        label: "HTTP 与端口探测",
-        description: "发起 HTTP/HTTPS 请求、纯 Rust 并发端口探测与 Shodan 被动测绘查询。",
-        tools: &["web_fetch", "tcp_probe", "shodan_host_lookup"],
+        label: "HTTP、静态测绘与端口探测",
+        description: "发起 HTTP/HTTPS 请求、纯 Rust JS/MPA/路由测绘（零 Python）、确定性验活与并发端口探测。",
+        tools: &[
+            "web_fetch",
+            "js_harvest",
+            "mpa_spider",
+            "route_extract",
+            "run_verifier",
+            "tcp_probe",
+            "shodan_host_lookup",
+        ],
     },
     CapabilityGroupMeta {
         key: "assets",
@@ -83,6 +91,8 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
         tools: &[
             "record_fact",
             "report_finding",
+            "run_verifier",
+            "report_capability_gap",
             "search_worker_traces",
             "get_worker_trace",
         ],
@@ -114,7 +124,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
         key: "skills",
         label: "Skill 手册读写",
         description: "读取安全测试 Skill 指南，或在发现能力缺口时自动创建/完善 Skill 文档。",
-        tools: &["read_skill", "save_skill"],
+        tools: &["list_skills", "read_skill", "save_skill"],
     },
     CapabilityGroupMeta {
         key: "report",
@@ -126,13 +136,13 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
         key: "evolution",
         label: "系统自我进化",
         description: "复盘工具失败率、高频命令与缺失 Skill，提交提示词、脚本或流程进化提案。",
-        tools: &["analyze_evolution", "propose_evolution"],
+        tools: &["analyze_evolution", "propose_evolution", "report_capability_gap"],
     },
     CapabilityGroupMeta {
         key: "retest",
         label: "漏洞复测裁决",
         description: "独立复现验证漏洞/战利品当前可用性并提交 reproducible / fixed / inconclusive 结论。",
-        tools: &["submit_retest_verdict", "retest_finding"],
+        tools: &["submit_retest_verdict", "retest_finding", "run_verifier", "list_skills", "read_skill", "report_capability_gap"],
     },
 ];
 

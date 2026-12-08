@@ -1,9 +1,17 @@
 ---
 name: api-recon
-description: 收集网站API接口时调用该skill。
+domain: web-api
+tags: [spa, js, openapi, swagger, routes, zero-python]
+description: 收集网站API接口、提取前端 JS Bundle 路由与候选凭据时调用该skill（优先使用纯 Rust 原生工具 js_harvest / mpa_spider / route_extract，无需 Python）。
 ---
 
-# API Recon（前端接口侦察）
+# API Recon（前端接口侦察 · 原生零 Python 优先）
+
+> **优先使用 Safeguard 内置纯 Rust 并发工具（速度 10×、零 Python 依赖、自动过黑名单与 Gate 1 过滤）：**
+> 1. `js_harvest(url)`：并发拉取页面 HTML 与所有 `<script src>` Bundle，自动提取 `/api/*` 路由、高熵候选 Key 与外部后端域名。
+> 2. `mpa_spider(url, max_pages, max_depth)`：同源有界并发爬取多页应用路径、状态码与表单动作。
+> 3. `route_extract(url | text)`：解析 OpenAPI/Swagger JSON 或 JS 文本，输出按高/中/低风险分级的端点与权限面清单。
+> 4. 发现候选凭据/端点后立即用 `report_finding`（或 `run_verifier`）接入 Stage 2 纯 Rust/YAML 确定性验活。
 
 在**已授权**前提下，尽可能完整地发现：**后端 API**（路径、方法、参数、响应体）、**前端路由**、**UI 功能触发点**（Tab、弹窗、表格操作等）。
 

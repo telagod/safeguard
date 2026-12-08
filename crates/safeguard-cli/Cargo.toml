@@ -14,6 +14,7 @@ safeguard-storage = { path = "../safeguard-storage" }
 safeguard-llm = { path = "../safeguard-llm" }
 safeguard-guard = { path = "../safeguard-guard" }
 safeguard-traffic = { path = "../safeguard-traffic" }
+safeguard-verifier = { path = "../safeguard-verifier" }
 safeguard-agent = { path = "../safeguard-agent" }
 safeguard-server = { path = "../safeguard-server" }
 anyhow.workspace = true

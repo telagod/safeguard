@@ -1,0 +1,32 @@
+id: docker_registry_unauth
+name: Docker Registry / Harbor Unauthenticated Catalog
+domain: cloud-iam
+description: Verifies anonymous read access to Docker Registry v2 /_catalog and enumerates exposed repositories.
+match:
+  keywords: ["docker registry", "harbor", "/v2/", "_catalog", "registry"]
+  requires_secret: false
+  requires_base_url: true
+steps:
+  - id: catalog
+    method: GET
+    url: "{{base_url}}/v2/_catalog?n=20"
+    timeout_secs: 8
+    extract:
+      first_repo:
+        json: "repositories.0"
+classify:
+  - when: "steps.catalog.status == 200 && exists(extracted.first_repo)"
+    liveness: live
+    value_tier: P0
+    provider: docker_registry
+    summary: "Unauthenticated Docker Registry exposing container image catalog"
+  - when: "steps.catalog.status == 200 && contains(steps.catalog.body, 'repositories')"
+    liveness: live
+    value_tier: P2
+    provider: docker_registry
+    summary: "Unauthenticated Docker Registry (empty catalog)"
+  - when: "steps.catalog.status == 401 || steps.catalog.status == 403"
+    liveness: revoked
+    value_tier: P3
+    provider: docker_registry
+    summary: "Docker Registry requires authentication"

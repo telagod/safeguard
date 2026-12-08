@@ -146,6 +146,23 @@ export function assessAssetPriority(a: Asset): AssetPriorityAssessment {
     score -= 50;
   }
 
+  // 8. Real-time verification funnel feedback (live loot elevates, dead-only demotes)
+  if ((a.live_findings_count ?? 0) > 0) {
+    if (a.verified_tier === "P0") {
+      score += 120;
+      reasons.unshift(`实测活体 P0 ×${a.live_findings_count}`);
+    } else if (a.verified_tier === "P1") {
+      score += 80;
+      reasons.unshift(`实测活体 P1 ×${a.live_findings_count}`);
+    } else {
+      score += 45;
+      reasons.unshift(`实测活体 ×${a.live_findings_count}`);
+    }
+  } else if ((a.dead_findings_count ?? 0) > 0 && a.verified_tier === "P3") {
+    score = Math.max(0, score - 45);
+    reasons.unshift(`已过滤死链 ×${a.dead_findings_count}`);
+  }
+
   let tier: AssetPriorityTier;
   if (score >= 70) tier = "P0";
   else if (score >= 46) tier = "P1";

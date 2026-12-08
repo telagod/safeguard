@@ -9,13 +9,14 @@ use dashmap::DashMap;
 use futures_util::future::BoxFuture;
 use reqwest::Client;
 use safeguard_core::exploration::{EdgeRel, NodeKind, ServerEvent, Task, TaskStatus};
-use safeguard_core::skills::load_skills;
+use safeguard_core::skills::{domains_for_asset_category, filter_skills_for_domains, load_skills};
 use safeguard_core::text::truncate_utf8;
 use safeguard_guard::GuardEngine;
 use safeguard_llm::{ContentBlock, DynProvider, Message, Role, ToolDef};
 use safeguard_storage::Storage;
 use safeguard_storage::exploration::NewActivity;
 use safeguard_storage::orchestration_ext::ConversationMessage;
+use safeguard_verifier::VerificationDispatcher;
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -87,6 +88,7 @@ pub struct ExplorationEngine {
     token_opt: Arc<TokenOptConfig>,
     token_stats: Arc<TokenEfficiencyStats>,
     read_cache: Arc<ReadToolCache>,
+    verifier: Arc<VerificationDispatcher>,
 }
 
 impl ExplorationEngine {
@@ -100,6 +102,7 @@ impl ExplorationEngine {
         let (enrich_tx, enrich_rx) = mpsc::channel::<Vec<i64>>(128);
         let processes = Arc::new(ProcessSupervisor::init());
         let shells = Arc::new(ShellManager::with_processes(processes.clone()));
+        let verifier = VerificationDispatcher::spawn(storage.clone(), None, None);
         let engine = Self {
             storage,
             guard,
@@ -130,9 +133,14 @@ impl ExplorationEngine {
             token_opt: Arc::new(TokenOptConfig::new()),
             token_stats: Arc::new(TokenEfficiencyStats::default()),
             read_cache: Arc::new(ReadToolCache::new()),
+            verifier,
         };
         engine.ensure_enricher_started();
         engine
+    }
+
+    pub fn verifier(&self) -> Arc<VerificationDispatcher> {
+        self.verifier.clone()
     }
 
     pub fn token_opt(&self) -> Arc<TokenOptConfig> {
@@ -1540,12 +1548,28 @@ impl ExplorationEngine {
                 });
             }
 
+            let anchors = self.storage.list_intent_anchor_ids(intent.id).unwrap_or_default();
+            let anchor_assets = self.storage.get_assets_by_ids(&anchors).unwrap_or_default();
+            let target_domains: Vec<&'static str> = {
+                let mut doms = Vec::new();
+                for a in &anchor_assets {
+                    for &d in domains_for_asset_category(a.category) {
+                        if !doms.contains(&d) {
+                            doms.push(d);
+                        }
+                    }
+                }
+                doms
+            };
             let constraints = self.storage.list_task_constraints(task_id).unwrap_or_default();
             let agent_opt = self.storage.get_agent(&task.agent_key).ok().flatten();
             let (sys, tools, agent_max_turns, agent_timeout_secs) = if let Some(ref ag) = agent_opt
                 && ag.key != "worker"
             {
-                let skills = resolve_skills_for_agent(&self.skill_dir, ag);
+                let skills = filter_skills_for_domains(
+                    &resolve_skills_for_agent(&self.skill_dir, ag),
+                    &target_domains,
+                );
                 let scripts = self.storage.list_custom_tools().unwrap_or_default();
                 let mut ctx_str = format!("总目标：{}\n", task.goal);
                 if !constraints.is_empty() {
@@ -1561,10 +1585,11 @@ impl ExplorationEngine {
                     ag.timeout_seconds.clamp(30, 1800) as u64,
                 )
             } else {
-                let skills = agent_opt
+                let raw_skills = agent_opt
                     .as_ref()
                     .map(|ag| resolve_skills_for_agent(&self.skill_dir, ag))
                     .unwrap_or_else(|| load_skills(&self.skill_dir));
+                let skills = filter_skills_for_domains(&raw_skills, &target_domains);
                 let sys_p = worker_system_prompt_for(&self.storage, &task.goal, &constraints, &skills);
                 let tools_p = agent_opt
                     .as_ref()
@@ -1580,8 +1605,6 @@ impl ExplorationEngine {
                     .unwrap_or(300);
                 (sys_p, tools_p, mt, to)
             };
-            let anchors = self.storage.list_intent_anchor_ids(intent.id).unwrap_or_default();
-            let anchor_assets = self.storage.get_assets_by_ids(&anchors).unwrap_or_default();
             let active_hints = self
                 .storage
                 .list_active_hints(task_id)
@@ -1820,6 +1843,7 @@ impl ExplorationEngine {
             read_cache: Some(self.read_cache.clone()),
             token_opt: Some(self.token_opt.clone()),
             token_stats: Some(self.token_stats.clone()),
+            verifier: Some(self.verifier.clone()),
             cancel_rx,
         })
     }

@@ -142,6 +142,115 @@ impl Severity {
     }
 }
 
+/// Funnel lifecycle stage for a finding/candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingStage {
+    #[default]
+    Candidate,
+    Verifying,
+    Verified,
+    Reported,
+    NeedsReview,
+    ArchivedDead,
+}
+
+impl FindingStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Candidate => "candidate",
+            Self::Verifying => "verifying",
+            Self::Verified => "verified",
+            Self::Reported => "reported",
+            Self::NeedsReview => "needs_review",
+            Self::ArchivedDead => "archived_dead",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "verifying" => Self::Verifying,
+            "verified" => Self::Verified,
+            "reported" => Self::Reported,
+            "needs_review" | "review" => Self::NeedsReview,
+            "archived_dead" | "dead" => Self::ArchivedDead,
+            _ => Self::Candidate,
+        }
+    }
+}
+
+/// Real-time liveness classification produced by deterministic or agent verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingLiveness {
+    #[default]
+    Unverified,
+    Live,
+    Exhausted,
+    Revoked,
+    Unreachable,
+}
+
+impl FindingLiveness {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unverified => "unverified",
+            Self::Live => "live",
+            Self::Exhausted => "exhausted",
+            Self::Revoked => "revoked",
+            Self::Unreachable => "unreachable",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "live" | "active" | "valid" => Self::Live,
+            "exhausted" | "quota_exceeded" | "zero_balance" | "rate_limited" => Self::Exhausted,
+            "revoked" | "expired" | "invalid" | "dead" => Self::Revoked,
+            "unreachable" | "timeout" => Self::Unreachable,
+            _ => Self::Unverified,
+        }
+    }
+
+    pub fn is_dead(self) -> bool {
+        matches!(self, Self::Revoked | Self::Exhausted)
+    }
+}
+
+/// Operational value tier assigned after verification & valuation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+pub enum ValueTier {
+    P0,
+    P1,
+    #[default]
+    P2,
+    P3,
+}
+
+impl ValueTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::P0 => "P0",
+            Self::P1 => "P1",
+            Self::P2 => "P2",
+            Self::P3 => "P3",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "P0" => Self::P0,
+            "P1" => Self::P1,
+            "P3" => Self::P3,
+            _ => Self::P2,
+        }
+    }
+
+    pub fn is_reportable(self) -> bool {
+        matches!(self, Self::P0 | Self::P1 | Self::P2)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub id: i64,
@@ -240,8 +349,39 @@ pub struct Finding {
     pub evidence: serde_json::Value,
     #[serde(default)]
     pub report_md: String,
+    #[serde(default = "default_finding_stage")]
+    pub stage: String,
+    #[serde(default = "default_finding_liveness")]
+    pub liveness: String,
+    #[serde(default = "default_finding_tier")]
+    pub value_tier: String,
+    #[serde(default = "default_finding_domain")]
+    pub domain: String,
+    #[serde(default)]
+    pub verifier_id: String,
+    #[serde(default)]
+    pub proof_traffic_id: Option<i64>,
+    #[serde(default)]
+    pub valuation: serde_json::Value,
+    #[serde(default)]
+    pub lineage: serde_json::Value,
+    #[serde(default)]
+    pub verified_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+fn default_finding_stage() -> String {
+    "candidate".to_string()
+}
+fn default_finding_liveness() -> String {
+    "unverified".to_string()
+}
+fn default_finding_tier() -> String {
+    "P2".to_string()
+}
+fn default_finding_domain() -> String {
+    "general".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,6 +437,15 @@ pub enum ServerEvent {
         title: String,
         ts: i64,
     },
+    FindingVerified {
+        finding_id: i64,
+        task_id: Option<i64>,
+        stage: String,
+        liveness: String,
+        value_tier: String,
+        verifier_id: String,
+        ts: i64,
+    },
     ReportGenerated {
         report_id: i64,
         task_id: Option<i64>,
@@ -305,6 +454,13 @@ pub enum ServerEvent {
     },
     EvolutionProposed {
         count: usize,
+        ts: i64,
+    },
+    EvolutionSignalRecorded {
+        domain: String,
+        signal_kind: String,
+        signature: String,
+        hit_count: i64,
         ts: i64,
     },
 }

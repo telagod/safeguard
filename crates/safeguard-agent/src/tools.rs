@@ -9,17 +9,28 @@ use reqwest::Client;
 use safeguard_core::asset::{
     AssetCategory, AssetFilter, AssetInput, AssetKind, AssetTriageStatus, ScopeKind,
 };
-use safeguard_core::exploration::{EdgeRel, NodeKind, ServerEvent, Severity};
-use safeguard_core::skills::{list_skill_files, read_skill_body, read_skill_file};
+use safeguard_core::exploration::{
+    EdgeRel, FindingLiveness, FindingStage, NodeKind, ServerEvent, Severity, ValueTier,
+};
+use safeguard_core::skills::{
+    filter_skills_for_domains, list_skill_files, load_skills, normalize_domain, read_skill_body,
+    read_skill_file,
+};
 use safeguard_core::text::truncate_utf8;
 use safeguard_guard::{GuardEngine, GuardOutcome};
 use safeguard_llm::{DynProvider, ToolDef};
 use safeguard_storage::Storage;
 use safeguard_storage::assets::BatchUpsertOptions;
-use safeguard_storage::exploration::NewFinding;
+use safeguard_storage::funnel::{
+    FindingVerificationUpdate, NewCandidateFinding, NewEvolutionSignal,
+};
 use safeguard_storage::orchestration_ext::SaveCustomTool;
 use safeguard_storage::reports_evolution::{NewActionReport, NewEvolutionProposal};
 use safeguard_storage::traffic::TrafficFilter;
+use safeguard_verifier::{
+    CandidateContext, Gate1Decision, VerificationDispatcher, evaluate_gate1, infer_finding_domain,
+    initial_tier_from_severity, parse_and_validate_yaml_verifier,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -101,6 +112,7 @@ pub struct ToolContext {
     pub read_cache: Option<Arc<ReadToolCache>>,
     pub token_opt: Option<Arc<TokenOptConfig>>,
     pub token_stats: Option<Arc<TokenEfficiencyStats>>,
+    pub verifier: Option<Arc<VerificationDispatcher>>,
     pub cancel_rx: watch::Receiver<bool>,
 }
 
@@ -201,6 +213,12 @@ pub fn worker_tool_defs() -> Vec<ToolDef> {
         tool_def("shell_read", "读取交互式 shell 会话缓冲输出并查询存活状态。", json!({"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"},"wait_ms":{"type":"integer"}}})),
         tool_def("shell_close", "关闭指定交互式 shell 会话。", json!({"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"}}})),
         tool_def("web_fetch", "发起 HTTP/HTTPS 请求获取目标响应状态、头与正文。", json!({"type":"object","required":["url"],"properties":{"url":{"type":"string"},"method":{"type":"string"},"body":{"type":"string"}}})),
+        tool_def("js_harvest", "纯 Rust 并发静态测绘：抓取目标 HTML 与 JS Bundle，提取 API 路由、候选凭据（过 Gate 1 占位符过滤）与外部后端域名，零 Python 依赖。", json!({"type":"object","required":["url"],"properties":{"url":{"type":"string"},"max_files":{"type":"integer"}}})),
+        tool_def("mpa_spider", "纯 Rust 同源有界并发爬虫：递归发现多页应用路径、状态码、标题与内联 API 路由。", json!({"type":"object","required":["url"],"properties":{"url":{"type":"string"},"max_pages":{"type":"integer"},"max_depth":{"type":"integer"}}})),
+        tool_def("route_extract", "纯 Rust 路由与权限面解析：从 OpenAPI/Swagger JSON 或文本/URL 中提取端点列表与高/中/低风险分级。", json!({"type":"object","properties":{"url":{"type":"string"},"text":{"type":"string"}}})),
+        tool_def("run_verifier", "调用纯 Rust + YAML 确定性验证与估值引擎（零 LLM 消耗）：可对指定 finding_id 或 ad-hoc secret/base_url 立即验活并查额度/权限，自动沉淀 proof_traffic_id。", json!({"type":"object","properties":{"finding_id":{"type":"integer"},"verifier_id":{"type":"string"},"secret":{"type":"string"},"base_url":{"type":"string"},"domain":{"type":"string"},"vuln_type":{"type":"string"}}})),
+        tool_def("report_capability_gap", "向「进化方向雷达」结构化上报实战中遇到的能力缺口（缺验证器/缺工具/缺领域 Skill/新协议），帮助平台在环进化。", json!({"type":"object","required":["domain","title"],"properties":{"domain":{"type":"string","enum":["ai-llm","cloud-iam","web-api","data-infra","net-iot","general"]},"gap_kind":{"type":"string"},"title":{"type":"string"},"detail":{"type":"string"},"suggested_direction":{"type":"string"},"est_tokens_savable":{"type":"integer"}}})),
+        tool_def("list_skills", "列出指定领域（或全部）可用的安全测试 Skill 列表。", json!({"type":"object","properties":{"domain":{"type":"string"}}})),
         tool_def("tcp_probe", "纯 Rust 异步并发端口探测与协议 Banner 识别，自动将开放端口写入资产库。", json!({"type":"object","required":["host","ports"],"properties":{"host":{"type":"string"},"ports":{"type":"array","items":{"type":"integer"}},"timeout_ms":{"type":"integer"}}})),
         tool_def("workspace_list", "列出当前任务沙箱工作区目录文件。", json!({"type":"object","properties":{"path":{"type":"string"}}})),
         tool_def("workspace_read", "读取当前任务工作区文件切片（最大 32KiB）。", json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}})),
@@ -323,6 +341,12 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
         "shell_read" => exec_shell_read(ctx, input).await,
         "shell_close" => exec_shell_close(ctx, input).await,
         "web_fetch" => exec_web_fetch(ctx, input).await,
+        "js_harvest" => crate::native_recon::exec_js_harvest(ctx, input).await,
+        "mpa_spider" => crate::native_recon::exec_mpa_spider(ctx, input).await,
+        "route_extract" => crate::native_recon::exec_route_extract(ctx, input).await,
+        "run_verifier" => exec_run_verifier(ctx, input).await,
+        "report_capability_gap" => exec_report_capability_gap(ctx, input),
+        "list_skills" => exec_list_skills(ctx, input),
         "tcp_probe" => exec_tcp_probe(ctx, input).await,
         "workspace_list" => exec_ws_list(ctx, input).await,
         "workspace_read" => exec_ws_read(ctx, input).await,
@@ -1503,12 +1527,26 @@ fn exec_report_finding(ctx: &ToolContext, input: &Value) -> (String, bool) {
 
     let parents: Vec<i64> = ctx.owner_node_id.into_iter().collect();
     let anchors: Vec<i64> = asset_id.into_iter().collect();
+    let domain = input
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(normalize_domain)
+        .unwrap_or_else(|| infer_finding_domain(title, &vuln_type, &summary, None));
+    let initial_tier = initial_tier_from_severity(sev);
+    let lineage = json!({
+        "source_asset_id": asset_id,
+        "source_node_id": ctx.owner_node_id,
+        "submitted_by": ctx.worker_name,
+        "submitted_at": Storage::now_ts(),
+    });
+
     let node_id = ctx
         .storage
         .add_exploration_node(
             ctx.task_id,
             NodeKind::Finding,
-            "confirmed",
+            "candidate",
             100,
             title,
             input,
@@ -1520,7 +1558,7 @@ fn exec_report_finding(ctx: &ToolContext, input: &Value) -> (String, bool) {
         .ok()
         .map(|n| n.id);
 
-    match ctx.storage.create_finding(&NewFinding {
+    match ctx.storage.create_candidate_finding(&NewCandidateFinding {
         task_id: Some(ctx.task_id),
         node_id: node_id.or(ctx.owner_node_id),
         asset_id,
@@ -1529,8 +1567,49 @@ fn exec_report_finding(ctx: &ToolContext, input: &Value) -> (String, bool) {
         vuln_type,
         summary,
         evidence,
+        domain: domain.to_string(),
+        stage: FindingStage::Candidate,
+        liveness: FindingLiveness::Unverified,
+        value_tier: initial_tier,
+        lineage,
     }) {
-        Ok(f) => {
+        Ok((f, _created)) => {
+            // Fast synchronous Gate 1 check (<1ms) before admitting to async Stage 2 queue
+            if let Gate1Decision::Reject { reason, code } = evaluate_gate1(&ctx.storage, &f) {
+                let _ = ctx.storage.update_finding_verification(
+                    f.id,
+                    &FindingVerificationUpdate {
+                        stage: FindingStage::ArchivedDead,
+                        liveness: FindingLiveness::Revoked,
+                        value_tier: ValueTier::P3,
+                        domain: Some(domain.to_string()),
+                        verifier_id: format!("gate1:{code}"),
+                        proof_traffic_id: None,
+                        valuation: json!({"gate1_rejected": true, "code": code, "reason": reason}),
+                        lineage_patch: Some(json!({"gate1_code": code, "gate1_reason": reason})),
+                        summary_note: Some(reason.clone()),
+                        status_override: Some("false_positive".into()),
+                        emit_verified_notification: false,
+                    },
+                );
+                return (
+                    json!({
+                        "finding_id": f.id,
+                        "stage": "archived_dead",
+                        "gate1_rejected": true,
+                        "code": code,
+                        "reason": reason,
+                    })
+                    .to_string(),
+                    false,
+                );
+            }
+
+            let queued_stage2 = ctx
+                .verifier
+                .as_ref()
+                .is_some_and(|v| v.enqueue(f.id, None));
+
             if let Ok(mut c) = ctx.counters.lock() {
                 c.findings_written += 1;
             }
@@ -1544,7 +1623,18 @@ fn exec_report_finding(ctx: &ToolContext, input: &Value) -> (String, bool) {
                 });
             }
             ctx.planner_wake.notify_one();
-            (json!({"finding_id": f.id, "finding_node_id": node_id, "severity": f.severity.as_str()}).to_string(), false)
+            (
+                json!({
+                    "finding_id": f.id,
+                    "finding_node_id": node_id,
+                    "severity": f.severity.as_str(),
+                    "domain": f.domain,
+                    "stage": f.stage,
+                    "queued_stage2_verifier": queued_stage2,
+                })
+                .to_string(),
+                false,
+            )
         }
         Err(e) => (e.to_string(), true),
     }
@@ -2583,15 +2673,315 @@ fn exec_submit_retest(ctx: &ToolContext, input: &Value) -> (String, bool) {
         return ("missing non-empty summary for retest verdict".into(), true);
     }
     let evidence = input.get("evidence").cloned().unwrap_or(Value::Null);
+    let explicit_liveness = input
+        .get("liveness")
+        .and_then(|v| v.as_str())
+        .map(FindingLiveness::parse_str);
+    let explicit_tier = input
+        .get("value_tier")
+        .and_then(|v| v.as_str())
+        .map(ValueTier::parse_str);
+    let proof_traffic_id = input
+        .get("proof_traffic_id")
+        .and_then(|v| v.as_i64())
+        .or_else(|| evidence.get("proof_traffic_id").and_then(|v| v.as_i64()));
+    let valuation = input
+        .get("valuation")
+        .cloned()
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| evidence.clone());
+    let yaml_draft = input
+        .get("verifier_yaml_draft")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     match ctx
         .storage
         .complete_finding_retest(rid, "completed", &verdict, summary, &evidence)
     {
-        Ok(Some(r)) => (
-            json!({"retest_id": r.id, "verdict": r.verdict, "status": r.status}).to_string(),
+        Ok(Some(r)) => {
+            // Synchronize structured Stage 3 Retester verdict back into Finding funnel + Asset priority feedback
+            let liveness = explicit_liveness.unwrap_or(match verdict.as_str() {
+                "reproducible" => FindingLiveness::Live,
+                "fixed" => FindingLiveness::Revoked,
+                _ => FindingLiveness::Unverified,
+            });
+            let stage = match liveness {
+                FindingLiveness::Live => FindingStage::Verified,
+                FindingLiveness::Revoked | FindingLiveness::Exhausted => FindingStage::ArchivedDead,
+                _ => FindingStage::NeedsReview,
+            };
+            let value_tier = explicit_tier.unwrap_or(match liveness {
+                FindingLiveness::Live => ValueTier::P1,
+                FindingLiveness::Revoked | FindingLiveness::Exhausted => ValueTier::P3,
+                _ => ValueTier::P2,
+            });
+            let _ = ctx.storage.update_finding_verification(
+                r.finding_id,
+                &FindingVerificationUpdate {
+                    stage,
+                    liveness,
+                    value_tier,
+                    domain: None,
+                    verifier_id: format!("retester:{}", ctx.worker_name),
+                    proof_traffic_id,
+                    valuation,
+                    lineage_patch: Some(json!({
+                        "retest_id": r.id,
+                        "retest_verdict": verdict,
+                    })),
+                    summary_note: Some(summary.to_string()),
+                    status_override: None,
+                    emit_verified_notification: liveness == FindingLiveness::Live,
+                },
+            );
+
+            // Stage 5 in-loop evolution: if Retester distilled a valid YAML verifier draft, propose it!
+            let mut proposal_id: Option<i64> = None;
+            if let Some(draft) = yaml_draft
+                && let Ok(spec) = parse_and_validate_yaml_verifier(draft)
+                && let Ok(prop) = ctx.storage.create_evolution_proposal(&NewEvolutionProposal {
+                    kind: "verifier_create".into(),
+                    target_key: spec.id.clone(),
+                    title: format!("沉淀确定性验证器：{} ({})", spec.name, spec.domain),
+                    rationale: format!(
+                        "Stage 3 复测专家在对漏洞 #{} 实测成功后自动提炼为声明式 YAML Verifier，批准后同类目标将由 Stage 2 零 Token 自动验证。",
+                        r.finding_id
+                    ),
+                    evidence: json!({"finding_id": r.finding_id, "retest_id": r.id}),
+                    before_text: String::new(),
+                    after_text: draft.to_string(),
+                    payload: json!({
+                        "id": spec.id,
+                        "name": spec.name,
+                        "domain": spec.domain,
+                        "description": spec.description,
+                    }),
+                    source_task_id: Some(ctx.task_id).filter(|&t| t > 0),
+                })
+            {
+                proposal_id = Some(prop.id);
+                let _ = ctx.storage.record_evolution_signal(&NewEvolutionSignal {
+                    domain: spec.domain.clone(),
+                    signal_kind: "retest_to_verifier".into(),
+                    signature: format!("yaml_draft:{}", spec.id),
+                    title: format!("复测已提炼新验证器草案：{}", spec.name),
+                    detail: format!("来源漏洞 #{}，提案 #{} 待审批生效", r.finding_id, prop.id),
+                    suggested_direction: format!("审批提案 #{} 即可注册 `{}` 进 Stage 2 引擎", prop.id, spec.id),
+                    sample_task_id: Some(ctx.task_id).filter(|&t| t > 0),
+                    sample_finding_id: Some(r.finding_id),
+                    evidence: json!({"proposal_id": prop.id, "verifier_id": spec.id}),
+                    est_tokens_savable: 5000,
+                    linked_proposal_id: Some(prop.id),
+                });
+            }
+
+            (
+                json!({
+                    "retest_id": r.id,
+                    "verdict": r.verdict,
+                    "status": r.status,
+                    "liveness": liveness.as_str(),
+                    "value_tier": value_tier.as_str(),
+                    "verifier_proposal_id": proposal_id,
+                })
+                .to_string(),
+                false,
+            )
+        }
+        Ok(None) => ("retest not found".into(), true),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+fn exec_list_skills(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let all = load_skills(&ctx.skill_dir);
+    let filtered = match input.get("domain").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        Some(d) => filter_skills_for_domains(&all, &[d]),
+        None => all,
+    };
+    let rows: Vec<Value> = filtered
+        .into_iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "domain": s.domain,
+                "description": s.description,
+                "tags": s.tags,
+            })
+        })
+        .collect();
+    (serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()), false)
+}
+
+async fn exec_run_verifier(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(ref verifier) = ctx.verifier else {
+        return ("verification engine unavailable in this context".into(), true);
+    };
+    let verifier_id = input
+        .get("verifier_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(fid) = input.get("finding_id").and_then(|v| v.as_i64()) {
+        match verifier.verify_finding_now(fid, verifier_id).await {
+            Ok((finding, outcome)) => {
+                if let Ok(mut c) = ctx.counters.lock() {
+                    c.probes_executed += 1;
+                }
+                (
+                    json!({
+                        "finding_id": finding.id,
+                        "stage": finding.stage,
+                        "liveness": outcome.liveness.as_str(),
+                        "value_tier": outcome.value_tier.as_str(),
+                        "verifier_id": outcome.verifier_id,
+                        "domain": outcome.domain,
+                        "summary": outcome.summary,
+                        "valuation": outcome.valuation,
+                        "proof_traffic_id": outcome.proof_traffic_id,
+                        "latency_ms": outcome.latency_ms,
+                    })
+                    .to_string(),
+                    false,
+                )
+            }
+            Err(e) => (e, true),
+        }
+    } else {
+        let secret = input
+            .get("secret")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let base_url = input
+            .get("base_url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let vuln_type = input
+            .get("vuln_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("api_key_leak")
+            .to_string();
+        let domain = input
+            .get("domain")
+            .and_then(|v| v.as_str())
+            .map(normalize_domain)
+            .unwrap_or("general")
+            .to_string();
+        let target_host = base_url
+            .as_deref()
+            .and_then(|u| reqwest::Url::parse(u).ok())
+            .and_then(|u| u.host_str().map(String::from));
+        let target_port = base_url
+            .as_deref()
+            .and_then(|u| reqwest::Url::parse(u).ok())
+            .and_then(|u| u.port_or_known_default());
+        let raw_text = format!(
+            "{} {} {}",
+            vuln_type,
+            base_url.as_deref().unwrap_or(""),
+            secret.as_deref().unwrap_or("")
+        );
+        let cctx = CandidateContext {
+            finding_id: 0,
+            task_id: Some(ctx.task_id).filter(|&t| t > 0),
+            asset_id: None,
+            domain,
+            vuln_type,
+            title: "ad-hoc verification".into(),
+            summary: String::new(),
+            secret,
+            secret_kind: None,
+            base_url,
+            target_host,
+            target_port,
+            raw_text,
+        };
+        match verifier.run_adhoc(verifier_id, None, &cctx).await {
+            Ok(outcome) => {
+                if let Ok(mut c) = ctx.counters.lock() {
+                    c.probes_executed += 1;
+                }
+                (serde_json::to_string(&outcome).unwrap_or_default(), false)
+            }
+            Err(e) => (e, true),
+        }
+    }
+}
+
+fn exec_report_capability_gap(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let domain = input
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .map(normalize_domain)
+        .unwrap_or("general");
+    let Some(title) = input
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return ("missing non-empty title".into(), true);
+    };
+    let gap_kind = input
+        .get("gap_kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("verifier_or_tool")
+        .trim();
+    let detail = input
+        .get("detail")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let suggested = input
+        .get("suggested_direction")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let est_tokens = input
+        .get("est_tokens_savable")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(2500);
+    let sig_slug: String = title
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(48)
+        .collect();
+    let signature = format!("gap:{gap_kind}:{sig_slug}");
+
+    match ctx.storage.record_evolution_signal(&NewEvolutionSignal {
+        domain: domain.to_string(),
+        signal_kind: "agent_capability_gap".into(),
+        signature,
+        title: title.to_string(),
+        detail: detail.to_string(),
+        suggested_direction: suggested.to_string(),
+        sample_task_id: Some(ctx.task_id).filter(|&t| t > 0),
+        sample_finding_id: None,
+        evidence: json!({
+            "reported_by": ctx.worker_name,
+            "gap_kind": gap_kind,
+        }),
+        est_tokens_savable: est_tokens,
+        linked_proposal_id: None,
+    }) {
+        Ok(sig) => (
+            json!({
+                "signal_id": sig.id,
+                "domain": sig.domain,
+                "hit_count": sig.hit_count,
+                "recorded": true,
+            })
+            .to_string(),
             false,
         ),
-        Ok(None) => ("retest not found".into(), true),
         Err(e) => (e.to_string(), true),
     }
 }

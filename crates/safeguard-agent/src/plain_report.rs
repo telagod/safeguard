@@ -34,6 +34,11 @@ pub fn score_finding_for_report(f: &Finding, retest: Option<&FindingRetest>) -> 
     if matches!(f.status.as_str(), "fixed" | "false_positive" | "ignored") {
         return -1000;
     }
+    if f.stage == "archived_dead"
+        || matches!(f.liveness.as_str(), "revoked" | "exhausted")
+    {
+        return -1000;
+    }
     if let Some(rt) = retest
         && rt.status == "completed"
         && rt.verdict == "fixed"
@@ -47,6 +52,14 @@ pub fn score_finding_for_report(f: &Finding, retest: Option<&FindingRetest>) -> 
         Severity::Low => 10,
         Severity::Info => 0,
     };
+    if f.liveness == "live" {
+        score += match f.value_tier.as_str() {
+            "P0" => 1500,
+            "P1" => 1100,
+            "P2" => 700,
+            _ => 300,
+        };
+    }
     if f.status == "confirmed" {
         score += 300;
     }
@@ -146,6 +159,10 @@ pub async fn generate_plain_report(
     let active_findings: Vec<&Finding> = findings
         .iter()
         .filter(|f| !matches!(f.status.as_str(), "false_positive" | "ignored"))
+        .filter(|f| {
+            f.stage != "archived_dead"
+                && !matches!(f.liveness.as_str(), "revoked" | "exhausted")
+        })
         .filter(|f| {
             latest_retests
                 .get(&f.id)
@@ -249,6 +266,27 @@ pub async fn generate_plain_report(
                     && !det.verify_cmd.trim().is_empty()
                 {
                     item.verify_cmd = det.verify_cmd.clone();
+                }
+                if item.liveness.is_empty() {
+                    item.liveness = det.liveness.clone();
+                }
+                if item.value_tier.is_empty() {
+                    item.value_tier = det.value_tier.clone();
+                }
+                if item.domain.is_empty() {
+                    item.domain = det.domain.clone();
+                }
+                if item.verifier_id.is_empty() {
+                    item.verifier_id = det.verifier_id.clone();
+                }
+                if item.proof_traffic_id.is_none() {
+                    item.proof_traffic_id = det.proof_traffic_id;
+                }
+                if item.valuation.is_null() {
+                    item.valuation = det.valuation.clone();
+                }
+                if item.lineage.is_null() {
+                    item.lineage = det.lineage.clone();
                 }
             }
         }
@@ -515,6 +553,7 @@ fn parse_llm_loot_items(v: &Value) -> Vec<VerifiedLootItem> {
             verify_status,
             verify_proof: s("verify_proof"),
             retested_at: obj.get("retested_at").and_then(|x| x.as_i64()),
+            ..Default::default()
         });
     }
     out
@@ -605,7 +644,12 @@ pub fn extract_deterministic_loot_items(
             break;
         }
         let rt = latest_retests.get(&f.id);
-        let rt_ok = rt.is_some_and(|r| r.status == "completed" && r.verdict == "reproducible");
+        let stage2_live = f.liveness == "live" && matches!(f.stage.as_str(), "verified" | "reported");
+        let rt_ok = stage2_live
+            || rt.is_some_and(|r| r.status == "completed" && r.verdict == "reproducible");
+        if f.stage == "archived_dead" || matches!(f.liveness.as_str(), "revoked" | "exhausted") {
+            continue;
+        }
         if is_negative_conclusion_finding(f) && !rt_ok {
             continue;
         }
@@ -711,7 +755,16 @@ pub fn extract_deterministic_loot_items(
             verify_cmd,
             verify_status: verify_status.to_string(),
             verify_proof,
-            retested_at: rt.and_then(|r| r.completed_at.or(Some(r.created_at))),
+            retested_at: f
+                .verified_at
+                .or_else(|| rt.and_then(|r| r.completed_at.or(Some(r.created_at)))),
+            liveness: f.liveness.clone(),
+            value_tier: f.value_tier.clone(),
+            domain: f.domain.clone(),
+            verifier_id: f.verifier_id.clone(),
+            proof_traffic_id: f.proof_traffic_id,
+            valuation: f.valuation.clone(),
+            lineage: f.lineage.clone(),
         });
     }
     out

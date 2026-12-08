@@ -1003,6 +1003,7 @@ mod tests {
             read_cache: None,
             token_opt: None,
             token_stats: None,
+            verifier: None,
             cancel_rx: c_rx,
         });
 
@@ -1149,6 +1150,7 @@ mod tests {
             read_cache: None,
             token_opt: None,
             token_stats: None,
+            verifier: None,
             cancel_rx: c_rx.clone(),
         });
 

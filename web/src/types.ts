@@ -58,6 +58,8 @@ export interface CustomScript {
 export interface SkillMeta {
   name: string;
   description: string;
+  domain?: string;
+  tags?: string[];
   path: string;
 }
 
@@ -221,6 +223,10 @@ export interface Asset {
   category_locked: boolean;
   triage_status: "unprocessed" | "processing" | "done" | "ignored" | string;
   tags: string[];
+  verified_tier?: string;
+  live_findings_count?: number;
+  dead_findings_count?: number;
+  last_verified_at?: number | null;
   first_seen: number;
   last_seen: number;
 }
@@ -257,6 +263,13 @@ export interface VerifiedLootItem {
   verify_status: "retest_verified" | "observed_usable" | "unverified" | "invalid" | string;
   verify_proof: string;
   retested_at?: number | null;
+  liveness?: string;
+  value_tier?: string;
+  domain?: string;
+  verifier_id?: string;
+  proof_traffic_id?: number | null;
+  valuation?: Record<string, unknown>;
+  lineage?: Record<string, unknown>;
 }
 
 export interface ActionReport {
@@ -409,7 +422,9 @@ export interface DashboardSummary {
   };
   evolution: {
     pending_count: number;
+    radar?: EvolutionRadarSummary;
   };
+  funnel?: FunnelStats;
   sandbox: SandboxStats;
   llm_configured: boolean;
 }
@@ -491,8 +506,117 @@ export interface Finding {
   summary: string;
   evidence: unknown;
   report_md: string;
+  stage?: string;
+  liveness?: string;
+  value_tier?: string;
+  domain?: string;
+  verifier_id?: string;
+  proof_traffic_id?: number | null;
+  valuation?: Record<string, unknown>;
+  lineage?: Record<string, unknown>;
+  verified_at?: number | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface DomainFunnelCount {
+  domain: string;
+  total: number;
+  live: number;
+  dead: number;
+  pending: number;
+}
+
+export interface FunnelStats {
+  total: number;
+  candidate: number;
+  verifying: number;
+  verified: number;
+  reported: number;
+  needs_review: number;
+  archived_dead: number;
+  live: number;
+  exhausted: number;
+  revoked: number;
+  unreachable: number;
+  unverified: number;
+  p0: number;
+  p1: number;
+  p2: number;
+  p3: number;
+  by_domain: DomainFunnelCount[];
+}
+
+export interface VerifierRecord {
+  id: string;
+  name: string;
+  domain: string;
+  description: string;
+  kind: "builtin" | "yaml" | string;
+  enabled: boolean;
+  yaml_body: string;
+  source: string;
+  run_count: number;
+  live_count: number;
+  dead_count: number;
+  avg_latency_ms: number;
+  last_run_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface VerificationOutcome {
+  matched: boolean;
+  verifier_id: string;
+  domain: string;
+  liveness: string;
+  value_tier: string;
+  summary: string;
+  valuation: Record<string, unknown>;
+  proof_traffic_id: number | null;
+  latency_ms: number;
+  steps_log: Array<Record<string, unknown>>;
+}
+
+export interface EvolutionSignal {
+  id: number;
+  domain: string;
+  signal_kind:
+    | "unmatched_verifier"
+    | "retest_to_verifier"
+    | "agent_capability_gap"
+    | "repeated_manual_probe"
+    | "high_noise_detector"
+    | string;
+  signature: string;
+  title: string;
+  detail: string;
+  suggested_direction: string;
+  sample_task_id: number | null;
+  sample_finding_id: number | null;
+  evidence: Record<string, unknown>;
+  hit_count: number;
+  est_tokens_savable: number;
+  status: "open" | "proposed" | "resolved" | "dismissed" | string;
+  linked_proposal_id: number | null;
+  first_seen: number;
+  last_seen: number;
+}
+
+export interface DomainRadarStat {
+  domain: string;
+  open_signals: number;
+  total_hits: number;
+  est_tokens_savable: number;
+}
+
+export interface EvolutionRadarSummary {
+  open_signals: number;
+  total_hits: number;
+  total_savable_tokens: number;
+  pending_verifier_proposals: number;
+  by_domain: DomainRadarStat[];
+  top_signals: EvolutionSignal[];
 }
 
 export interface ExplorationNodeItem {

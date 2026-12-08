@@ -11,6 +11,7 @@ pub mod conversations;
 pub mod finding_views;
 pub mod findings;
 pub mod fofa;
+pub mod funnel;
 pub mod guard;
 pub mod intel;
 pub mod llm;

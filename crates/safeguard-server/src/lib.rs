@@ -261,6 +261,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/evolution/analyze", post(routes::agents_hub::trigger_evolution_analyze))
         .route("/evolution/proposals/{id}/apply", post(routes::agents_hub::apply_evolution))
         .route("/evolution/proposals/{id}/reject", post(routes::agents_hub::reject_evolution))
+        .route("/evolution/radar", get(routes::funnel::get_evolution_radar))
+        .route("/evolution/signals", get(routes::funnel::list_evolution_signals))
+        .route("/evolution/signals/{id}/status", post(routes::funnel::update_evolution_signal_status))
+        // V2 Verification Funnel & Pure-Rust/YAML Verifiers
+        .route("/funnel/stats", get(routes::funnel::get_funnel_stats))
+        .route("/findings/funnel", get(routes::funnel::list_funnel_findings))
+        .route("/findings/{id}/verify", post(routes::funnel::verify_finding_now))
+        .route("/verifiers", get(routes::funnel::list_verifiers).post(routes::funnel::save_verifier))
+        .route("/verifiers/test", post(routes::funnel::test_verifier))
+        .route("/verifiers/{id}", delete(routes::funnel::delete_verifier))
+        .route("/verifiers/{id}/toggle", post(routes::funnel::toggle_verifier))
         .route(
             "/tools/custom",
             get(routes::skills_tools::list_custom_tools).post(routes::skills_tools::save_custom_tool),

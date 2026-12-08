@@ -1059,7 +1059,8 @@ impl Storage {
                 "SELECT a.id, a.kind, a.company_id, a.company_src, a.parent_id, a.host,
                         a.ip_bytes, a.port, a.proto_or_method, a.path, a.status_code,
                         a.title, a.props_zstd, a.category, a.category_locked, a.triage_status,
-                        a.tags_json, a.first_seen, a.last_seen
+                        a.tags_json, a.first_seen, a.last_seen,
+                        a.verified_tier, a.live_findings_count, a.dead_findings_count, a.last_verified_at
                  FROM task_assets ta
                  INNER JOIN assets a ON a.id = ta.asset_id
                  WHERE ta.task_id = ?1
@@ -1128,6 +1129,10 @@ impl Storage {
                         triage_status
                     },
                     tags,
+                    verified_tier: r.get(19).unwrap_or_default(),
+                    live_findings_count: r.get(20).unwrap_or(0),
+                    dead_findings_count: r.get(21).unwrap_or(0),
+                    last_verified_at: r.get(22).unwrap_or(None),
                     first_seen: r.get(17)?,
                     last_seen: r.get(18)?,
                 })
@@ -1894,8 +1899,7 @@ impl Storage {
                         params![eid, f.summary.trim(), evidence_zstd.as_deref(), now],
                     )?;
                     let finding = tx.query_row(
-                        "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, evidence_zstd, report_md, created_at, updated_at
-                         FROM findings WHERE id = ?1",
+                        &format!("SELECT {FINDING_SELECT_COLS} FROM findings WHERE id = ?1"),
                         [eid],
                         scan_finding_row,
                     )?;
@@ -1922,8 +1926,7 @@ impl Storage {
             )?;
             let id = tx.last_insert_rowid();
             let finding = tx.query_row(
-                "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, evidence_zstd, report_md, created_at, updated_at
-                 FROM findings WHERE id = ?1",
+                &format!("SELECT {FINDING_SELECT_COLS} FROM findings WHERE id = ?1"),
                 [id],
                 scan_finding_row,
             )?;
@@ -1960,30 +1963,26 @@ impl Storage {
 
     pub fn get_finding(&self, id: i64) -> Result<Option<Finding>> {
         self.with_reader(|conn| {
-            conn.query_row(
-                "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, evidence_zstd, report_md, created_at, updated_at
-                 FROM findings WHERE id = ?1",
-                [id],
-                scan_finding_row,
-            )
-            .optional()
-            .map_err(Into::into)
+            let sql = format!("SELECT {FINDING_SELECT_COLS} FROM findings WHERE id = ?1");
+            conn.query_row(&sql, [id], scan_finding_row)
+                .optional()
+                .map_err(Into::into)
         })
     }
 
     pub fn list_findings(&self, task_id: Option<i64>, limit: usize) -> Result<Vec<Finding>> {
         let lim = limit.clamp(1, 500) as i64;
         self.with_reader(|conn| {
+            let sql_tid = format!(
+                "SELECT {FINDING_SELECT_COLS} FROM findings WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2"
+            );
+            let sql_all = format!(
+                "SELECT {FINDING_SELECT_COLS} FROM findings ORDER BY id DESC LIMIT ?1"
+            );
             let mut stmt = if task_id.is_some() {
-                conn.prepare_cached(
-                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, evidence_zstd, report_md, created_at, updated_at
-                     FROM findings WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2",
-                )?
+                conn.prepare_cached(&sql_tid)?
             } else {
-                conn.prepare_cached(
-                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, evidence_zstd, report_md, created_at, updated_at
-                     FROM findings ORDER BY id DESC LIMIT ?1",
-                )?
+                conn.prepare_cached(&sql_all)?
             };
             let rows = if let Some(tid) = task_id {
                 stmt.query_map(params![tid, lim], scan_finding_row)?
@@ -2000,12 +1999,14 @@ impl Storage {
         self.with_reader(|conn| {
             let mut stmt = if task_id.is_some() {
                 conn.prepare_cached(
-                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at
+                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at,
+                            stage, liveness, value_tier, domain, verifier_id, proof_traffic_id, valuation_json, lineage_json, verified_at
                      FROM findings WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2",
                 )?
             } else {
                 conn.prepare_cached(
-                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at
+                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at,
+                            stage, liveness, value_tier, domain, verifier_id, proof_traffic_id, valuation_json, lineage_json, verified_at
                      FROM findings ORDER BY id DESC LIMIT ?1",
                 )?
             };
@@ -2117,8 +2118,7 @@ impl Storage {
             if changed > 0
                 && let Some(f) = tx
                     .query_row(
-                        "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, evidence_zstd, report_md, created_at, updated_at
-                         FROM findings WHERE id = ?1",
+                        &format!("SELECT {FINDING_SELECT_COLS} FROM findings WHERE id = ?1"),
                         [finding_id],
                         scan_finding_row,
                     )
@@ -2640,7 +2640,9 @@ fn scan_node_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ExplorationNode> {
     })
 }
 
-fn scan_finding_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
+pub(crate) const FINDING_SELECT_COLS: &str = "id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, evidence_zstd, report_md, created_at, updated_at, stage, liveness, value_tier, domain, verifier_id, proof_traffic_id, valuation_json, lineage_json, verified_at";
+
+pub(crate) fn scan_finding_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
     let sev: String = r.get(5)?;
     let z: Option<Vec<u8>> = r.get(9)?;
     let evidence = z
@@ -2648,6 +2650,8 @@ fn scan_finding_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
         .and_then(|b| decompress_inline(b).ok())
         .and_then(|raw| serde_json::from_slice(&raw).ok())
         .unwrap_or(serde_json::Value::Null);
+    let val_raw: String = r.get(19).unwrap_or_else(|_| "{}".into());
+    let lin_raw: String = r.get(20).unwrap_or_else(|_| "{}".into());
 
     Ok(Finding {
         id: r.get(0)?,
@@ -2661,6 +2665,15 @@ fn scan_finding_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
         summary: r.get(8)?,
         evidence,
         report_md: r.get(10)?,
+        stage: r.get(13).unwrap_or_else(|_| "candidate".into()),
+        liveness: r.get(14).unwrap_or_else(|_| "unverified".into()),
+        value_tier: r.get(15).unwrap_or_else(|_| "P2".into()),
+        domain: r.get(16).unwrap_or_else(|_| "general".into()),
+        verifier_id: r.get(17).unwrap_or_default(),
+        proof_traffic_id: r.get(18).unwrap_or(None),
+        valuation: serde_json::from_str(&val_raw).unwrap_or_else(|_| serde_json::json!({})),
+        lineage: serde_json::from_str(&lin_raw).unwrap_or_else(|_| serde_json::json!({})),
+        verified_at: r.get(21).unwrap_or(None),
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
     })
@@ -2668,6 +2681,8 @@ fn scan_finding_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
 
 fn scan_finding_brief_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
     let sev: String = r.get(5)?;
+    let val_raw: String = r.get(17).unwrap_or_else(|_| "{}".into());
+    let lin_raw: String = r.get(18).unwrap_or_else(|_| "{}".into());
     Ok(Finding {
         id: r.get(0)?,
         task_id: r.get(1)?,
@@ -2680,6 +2695,15 @@ fn scan_finding_brief_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
         summary: r.get(8)?,
         evidence: serde_json::Value::Null,
         report_md: String::new(),
+        stage: r.get(11).unwrap_or_else(|_| "candidate".into()),
+        liveness: r.get(12).unwrap_or_else(|_| "unverified".into()),
+        value_tier: r.get(13).unwrap_or_else(|_| "P2".into()),
+        domain: r.get(14).unwrap_or_else(|_| "general".into()),
+        verifier_id: r.get(15).unwrap_or_default(),
+        proof_traffic_id: r.get(16).unwrap_or(None),
+        valuation: serde_json::from_str(&val_raw).unwrap_or_else(|_| serde_json::json!({})),
+        lineage: serde_json::from_str(&lin_raw).unwrap_or_else(|_| serde_json::json!({})),
+        verified_at: r.get(19).unwrap_or(None),
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
     })

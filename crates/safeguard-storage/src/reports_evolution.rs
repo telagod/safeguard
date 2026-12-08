@@ -26,6 +26,20 @@ pub struct VerifiedLootItem {
     pub verify_proof: String,
     #[serde(default)]
     pub retested_at: Option<i64>,
+    #[serde(default)]
+    pub liveness: String,
+    #[serde(default)]
+    pub value_tier: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub verifier_id: String,
+    #[serde(default)]
+    pub proof_traffic_id: Option<i64>,
+    #[serde(default)]
+    pub valuation: serde_json::Value,
+    #[serde(default)]
+    pub lineage: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,6 +149,8 @@ fn normalize_evo_kind(s: &str) -> Result<&'static str> {
         "skill_create" => Ok("skill_create"),
         "skill_improve" => Ok("skill_improve"),
         "workflow_tune" => Ok("workflow_tune"),
+        "verifier_create" => Ok("verifier_create"),
+        "verifier_improve" => Ok("verifier_improve"),
         other => Err(StorageError::Core(safeguard_core::CoreError::InvalidInput(
             format!("invalid evolution proposal kind: {other}"),
         ))),

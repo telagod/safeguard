@@ -334,6 +334,14 @@ pub struct Asset {
     pub triage_status: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub verified_tier: String,
+    #[serde(default)]
+    pub live_findings_count: i64,
+    #[serde(default)]
+    pub dead_findings_count: i64,
+    #[serde(default)]
+    pub last_verified_at: Option<i64>,
     pub first_seen: i64,
     pub last_seen: i64,
 }
@@ -760,6 +768,26 @@ pub fn score_asset_priority(asset: &Asset) -> AttackSurfaceScore {
     if !asset.props.technologies.is_empty() {
         score += 20;
         reasons.push("tech_fingerprinted".into());
+    }
+
+    if asset.live_findings_count > 0 {
+        match asset.verified_tier.as_str() {
+            "P0" => {
+                score += 120;
+                reasons.push("verified_live:P0".into());
+            }
+            "P1" => {
+                score += 80;
+                reasons.push("verified_live:P1".into());
+            }
+            _ => {
+                score += 40;
+                reasons.push("verified_live".into());
+            }
+        }
+    } else if asset.dead_findings_count > 0 && asset.verified_tier == "P3" {
+        score = score.saturating_sub(45);
+        reasons.push("verified_dead_only".into());
     }
 
     AttackSurfaceScore { score, reasons }

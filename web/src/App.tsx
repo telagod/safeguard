@@ -19,6 +19,7 @@ import { formatDateTime } from "./lib/format";
 import { HIGH_PRIORITY_CATEGORIES } from "./lib/priority";
 import { qk, queryClient } from "./lib/queryClient";
 import { CommandCenterPage } from "./pages/CommandCenterPage";
+import type { AgentsTab } from "./pages/AgentsPage";
 import { useCommandStore } from "./stores/commandStore";
 import { DashboardSummary, PageId } from "./types";
 
@@ -87,9 +88,7 @@ export default function App() {
   const pageRef = useRef<PageId>(page);
   pageRef.current = page;
 
-  const [agentsTab, setAgentsTab] = useState<
-    "roster" | "builder" | "scripts" | "skills" | "evolution"
-  >("roster");
+  const [agentsTab, setAgentsTab] = useState<AgentsTab>("roster");
   const [assetInitialCategory, setAssetInitialCategory] = useState<string | null>(null);
   const [assetInitialHighPriority, setAssetInitialHighPriority] = useState<boolean>(false);
   const [focusTaskId, setFocusTaskId] = useState<number | null>(null);

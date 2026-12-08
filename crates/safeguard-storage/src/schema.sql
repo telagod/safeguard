@@ -40,10 +40,14 @@ CREATE TABLE IF NOT EXISTS assets (
     props_zstd      BLOB,
     category        TEXT NOT NULL DEFAULT '',
     category_locked INTEGER NOT NULL DEFAULT 0,
-    triage_status   TEXT NOT NULL DEFAULT 'unprocessed',
-    tags_json       TEXT NOT NULL DEFAULT '[]',
-    first_seen      INTEGER NOT NULL,
-    last_seen       INTEGER NOT NULL
+    triage_status       TEXT NOT NULL DEFAULT 'unprocessed',
+    tags_json           TEXT NOT NULL DEFAULT '[]',
+    verified_tier       TEXT NOT NULL DEFAULT '',
+    live_findings_count INTEGER NOT NULL DEFAULT 0,
+    dead_findings_count INTEGER NOT NULL DEFAULT 0,
+    last_verified_at    INTEGER,
+    first_seen          INTEGER NOT NULL,
+    last_seen           INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_dedup ON assets(kind, dedup_hash);
 CREATE INDEX IF NOT EXISTS idx_assets_company ON assets(company_id, kind) WHERE company_id IS NOT NULL;
@@ -178,11 +182,20 @@ CREATE TABLE IF NOT EXISTS findings (
     status        TEXT NOT NULL DEFAULT 'open'
                   CHECK (status IN ('open','confirmed','fixed','false_positive','ignored')),
     summary       TEXT NOT NULL DEFAULT '',
-    evidence_zstd BLOB,
-    report_md     TEXT NOT NULL DEFAULT '',
-    dedup_hash    BLOB,
-    created_at    INTEGER NOT NULL,
-    updated_at    INTEGER NOT NULL
+    evidence_zstd    BLOB,
+    report_md        TEXT NOT NULL DEFAULT '',
+    dedup_hash       BLOB,
+    stage            TEXT NOT NULL DEFAULT 'candidate',
+    liveness         TEXT NOT NULL DEFAULT 'unverified',
+    value_tier       TEXT NOT NULL DEFAULT 'P2',
+    domain           TEXT NOT NULL DEFAULT 'general',
+    verifier_id      TEXT NOT NULL DEFAULT '',
+    proof_traffic_id INTEGER,
+    valuation_json   TEXT NOT NULL DEFAULT '{}',
+    lineage_json     TEXT NOT NULL DEFAULT '{}',
+    verified_at      INTEGER,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id, severity, id DESC);
 
@@ -525,7 +538,7 @@ CREATE INDEX IF NOT EXISTS idx_action_reports_task ON action_reports(task_id, id
 
 CREATE TABLE IF NOT EXISTS evolution_proposals (
     id             INTEGER PRIMARY KEY,
-    kind           TEXT NOT NULL CHECK (kind IN ('prompt_improve','script_create','script_improve','skill_create','skill_improve','workflow_tune')),
+    kind           TEXT NOT NULL CHECK (kind IN ('prompt_improve','script_create','script_improve','skill_create','skill_improve','workflow_tune','verifier_create','verifier_improve')),
     target_key     TEXT NOT NULL DEFAULT '',
     title          TEXT NOT NULL,
     rationale      TEXT NOT NULL DEFAULT '',
@@ -609,3 +622,49 @@ BEGIN
     INSERT INTO asset_drift_events(asset_id, host, kind, old_val, new_val, created_at)
     VALUES (NEW.id, NEW.host, 'title', OLD.title, NEW.title, NEW.last_seen);
 END;
+
+CREATE TABLE IF NOT EXISTS verifiers (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    domain          TEXT NOT NULL DEFAULT 'general',
+    description     TEXT NOT NULL DEFAULT '',
+    kind            TEXT NOT NULL DEFAULT 'yaml' CHECK (kind IN ('builtin','yaml')),
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    yaml_body       TEXT NOT NULL DEFAULT '',
+    source          TEXT NOT NULL DEFAULT 'builtin',
+    run_count       INTEGER NOT NULL DEFAULT 0,
+    live_count      INTEGER NOT NULL DEFAULT 0,
+    dead_count      INTEGER NOT NULL DEFAULT 0,
+    avg_latency_ms  INTEGER NOT NULL DEFAULT 0,
+    last_run_at     INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_verifiers_domain ON verifiers(domain, enabled);
+
+CREATE TABLE IF NOT EXISTS evolution_signals (
+    id                  INTEGER PRIMARY KEY,
+    domain              TEXT NOT NULL DEFAULT 'general',
+    signal_kind         TEXT NOT NULL CHECK (signal_kind IN (
+                            'unmatched_verifier',
+                            'retest_to_verifier',
+                            'agent_capability_gap',
+                            'repeated_manual_probe',
+                            'high_noise_detector'
+                        )),
+    signature           TEXT NOT NULL,
+    title               TEXT NOT NULL,
+    detail              TEXT NOT NULL DEFAULT '',
+    suggested_direction TEXT NOT NULL DEFAULT '',
+    sample_task_id      INTEGER,
+    sample_finding_id   INTEGER,
+    evidence_json       TEXT NOT NULL DEFAULT '{}',
+    hit_count           INTEGER NOT NULL DEFAULT 1,
+    est_tokens_savable  INTEGER NOT NULL DEFAULT 0,
+    status              TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','proposed','resolved','dismissed')),
+    linked_proposal_id  INTEGER,
+    first_seen          INTEGER NOT NULL,
+    last_seen           INTEGER NOT NULL,
+    UNIQUE(domain, signal_kind, signature)
+);
+CREATE INDEX IF NOT EXISTS idx_evo_signals_rank ON evolution_signals(status, hit_count DESC, last_seen DESC);
