@@ -64,8 +64,20 @@ pub struct SteerReq {
 }
 
 #[derive(Deserialize)]
-pub struct LimitQuery {
+pub struct GraphQuery {
+    pub brief: Option<String>,
+    pub intent_limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct ActivityQuery {
     pub limit: Option<usize>,
+    pub after_id: Option<i64>,
+    pub brief: Option<String>,
+}
+
+fn is_truthy_flag(v: Option<&str>) -> bool {
+    v.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
 #[derive(Deserialize)]
@@ -210,8 +222,19 @@ pub async fn delete_task(State(state): State<AppState>, Path(id): Path<i64>) -> 
     }
 }
 
-pub async fn graph(State(state): State<AppState>, Path(id): Path<i64>) -> impl IntoResponse {
-    match state.storage.graph_overview(id) {
+pub async fn graph(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<GraphQuery>,
+) -> impl IntoResponse {
+    let res = if is_truthy_flag(q.brief.as_deref()) {
+        state
+            .storage
+            .graph_overview_brief(id, q.intent_limit.unwrap_or(40).clamp(10, 200))
+    } else {
+        state.storage.graph_overview(id)
+    };
+    match res {
         Ok(ov) => Json(ov).into_response(),
         Err(e) => (
             StatusCode::NOT_FOUND,
@@ -235,10 +258,36 @@ pub async fn coverage(State(state): State<AppState>, Path(id): Path<i64>) -> imp
 pub async fn activity(
     State(state): State<AppState>,
     Path(id): Path<i64>,
-    Query(q): Query<LimitQuery>,
+    Query(q): Query<ActivityQuery>,
 ) -> impl IntoResponse {
-    match state.storage.list_activity(id, q.limit.unwrap_or(100)) {
+    let res = if is_truthy_flag(q.brief.as_deref()) || q.after_id.is_some() {
+        state
+            .storage
+            .list_activity_brief(id, q.after_id, q.limit.unwrap_or(80))
+    } else {
+        state.storage.list_activity(id, q.limit.unwrap_or(100))
+    };
+    match res {
         Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn activity_one(
+    State(state): State<AppState>,
+    Path((task_id, act_id)): Path<(i64, i64)>,
+) -> impl IntoResponse {
+    match state.storage.get_activity_one(task_id, act_id) {
+        Ok(Some(item)) => Json(item).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "activity not found" })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),

@@ -24,6 +24,9 @@ export function setToken(token: string | null) {
   } catch {
     // ignore storage quota errors
   }
+  if (!token || token !== sharedEsToken) {
+    closeSharedEventSource();
+  }
 }
 
 export class ApiError extends Error {
@@ -90,17 +93,49 @@ export const api = {
   del: <T>(path: string, body?: unknown) => request<T>("DELETE", path, body),
 };
 
-export function subscribeEvents(onEvent: (ev: Record<string, unknown>) => void): () => void {
+const sseListeners = new Set<(ev: Record<string, unknown>) => void>();
+let sharedEs: EventSource | null = null;
+let sharedEsToken: string | null = null;
+
+function closeSharedEventSource() {
+  if (sharedEs) {
+    sharedEs.close();
+    sharedEs = null;
+  }
+  sharedEsToken = null;
+}
+
+function ensureSharedEventSource() {
   const tok = getToken();
-  if (!tok) return () => {};
-  const es = new EventSource(`/api/v1/events/stream?token=${encodeURIComponent(tok)}`);
-  es.onmessage = (e) => {
+  if (!tok || sseListeners.size === 0) {
+    closeSharedEventSource();
+    return;
+  }
+  if (sharedEs && sharedEsToken === tok && sharedEs.readyState !== EventSource.CLOSED) {
+    return;
+  }
+  closeSharedEventSource();
+  sharedEsToken = tok;
+  sharedEs = new EventSource(`/api/v1/events/stream?token=${encodeURIComponent(tok)}`);
+  sharedEs.onmessage = (e) => {
     try {
       const parsed = JSON.parse(e.data) as Record<string, unknown>;
-      onEvent(parsed);
+      for (const cb of sseListeners) {
+        cb(parsed);
+      }
     } catch {
       // ignore keepalives
     }
   };
-  return () => es.close();
+}
+
+export function subscribeEvents(onEvent: (ev: Record<string, unknown>) => void): () => void {
+  sseListeners.add(onEvent);
+  ensureSharedEventSource();
+  return () => {
+    sseListeners.delete(onEvent);
+    if (sseListeners.size === 0) {
+      closeSharedEventSource();
+    }
+  };
 }

@@ -80,6 +80,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/{id}/graph", get(routes::tasks::graph))
         .route("/tasks/{id}/coverage", get(routes::tasks::coverage))
         .route("/tasks/{id}/activity", get(routes::tasks::activity))
+        .route("/tasks/{id}/activity/{act_id}", get(routes::tasks::activity_one))
         .route(
             "/tasks/{id}/constraints",
             get(routes::phase4::list_constraints).post(routes::tasks::add_constraint),
@@ -153,7 +154,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/findings/export", get(routes::findings::export))
         .route("/findings/groups", get(routes::phase4::finding_groups))
         .route("/findings/asset-tree", get(routes::phase4::finding_asset_tree))
-        .route("/findings/{id}", patch(routes::findings::patch).delete(routes::findings::delete_one))
+        .route(
+            "/findings/{id}",
+            get(routes::findings::get_one)
+                .patch(routes::findings::patch)
+                .delete(routes::findings::delete_one),
+        )
         .route("/findings/{id}/lineage", get(routes::findings::lineage))
         .route("/findings/{id}/poc", get(routes::phase4::finding_poc))
         .route("/findings/{id}/traffic", get(routes::findings::list_traffic).post(routes::findings::pin_traffic))
@@ -2243,6 +2249,66 @@ mod tests {
             dash["tasks"]["findings_by_task"][task.id.to_string()]["high_crit"],
             1
         );
+
+        // Verify lightweight/incremental task endpoints & single finding detail endpoint
+        let long_detail = "X".repeat(3000);
+        let act_id = state
+            .storage
+            .record_activity(&safeguard_storage::exploration::NewActivity {
+                task_id: task.id,
+                node_id: None,
+                worker: "worker-1".into(),
+                kind: "tool_result".into(),
+                tool: "Bash".into(),
+                is_error: false,
+                summary: "large command output".into(),
+                detail: long_detail.clone(),
+                input_tokens: 12,
+                output_tokens: 8,
+                cache_read_tokens: 0,
+            })
+            .unwrap()
+            .id;
+        let (st, g_brief) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/tasks/{}/graph?brief=1&intent_limit=20", task.id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(g_brief["edges"].as_array().unwrap().is_empty());
+        assert!(g_brief["facts"].as_array().unwrap().is_empty());
+
+        let (st, act_brief) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/tasks/{}/activity?brief=1&after_id={}", task.id, act_id - 1),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let brief_items = act_brief["items"].as_array().unwrap();
+        assert_eq!(brief_items.len(), 1);
+        assert!(!brief_items[0]["detail"].as_str().unwrap().is_empty());
+        assert!(brief_items[0]["detail"].as_str().unwrap().len() < long_detail.len());
+
+        let (st, act_full) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/tasks/{}/activity/{}", task.id, act_id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(act_full["detail"], long_detail);
+
+        let (st, f_one) = json_req(&app, "GET", &format!("/api/v1/findings/{}", f.id), Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(f_one["evidence"]["secret_plain"], "sk-proj-PlainServerTest998877");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -87,6 +87,22 @@ pub async fn list(
     }
 }
 
+pub async fn get_one(State(state): State<AppState>, Path(id): Path<i64>) -> impl IntoResponse {
+    match state.storage.get_finding(id) {
+        Ok(Some(f)) => Json(f).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "finding not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn patch(
     State(state): State<AppState>,
     Path(id): Path<i64>,

@@ -156,6 +156,8 @@ export function ReportsPage({
   const [findingFilter, setFindingFilter] = useState<string>("all");
   const [findingSearch, setFindingSearch] = useState<string>("");
   const [selectedFindingId, setSelectedFindingId] = useState<number | null>(null);
+  const [selectedFindingDetail, setSelectedFindingDetail] = useState<Finding | null>(null);
+  const [loadingFindingDetail, setLoadingFindingDetail] = useState(false);
   const [retests, setRetests] = useState<FindingRetest[]>([]);
   const [retestNote, setRetestNote] = useState("");
   const [retestBusy, setRetestBusy] = useState(false);
@@ -193,7 +195,7 @@ export function ReportsPage({
   const loadFindings = useCallback(async () => {
     setLoadingFindings(true);
     try {
-      const res = await api.get<{ items: Finding[] }>("/findings?limit=500");
+      const res = await api.get<{ items: Finding[] }>("/findings?brief=1&limit=300");
       const items = res.items || [];
       setFindings(items);
       setSelectedFindingId((prev) => {
@@ -240,18 +242,39 @@ export function ReportsPage({
     [findings, selectedFindingId]
   );
 
+  const activeFinding = selectedFindingDetail ?? selectedFinding;
+
   useEffect(() => {
-    if (!selectedFinding) {
+    if (!selectedFindingId) {
+      setSelectedFindingDetail(null);
       setRetests([]);
       setFindingReportMd("");
       return;
     }
-    setFindingReportMd(selectedFinding.report_md || "");
-    api
-      .get<{ items: FindingRetest[] }>(`/findings/${selectedFinding.id}/retests`)
-      .then((res) => setRetests(res.items || []))
-      .catch(() => setRetests([]));
-  }, [selectedFinding]);
+    let cancelled = false;
+    setLoadingFindingDetail(true);
+    setSelectedFindingDetail(null);
+    setFindingReportMd("");
+    Promise.all([
+      api.get<Finding>(`/findings/${selectedFindingId}`).catch(() => null),
+      api
+        .get<{ items: FindingRetest[] }>(`/findings/${selectedFindingId}/retests`)
+        .then((res) => res.items || [])
+        .catch(() => [] as FindingRetest[]),
+    ])
+      .then(([detail, rtItems]) => {
+        if (cancelled) return;
+        setSelectedFindingDetail(detail);
+        setFindingReportMd(detail?.report_md || "");
+        setRetests(rtItems);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingFindingDetail(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedFindingId]);
 
   const handleOpenGenerateModal = async () => {
     setGenOpen(true);
@@ -397,6 +420,7 @@ export function ReportsPage({
     try {
       await api.patch(`/findings/${findingId}`, { status });
       notify("success", `漏洞状态已更新为 ${status}`);
+      setSelectedFindingDetail((prev) => (prev && prev.id === findingId ? { ...prev, status } : prev));
       await loadFindings();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "更新状态失败");
@@ -461,7 +485,9 @@ export function ReportsPage({
     setFindingReportBusy(true);
     try {
       const res = await api.post<{ report_md: string }>(`/findings/${findingId}/report`, {});
-      setFindingReportMd(res.report_md || "");
+      const md = res.report_md || "";
+      setFindingReportMd(md);
+      setSelectedFindingDetail((prev) => (prev && prev.id === findingId ? { ...prev, report_md: md } : prev));
       notify("success", "已生成单漏洞详细 Markdown 报告");
       await loadFindings();
     } catch (err) {
@@ -1244,10 +1270,16 @@ export function ReportsPage({
                     <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
                       原始证据 (Evidence)
                     </div>
-                    <CodeBlock
-                      label="evidence.json"
-                      code={JSON.stringify(selectedFinding.evidence ?? {}, null, 2)}
-                    />
+                    {loadingFindingDetail && !selectedFindingDetail ? (
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs text-slate-400">
+                        正在按需加载完整证据...
+                      </div>
+                    ) : (
+                      <CodeBlock
+                        label="evidence.json"
+                        code={JSON.stringify((activeFinding?.evidence) ?? {}, null, 2)}
+                      />
+                    )}
                   </div>
 
                   {/* Retest Box */}

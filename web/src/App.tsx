@@ -122,6 +122,8 @@ export default function App() {
     }
   }, [authed]);
 
+  const refreshDebounceRef = useRef<number | null>(null);
+
   const triggerRefresh = useCallback(() => {
     setRefreshSignal((n) => n + 1);
     loadSummary();
@@ -134,7 +136,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [authed, loadSummary]);
 
-  // Real-time SSE events subscription
+  // Real-time SSE events subscription (debounced summary/global refresh)
   useEffect(() => {
     if (!authed) {
       setSseOnline(false);
@@ -156,11 +158,21 @@ export default function App() {
         t === "finding_added" ||
         t === "assets_updated"
       ) {
-        triggerRefresh();
+        if (refreshDebounceRef.current !== null) {
+          window.clearTimeout(refreshDebounceRef.current);
+        }
+        refreshDebounceRef.current = window.setTimeout(() => {
+          refreshDebounceRef.current = null;
+          triggerRefresh();
+        }, 1000);
       }
     });
     return () => {
       unsub();
+      if (refreshDebounceRef.current !== null) {
+        window.clearTimeout(refreshDebounceRef.current);
+        refreshDebounceRef.current = null;
+      }
     };
   }, [authed, notify, triggerRefresh]);
 

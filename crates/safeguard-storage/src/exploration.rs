@@ -1127,6 +1127,56 @@ impl Storage {
         })
     }
 
+    pub fn graph_overview_brief(
+        &self,
+        task_id: i64,
+        intent_limit: usize,
+    ) -> Result<GraphOverview> {
+        let task = self
+            .get_task(task_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("task {task_id} not found")))?;
+        let coverage = self.task_coverage(task_id)?;
+        let constraints = self.list_task_constraints(task_id)?;
+        let ilim = intent_limit.clamp(10, 200) as i64;
+
+        self.with_reader(|conn| {
+            let mut stmt_goals = conn.prepare_cached(
+                "SELECT id, task_id, kind, state, priority, summary, owner, cold_since_round, created_at, updated_at
+                 FROM exploration_nodes
+                 WHERE task_id = ?1 AND kind = 'goal' AND state != 'deleted'
+                 ORDER BY id ASC",
+            )?;
+            let goals: Vec<ExplorationNode> = stmt_goals
+                .query_map([task_id], scan_node_brief_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+
+            let mut stmt_intents = conn.prepare_cached(
+                "SELECT id, task_id, kind, state, priority, summary, owner, cold_since_round, created_at, updated_at
+                 FROM exploration_nodes
+                 WHERE task_id = ?1 AND kind = 'intent' AND state != 'deleted'
+                 ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'open' THEN 1 WHEN 'blocked' THEN 2 ELSE 3 END, id DESC
+                 LIMIT ?2",
+            )?;
+            let intents: Vec<ExplorationNode> = stmt_intents
+                .query_map(params![task_id, ilim], scan_node_brief_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+
+            Ok(GraphOverview {
+                round_no: task.round_no,
+                task,
+                coverage,
+                constraints,
+                goals,
+                intents,
+                facts: Vec::new(),
+                findings: Vec::new(),
+                hints: Vec::new(),
+                digests: Vec::new(),
+                edges: Vec::new(),
+            })
+        })
+    }
+
     pub fn planner_state_snapshot(&self, task_id: i64) -> Result<PlannerStateSnapshot> {
         use std::hash::{Hash, Hasher};
         let task = self
@@ -1380,6 +1430,58 @@ impl Storage {
             )?;
             let rows = stmt.query_map(params![task_id, lim], |r| self.scan_activity_row(r))?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn list_activity_brief(
+        &self,
+        task_id: i64,
+        after_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<ActivityEvent>> {
+        let lim = limit.clamp(1, 200) as i64;
+        self.with_reader(|conn| {
+            let mut stmt = if after_id.is_some() {
+                conn.prepare_cached(
+                    "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
+                            substr(COALESCE(detail_inline, ''), 1, 320),
+                            CASE WHEN detail_blob IS NOT NULL THEN 1 ELSE 0 END,
+                            input_tokens, output_tokens, cache_read_tokens, created_at
+                     FROM activity
+                     WHERE task_id = ?1 AND id > ?2
+                     ORDER BY id DESC LIMIT ?3",
+                )?
+            } else {
+                conn.prepare_cached(
+                    "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
+                            substr(COALESCE(detail_inline, ''), 1, 320),
+                            CASE WHEN detail_blob IS NOT NULL THEN 1 ELSE 0 END,
+                            input_tokens, output_tokens, cache_read_tokens, created_at
+                     FROM activity
+                     WHERE task_id = ?1
+                     ORDER BY id DESC LIMIT ?2",
+                )?
+            };
+            let rows = if let Some(aid) = after_id {
+                stmt.query_map(params![task_id, aid, lim], scan_activity_brief_row)?
+            } else {
+                stmt.query_map(params![task_id, lim], scan_activity_brief_row)?
+            };
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn get_activity_one(&self, task_id: i64, act_id: i64) -> Result<Option<ActivityEvent>> {
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
+                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at
+                 FROM activity WHERE id = ?1 AND task_id = ?2",
+            )?;
+            stmt.query_row(params![act_id, task_id], |r| self.scan_activity_row(r))
+                .optional()
                 .map_err(Into::into)
         })
     }
@@ -2146,6 +2248,48 @@ fn scan_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         },
         created_at: r.get(13)?,
         updated_at: r.get(14)?,
+    })
+}
+
+fn scan_node_brief_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ExplorationNode> {
+    let kind_s: String = r.get(2)?;
+    Ok(ExplorationNode {
+        id: r.get(0)?,
+        task_id: r.get(1)?,
+        kind: NodeKind::parse_str(&kind_s).unwrap_or(NodeKind::Fact),
+        state: r.get(3)?,
+        priority: r.get(4)?,
+        summary: r.get(5)?,
+        payload: serde_json::Value::Null,
+        owner: r.get(6)?,
+        cold_since_round: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+    })
+}
+
+fn scan_activity_brief_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActivityEvent> {
+    let preview: String = r.get(8)?;
+    let has_blob = r.get::<_, i64>(9)? != 0;
+    let detail = if preview.is_empty() && has_blob {
+        "[完整输出已归档，点击「详情」按需加载]".to_string()
+    } else {
+        preview
+    };
+    Ok(ActivityEvent {
+        id: r.get(0)?,
+        task_id: r.get(1)?,
+        node_id: r.get(2)?,
+        worker: r.get(3)?,
+        kind: r.get(4)?,
+        tool: r.get(5)?,
+        is_error: r.get::<_, i64>(6)? != 0,
+        summary: r.get(7)?,
+        detail,
+        input_tokens: r.get(10)?,
+        output_tokens: r.get(11)?,
+        cache_read_tokens: r.get(12)?,
+        created_at: r.get(13)?,
     })
 }
 
