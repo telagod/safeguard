@@ -1,10 +1,12 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ShieldAlert } from "lucide-react";
 import { Toaster, toast } from "sonner";
 import { AppShell } from "./components/AppShell";
 import { AuthGate } from "./components/AuthGate";
 import { Modal } from "./components/Modal";
+import { CommandPalette } from "./components/ui/CommandPalette";
+import { SkeletonList } from "./components/ui/Skeleton";
 import {
   api,
   getToken,
@@ -14,6 +16,7 @@ import {
   subscribeSseStatus,
 } from "./lib/api";
 import { formatDateTime } from "./lib/format";
+import { HIGH_PRIORITY_CATEGORIES } from "./lib/priority";
 import { qk, queryClient } from "./lib/queryClient";
 import { CommandCenterPage } from "./pages/CommandCenterPage";
 import { useCommandStore } from "./stores/commandStore";
@@ -47,12 +50,19 @@ interface PendingGuardApproval {
 }
 
 const THEME_KEY = "safeguard_theme_v2";
+const HIGH_PRIORITY_CAT_SET = new Set<string>(HIGH_PRIORITY_CATEGORIES);
 
 function parseHashPage(): PageId {
   const h = (window.location.hash || "").replace(/^#/, "").trim();
   if (h === "models") return "settings";
   if (h === "" || h === "home" || h === "command") return "command";
-  if (h === "dashboard" || h === "agents" || h === "assets" || h === "reports" || h === "settings") {
+  if (
+    h === "dashboard" ||
+    h === "agents" ||
+    h === "assets" ||
+    h === "reports" ||
+    h === "settings"
+  ) {
     return h;
   }
   return "command";
@@ -77,13 +87,17 @@ export default function App() {
   const pageRef = useRef<PageId>(page);
   pageRef.current = page;
 
-  const [agentsTab, setAgentsTab] = useState<"roster" | "builder" | "scripts" | "skills" | "evolution">("roster");
+  const [agentsTab, setAgentsTab] = useState<
+    "roster" | "builder" | "scripts" | "skills" | "evolution"
+  >("roster");
   const [assetInitialCategory, setAssetInitialCategory] = useState<string | null>(null);
+  const [assetInitialHighPriority, setAssetInitialHighPriority] = useState<boolean>(false);
   const [focusTaskId, setFocusTaskId] = useState<number | null>(null);
 
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [sseOnline, setSseOnline] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   // Global Guard human-in-the-loop approval queue + modal
   const [pendingApprovals, setPendingApprovals] = useState<PendingGuardApproval[]>([]);
@@ -110,6 +124,19 @@ export default function App() {
     }
   }, [theme]);
 
+  // Global ⌘K / Ctrl+K shortcut
+  useEffect(() => {
+    if (!authed) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [authed]);
+
   // Register global 401 handler
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -119,6 +146,7 @@ export default function App() {
       setSummary(null);
       setPendingApprovals([]);
       setApprovalModalOpen(false);
+      setPaletteOpen(false);
       setSseOnline(false);
     });
   }, []);
@@ -139,7 +167,9 @@ export default function App() {
 
   const checkAuthStatus = useCallback(async () => {
     try {
-      const st = await api.get<{ initialized: boolean; init_token_required?: boolean }>("/auth/status");
+      const st = await api.get<{ initialized: boolean; init_token_required?: boolean }>(
+        "/auth/status"
+      );
       setInitialized(Boolean(st.initialized));
       setInitTokenRequired(Boolean(st.init_token_required));
       if (!st.initialized) {
@@ -180,7 +210,7 @@ export default function App() {
         const data = await api.get<DashboardSummary>(path);
         setSummary(data);
       } catch {
-        // SSE status is tracked independently by subscribeSseStatus
+        // SSE status tracked independently
       }
     },
     [authed]
@@ -198,6 +228,12 @@ export default function App() {
     },
     [loadSummary]
   );
+
+  const jumpHighPriorityAssets = useCallback(() => {
+    setAssetInitialCategory(null);
+    setAssetInitialHighPriority(true);
+    navigate("assets");
+  }, [navigate]);
 
   const refreshDebounceRef = useRef<number | null>(null);
 
@@ -221,7 +257,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [authed, loadSummary, loadPendingApprovals]);
 
-  // Real-time SSE events subscription (debounced summary/global refresh + Guard approvals)
+  // Real-time SSE events subscription
   useEffect(() => {
     if (!authed) {
       setSseOnline(false);
@@ -242,10 +278,10 @@ export default function App() {
         return;
       }
       if (t === "report_generated") {
-        notify("info", `新的人话简报已生成：${String(ev.title || "")}`);
+        notify("info", `新战利品简报已生成：${String(ev.title || "")}`);
       } else if (t === "evolution_proposed") {
         const cnt = Number(ev.count || 1);
-        notify("info", `系统新增 ${cnt} 条自进化改进建议`);
+        notify("info", `新增 ${cnt} 条自进化改进建议`);
       }
       if (
         t === "resync" ||
@@ -271,6 +307,13 @@ export default function App() {
       }
     };
   }, [authed, notify, triggerRefresh, loadPendingApprovals]);
+
+  const highPriorityUnprocessedCount = useMemo(() => {
+    const tax = summary?.assets?.taxonomy ?? [];
+    return tax
+      .filter((c) => HIGH_PRIORITY_CAT_SET.has(c.category))
+      .reduce((acc, c) => acc + (c.unprocessed || 0), 0);
+  }, [summary]);
 
   const handleDecideApproval = async (id: number, allow: boolean) => {
     setDecidingApprovalId(id);
@@ -298,14 +341,15 @@ export default function App() {
     setSummary(null);
     setPendingApprovals([]);
     setApprovalModalOpen(false);
+    setPaletteOpen(false);
     setSseOnline(false);
     notify("info", "已安全退出登录");
   }, [notify]);
 
   if (!authReady) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F6F3EC] dark:bg-[#11100F] text-slate-500 dark:text-slate-400 text-sm">
-        正在初始化 Safeguard 控制台...
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-slate-400 text-xs font-mono">
+        INITIALIZING SAFEGUARD CONSOLE...
       </div>
     );
   }
@@ -321,13 +365,15 @@ export default function App() {
             setInitTokenRequired(false);
             setAuthed(true);
             setRefreshSignal((n) => n + 1);
-            notify("success", "登录成功，欢迎进入 Safeguard 指挥台");
+            notify("success", "登录成功");
           }}
         />
       ) : (
         <AppShell
           page={page}
           onNavigate={navigate}
+          onJumpHighPriorityAssets={jumpHighPriorityAssets}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
           onRefresh={triggerRefresh}
@@ -335,6 +381,7 @@ export default function App() {
           unreadReports={summary?.reports?.unread ?? 0}
           pendingEvolution={summary?.evolution?.pending_count ?? 0}
           pendingApprovals={pendingApprovals.length}
+          highPriorityCount={highPriorityUnprocessedCount}
           onOpenApprovals={() => {
             void loadPendingApprovals();
             setApprovalModalOpen(true);
@@ -351,6 +398,7 @@ export default function App() {
               onClearInitialTask={() => setFocusTaskId(null)}
               onRefresh={triggerRefresh}
               onNavigate={navigate}
+              onJumpHighPriorityAssets={jumpHighPriorityAssets}
               onOpenAgentBuilder={() => {
                 setAgentsTab("builder");
                 navigate("agents");
@@ -361,7 +409,9 @@ export default function App() {
 
           <Suspense
             fallback={
-              <div className="p-8 text-center text-xs text-slate-400">正在加载视图...</div>
+              <div className="sg-card p-6 max-w-4xl mx-auto">
+                <SkeletonList rows={5} />
+              </div>
             }
           >
             {page === "dashboard" && (
@@ -371,9 +421,11 @@ export default function App() {
                 onRefresh={triggerRefresh}
                 onNavigate={navigate}
                 onJumpCategory={(cat) => {
+                  setAssetInitialHighPriority(false);
                   setAssetInitialCategory(cat);
                   navigate("assets");
                 }}
+                onJumpHighPriorityAssets={jumpHighPriorityAssets}
                 onJumpTask={(tid) => {
                   setFocusTaskId(tid);
                   navigate("command");
@@ -394,8 +446,14 @@ export default function App() {
             {page === "assets" && (
               <AssetsPage
                 initialCategory={assetInitialCategory}
+                initialHighPriority={assetInitialHighPriority}
                 onClearInitialCategory={() => setAssetInitialCategory(null)}
+                onClearInitialHighPriority={() => setAssetInitialHighPriority(false)}
                 onNavigate={navigate}
+                onJumpTask={(tid) => {
+                  setFocusTaskId(tid);
+                  navigate("command");
+                }}
                 onRefreshGlobal={triggerRefresh}
                 notify={notify}
               />
@@ -421,30 +479,49 @@ export default function App() {
             )}
           </Suspense>
 
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            summary={summary}
+            theme={theme}
+            pendingApprovals={pendingApprovals.length}
+            onNavigate={navigate}
+            onJumpHighPriorityAssets={jumpHighPriorityAssets}
+            onJumpTask={(tid) => {
+              setFocusTaskId(tid);
+              navigate("command");
+            }}
+            onOpenApprovals={() => {
+              void loadPendingApprovals();
+              setApprovalModalOpen(true);
+            }}
+            onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          />
+
           <Modal
             open={approvalModalOpen}
             onClose={() => setApprovalModalOpen(false)}
             title={`高危动作人工审批 (${pendingApprovals.length})`}
-            subtitle="请仔细审查完整工具参数后再决定是否放行；超时未处理将自动拒绝。"
+            subtitle="请审查完整工具调用参数后决策；超时未处理将自动拒绝。"
           >
             <div className="space-y-3 max-h-[68vh] overflow-y-auto pr-1">
               {pendingApprovals.length === 0 ? (
                 <div className="py-8 text-center text-xs text-slate-400">
-                  当前没有待审批的高危动作
+                  当前无待审批高危动作
                 </div>
               ) : (
                 pendingApprovals.map((ap) => (
                   <div
                     key={ap.id}
-                    className="p-3.5 rounded-xl border border-amber-500/40 bg-slate-50/70 dark:bg-[#171614] space-y-2.5"
+                    className="p-3.5 rounded-xl border border-rose-500/30 bg-[var(--bg-subtle)] space-y-2.5"
                   >
                     <div className="flex items-start justify-between gap-2 text-xs">
                       <div className="space-y-0.5 min-w-0">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
-                          <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                          <span>#{ap.id}</span>
+                        <div className="font-semibold text-slate-900 dark:text-[#F3F1EC] flex items-center gap-1.5 flex-wrap">
+                          <ShieldAlert className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                          <span className="font-mono">#{ap.id}</span>
                           <span>{ap.agent_name}</span>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 font-mono text-[11px]">
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-mono text-[11px]">
                             {ap.tool_name}
                           </span>
                           {ap.task_id ? (
@@ -453,16 +530,16 @@ export default function App() {
                         </div>
                         {ap.reason && (
                           <div className="text-amber-700 dark:text-amber-300 text-[11.5px] break-words">
-                            拦截原因：{ap.reason}
+                            拦截依据：{ap.reason}
                           </div>
                         )}
                       </div>
-                      <span className="text-[10.5px] text-slate-400 shrink-0">
+                      <span className="text-[10.5px] font-mono text-slate-400 shrink-0">
                         {ap.created_at ? formatDateTime(ap.created_at) : ""}
                       </span>
                     </div>
 
-                    <pre className="p-2.5 rounded-lg bg-[#161513] text-[#F2EFE9] border border-[#2C2924] font-mono text-[11px] whitespace-pre-wrap break-all overflow-x-auto max-h-56">
+                    <pre className="p-2.5 rounded-lg bg-[#141413] text-[#F2EFE9] border border-white/10 font-mono text-[11px] whitespace-pre-wrap break-all overflow-x-auto max-h-56">
                       {typeof ap.tool_input === "string"
                         ? ap.tool_input
                         : JSON.stringify(ap.tool_input, null, 2)}

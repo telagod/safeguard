@@ -20,7 +20,10 @@ import {
 } from "lucide-react";
 import { AgentAvatar } from "./AgentAvatar";
 import { CodeBlock } from "./CodeBlock";
+import { HighPriorityAssetsPanel } from "./HighPriorityAssetsPanel";
 import { MarkdownContent } from "./MarkdownContent";
+import { ScoredAsset } from "../lib/priority";
+import { Asset } from "../types";
 import {
   formatDateTime,
   formatReadableAction,
@@ -148,6 +151,13 @@ export const MissionTimeline = memo(function MissionTimeline({
   onCopyPlain,
   sendingOrContinuing,
   scrollTriggerToken,
+  runningTasks = [],
+  highPriorityAssets = [],
+  loadingHighPriority = false,
+  dispatchingAssetId = null,
+  onSelectTask,
+  onDispatchHighPriorityAsset,
+  onJumpHighPriorityAssets,
 }: {
   selectedTask: Task | null;
   feedTab: MissionFeedTab;
@@ -184,6 +194,13 @@ export const MissionTimeline = memo(function MissionTimeline({
   onCopyPlain: (key: string, text: string) => void;
   sendingOrContinuing: boolean;
   scrollTriggerToken: number;
+  runningTasks?: Task[];
+  highPriorityAssets?: ScoredAsset[];
+  loadingHighPriority?: boolean;
+  dispatchingAssetId?: number | null;
+  onSelectTask?: (tid: number, status?: string) => void;
+  onDispatchHighPriorityAsset?: (asset: Asset) => void;
+  onJumpHighPriorityAssets?: () => void;
 }) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const bottomSentinelRef = useRef<HTMLDivElement | null>(null);
@@ -958,34 +975,87 @@ export const MissionTimeline = memo(function MissionTimeline({
           {(!selectedTask || feedTab === "all" || feedTab === "chat") && (
             <>
               {displayedBlocks.length === 0 ? (
-                <div className="pt-8 pb-4 flex flex-col items-center text-center">
-                  <AgentAvatar
-                    avatar={currentChatAgent?.avatar || "compass"}
-                    color={currentChatAgent?.color || "amber"}
-                    size="lg"
-                  />
-                  <h3 className="mt-3.5 text-base sm:text-lg font-semibold tracking-tight text-slate-900 dark:text-[#F8F5EE]">
-                    {selectedTask
-                      ? `#${selectedTask.id} ${selectedTask.title}`
-                      : "今天想排查或推进什么？"}
-                  </h3>
-                  {!selectedTask && (
-                    <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 max-w-md">
-                      直接向「{currentChatAgent?.name || currentChatAgentKey}」下达指令：盘点资产、派发任务、明文复测战利品或触发系统进化。
-                    </p>
+                <div className="pt-4 pb-6 space-y-5">
+                  {/* Compact Tactical Header */}
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <AgentAvatar
+                        avatar={currentChatAgent?.avatar || "compass"}
+                        color={currentChatAgent?.color || "amber"}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <h3 className="text-[16px] font-semibold tracking-[-0.02em] text-slate-900 dark:text-[#F3F1EC] truncate">
+                          {selectedTask
+                            ? `#${selectedTask.id} ${selectedTask.title}`
+                            : "作战指挥台"}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {selectedTask
+                            ? selectedTask.goal
+                            : `当前会话由「${currentChatAgent?.name || currentChatAgentKey}」主控 · 支持任务调度、资产深挖与实时纠偏`}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Active Running Missions Strip (Global View) */}
+                  {!selectedTask && runningTasks.length > 0 && onSelectTask && (
+                    <div className="sg-card overflow-hidden">
+                      <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
+                        <span className="sg-kicker flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          运行中任务 ({runningTasks.length})
+                        </span>
+                      </div>
+                      <div className="divide-y divide-[var(--border-hairline)]">
+                        {runningTasks.slice(0, 3).map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => onSelectTask(t.id, t.status)}
+                            className="w-full px-4 py-2.5 text-left flex items-center justify-between gap-3 hover:bg-[var(--bg-subtle)]/70 transition-colors text-xs"
+                          >
+                            <span className="font-medium text-slate-900 dark:text-[#F3F1EC] truncate">
+                              #{t.id} {t.title}
+                            </span>
+                            <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">
+                              R{t.round_no} · {t.max_workers}W →
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   )}
 
-                  <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-xl">
-                    {quickPrompts.map((q) => (
-                      <button
-                        key={q}
-                        type="button"
-                        onClick={() => onSendQuickPrompt(q)}
-                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#FAF8F4] dark:bg-[#1B1A17] hover:border-slate-400 dark:hover:border-slate-600 text-left text-xs text-slate-700 dark:text-slate-200 transition-colors"
-                      >
-                        {q}
-                      </button>
-                    ))}
+                  {/* High-Priority Targets Spotlight right in Command Center Home */}
+                  {!selectedTask && onDispatchHighPriorityAsset && onJumpHighPriorityAssets && (
+                    <HighPriorityAssetsPanel
+                      items={highPriorityAssets}
+                      loading={loadingHighPriority}
+                      limit={5}
+                      compact
+                      dispatchingAssetId={dispatchingAssetId}
+                      onDispatchAsset={onDispatchHighPriorityAsset}
+                      onOpenAllHighPriority={onJumpHighPriorityAssets}
+                    />
+                  )}
+
+                  {/* Quick Tactical Directives */}
+                  <div className="space-y-2">
+                    <div className="sg-kicker px-0.5">快捷指令</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {quickPrompts.map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => onSendQuickPrompt(q)}
+                          className="px-3.5 py-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/60 text-left text-xs text-slate-700 dark:text-slate-200 transition-colors"
+                        >
+                          {q}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -1177,30 +1247,21 @@ export const MissionTimeline = memo(function MissionTimeline({
                               {block.nodeId ? ` · #${block.nodeId}` : ""}
                             </span>
                           </button>
-                          <span className="px-1.5 py-0.5 rounded bg-[#EEEAE0] dark:bg-[#24221F] text-[10.5px] text-slate-700 dark:text-slate-300">
+                          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                             {block.items.length > 1
-                              ? `推进 ${block.items.length} 步`
+                              ? `${block.items.length} 步 · ${toolsUsed.slice(0, 2).join(", ")}`
                               : latestReadable.badge}
                           </span>
-                          {block.items.length > 1 &&
-                            toolsUsed.map((t) => (
-                              <span
-                                key={t}
-                                className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] font-mono text-slate-500 dark:text-slate-400"
-                              >
-                                {t}
-                              </span>
-                            ))}
                           {block.hasError && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-semibold">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300 text-[10px] font-semibold">
                               <AlertTriangle className="w-3 h-3" />
                               <span>异常</span>
                             </span>
                           )}
                           {block.isAnomaly && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
                               <AlertTriangle className="w-3 h-3" />
-                              <span>空转提醒</span>
+                              <span>空转</span>
                             </span>
                           )}
                         </div>

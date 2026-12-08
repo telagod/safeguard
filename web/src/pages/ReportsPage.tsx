@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { CodeBlock } from "../components/CodeBlock";
 import { Modal } from "../components/Modal";
+import { SkeletonList } from "../components/ui/Skeleton";
 import { api, downloadBlob } from "../lib/api";
 import { formatDateTime, formatTimeAgo, RISK_BADGE } from "../lib/format";
 import { ActionReport, Finding, FindingRetest, Task, VerifiedLootItem } from "../types";
@@ -154,6 +155,7 @@ export function ReportsPage({
   const [findings, setFindings] = useState<Finding[]>([]);
   const [loadingFindings, setLoadingFindings] = useState(false);
   const [findingFilter, setFindingFilter] = useState<string>("all");
+  const [findingStatusFilter, setFindingStatusFilter] = useState<string>("all");
   const [findingSearch, setFindingSearch] = useState<string>("");
   const [selectedFindingId, setSelectedFindingId] = useState<number | null>(null);
   const [selectedFindingDetail, setSelectedFindingDetail] = useState<Finding | null>(null);
@@ -228,6 +230,7 @@ export function ReportsPage({
     const kw = findingSearch.trim().toLowerCase();
     return findings.filter((f) => {
       if (findingFilter !== "all" && f.severity !== findingFilter) return false;
+      if (findingStatusFilter !== "all" && f.status !== findingStatusFilter) return false;
       if (!kw) return true;
       return (
         (f.title || "").toLowerCase().includes(kw) ||
@@ -235,7 +238,7 @@ export function ReportsPage({
         (f.summary || "").toLowerCase().includes(kw)
       );
     });
-  }, [findings, findingFilter, findingSearch]);
+  }, [findings, findingFilter, findingStatusFilter, findingSearch]);
 
   const selectedFinding = useMemo(
     () => findings.find((f) => f.id === selectedFindingId) || null,
@@ -524,46 +527,44 @@ export function ReportsPage({
   );
 
   return (
-    <div className="space-y-4 min-w-0">
-      {/* Header & Tabs */}
-      <div className="sg-card p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <div className="space-y-5 min-w-0">
+      {/* Compact Header & Segmented Tabs */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-              人话简报与验证中心
+          <div className="sg-kicker">FINDINGS & VERIFIED LOOT</div>
+          <div className="flex items-center gap-2.5 flex-wrap mt-0.5">
+            <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-slate-900 dark:text-[#F3F1EC]">
+              战果与漏洞中心
             </h1>
             {counts.unread > 0 && (
-              <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]">
-                {counts.unread} 份未读简报
+              <span className="px-2 py-0.5 text-[11px] font-mono font-semibold rounded-md bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                {counts.unread} 未读
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            所有任务结果沉淀为“是什么 / 能做什么 / 怎么用 / 下一步”大白话行动报告，同时保留底层漏洞与 PoC 复测。
-          </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-100/70 dark:bg-slate-900">
+          <div className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-hairline)]">
             <button
               type="button"
               onClick={() => setTab("plain")}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+              className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
                 tab === "plain"
-                  ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
-                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                  ? "bg-[var(--bg-surface)] text-slate-900 dark:text-[#F3F1EC] shadow-sm"
+                  : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
               }`}
             >
               <FileText className="w-3.5 h-3.5" />
-              <span>人话简报 ({counts.total})</span>
+              <span>战利品简报 ({counts.total})</span>
             </button>
             <button
               type="button"
               onClick={() => setTab("findings")}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+              className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
                 tab === "findings"
-                  ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
-                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                  ? "bg-[var(--bg-surface)] text-slate-900 dark:text-[#F3F1EC] shadow-sm"
+                  : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
               }`}
             >
               <Bug className="w-3.5 h-3.5" />
@@ -628,7 +629,9 @@ export function ReportsPage({
 
             <div className="space-y-2 max-h-[68vh] overflow-y-auto pr-1">
               {loadingReports && reports.length === 0 ? (
-                <div className="text-xs text-slate-400 py-8 text-center">加载中...</div>
+                <div className="px-2 py-2">
+                  <SkeletonList rows={5} />
+                </div>
               ) : reports.length === 0 ? (
                 <div className="text-center py-10 px-3 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
                   <FileText className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
@@ -982,36 +985,36 @@ export function ReportsPage({
                   )}
                 </section>
 
-                {/* Section 1: What is it */}
-                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] p-4">
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-900 dark:text-[#F3EFE6] mb-2">
+                {/* Section 1: Summary */}
+                <section className="pt-4 border-t border-[var(--border-hairline)]">
+                  <div className="flex items-center gap-1.5 sg-kicker mb-2">
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>1. 这是什么</span>
+                    <span>概述</span>
                   </div>
-                  <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+                  <p className="text-[13.5px] text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
                     {selectedReport.what_is_it || "暂无说明"}
                   </p>
                 </section>
 
-                {/* Section 2: What can it do */}
-                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] p-4">
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400 mb-2">
+                {/* Section 2: Security Impact */}
+                <section className="pt-4 border-t border-[var(--border-hairline)]">
+                  <div className="flex items-center gap-1.5 sg-kicker text-amber-600 dark:text-amber-400 mb-2">
                     <ShieldAlert className="w-3.5 h-3.5" />
-                    <span>2. 能做什么 / 实际影响</span>
+                    <span>安全影响与利用能力</span>
                   </div>
-                  <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+                  <p className="text-[13.5px] text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
                     {selectedReport.what_can_it_do || "暂无说明"}
                   </p>
                 </section>
 
-                {/* Section 3: How to use */}
-                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151412] p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                {/* Section 3: Verification & Usage */}
+                <section className="pt-4 border-t border-[var(--border-hairline)] space-y-3">
+                  <div className="flex items-center gap-1.5 sg-kicker text-emerald-600 dark:text-emerald-400">
                     <Terminal className="w-3.5 h-3.5" />
-                    <span>3. 怎么用 / 验证步骤</span>
+                    <span>复现与验证步骤</span>
                   </div>
                   {howToSegments.length === 0 ? (
-                    <p className="text-sm text-slate-500">暂无具体操作步骤</p>
+                    <p className="text-xs text-slate-500">暂无具体操作步骤</p>
                   ) : (
                     howToSegments.map((seg, idx) =>
                       seg.kind === "code" ? (
@@ -1019,7 +1022,7 @@ export function ReportsPage({
                       ) : (
                         <p
                           key={idx}
-                          className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words"
+                          className="text-[13.5px] text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words"
                         >
                           {seg.value}
                         </p>
@@ -1029,12 +1032,12 @@ export function ReportsPage({
                 </section>
 
                 {/* Section 4: Next Steps */}
-                <section className="rounded-xl border border-slate-300 dark:border-slate-700 bg-[#EFECE4]/90 dark:bg-[#22201D] p-4">
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-900 dark:text-[#F3EFE6] mb-2">
+                <section className="pt-4 border-t border-[var(--border-hairline)]">
+                  <div className="flex items-center gap-1.5 sg-kicker mb-2">
                     <Play className="w-3.5 h-3.5" />
-                    <span>4. 下一步建议</span>
+                    <span>后续处置建议</span>
                   </div>
-                  <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+                  <p className="text-[13.5px] text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
                     {selectedReport.next_steps || "暂无进一步建议"}
                   </p>
                 </section>
@@ -1047,7 +1050,7 @@ export function ReportsPage({
       {/* Secondary Tab: Findings & Retest */}
       {tab === "findings" && (
         <div className="space-y-4 min-w-0">
-          <div className="sg-card p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="sg-card p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
             <div className="flex items-center gap-1.5 flex-wrap">
               {[
                 { key: "all", label: `全部 (${findings.length})` },
@@ -1063,13 +1066,26 @@ export function ReportsPage({
                   onClick={() => setFindingFilter(s.key)}
                   className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
                     findingFilter === s.key
-                      ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311]"
-                      : "text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      ? "bg-[#141413] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:text-[#11100F]"
+                      : "text-slate-500 dark:text-slate-400 hover:bg-[var(--bg-subtle)]"
                   }`}
                 >
                   {s.label}
                 </button>
               ))}
+              <select
+                aria-label="按处置状态筛选"
+                className="sg-input w-auto py-1 text-xs ml-1"
+                value={findingStatusFilter}
+                onChange={(e) => setFindingStatusFilter(e.target.value)}
+              >
+                <option value="all">全部状态</option>
+                <option value="open">待确认 (open)</option>
+                <option value="confirmed">已确认 (confirmed)</option>
+                <option value="fixed">已修复 (fixed)</option>
+                <option value="false_positive">误报 (fp)</option>
+                <option value="ignored">已忽略</option>
+              </select>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">

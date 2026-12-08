@@ -18,6 +18,7 @@ import {
 import { AgentAvatar } from "../components/AgentAvatar";
 import { CodeBlock } from "../components/CodeBlock";
 import { Drawer, Modal } from "../components/Modal";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { api } from "../lib/api";
 import { CATEGORY_LABELS, formatTimeAgo } from "../lib/format";
 import {
@@ -98,6 +99,11 @@ export function AgentsPage({
   const [editingSkill, setEditingSkill] = useState<{ name: string; content: string; isNew: boolean } | null>(null);
 
   const [analyzingEvo, setAnalyzingEvo] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    description: string;
+    run: () => Promise<void>;
+  } | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -205,16 +211,21 @@ export function AgentsPage({
     }
   };
 
-  const handleDeleteAgent = async (key: string) => {
-    if (!window.confirm(`确认删除自定义 Agent「${key}」？`)) return;
-    try {
-      await api.del(`/agents/${encodeURIComponent(key)}`);
-      notify("success", `已删除 Agent ${key}`);
-      loadAll();
-      onRefreshGlobal();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "删除失败");
-    }
+  const handleDeleteAgent = (key: string) => {
+    setConfirmAction({
+      title: "删除自定义 Agent",
+      description: `确认永久删除自定义 Agent「${key}」？`,
+      run: async () => {
+        try {
+          await api.del(`/agents/${encodeURIComponent(key)}`);
+          notify("success", `已删除 Agent ${key}`);
+          loadAll();
+          onRefreshGlobal();
+        } catch (err) {
+          notify("error", err instanceof Error ? err.message : "删除失败");
+        }
+      },
+    });
   };
 
   const sendBuilderChat = async (promptOverride?: string) => {
@@ -380,27 +391,34 @@ export function AgentsPage({
 
   return (
     <div className="space-y-5">
-      {/* Sub-navigation */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => switchTab(t.id)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                tab === t.id
-                  ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
-                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+      {/* Compact Header & Sub-navigation */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="sg-kicker">AGENT ORCHESTRATION</div>
+          <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-slate-900 dark:text-[#F3F1EC] mt-0.5">
+            Agent 与能力编排
+          </h1>
         </div>
-
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="inline-flex flex-wrap gap-0.5 p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => switchTab(t.id)}
+                className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
+                  tab === t.id
+                    ? "bg-[var(--bg-surface)] text-slate-900 dark:text-[#F3F1EC] shadow-sm"
+                    : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
           {tab === "roster" && (
             <button
+              type="button"
               onClick={() => switchTab("builder")}
               className="sg-btn-primary text-xs"
             >
@@ -410,6 +428,7 @@ export function AgentsPage({
           )}
           {tab === "scripts" && (
             <button
+              type="button"
               onClick={() =>
                 setEditingScript({
                   key: "",
@@ -774,16 +793,22 @@ export function AgentsPage({
                       编辑
                     </button>
                     <button
-                      onClick={async () => {
-                        if (!window.confirm(`确认删除复用脚本「${sc.name}」(${sc.key})？`)) return;
-                        try {
-                          await api.del(`/tools/custom/${encodeURIComponent(sc.key)}`);
-                          notify("success", `已删除脚本 ${sc.key}`);
-                          loadAll();
-                        } catch (err) {
-                          notify("error", err instanceof Error ? err.message : "删除脚本失败");
-                        }
-                      }}
+                      type="button"
+                      onClick={() =>
+                        setConfirmAction({
+                          title: "删除复用脚本",
+                          description: `确认永久删除复用脚本「${sc.name}」(${sc.key})？`,
+                          run: async () => {
+                            try {
+                              await api.del(`/tools/custom/${encodeURIComponent(sc.key)}`);
+                              notify("success", `已删除脚本 ${sc.key}`);
+                              loadAll();
+                            } catch (err) {
+                              notify("error", err instanceof Error ? err.message : "删除脚本失败");
+                            }
+                          },
+                        })
+                      }
                       className="sg-btn-danger text-xs py-1 px-2"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -842,16 +867,22 @@ export function AgentsPage({
                     编辑 SKILL.md
                   </button>
                   <button
-                    onClick={async () => {
-                      if (!window.confirm(`确认删除 Skill「${sk.name}」及其所有文件？`)) return;
-                      try {
-                        await api.del(`/skills/${encodeURIComponent(sk.name)}`);
-                        notify("success", `已删除 Skill ${sk.name}`);
-                        loadAll();
-                      } catch (err) {
-                        notify("error", err instanceof Error ? err.message : "删除 Skill 失败");
-                      }
-                    }}
+                    type="button"
+                    onClick={() =>
+                      setConfirmAction({
+                        title: "删除 Skill 技能",
+                        description: `确认永久删除 Skill「${sk.name}」及其所有脚本文件？`,
+                        run: async () => {
+                          try {
+                            await api.del(`/skills/${encodeURIComponent(sk.name)}`);
+                            notify("success", `已删除 Skill ${sk.name}`);
+                            loadAll();
+                          } catch (err) {
+                            notify("error", err instanceof Error ? err.message : "删除 Skill 失败");
+                          }
+                        },
+                      })
+                    }
                     className="sg-btn-danger text-xs py-1 px-2"
                   >
                     <Trash2 className="w-3 h-3" />
@@ -1444,6 +1475,19 @@ export function AgentsPage({
           </form>
         )}
       </Modal>
+
+      <ConfirmDialog
+        open={!!confirmAction}
+        title={confirmAction?.title || "确认操作"}
+        description={confirmAction?.description || ""}
+        confirmLabel="确认删除"
+        onConfirm={async () => {
+          const act = confirmAction;
+          setConfirmAction(null);
+          if (act) await act.run();
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 }

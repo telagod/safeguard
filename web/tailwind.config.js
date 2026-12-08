@@ -4,6 +4,13 @@ export default {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
+      opacity: {
+        8: "0.08",
+        12: "0.12",
+        18: "0.18",
+        45: "0.45",
+        65: "0.65",
+      },
       colors: {
         paper: "#FCFBF8",
         slate: {

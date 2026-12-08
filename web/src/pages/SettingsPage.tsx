@@ -22,6 +22,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { ModelSettingsSection } from "../components/ModelSettingsSection";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { api, downloadBlob, setToken } from "../lib/api";
 import { formatBytes, formatDateTime } from "../lib/format";
 import {
@@ -135,6 +136,11 @@ export function SettingsPage({
 }) {
   const [tier, setTier] = useState<SettingsTier>("required");
   const [advSection, setAdvSection] = useState<AdvancedSection>("schema");
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    description: string;
+    run: () => Promise<void>;
+  } | null>(null);
 
   // Core settings + schema
   const [settings, setSettings] = useState<SettingsData | null>(null);
@@ -556,8 +562,11 @@ export function SettingsPage({
     if (field.type === "number") {
       return (
         <div key={field.key} className="space-y-1.5">
-          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-            {field.label} <span className="font-mono text-slate-400">({field.key})</span>
+          <label
+            className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            title={field.key}
+          >
+            {field.label}
           </label>
           <input
             type="number"
@@ -608,8 +617,11 @@ export function SettingsPage({
     if (field.type === "python_path") {
       return (
         <div key={field.key} className="space-y-1.5">
-          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-            {field.label} <span className="font-mono text-slate-400">({field.key})</span>
+          <label
+            className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            title={field.key}
+          >
+            {field.label}
           </label>
           <div className="flex items-center gap-2">
             <input
@@ -635,8 +647,11 @@ export function SettingsPage({
     const isGlobalProxy = field.key === "global_proxy";
     return (
       <div key={field.key} className="space-y-1.5">
-        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-          {field.label} <span className="font-mono text-slate-400">({field.key})</span>
+        <label
+          className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+          title={field.key}
+        >
+          {field.label}
         </label>
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -696,42 +711,40 @@ export function SettingsPage({
   const activeDefaultProfile = profiles.find((p) => p.is_default) || profiles[0];
 
   return (
-    <div className="space-y-4 min-w-0">
-      {/* Header + Tier Switcher */}
-      <div className="sg-card p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <div className="space-y-5 min-w-0">
+      {/* Compact Header + Tier Switcher (No duplicate boxed card) */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            统一系统配置与平台运维
+          <div className="sg-kicker">PLATFORM CONFIGURATION</div>
+          <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-slate-900 dark:text-[#F3F1EC] mt-0.5">
+            平台设置与运维
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            首屏聚焦开箱必须配置（大模型与出口代理）；高阶调优、防护规则、MCP、通知与扩展 KV 集中在高级配置。
-          </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-100/70 dark:bg-slate-900 self-start sm:self-auto">
+        <div className="inline-flex rounded-lg border border-[var(--border-hairline)] p-0.5 bg-[var(--bg-subtle)] self-start sm:self-auto">
           <button
             type="button"
             onClick={() => setTier("required")}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+            className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
               tier === "required"
-                ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                ? "bg-[var(--bg-surface)] text-slate-900 dark:text-[#F3F1EC] shadow-sm"
+                : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>必须配置</span>
+            <span>基础核心</span>
           </button>
           <button
             type="button"
             onClick={() => setTier("advanced")}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+            className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
               tier === "advanced"
-                ? "bg-[#1A1917] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:text-[#141311] shadow-sm"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                ? "bg-[var(--bg-surface)] text-slate-900 dark:text-[#F3F1EC] shadow-sm"
+                : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
             }`}
           >
             <Sliders className="w-3.5 h-3.5" />
-            <span>高级配置与扩展</span>
+            <span>防护、集成与高级参数</span>
           </button>
         </div>
       </div>
@@ -1164,15 +1177,20 @@ export function SettingsPage({
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              if (!window.confirm(`确认删除拦截规则「${r.name}」？`)) return;
-                              try {
-                                await api.del(`/guard/rules/${r.id}`);
-                                loadAdvancedData("guard");
-                              } catch (err) {
-                                notify("error", err instanceof Error ? err.message : "删除规则失败");
-                              }
-                            }}
+                            onClick={() =>
+                              setConfirmAction({
+                                title: "删除拦截规则",
+                                description: `确认删除 Guard 拦截规则「${r.name}」？`,
+                                run: async () => {
+                                  try {
+                                    await api.del(`/guard/rules/${r.id}`);
+                                    loadAdvancedData("guard");
+                                  } catch (err) {
+                                    notify("error", err instanceof Error ? err.message : "删除规则失败");
+                                  }
+                                },
+                              })
+                            }
                             className="p-1 text-slate-400 hover:text-rose-500"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1258,15 +1276,20 @@ export function SettingsPage({
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              if (!window.confirm(`确认删除黑名单规则「${b.name}」？`)) return;
-                              try {
-                                await api.del(`/asset-blacklist/${b.id}`);
-                                loadAdvancedData("guard");
-                              } catch (err) {
-                                notify("error", err instanceof Error ? err.message : "删除失败");
-                              }
-                            }}
+                            onClick={() =>
+                              setConfirmAction({
+                                title: "删除资产黑名单规则",
+                                description: `确认删除黑名单规则「${b.name}」？删除后该目标将不再受全局硬阻断保护。`,
+                                run: async () => {
+                                  try {
+                                    await api.del(`/asset-blacklist/${b.id}`);
+                                    loadAdvancedData("guard");
+                                  } catch (err) {
+                                    notify("error", err instanceof Error ? err.message : "删除失败");
+                                  }
+                                },
+                              })
+                            }
                             className="text-rose-500"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1373,15 +1396,20 @@ export function SettingsPage({
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              if (!window.confirm(`确认删除 MCP 服务「${s.name}」？`)) return;
-                              try {
-                                await api.del(`/mcp/servers/${s.id}`);
-                                loadAdvancedData("mcp");
-                              } catch (err) {
-                                notify("error", err instanceof Error ? err.message : "删除失败");
-                              }
-                            }}
+                            onClick={() =>
+                              setConfirmAction({
+                                title: "删除 MCP 服务",
+                                description: `确认删除 MCP 外部工具服务「${s.name}」？`,
+                                run: async () => {
+                                  try {
+                                    await api.del(`/mcp/servers/${s.id}`);
+                                    loadAdvancedData("mcp");
+                                  } catch (err) {
+                                    notify("error", err instanceof Error ? err.message : "删除失败");
+                                  }
+                                },
+                              })
+                            }
                             className="sg-btn-danger text-xs px-2 py-1"
                           >
                             删除
@@ -1507,15 +1535,20 @@ export function SettingsPage({
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              if (!window.confirm(`确认删除通知渠道「${ch.name}」？`)) return;
-                              try {
-                                await api.del(`/notify/channels/${ch.id}`);
-                                loadAdvancedData("notify");
-                              } catch (err) {
-                                notify("error", err instanceof Error ? err.message : "删除失败");
-                              }
-                            }}
+                            onClick={() =>
+                              setConfirmAction({
+                                title: "删除通知渠道",
+                                description: `确认删除告警通知渠道「${ch.name}」？`,
+                                run: async () => {
+                                  try {
+                                    await api.del(`/notify/channels/${ch.id}`);
+                                    loadAdvancedData("notify");
+                                  } catch (err) {
+                                    notify("error", err instanceof Error ? err.message : "删除失败");
+                                  }
+                                },
+                              })
+                            }
                             className="sg-btn-danger text-xs px-2 py-1"
                           >
                             删除
@@ -1792,15 +1825,20 @@ export function SettingsPage({
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              if (!window.confirm(`确认删除定时巡检计划「${sc.name}」？`)) return;
-                              try {
-                                await api.del(`/schedules/${sc.id}`);
-                                loadAdvancedData("ops");
-                              } catch (err) {
-                                notify("error", err instanceof Error ? err.message : "删除失败");
-                              }
-                            }}
+                            onClick={() =>
+                              setConfirmAction({
+                                title: "删除定时巡检计划",
+                                description: `确认删除定时巡检计划「${sc.name}」？`,
+                                run: async () => {
+                                  try {
+                                    await api.del(`/schedules/${sc.id}`);
+                                    loadAdvancedData("ops");
+                                  } catch (err) {
+                                    notify("error", err instanceof Error ? err.message : "删除失败");
+                                  }
+                                },
+                              })
+                            }
                             className="text-rose-500 p-1"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1941,6 +1979,19 @@ export function SettingsPage({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={!!confirmAction}
+        title={confirmAction?.title || "确认操作"}
+        description={confirmAction?.description || ""}
+        confirmLabel="确认删除"
+        onConfirm={async () => {
+          const act = confirmAction;
+          setConfirmAction(null);
+          if (act) await act.run();
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 }

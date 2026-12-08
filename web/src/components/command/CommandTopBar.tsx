@@ -1,6 +1,7 @@
 import {
   Archive,
   ArchiveRestore,
+  Gem,
   ListChecks,
   PanelLeft,
   Pause,
@@ -20,6 +21,10 @@ export function CommandTopBar({
   selectedTask,
   activeGlobalConv,
   taskOverview,
+  findingCount = 0,
+  highCritCount = 0,
+  activeWorkerCount = 0,
+  onJumpLootTab,
   currentChatAgentName,
   runningTasks,
   liveTaskTicker,
@@ -41,6 +46,10 @@ export function CommandTopBar({
   selectedTask: Task | null;
   activeGlobalConv: Conversation | null;
   taskOverview: TaskGraphOverview | null;
+  findingCount?: number;
+  highCritCount?: number;
+  activeWorkerCount?: number;
+  onJumpLootTab?: () => void;
   currentChatAgentName: string;
   runningTasks: Task[];
   liveTaskTicker: Record<number, LiveTaskTicker>;
@@ -97,21 +106,39 @@ export function CommandTopBar({
           </h1>
 
           {selectedTask && selectedBadge ? (
-            <span className="hidden sm:inline-flex items-center gap-1.5 shrink-0">
+            <span className="hidden sm:inline-flex items-center gap-2 shrink-0">
               <span
-                className={`px-1.5 py-0.5 rounded border text-[10.5px] ${selectedBadge.cls}`}
+                className={`px-1.5 py-0.5 rounded border text-[10.5px] font-medium ${selectedBadge.cls}`}
               >
                 {selectedBadge.label}
               </span>
               <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                第{selectedTask.round_no}轮
+                R{selectedTask.round_no}
                 {taskOverview
-                  ? ` · 覆盖${taskOverview.coverage.coverage_pct.toFixed(1)}%`
+                  ? ` · 覆盖 ${taskOverview.coverage.coverage_pct.toFixed(0)}%`
                   : ""}
+                {activeWorkerCount > 0 ? ` · ${activeWorkerCount} 活跃` : ""}
               </span>
+              {findingCount > 0 && onJumpLootTab && (
+                <button
+                  type="button"
+                  onClick={onJumpLootTab}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-mono font-semibold tabular-nums transition-colors ${
+                    highCritCount > 0
+                      ? "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/35 hover:bg-rose-500/20"
+                      : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20"
+                  }`}
+                  title="点击直达本任务战利品与发现列表"
+                >
+                  <Gem className="w-3 h-3" />
+                  <span>
+                    {findingCount} 发现{highCritCount > 0 ? ` · ${highCritCount} 高危` : ""}
+                  </span>
+                </button>
+              )}
             </span>
           ) : (
-            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-[#EEEAE0] dark:bg-[#24221F] text-[11px] text-slate-600 dark:text-slate-300 shrink-0">
+            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[11px] font-mono text-slate-600 dark:text-slate-300 shrink-0">
               @{currentChatAgentName}
             </span>
           )}

@@ -35,10 +35,16 @@ import {
 } from "../hooks/useCommandData";
 import { api } from "../lib/api";
 import { workerOrderWeight } from "../lib/format";
+import {
+  fetchHighPriorityAssets,
+  formatAssetTarget,
+  ScoredAsset,
+} from "../lib/priority";
 import { qk, queryClient } from "../lib/queryClient";
 import { useCommandStore } from "../stores/commandStore";
 import {
   AgentRecord,
+  Asset,
   Conversation,
   ConversationMessage,
   DashboardSummary,
@@ -61,6 +67,7 @@ export function CommandCenterPage({
   onClearInitialTask,
   onRefresh,
   onNavigate,
+  onJumpHighPriorityAssets,
   onOpenAgentBuilder,
   notify,
 }: {
@@ -70,6 +77,7 @@ export function CommandCenterPage({
   onClearInitialTask?: () => void;
   onRefresh: () => void;
   onNavigate: (p: PageId) => void;
+  onJumpHighPriorityAssets?: () => void;
   onOpenAgentBuilder: () => void;
   notify: (kind: "success" | "error" | "info", msg: string) => void;
 }) {
@@ -129,6 +137,52 @@ export function CommandCenterPage({
   const [activityDetailCache, setActivityDetailCache] = useState<Record<number, string>>({});
   const [loadingActivityDetailId, setLoadingActivityDetailId] = useState<number | null>(null);
   const [copiedSecretKey, setCopiedSecretKey] = useState<string | null>(null);
+  const [highPriorityAssets, setHighPriorityAssets] = useState<ScoredAsset[]>([]);
+  const [loadingHighPriority, setLoadingHighPriority] = useState(false);
+  const [dispatchingAssetId, setDispatchingAssetId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (selectedTaskId !== null) return;
+    const ac = new AbortController();
+    setLoadingHighPriority(true);
+    void fetchHighPriorityAssets({
+      onlyUnprocessed: true,
+      perCategoryLimit: 18,
+      signal: ac.signal,
+    })
+      .then((rows) => {
+        if (!ac.signal.aborted) setHighPriorityAssets(rows);
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setLoadingHighPriority(false);
+      });
+    return () => ac.abort();
+  }, [selectedTaskId, refreshSignal]);
+
+  const handleDispatchHighPriorityAsset = useCallback(
+    async (asset: Asset) => {
+      setDispatchingAssetId(asset.id);
+      const target = formatAssetTarget(asset);
+      try {
+        const res = await api.post<Task>("/tasks", {
+          title: `高优排查 · ${target.slice(0, 48)}`,
+          goal: `针对高优先级资产 ${target} 进行深度安全排查、权限绕过验证与可利用漏洞复现`,
+          asset_ids: [asset.id],
+          max_workers: summary?.tasks.default_workers ?? 3,
+          agent_key: "worker",
+        });
+        notify("success", `已创建排查任务 #${res.id}`);
+        void queryClient.invalidateQueries({ queryKey: qk.tasks });
+        onRefresh();
+        selectTask(res.id, res.status);
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "派发排查任务失败");
+      } finally {
+        setDispatchingAssetId(null);
+      }
+    },
+    [summary, notify, onRefresh, selectTask]
+  );
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const selectedTaskIdRef = useRef<number | null>(null);
@@ -765,6 +819,14 @@ export function CommandCenterPage({
           selectedTask={selectedTask}
           activeGlobalConv={activeGlobalConv}
           taskOverview={taskOverview}
+          findingCount={selectedTaskFindingTotal}
+          highCritCount={
+            selectedTask
+              ? summary?.tasks.findings_by_task?.[String(selectedTask.id)]?.high_crit ?? 0
+              : 0
+          }
+          activeWorkerCount={runningIntents.length}
+          onJumpLootTab={() => setFeedTab("loot")}
           currentChatAgentName={currentChatAgent?.name || currentChatAgentKey}
           runningTasks={runningTasks}
           liveTaskTicker={liveTaskTicker}
@@ -875,6 +937,13 @@ export function CommandCenterPage({
           onCopyPlain={(k, v) => void handleCopyPlain(k, v)}
           sendingOrContinuing={actions.sending || actions.continuingTask}
           scrollTriggerToken={scrollTriggerToken}
+          runningTasks={runningTasks}
+          highPriorityAssets={highPriorityAssets}
+          loadingHighPriority={loadingHighPriority}
+          dispatchingAssetId={dispatchingAssetId}
+          onSelectTask={selectTask}
+          onDispatchHighPriorityAsset={(a) => void handleDispatchHighPriorityAsset(a)}
+          onJumpHighPriorityAssets={onJumpHighPriorityAssets}
         />
 
         <OmniComposer

@@ -2,12 +2,41 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --bg-canvas: #F5F4F0;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #EFEDE7;
+  --bg-hover: #E8E5DC;
+  --border-hairline: rgba(20, 20, 19, 0.085);
+  --border-strong: rgba(20, 20, 19, 0.16);
+  --ink-primary: #141413;
+  --ink-secondary: #57544D;
+  --ink-muted: #8A867D;
+}
+
+.dark {
+  --bg-canvas: #0C0C0B;
+  --bg-surface: #141413;
+  --bg-subtle: #1B1A18;
+  --bg-hover: #23221F;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --ink-primary: #F3F1EC;
+  --ink-secondary: #A6A299;
+  --ink-muted: #6F6B63;
+}
+
 @layer base {
   html,
   body,
   #root {
     min-height: 100%;
     overflow-x: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   .tabular-nums {
@@ -23,7 +52,7 @@
   }
 }
 
-/* Warm stone scrollbars for Warm White & Charcoal Black console */
+/* Precision thin scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -32,33 +61,77 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(110, 102, 90, 0.28);
+  background: rgba(120, 114, 104, 0.26);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(110, 102, 90, 0.48);
+  background: rgba(120, 114, 104, 0.46);
 }
 
+/* Surface primitives — hairline borders, zero heavy shadows */
 .sg-card {
-  @apply bg-[#FCFBF8] dark:bg-[#1A1917] border border-slate-200 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(24,22,19,0.04)];
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 0.75rem;
 }
 
 .sg-card-elevated {
-  @apply bg-[#F1EDE4] dark:bg-[#22201D] border border-slate-200 dark:border-slate-700/80 rounded-xl;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 0.75rem;
+}
+
+.sg-kicker {
+  @apply text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500 dark:text-slate-400;
+}
+
+.sg-section-title {
+  @apply text-[13px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-[#F3F1EC];
 }
 
 .sg-input {
-  @apply w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-[#FCFBF8] dark:bg-[#141311] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 dark:focus:ring-slate-100/20 dark:focus:border-slate-300 transition-colors;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-primary);
+  @apply w-full rounded-lg px-3 py-1.5 text-[13px] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 dark:focus:ring-slate-100/15 dark:focus:border-slate-300 transition-colors;
+}
+
+select.sg-input {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238A867D' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.6rem center;
+  padding-right: 1.85rem;
+}
+
+.dark select.sg-input option {
+  background-color: #1B1A18;
+  color: #F3F1EC;
 }
 
 .sg-btn-primary {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1A1917] hover:bg-[#2F2D29] active:bg-[#11100F] text-[#FAF8F4] dark:bg-[#F3EFE6] dark:hover:bg-[#E5DFD3] dark:active:bg-[#D5CEC0] dark:text-[#141311] font-medium text-sm px-3.5 py-2 transition-colors disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap;
+  @apply inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141413] hover:bg-[#2B2A27] active:bg-[#0C0C0B] text-[#FAF8F4] dark:bg-[#F3F1EC] dark:hover:bg-[#E2DFD6] dark:active:bg-[#D2CEC3] dark:text-[#11100F] font-medium text-[13px] px-3.5 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
 }
 
 .sg-btn-secondary {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#FCFBF8] dark:bg-[#22201D] hover:bg-slate-100 dark:hover:bg-[#2C2925] text-slate-800 dark:text-slate-100 font-medium text-sm px-3 py-1.5 transition-colors disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-primary);
+  @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:bg-[var(--bg-subtle)] font-medium text-[13px] px-3 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
+}
+
+.sg-btn-ghost {
+  color: var(--ink-secondary);
+  @apply inline-flex items-center justify-center gap-1.5 rounded-lg hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] font-medium text-[13px] px-2.5 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
 }
 
 .sg-btn-danger {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-medium text-sm px-3 py-1.5 transition-colors disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap;
+  @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium text-[13px] px-3 py-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap;
+}
+
+.sg-kbd {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-muted);
+  @apply inline-flex items-center justify-center rounded px-1.5 py-0.5 font-mono text-[10px] leading-none;
 }
