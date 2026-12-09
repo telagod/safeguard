@@ -73,6 +73,8 @@ pub struct DelegateAgentReq {
     pub extra_context: String,
     pub finding_ids: Vec<i64>,
     pub task_id: i64,
+    pub owner_node_id: Option<i64>,
+    pub parent_span_id: String,
     pub conversation_id: Option<i64>,
     pub live_steps: Option<Arc<Mutex<Vec<crate::runner::LiveConvStep>>>>,
     pub delegation_depth: u8,
@@ -147,6 +149,11 @@ pub struct ToolContext {
     pub conversation_id: Option<i64>,
     pub live_steps: Option<Arc<Mutex<Vec<crate::runner::LiveConvStep>>>>,
     pub delegation_depth: u8,
+    pub agent_key: String,
+    pub agent_name: String,
+    pub parent_span_id: String,
+    pub active_call_id: Mutex<String>,
+    pub last_child_traces: Mutex<Vec<crate::runner::ToolTraceEntry>>,
     pub cancel_rx: watch::Receiver<bool>,
 }
 
@@ -2543,6 +2550,11 @@ async fn exec_retest_finding(ctx: &ToolContext, input: &Value) -> (String, bool)
         Ok(None) => return (format!("finding #{fid} not found"), true),
         Err(e) => return (e.to_string(), true),
     };
+    let parent_call_id = ctx
+        .active_call_id
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     let eff_tid = finding.task_id.or((ctx.task_id > 0).then_some(ctx.task_id));
     let prov = ctx
         .engine_ctrl
@@ -2551,14 +2563,15 @@ async fn exec_retest_finding(ctx: &ToolContext, input: &Value) -> (String, bool)
     let Some(prov) = prov else {
         return ("未配置可用的 LLM 模型配置，无法执行复测".into(), true);
     };
-    match crate::retester::run_finding_retest_with_context(
+    let t0 = std::time::Instant::now();
+    match crate::retester::run_finding_retest_with_context_traced(
         ctx.storage.clone(),
         ctx.guard.clone(),
         ctx.processes.clone(),
         ctx.http_client.clone(),
         prov,
         finding,
-        note,
+        note.clone(),
         ctx.proxy_addr.clone(),
         ctx.ca_pem_path.clone(),
         ctx.skill_dir.clone(),
@@ -2567,10 +2580,28 @@ async fn exec_retest_finding(ctx: &ToolContext, input: &Value) -> (String, bool)
         ctx.conversation_id,
         ctx.live_steps.clone(),
         Some(ctx.cancel_rx.clone()),
+        parent_call_id.clone(),
     )
     .await
     {
-        Ok(rt) => (serde_json::to_string(&rt).unwrap_or_default(), false),
+        Ok((rt, child_traces)) => {
+            let branch = crate::runner::ToolTraceEntry {
+                span_id: crate::runner::next_span_id("retest-branch"),
+                parent_span_id: parent_call_id,
+                agent_key: "retester".into(),
+                agent_name: "漏洞复测专家".into(),
+                tool: "handoff".into(),
+                input_preview: truncate_utf8(&format!("finding #{fid} {note}"), 240).to_string(),
+                output_preview: truncate_utf8(&rt.summary, 400).to_string(),
+                is_error: rt.status != "completed",
+                duration_ms: t0.elapsed().as_millis() as u64,
+                children: child_traces.into_iter().take(24).collect(),
+            };
+            if let Ok(mut slot) = ctx.last_child_traces.lock() {
+                slot.push(branch);
+            }
+            (serde_json::to_string(&rt).unwrap_or_default(), false)
+        }
         Err(e) => (e, true),
     }
 }
@@ -2608,6 +2639,11 @@ fn parse_delegate_req(ctx: &ToolContext, input: &Value) -> Result<DelegateAgentR
         .get("max_turns")
         .and_then(|v| v.as_u64())
         .map(|n| (n as usize).clamp(2, 20));
+    let parent_span_id = ctx
+        .active_call_id
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
 
     Ok(DelegateAgentReq {
         target_agent_key: target_key.to_string(),
@@ -2616,6 +2652,8 @@ fn parse_delegate_req(ctx: &ToolContext, input: &Value) -> Result<DelegateAgentR
         extra_context,
         finding_ids,
         task_id: ctx.task_id,
+        owner_node_id: ctx.owner_node_id,
+        parent_span_id,
         conversation_id: ctx.conversation_id,
         live_steps: ctx.live_steps.clone(),
         delegation_depth: ctx.delegation_depth,
@@ -2632,8 +2670,25 @@ async fn exec_delegate_agent(ctx: &ToolContext, input: &Value) -> (String, bool)
         Ok(r) => r,
         Err(e) => return (e, true),
     };
+    let task_preview = truncate_utf8(req.task_prompt.trim(), 240).to_string();
+    let parent_call_id = req.parent_span_id.clone();
     match ctrl.delegate_agent_ctrl(req).await {
         Ok(mut out) => {
+            let branch = crate::runner::ToolTraceEntry {
+                span_id: crate::runner::next_span_id("branch"),
+                parent_span_id: parent_call_id,
+                agent_key: out.agent_key.clone(),
+                agent_name: out.agent_name.clone(),
+                tool: "handoff".into(),
+                input_preview: task_preview,
+                output_preview: truncate_utf8(&out.summary, 400).to_string(),
+                is_error: out.status != "completed",
+                duration_ms: out.duration_ms,
+                children: out.tool_traces.iter().take(24).cloned().collect(),
+            };
+            if let Ok(mut slot) = ctx.last_child_traces.lock() {
+                slot.push(branch);
+            }
             if out.tool_traces.len() > 10 {
                 let drain_n = out.tool_traces.len() - 10;
                 out.tool_traces.drain(..drain_n);
@@ -2664,14 +2719,28 @@ async fn exec_delegate_parallel(ctx: &ToolContext, input: &Value) -> (String, bo
     let futs = reqs.into_iter().map(|req| {
         let ctrl = ctrl.clone();
         let ak = req.target_agent_key.clone();
+        let parent_call_id = req.parent_span_id.clone();
+        let task_preview = truncate_utf8(req.task_prompt.trim(), 240).to_string();
         async move {
             match ctrl.delegate_agent_ctrl(req).await {
                 Ok(mut out) => {
+                    let branch = crate::runner::ToolTraceEntry {
+                        span_id: crate::runner::next_span_id("branch"),
+                        parent_span_id: parent_call_id,
+                        agent_key: out.agent_key.clone(),
+                        agent_name: out.agent_name.clone(),
+                        tool: "handoff".into(),
+                        input_preview: task_preview,
+                        output_preview: truncate_utf8(&out.summary, 400).to_string(),
+                        is_error: out.status != "completed",
+                        duration_ms: out.duration_ms,
+                        children: out.tool_traces.iter().take(24).cloned().collect(),
+                    };
                     if out.tool_traces.len() > 10 {
                         let drain_n = out.tool_traces.len() - 10;
                         out.tool_traces.drain(..drain_n);
                     }
-                    json!({
+                    let val = json!({
                         "ok": true,
                         "agent_key": out.agent_key,
                         "agent_name": out.agent_name,
@@ -2680,17 +2749,43 @@ async fn exec_delegate_parallel(ctx: &ToolContext, input: &Value) -> (String, bo
                         "tool_calls_count": out.tool_calls_count,
                         "summary": out.summary,
                         "tool_traces": out.tool_traces,
-                    })
+                    });
+                    (val, branch)
                 }
-                Err(e) => json!({
-                    "ok": false,
-                    "agent_key": ak,
-                    "error": e,
-                }),
+                Err(e) => {
+                    let branch = crate::runner::ToolTraceEntry {
+                        span_id: crate::runner::next_span_id("branch"),
+                        parent_span_id: parent_call_id,
+                        agent_key: ak.clone(),
+                        agent_name: ak.clone(),
+                        tool: "handoff".into(),
+                        input_preview: task_preview,
+                        output_preview: truncate_utf8(&e, 400).to_string(),
+                        is_error: true,
+                        duration_ms: 0,
+                        children: Vec::new(),
+                    };
+                    let val = json!({
+                        "ok": false,
+                        "agent_key": ak,
+                        "error": e,
+                    });
+                    (val, branch)
+                }
             }
         }
     });
-    let results: Vec<Value> = futures_util::future::join_all(futs).await;
+    let pairs: Vec<(Value, crate::runner::ToolTraceEntry)> =
+        futures_util::future::join_all(futs).await;
+    let mut results = Vec::with_capacity(pairs.len());
+    let mut branches = Vec::with_capacity(pairs.len());
+    for (val, branch) in pairs {
+        results.push(val);
+        branches.push(branch);
+    }
+    if let Ok(mut slot) = ctx.last_child_traces.lock() {
+        slot.extend(branches);
+    }
     let total = results.len();
     let succeeded = results
         .iter()
@@ -3265,6 +3360,7 @@ fn exec_submit_retest(ctx: &ToolContext, input: &Value) -> (String, bool) {
                 FindingLiveness::Revoked | FindingLiveness::Exhausted => ValueTier::P3,
                 _ => ValueTier::P2,
             });
+            let verifier_id = format!("retester:{}", ctx.worker_name);
             let _ = ctx.storage.update_finding_verification(
                 r.finding_id,
                 &FindingVerificationUpdate {
@@ -3272,7 +3368,7 @@ fn exec_submit_retest(ctx: &ToolContext, input: &Value) -> (String, bool) {
                     liveness,
                     value_tier,
                     domain: None,
-                    verifier_id: format!("retester:{}", ctx.worker_name),
+                    verifier_id: verifier_id.clone(),
                     proof_traffic_id,
                     valuation,
                     lineage_patch: Some(json!({
@@ -3284,6 +3380,17 @@ fn exec_submit_retest(ctx: &ToolContext, input: &Value) -> (String, bool) {
                     emit_verified_notification: liveness == FindingLiveness::Live,
                 },
             );
+            if let Some(ref bus) = ctx.events {
+                let _ = bus.send(ServerEvent::FindingVerified {
+                    finding_id: r.finding_id,
+                    task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+                    stage: stage.as_str().into(),
+                    liveness: liveness.as_str().into(),
+                    value_tier: value_tier.as_str().into(),
+                    verifier_id,
+                    ts: Storage::now_ts(),
+                });
+            }
 
             // Stage 5 in-loop evolution: if Retester distilled a valid YAML verifier draft, propose it!
             let mut proposal_id: Option<i64> = None;
@@ -3680,6 +3787,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: "retester".into(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: Mutex::new(String::new()),
+            last_child_traces: Mutex::new(Vec::new()),
             cancel_rx: c_rx.clone(),
         };
 

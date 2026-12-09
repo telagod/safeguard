@@ -1,3 +1,5 @@
+import { AgentRecord } from "../types";
+
 export function formatTimeAgo(tsSecs: number): string {
   if (!tsSecs) return "—";
   const now = Math.floor(Date.now() / 1000);
@@ -622,6 +624,27 @@ export function formatReadableAction(act: {
       subline: preview && preview !== rawSummary ? preview : "",
     };
   }
+  if (kind === "handoff_start" || kind === "handoff_done") {
+    return {
+      badge: kind === "handoff_start" ? "专家委派 · 启动" : "专家委派 · 返回",
+      headline: rawSummary || preview || "Agent 间委派联动",
+      subline: preview && preview !== rawSummary ? preview : "",
+    };
+  }
+  if (kind === "verification") {
+    return {
+      badge: "Stage 2 验活",
+      headline: rawSummary || "执行确定性凭据/服务验活",
+      subline: preview && preview !== rawSummary ? preview : "",
+    };
+  }
+  if (kind === "planner_idle") {
+    return {
+      badge: "调度空转提醒",
+      headline: rawSummary || "Planner 未生成新意图",
+      subline: "",
+    };
+  }
   if (kind === "assistant") {
     const cleanText = stripMarkdownNoise(act.detail || act.summary || "");
     const isTurnOnly = /^turn\s+\d+$/i.test(cleanText) || /^turn\s+\d+$/i.test(rawSummary);
@@ -703,6 +726,9 @@ export interface CondensedActivityStep<T> {
   headline: string;
   isError: boolean;
   ts: number;
+  durationMs: number;
+  spanId?: string;
+  agentKey?: string;
   primaryStep: T;
   callInput?: string;
 }
@@ -710,7 +736,8 @@ export interface CondensedActivityStep<T> {
 /**
  * Condense raw execution logs for clean human display:
  * 1) Filters out empty `turn N` assistant bookkeeping rows.
- * 2) Merges adjacent `tool_use` + `tool_result` for the same tool into ONE concise step.
+ * 2) Pairs `tool_use` + `tool_result` (or `handoff_start` + `handoff_done`) by `span_id`
+ *    when present, or adjacent matching tool fallback, preserving `duration_ms`.
  */
 export function condenseActivitySteps<
   T extends {
@@ -720,12 +747,17 @@ export function condenseActivitySteps<
     summary: string;
     detail?: string;
     is_error?: boolean;
+    span_id?: string;
+    agent_key?: string;
+    duration_ms?: number;
     created_at: number;
   }
 >(items: T[], groupKey: string): Array<CondensedActivityStep<T>> {
   const out: Array<CondensedActivityStep<T>> = [];
+  const consumed = new Set<number>();
 
   for (let i = 0; i < items.length; i++) {
+    if (consumed.has(i)) continue;
     const cur = items[i];
     const kind = (cur.kind || "").trim();
     const sumTrim = (cur.summary || "").trim();
@@ -740,10 +772,28 @@ export function condenseActivitySteps<
       continue;
     }
 
-    // Merge paired tool_use + tool_result for the same tool into ONE crisp row
-    if (kind === "tool_use" && i + 1 < items.length) {
-      const next = items[i + 1];
-      if (next.kind === "tool_result" && next.tool === cur.tool) {
+    if (kind === "tool_use" || kind === "handoff_start") {
+      const expectedPairKind = kind === "tool_use" ? "tool_result" : "handoff_done";
+      let matchIdx = -1;
+      if (cur.span_id) {
+        for (let j = i + 1; j < Math.min(items.length, i + 24); j++) {
+          if (consumed.has(j)) continue;
+          const cand = items[j];
+          if (cand.kind === expectedPairKind && cand.span_id === cur.span_id) {
+            matchIdx = j;
+            break;
+          }
+        }
+      }
+      if (matchIdx < 0 && i + 1 < items.length && !consumed.has(i + 1)) {
+        const next = items[i + 1];
+        if (next.kind === expectedPairKind && next.tool === cur.tool) {
+          matchIdx = i + 1;
+        }
+      }
+      if (matchIdx >= 0) {
+        const next = items[matchIdx];
+        consumed.add(matchIdx);
         const readable = formatReadableAction({
           ...next,
           callInput: cur.detail || cur.summary,
@@ -754,10 +804,12 @@ export function condenseActivitySteps<
           headline: readable.headline,
           isError: Boolean(next.is_error || cur.is_error),
           ts: Number(next.created_at || cur.created_at || 0),
+          durationMs: Number(next.duration_ms ?? cur.duration_ms ?? 0),
+          spanId: next.span_id || cur.span_id,
+          agentKey: next.agent_key || cur.agent_key,
           primaryStep: next,
           callInput: cur.detail,
         });
-        i += 1;
         continue;
       }
     }
@@ -769,6 +821,9 @@ export function condenseActivitySteps<
       headline: readable.headline,
       isError: Boolean(cur.is_error),
       ts: Number(cur.created_at || 0),
+      durationMs: Number(cur.duration_ms ?? 0),
+      spanId: cur.span_id,
+      agentKey: cur.agent_key,
       primaryStep: cur,
     });
   }
@@ -782,6 +837,9 @@ export function condenseActivitySteps<
       headline: "正在分析当前态势并决策下一步动作...",
       isError: false,
       ts: Number(last.created_at || 0),
+      durationMs: Number(last.duration_ms ?? 0),
+      spanId: last.span_id,
+      agentKey: last.agent_key,
       primaryStep: last,
     });
   }
@@ -789,12 +847,133 @@ export function condenseActivitySteps<
   return out;
 }
 
+export interface ParsedWorkerIdentity {
+  raw: string;
+  slotId: string;
+  personaKey: string;
+  displaySlot: string;
+  personaName: string;
+  avatar: string;
+  color: string;
+  isPlanner: boolean;
+  isVerifier: boolean;
+  isRetester: boolean;
+  isOperator: boolean;
+}
+
+const SLOT_COLORS = ["emerald", "cyan", "indigo", "amber", "violet", "rose"];
+
+function pickSlotColor(slotId: string): string {
+  const s = slotId.toLowerCase();
+  if (s === "planner") return "amber";
+  if (s === "verifier") return "emerald";
+  if (s === "retester") return "cyan";
+  if (s.startsWith("worker-")) {
+    const n = Number.parseInt(s.slice(7), 10);
+    if (Number.isFinite(n) && n > 0) {
+      return SLOT_COLORS[(n - 1) % SLOT_COLORS.length];
+    }
+  }
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return SLOT_COLORS[h % SLOT_COLORS.length];
+}
+
+export function parseWorkerIdentity(
+  rawWorker: string,
+  agentKeyHint?: string,
+  agents?: AgentRecord[]
+): ParsedWorkerIdentity {
+  const raw = (rawWorker || "worker").trim() || "worker";
+  const lower = raw.toLowerCase();
+
+  let slotId = raw;
+  let personaKey = (agentKeyHint || "").trim();
+
+  if (lower === "planner") {
+    slotId = "planner";
+    personaKey = personaKey || "planner";
+  } else if (lower === "verifier") {
+    slotId = "verifier";
+    personaKey = personaKey || "verifier";
+  } else if (lower === "retester" || lower.startsWith("retester-")) {
+    slotId = "retester";
+    personaKey = personaKey || "retester";
+  } else if (lower === "operator") {
+    slotId = "operator";
+    personaKey = "operator";
+  } else if (raw.includes("@")) {
+    const [slotPart, personaPart] = raw.split("@", 2);
+    slotId = slotPart.trim() || "worker";
+    personaKey = personaKey || personaPart.trim() || "worker";
+  } else {
+    slotId = raw;
+    if (!personaKey) {
+      personaKey = lower.startsWith("worker") ? "worker" : raw;
+    }
+  }
+
+  const isPlanner = slotId === "planner";
+  const isVerifier = slotId === "verifier";
+  const isRetester = slotId === "retester";
+  const isOperator = slotId === "operator";
+
+  const matchedAgent = agents?.find(
+    (a) => a.key.toLowerCase() === personaKey.toLowerCase()
+  );
+
+  const displaySlot = isPlanner
+    ? "Planner"
+    : isVerifier
+    ? "Verifier"
+    : isRetester
+    ? "Retester"
+    : isOperator
+    ? "Operator"
+    : slotId;
+
+  const fallbackPersonaName = isPlanner
+    ? "编排中枢"
+    : isVerifier
+    ? "Stage 2 验活引擎"
+    : isRetester
+    ? "漏洞复测专家"
+    : isOperator
+    ? "操作员"
+    : personaKey === "worker" || personaKey === "agent"
+    ? "通用排查员"
+    : personaKey;
+
+  const personaName = matchedAgent?.name || fallbackPersonaName;
+  const avatar =
+    matchedAgent?.avatar ||
+    (isPlanner ? "compass" : isVerifier ? "shield" : isRetester ? "zap" : "cpu");
+  const color = matchedAgent?.color || pickSlotColor(slotId);
+
+  return {
+    raw,
+    slotId,
+    personaKey,
+    displaySlot,
+    personaName,
+    avatar,
+    color,
+    isPlanner,
+    isVerifier,
+    isRetester,
+    isOperator,
+  };
+}
+
 export function workerOrderWeight(name: string): number {
-  if (name === "planner") return 0;
-  if (name.startsWith("worker-")) {
-    const n = Number.parseInt(name.slice(7), 10);
+  const slot = (name || "").trim().split("@", 1)[0].toLowerCase();
+  if (slot === "planner") return 0;
+  if (slot.startsWith("worker-")) {
+    const n = Number.parseInt(slot.slice(7), 10);
     return Number.isFinite(n) ? 1 + n : 50;
   }
+  if (slot === "verifier") return 80;
+  if (slot === "retester") return 81;
   return 100;
 }
 
@@ -839,8 +1018,11 @@ const WORKER_PALETTE: Array<{ dot: string; badge: string; borderLeft: string }> 
 ];
 
 export function getWorkerAccent(worker: string): WorkerAccent {
-  const w = (worker || "agent").trim().toLowerCase();
-  if (w === "planner") {
+  const slot = (worker || "agent").trim().split("@", 1)[0].toLowerCase();
+  const persona = (worker || "").includes("@")
+    ? worker.split("@", 2)[1].trim()
+    : "";
+  if (slot === "planner") {
     return {
       dot: "bg-amber-500",
       badge: "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30",
@@ -848,27 +1030,31 @@ export function getWorkerAccent(worker: string): WorkerAccent {
       roleLabel: "编排中枢",
     };
   }
-  if (w === "retester" || w === "verifier") {
+  if (slot === "retester" || slot === "verifier" || slot.startsWith("retester-")) {
     return {
       dot: "bg-cyan-500",
       badge: "bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
       borderLeft: "border-l-cyan-500",
-      roleLabel: "验活复测",
+      roleLabel: slot === "verifier" ? "Stage 2 验活" : "Stage 3 复测",
     };
   }
   let idx = 0;
-  if (w.startsWith("worker-")) {
-    const n = Number.parseInt(w.slice(7), 10);
+  if (slot.startsWith("worker-")) {
+    const n = Number.parseInt(slot.slice(7), 10);
     if (Number.isFinite(n) && n > 0) idx = (n - 1) % WORKER_PALETTE.length;
   } else {
     let hash = 0;
-    for (let i = 0; i < w.length; i++) hash = (hash * 31 + w.charCodeAt(i)) >>> 0;
+    for (let i = 0; i < slot.length; i++) hash = (hash * 31 + slot.charCodeAt(i)) >>> 0;
     idx = hash % WORKER_PALETTE.length;
   }
   const p = WORKER_PALETTE[idx];
   return {
     ...p,
-    roleLabel: w.startsWith("worker") ? "执行节点" : "专家 Agent",
+    roleLabel: persona
+      ? persona
+      : slot.startsWith("worker")
+      ? "执行节点"
+      : "专家 Agent",
   };
 }
 

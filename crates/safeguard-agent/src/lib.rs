@@ -320,7 +320,7 @@ mod tests {
         let dir = temp_dir("phase2_agent");
         let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
         let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
 
         // Test MCP HTTP + SSE
         let srv_http = st
@@ -516,6 +516,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: std::sync::Mutex::new(String::new()),
+            last_child_traces: std::sync::Mutex::new(Vec::new()),
             cancel_rx: c_rx,
         });
         let (msg, is_err) = tools::execute_tool(
@@ -743,6 +748,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: std::sync::Mutex::new(String::new()),
+            last_child_traces: std::sync::Mutex::new(Vec::new()),
             cancel_rx: c_rx.clone(),
         });
 
@@ -781,6 +791,7 @@ mod tests {
             input_tokens: 500,
             output_tokens: 500,
             cache_read_tokens: 0,
+            ..Default::default()
         })
         .unwrap();
         st.update_task_metadata(task.id, None, None, None, None, None, Some(800), None)
@@ -847,6 +858,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: std::sync::Mutex::new(String::new()),
+            last_child_traces: std::sync::Mutex::new(Vec::new()),
             cancel_rx,
         })
     }
@@ -1256,6 +1272,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: std::sync::Mutex::new(String::new()),
+            last_child_traces: std::sync::Mutex::new(Vec::new()),
             cancel_rx: c_rx,
         });
         let (out, err) =
@@ -1648,6 +1669,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: Mutex::new(String::new()),
+            last_child_traces: Mutex::new(Vec::new()),
             cancel_rx: cancel_rx.clone(),
         });
         let prov: DynProvider = Arc::new(SneakyToolLlm {
@@ -1717,6 +1743,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: Mutex::new(String::new()),
+            last_child_traces: Mutex::new(Vec::new()),
             cancel_rx,
         });
         let (out, is_err) = tools::execute_tool(
@@ -1820,6 +1851,8 @@ mod tests {
                 extra_context: String::new(),
                 finding_ids: Vec::new(),
                 task_id: 0,
+                owner_node_id: None,
+                parent_span_id: String::new(),
                 conversation_id: None,
                 live_steps: None,
                 delegation_depth: 0,
@@ -1838,6 +1871,8 @@ mod tests {
                 extra_context: String::new(),
                 finding_ids: Vec::new(),
                 task_id: 0,
+                owner_node_id: None,
+                parent_span_id: String::new(),
                 conversation_id: None,
                 live_steps: None,
                 delegation_depth: 2,
@@ -1879,6 +1914,11 @@ mod tests {
             conversation_id: Some(901),
             live_steps: Some(live_steps.clone()),
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: std::sync::Mutex::new(String::new()),
+            last_child_traces: std::sync::Mutex::new(Vec::new()),
             cancel_rx: c_rx.clone(),
         });
 
@@ -1997,6 +2037,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: std::sync::Mutex::new(String::new()),
+            last_child_traces: std::sync::Mutex::new(Vec::new()),
             cancel_rx: c_rx,
         });
 
@@ -2127,6 +2172,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: std::sync::Mutex::new(String::new()),
+            last_child_traces: std::sync::Mutex::new(Vec::new()),
             cancel_rx: c_rx,
         });
 
@@ -2195,6 +2245,217 @@ mod tests {
         .await;
         assert!(save_is_err);
         assert!(save_err_out.contains("拒绝保存占位脚本"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn run_agent_loop_preserves_nested_delegation_children_and_steer_id() {
+        let dir = temp_dir("delegation_children_and_steer");
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+        let (ev_tx, _) = tokio::sync::broadcast::channel(128);
+        let engine = Arc::new(ExplorationEngine::new(
+            st.clone(),
+            guard.clone(),
+            dir.clone(),
+            dir.join("skills"),
+            Some(ev_tx.clone()),
+        ));
+        engine.bind_weak();
+
+        struct ChildDelegationLlm {
+            parent_turn: std::sync::atomic::AtomicUsize,
+        }
+        impl LlmProvider for ChildDelegationLlm {
+            fn complete<'a>(&'a self, req: &'a LlmRequest) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    if req.system.contains("漏洞复测专家") {
+                        return Ok(LlmResponse {
+                            message: Message {
+                                role: Role::Assistant,
+                                blocks: vec![ContentBlock::ToolUse {
+                                    id: "sub_call_1".into(),
+                                    name: "list_skills".into(),
+                                    input: json!({}),
+                                }],
+                            },
+                            usage: Usage::default(),
+                            stop_reason: "tool_use".into(),
+                        });
+                    }
+                    let t = self.parent_turn.fetch_add(1, Ordering::SeqCst);
+                    if t == 0 {
+                        Ok(LlmResponse {
+                            message: Message {
+                                role: Role::Assistant,
+                                blocks: vec![ContentBlock::ToolUse {
+                                    id: "par_call_0".into(),
+                                    name: "delegate_parallel".into(),
+                                    input: json!({
+                                        "tasks": [
+                                            { "agent_key": "retester", "task": "branch-a" },
+                                            { "agent_key": "retester", "task": "branch-b" }
+                                        ]
+                                    }),
+                                }],
+                            },
+                            usage: Usage::default(),
+                            stop_reason: "tool_use".into(),
+                        })
+                    } else {
+                        Ok(LlmResponse {
+                            message: Message::assistant_text("aggregated"),
+                            usage: Usage::default(),
+                            stop_reason: "stop".into(),
+                        })
+                    }
+                })
+            }
+        }
+
+        // Sub-provider returns text on turn 2 when tool results are present
+        struct TwoTurnSubLlm {
+            parent_turn: std::sync::atomic::AtomicUsize,
+        }
+        impl LlmProvider for TwoTurnSubLlm {
+            fn complete<'a>(&'a self, req: &'a LlmRequest) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    let has_tool_result = req.messages.iter().any(|m| {
+                        m.blocks.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+                    });
+                    if req.system.contains("漏洞复测专家") || req.system.contains("Retester") {
+                        if !has_tool_result {
+                            return Ok(LlmResponse {
+                                message: Message {
+                                    role: Role::Assistant,
+                                    blocks: vec![ContentBlock::ToolUse {
+                                        id: format!("sub_{}", runner::next_span_id("c")),
+                                        name: "list_skills".into(),
+                                        input: json!({}),
+                                    }],
+                                },
+                                usage: Usage::default(),
+                                stop_reason: "tool_use".into(),
+                            });
+                        }
+                        return Ok(LlmResponse {
+                            message: Message::assistant_text("child done"),
+                            usage: Usage::default(),
+                            stop_reason: "stop".into(),
+                        });
+                    }
+                    let t = self.parent_turn.fetch_add(1, Ordering::SeqCst);
+                    if t == 0 {
+                        Ok(LlmResponse {
+                            message: Message {
+                                role: Role::Assistant,
+                                blocks: vec![ContentBlock::ToolUse {
+                                    id: "par_call_0".into(),
+                                    name: "delegate_parallel".into(),
+                                    input: json!({
+                                        "tasks": [
+                                            { "agent_key": "retester", "task": "branch-a" },
+                                            { "agent_key": "retester", "task": "branch-b" }
+                                        ]
+                                    }),
+                                }],
+                            },
+                            usage: Usage::default(),
+                            stop_reason: "tool_use".into(),
+                        })
+                    } else {
+                        Ok(LlmResponse {
+                            message: Message::assistant_text("parent aggregated"),
+                            usage: Usage::default(),
+                            stop_reason: "stop".into(),
+                        })
+                    }
+                })
+            }
+        }
+        let _ = ChildDelegationLlm {
+            parent_turn: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let prov: DynProvider = Arc::new(TwoTurnSubLlm {
+            parent_turn: std::sync::atomic::AtomicUsize::new(0),
+        });
+        engine.set_provider(Some(prov.clone()));
+
+        let procs = Arc::new(process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(shell::ShellManager::with_processes(procs.clone()));
+        let (_c_tx, c_rx) = tokio::sync::watch::channel(false);
+        let live_steps = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ctx = Arc::new(tools::ToolContext {
+            storage: st.clone(),
+            guard: guard.clone(),
+            shells,
+            processes: procs,
+            http_client: reqwest::Client::new(),
+            task_id: 0,
+            owner_node_id: None,
+            worker_name: "dispatcher".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(std::sync::Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: Some(ev_tx),
+            counters: std::sync::Mutex::new(tools::RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: Some(engine.clone()),
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            verifier: None,
+            conversation_id: Some(707),
+            live_steps: Some(live_steps.clone()),
+            delegation_depth: 0,
+            agent_key: "dispatcher".into(),
+            agent_name: "Dispatcher".into(),
+            parent_span_id: String::new(),
+            active_call_id: std::sync::Mutex::new(String::new()),
+            last_child_traces: std::sync::Mutex::new(Vec::new()),
+            cancel_rx: c_rx.clone(),
+        });
+
+        let tools = vec![safeguard_llm::ToolDef {
+            name: "delegate_parallel".into(),
+            description: "parallel".into(),
+            parameters: json!({"type":"object"}),
+        }];
+        let rep = runner::run_agent_loop_with_messages(
+            prov,
+            "sys".into(),
+            vec![safeguard_llm::Message::user("run parallel")],
+            tools,
+            ctx,
+            runner::RunOptions {
+                max_turns: 4,
+                mode: runner::RunMode::InteractiveChat,
+                conversation_id: Some(707),
+                live_steps: Some(live_steps.clone()),
+                ..Default::default()
+            },
+            None,
+            c_rx,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(rep.final_text, "parent aggregated");
+        assert_eq!(rep.tool_traces.len(), 1);
+        let par_trace = &rep.tool_traces[0];
+        assert_eq!(par_trace.tool, "delegate_parallel");
+        assert_eq!(par_trace.children.len(), 2);
+        assert_eq!(par_trace.children[0].tool, "handoff");
+        assert_eq!(par_trace.children[1].tool, "handoff");
+        assert_ne!(par_trace.children[0].span_id, par_trace.children[1].span_id);
+        assert!(!par_trace.children[0].children.is_empty());
+        assert_eq!(par_trace.children[0].children[0].tool, "list_skills");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

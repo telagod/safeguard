@@ -84,6 +84,34 @@ pub struct PlannerStateSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct WorkerTelemetrySummary {
+    pub worker: String,
+    pub agent_key: String,
+    pub step_count: usize,
+    pub error_count: usize,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub total_duration_ms: u64,
+    pub first_ts: i64,
+    pub last_ts: i64,
+    pub latest_node_id: Option<i64>,
+    pub latest_tool: String,
+    pub latest_kind: String,
+    pub latest_summary: String,
+    pub has_anomaly: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NodeAnchorBrief {
+    pub node_id: i64,
+    pub asset_id: i64,
+    pub host: String,
+    pub port: u16,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct GraphOverview {
     pub task: Task,
     pub round_no: i64,
@@ -96,9 +124,12 @@ pub struct GraphOverview {
     pub hints: Vec<ExplorationNode>,
     pub digests: Vec<ExplorationNode>,
     pub edges: Vec<ExplorationEdge>,
+    pub anchors: Vec<NodeAnchorBrief>,
+    pub worker_summaries: Vec<WorkerTelemetrySummary>,
+    pub planner_stats: Option<PlannerStateSnapshot>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NewActivity {
     pub task_id: i64,
     pub node_id: Option<i64>,
@@ -111,6 +142,11 @@ pub struct NewActivity {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
+    pub span_id: String,
+    pub parent_span_id: String,
+    pub agent_key: String,
+    pub duration_ms: u64,
+    pub meta: serde_json::Value,
 }
 
 #[derive(Debug, Clone)]
@@ -1178,12 +1214,18 @@ impl Storage {
         Ok(scored)
     }
 
+    pub fn list_node_anchor_assets(&self, node_id: i64) -> Result<Vec<Asset>> {
+        let ids = self.list_intent_anchor_ids(node_id)?;
+        self.get_assets_by_ids(&ids)
+    }
+
     pub fn graph_overview(&self, task_id: i64) -> Result<GraphOverview> {
         let task = self
             .get_task(task_id)?
             .ok_or_else(|| StorageError::NotFound(format!("task {task_id} not found")))?;
         let coverage = self.task_coverage(task_id)?;
         let constraints = self.list_task_constraints(task_id)?;
+        let planner_stats = self.planner_state_snapshot(task_id).ok();
 
         self.with_reader(|conn| {
             let mut stmt_nodes = conn.prepare_cached(
@@ -1194,19 +1236,9 @@ impl Storage {
                 .query_map([task_id], scan_node_row)?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
 
-            let mut stmt_edges = conn.prepare_cached(
-                "SELECT task_id, src_id, dst_id, rel FROM exploration_edges WHERE task_id = ?1",
-            )?;
-            let edges: Vec<ExplorationEdge> = stmt_edges
-                .query_map([task_id], |r| {
-                    Ok(ExplorationEdge {
-                        task_id: r.get(0)?,
-                        src_id: r.get(1)?,
-                        dst_id: r.get(2)?,
-                        rel: r.get(3)?,
-                    })
-                })?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let edges = load_task_edges_conn(conn, task_id)?;
+            let anchors = load_task_anchors_conn(conn, task_id)?;
+            let worker_summaries = compute_worker_summaries_conn(conn, task_id)?;
 
             let mut goals = Vec::new();
             let mut intents = Vec::new();
@@ -1239,6 +1271,9 @@ impl Storage {
                 hints,
                 digests,
                 edges,
+                anchors,
+                worker_summaries,
+                planner_stats,
             })
         })
     }
@@ -1253,6 +1288,7 @@ impl Storage {
             .ok_or_else(|| StorageError::NotFound(format!("task {task_id} not found")))?;
         let coverage = self.task_coverage(task_id)?;
         let constraints = self.list_task_constraints(task_id)?;
+        let planner_stats = self.planner_state_snapshot(task_id).ok();
         let ilim = intent_limit.clamp(10, 200) as i64;
 
         self.with_reader(|conn| {
@@ -1277,6 +1313,54 @@ impl Storage {
                 .query_map(params![task_id, ilim], scan_node_brief_row)?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
 
+            let mut stmt_facts = conn.prepare_cached(
+                "SELECT id, task_id, kind, state, priority, summary, owner, cold_since_round, created_at, updated_at
+                 FROM exploration_nodes
+                 WHERE task_id = ?1 AND kind = 'fact' AND state != 'deleted'
+                 ORDER BY id DESC
+                 LIMIT 100",
+            )?;
+            let mut facts: Vec<ExplorationNode> = stmt_facts
+                .query_map([task_id], scan_node_brief_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            facts.reverse();
+
+            let mut stmt_findings = conn.prepare_cached(
+                "SELECT id, task_id, kind, state, priority, summary, owner, cold_since_round, created_at, updated_at
+                 FROM exploration_nodes
+                 WHERE task_id = ?1 AND kind = 'finding' AND state != 'deleted'
+                 ORDER BY id ASC",
+            )?;
+            let findings: Vec<ExplorationNode> = stmt_findings
+                .query_map([task_id], scan_node_brief_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+
+            let mut stmt_hints = conn.prepare_cached(
+                "SELECT id, task_id, kind, state, priority, summary, owner, cold_since_round, created_at, updated_at
+                 FROM exploration_nodes
+                 WHERE task_id = ?1 AND kind = 'hint' AND state != 'deleted'
+                 ORDER BY id ASC",
+            )?;
+            let hints: Vec<ExplorationNode> = stmt_hints
+                .query_map([task_id], scan_node_brief_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+
+            let mut stmt_digests = conn.prepare_cached(
+                "SELECT id, task_id, kind, state, priority, summary, owner, cold_since_round, created_at, updated_at
+                 FROM exploration_nodes
+                 WHERE task_id = ?1 AND kind = 'digest' AND state != 'deleted'
+                 ORDER BY id DESC
+                 LIMIT 20",
+            )?;
+            let mut digests: Vec<ExplorationNode> = stmt_digests
+                .query_map([task_id], scan_node_brief_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            digests.reverse();
+
+            let edges = load_task_edges_conn(conn, task_id)?;
+            let anchors = load_task_anchors_conn(conn, task_id)?;
+            let worker_summaries = compute_worker_summaries_conn(conn, task_id)?;
+
             Ok(GraphOverview {
                 round_no: task.round_no,
                 task,
@@ -1284,11 +1368,14 @@ impl Storage {
                 constraints,
                 goals,
                 intents,
-                facts: Vec::new(),
-                findings: Vec::new(),
-                hints: Vec::new(),
-                digests: Vec::new(),
-                edges: Vec::new(),
+                facts,
+                findings,
+                hints,
+                digests,
+                edges,
+                anchors,
+                worker_summaries,
+                planner_stats,
             })
         })
     }
@@ -1659,6 +1746,12 @@ impl Storage {
     pub fn record_activity(&self, ev: &NewActivity) -> Result<ActivityEvent> {
         let now = Self::now_ts();
         let detail_bytes = ev.detail.as_bytes();
+        let meta_val = if ev.meta.is_null() {
+            serde_json::json!({})
+        } else {
+            ev.meta.clone()
+        };
+        let meta_str = serde_json::to_string(&meta_val).unwrap_or_else(|_| "{}".to_string());
         self.with_writer(|conn| {
             let tx = conn.transaction()?;
             let (inline, blob_hash): (Option<&str>, Option<Vec<u8>>) =
@@ -1672,8 +1765,9 @@ impl Storage {
             tx.execute(
                 "INSERT INTO activity(
                     task_id, node_id, worker, kind, tool, is_error, summary,
-                    detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens,
+                    span_id, parent_span_id, agent_key, duration_ms, meta_json, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     ev.task_id,
                     ev.node_id,
@@ -1687,6 +1781,11 @@ impl Storage {
                     ev.input_tokens,
                     ev.output_tokens,
                     ev.cache_read_tokens,
+                    ev.span_id,
+                    ev.parent_span_id,
+                    ev.agent_key,
+                    ev.duration_ms as i64,
+                    meta_str,
                     now
                 ],
             )?;
@@ -1710,6 +1809,11 @@ impl Storage {
                 input_tokens: ev.input_tokens,
                 output_tokens: ev.output_tokens,
                 cache_read_tokens: ev.cache_read_tokens,
+                span_id: ev.span_id.clone(),
+                parent_span_id: ev.parent_span_id.clone(),
+                agent_key: ev.agent_key.clone(),
+                duration_ms: ev.duration_ms,
+                meta: meta_val,
                 created_at: now,
             })
         })
@@ -1720,7 +1824,8 @@ impl Storage {
         self.with_reader(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
-                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at
+                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at,
+                        span_id, parent_span_id, agent_key, duration_ms, meta_json
                  FROM activity WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![task_id, lim], |r| self.scan_activity_row(r))?;
@@ -1735,36 +1840,59 @@ impl Storage {
         after_id: Option<i64>,
         limit: usize,
     ) -> Result<Vec<ActivityEvent>> {
-        let lim = limit.clamp(1, 200) as i64;
+        self.list_activity_brief_window(task_id, after_id, None, limit)
+    }
+
+    pub fn list_activity_brief_window(
+        &self,
+        task_id: i64,
+        after_id: Option<i64>,
+        before_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<ActivityEvent>> {
+        let lim = limit.clamp(1, 300) as i64;
         self.with_reader(|conn| {
-            let mut stmt = if after_id.is_some() {
-                conn.prepare_cached(
+            let rows = if let Some(aid) = after_id {
+                let mut stmt = conn.prepare_cached(
                     "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
                             substr(COALESCE(detail_inline, ''), 1, 320),
                             CASE WHEN detail_blob IS NOT NULL THEN 1 ELSE 0 END,
-                            input_tokens, output_tokens, cache_read_tokens, created_at
+                            input_tokens, output_tokens, cache_read_tokens, created_at,
+                            span_id, parent_span_id, agent_key, duration_ms, meta_json
                      FROM activity
                      WHERE task_id = ?1 AND id > ?2
                      ORDER BY id DESC LIMIT ?3",
-                )?
-            } else {
-                conn.prepare_cached(
+                )?;
+                stmt.query_map(params![task_id, aid, lim], scan_activity_brief_row)?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+            } else if let Some(bid) = before_id {
+                let mut stmt = conn.prepare_cached(
                     "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
                             substr(COALESCE(detail_inline, ''), 1, 320),
                             CASE WHEN detail_blob IS NOT NULL THEN 1 ELSE 0 END,
-                            input_tokens, output_tokens, cache_read_tokens, created_at
+                            input_tokens, output_tokens, cache_read_tokens, created_at,
+                            span_id, parent_span_id, agent_key, duration_ms, meta_json
+                     FROM activity
+                     WHERE task_id = ?1 AND id < ?2
+                     ORDER BY id DESC LIMIT ?3",
+                )?;
+                stmt.query_map(params![task_id, bid, lim], scan_activity_brief_row)?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+            } else {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
+                            substr(COALESCE(detail_inline, ''), 1, 320),
+                            CASE WHEN detail_blob IS NOT NULL THEN 1 ELSE 0 END,
+                            input_tokens, output_tokens, cache_read_tokens, created_at,
+                            span_id, parent_span_id, agent_key, duration_ms, meta_json
                      FROM activity
                      WHERE task_id = ?1
                      ORDER BY id DESC LIMIT ?2",
-                )?
-            };
-            let rows = if let Some(aid) = after_id {
-                stmt.query_map(params![task_id, aid, lim], scan_activity_brief_row)?
-            } else {
+                )?;
                 stmt.query_map(params![task_id, lim], scan_activity_brief_row)?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
             };
-            rows.collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(Into::into)
+            Ok(rows)
         })
     }
 
@@ -1772,7 +1900,8 @@ impl Storage {
         self.with_reader(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
-                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at
+                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at,
+                        span_id, parent_span_id, agent_key, duration_ms, meta_json
                  FROM activity WHERE id = ?1 AND task_id = ?2",
             )?;
             stmt.query_row(params![act_id, task_id], |r| self.scan_activity_row(r))
@@ -1794,7 +1923,8 @@ impl Storage {
         self.with_reader(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
-                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at
+                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at,
+                        span_id, parent_span_id, agent_key, duration_ms, meta_json
                  FROM activity
                  WHERE task_id = ?1
                    AND COALESCE(node_id, -2) != ?2
@@ -1821,7 +1951,8 @@ impl Storage {
                 "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
                         substr(COALESCE(detail_inline, ''), 1, 320),
                         CASE WHEN detail_blob IS NOT NULL THEN 1 ELSE 0 END,
-                        input_tokens, output_tokens, cache_read_tokens, created_at
+                        input_tokens, output_tokens, cache_read_tokens, created_at,
+                        span_id, parent_span_id, agent_key, duration_ms, meta_json
                  FROM activity
                  WHERE task_id = ?1 AND node_id = ?2
                  ORDER BY id DESC LIMIT ?3",
@@ -1839,17 +1970,23 @@ impl Storage {
         limit: usize,
     ) -> Result<Vec<ActivityEvent>> {
         let lim = limit.clamp(1, 300) as i64;
+        let slot = worker.split('@').next().unwrap_or(worker);
+        let slot_pat = format!("{slot}@%");
         self.with_reader(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
                         substr(COALESCE(detail_inline, ''), 1, 320),
                         CASE WHEN detail_blob IS NOT NULL THEN 1 ELSE 0 END,
-                        input_tokens, output_tokens, cache_read_tokens, created_at
+                        input_tokens, output_tokens, cache_read_tokens, created_at,
+                        span_id, parent_span_id, agent_key, duration_ms, meta_json
                  FROM activity
-                 WHERE task_id = ?1 AND worker = ?2
-                 ORDER BY id DESC LIMIT ?3",
+                 WHERE task_id = ?1 AND (worker = ?2 OR worker = ?3 OR worker LIKE ?4)
+                 ORDER BY id DESC LIMIT ?5",
             )?;
-            let rows = stmt.query_map(params![task_id, worker, lim], scan_activity_brief_row)?;
+            let rows = stmt.query_map(
+                params![task_id, worker, slot, slot_pat, lim],
+                scan_activity_brief_row,
+            )?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
         })
@@ -1859,7 +1996,8 @@ impl Storage {
         self.with_reader(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, task_id, node_id, worker, kind, tool, is_error, summary,
-                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at
+                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at,
+                        span_id, parent_span_id, agent_key, duration_ms, meta_json
                  FROM activity WHERE task_id = ?1 AND node_id = ?2 ORDER BY id ASC LIMIT 200",
             )?;
             let rows = stmt.query_map(params![task_id, node_id], |r| self.scan_activity_row(r))?;
@@ -2920,6 +3058,8 @@ impl Storage {
         } else {
             String::new()
         };
+        let meta_raw: String = r.get(18).unwrap_or_else(|_| "{}".to_string());
+        let meta = serde_json::from_str(&meta_raw).unwrap_or_else(|_| serde_json::json!({}));
 
         Ok(ActivityEvent {
             id: r.get(0)?,
@@ -2935,8 +3075,193 @@ impl Storage {
             output_tokens: r.get(11)?,
             cache_read_tokens: r.get(12)?,
             created_at: r.get(13)?,
+            span_id: r.get(14).unwrap_or_default(),
+            parent_span_id: r.get(15).unwrap_or_default(),
+            agent_key: r.get(16).unwrap_or_default(),
+            duration_ms: r.get::<_, i64>(17).unwrap_or(0).max(0) as u64,
+            meta,
         })
     }
+}
+
+fn load_task_edges_conn(conn: &Connection, task_id: i64) -> Result<Vec<ExplorationEdge>> {
+    let mut stmt_edges = conn.prepare_cached(
+        "SELECT task_id, src_id, dst_id, rel FROM exploration_edges WHERE task_id = ?1",
+    )?;
+    let rows = stmt_edges.query_map([task_id], |r| {
+        Ok(ExplorationEdge {
+            task_id: r.get(0)?,
+            src_id: r.get(1)?,
+            dst_id: r.get(2)?,
+            rel: r.get(3)?,
+        })
+    })?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
+fn load_task_anchors_conn(conn: &Connection, task_id: i64) -> Result<Vec<NodeAnchorBrief>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT ea.node_id, a.id, a.host, a.port, a.category
+         FROM exploration_anchors ea
+         INNER JOIN exploration_nodes n ON n.id = ea.node_id
+         INNER JOIN assets a ON a.id = ea.asset_id
+         WHERE n.task_id = ?1 AND n.state != 'deleted'
+         ORDER BY ea.node_id ASC, a.id ASC",
+    )?;
+    let rows = stmt.query_map([task_id], |r| {
+        Ok(NodeAnchorBrief {
+            node_id: r.get(0)?,
+            asset_id: r.get(1)?,
+            host: r.get(2)?,
+            port: r.get::<_, i64>(3)?.clamp(0, 65535) as u16,
+            category: r.get(4)?,
+        })
+    })?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
+fn compute_worker_summaries_conn(
+    conn: &Connection,
+    task_id: i64,
+) -> Result<Vec<WorkerTelemetrySummary>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT node_id, worker, kind, tool, is_error, summary,
+                input_tokens, output_tokens, cache_read_tokens,
+                agent_key, duration_ms, meta_json, created_at
+         FROM activity
+         WHERE task_id = ?1 AND worker != '' AND worker != 'operator'
+         ORDER BY id ASC",
+    )?;
+
+    struct Acc {
+        summary: WorkerTelemetrySummary,
+        pending_tool_use: Option<String>,
+    }
+
+    let mut by_slot: BTreeMap<String, Acc> = BTreeMap::new();
+    let mut rows = stmt.query([task_id])?;
+    while let Some(r) = rows.next()? {
+        let node_id: Option<i64> = r.get(0)?;
+        let raw_worker: String = r.get(1)?;
+        let kind: String = r.get(2)?;
+        let tool: String = r.get(3)?;
+        let is_error = r.get::<_, i64>(4)? != 0;
+        let summary_txt: String = r.get(5)?;
+        let in_tok: i64 = r.get(6)?;
+        let out_tok: i64 = r.get(7)?;
+        let cache_tok: i64 = r.get(8)?;
+        let explicit_ak: String = r.get(9).unwrap_or_default();
+        let dur_ms: u64 = r.get::<_, i64>(10).unwrap_or(0).max(0) as u64;
+        let meta_raw: String = r.get(11).unwrap_or_else(|_| "{}".to_string());
+        let ts: i64 = r.get(12)?;
+
+        let (slot, suffix_ak) = match raw_worker.split_once('@') {
+            Some((s, a)) => (s.trim().to_string(), a.trim().to_string()),
+            None => (raw_worker.trim().to_string(), String::new()),
+        };
+        if slot.is_empty() {
+            continue;
+        }
+        let resolved_ak = if !explicit_ak.trim().is_empty() {
+            explicit_ak.trim().to_string()
+        } else if !suffix_ak.is_empty() {
+            suffix_ak
+        } else if slot == "planner" || slot == "verifier" || slot == "retester" {
+            slot.clone()
+        } else {
+            "worker".to_string()
+        };
+
+        let entry = by_slot.entry(slot.clone()).or_insert_with(|| Acc {
+            summary: WorkerTelemetrySummary {
+                worker: slot,
+                agent_key: resolved_ak.clone(),
+                step_count: 0,
+                error_count: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                total_duration_ms: 0,
+                first_ts: ts,
+                last_ts: ts,
+                latest_node_id: node_id,
+                latest_tool: String::new(),
+                latest_kind: String::new(),
+                latest_summary: String::new(),
+                has_anomaly: false,
+            },
+            pending_tool_use: None,
+        });
+
+        let w = &mut entry.summary;
+        if !resolved_ak.is_empty() && (w.agent_key == "worker" || !explicit_ak.is_empty() || !raw_worker.contains('@')) {
+            w.agent_key = resolved_ak;
+        }
+        w.input_tokens += in_tok;
+        w.output_tokens += out_tok;
+        w.cache_read_tokens += cache_tok;
+        w.total_duration_ms = w.total_duration_ms.saturating_add(dur_ms);
+        if ts > 0 {
+            if w.first_ts == 0 || ts < w.first_ts {
+                w.first_ts = ts;
+            }
+            if ts > w.last_ts {
+                w.last_ts = ts;
+            }
+        }
+        if let Some(nid) = node_id {
+            w.latest_node_id = Some(nid);
+        }
+
+        let is_bare_turn = kind == "assistant"
+            && summary_txt
+                .trim()
+                .strip_prefix("turn ")
+                .is_some_and(|rest| rest.trim().chars().all(|c| c.is_ascii_digit()));
+
+        if kind == "tool_use" {
+            entry.pending_tool_use = Some(tool.clone());
+            w.step_count += 1;
+        } else if kind == "tool_result" {
+            let paired = entry
+                .pending_tool_use
+                .take()
+                .is_some_and(|prev_t| prev_t == tool);
+            if !paired {
+                w.step_count += 1;
+            }
+            if is_error {
+                w.error_count += 1;
+            }
+        } else if kind != "steer_queued" && !is_bare_turn {
+            entry.pending_tool_use = None;
+            w.step_count += 1;
+            if is_error {
+                w.error_count += 1;
+            }
+        } else if is_error {
+            w.error_count += 1;
+        }
+
+        if kind != "steer_queued" && !is_bare_turn {
+            w.latest_tool = tool;
+            w.latest_kind = kind;
+            w.latest_summary = summary_txt.clone();
+        }
+
+        if meta_raw.contains("\"anomaly\"")
+            || (w.worker == "planner"
+                && (summary_txt.contains("0 个意图")
+                    || summary_txt.contains("空转")
+                    || summary_txt.contains("暂无可执行意图")))
+        {
+            w.has_anomaly = true;
+        }
+    }
+
+    Ok(by_slot.into_values().map(|a| a.summary).collect())
 }
 
 pub(crate) const TASK_SELECT_COLS: &str = "id, title, goal, description, status, round_no, max_workers, timeout_seconds, deadline_at, category_id, llm_profile_id, token_budget, agent_key, created_at, updated_at, archived, archived_at, MAX(last_active_at, updated_at, created_at)";
@@ -3000,6 +3325,8 @@ fn scan_activity_brief_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActivityEv
     } else {
         preview
     };
+    let meta_raw: String = r.get(18).unwrap_or_else(|_| "{}".to_string());
+    let meta = serde_json::from_str(&meta_raw).unwrap_or_else(|_| serde_json::json!({}));
     Ok(ActivityEvent {
         id: r.get(0)?,
         task_id: r.get(1)?,
@@ -3014,6 +3341,11 @@ fn scan_activity_brief_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActivityEv
         output_tokens: r.get(11)?,
         cache_read_tokens: r.get(12)?,
         created_at: r.get(13)?,
+        span_id: r.get(14).unwrap_or_default(),
+        parent_span_id: r.get(15).unwrap_or_default(),
+        agent_key: r.get(16).unwrap_or_default(),
+        duration_ms: r.get::<_, i64>(17).unwrap_or(0).max(0) as u64,
+        meta,
     })
 }
 

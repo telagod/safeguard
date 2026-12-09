@@ -222,7 +222,7 @@ impl CompiledRules {
 pub struct GuardEngine {
     storage: Arc<Storage>,
     compiled: ArcSwap<CompiledRules>,
-    pending: DashMap<i64, oneshot::Sender<bool>>,
+    pending: DashMap<i64, PendingApprovalEntry>,
     audit: Mutex<VecDeque<AuditEntry>>,
     ok_cnt: AtomicU64,
     blocked_cnt: AtomicU64,
@@ -233,6 +233,12 @@ pub struct GuardEngine {
     judge_in_tok: AtomicU64,
     judge_out_tok: AtomicU64,
     events: Option<broadcast::Sender<ServerEvent>>,
+}
+
+struct PendingApprovalEntry {
+    tx: oneshot::Sender<bool>,
+    task_id: Option<i64>,
+    agent_name: String,
 }
 
 impl GuardEngine {
@@ -461,11 +467,21 @@ impl GuardEngine {
                 };
 
                 let (tx, mut rx) = oneshot::channel();
-                self.pending.insert(approval_id, tx);
+                self.pending.insert(
+                    approval_id,
+                    PendingApprovalEntry {
+                        tx,
+                        task_id,
+                        agent_name: agent_name.to_string(),
+                    },
+                );
                 let mut cleanup = PendingDropGuard {
                     pending: &self.pending,
                     storage: &self.storage,
+                    events: self.events.as_ref(),
                     approval_id,
+                    task_id,
+                    agent_name: agent_name.to_string(),
                     armed: true,
                 };
 
@@ -499,14 +515,21 @@ impl GuardEngine {
                         cleanup.armed = false;
                         self.pending.remove(&approval_id);
                         let allow_on_timeout = rule.timeout_action.eq_ignore_ascii_case("allow");
+                        let timeout_status = if allow_on_timeout { "allowed" } else { "timeout" };
                         let transitioned = self
                             .storage
-                            .decide_intercept_approval(
-                                approval_id,
-                                if allow_on_timeout { "allowed" } else { "timeout" },
-                            )
+                            .decide_intercept_approval(approval_id, timeout_status)
                             .unwrap_or(false);
                         if transitioned {
+                            if let Some(bus) = &self.events {
+                                let _ = bus.send(ServerEvent::InterceptResolved {
+                                    approval_id,
+                                    task_id,
+                                    agent_name: agent_name.to_string(),
+                                    status: timeout_status.to_string(),
+                                    ts: Storage::now_ts(),
+                                });
+                            }
                             allow_on_timeout
                         } else {
                             // Operator decided concurrently right at timeout edge; honor channel if delivered.
@@ -533,8 +556,23 @@ impl GuardEngine {
     pub fn decide_pending(&self, approval_id: i64, allow: bool) -> safeguard_storage::Result<bool> {
         let status = if allow { "allowed" } else { "denied" };
         let updated = self.storage.decide_intercept_approval(approval_id, status)?;
-        if let Some((_, tx)) = self.pending.remove(&approval_id) {
-            let _ = tx.send(allow);
+        let entry = self.pending.remove(&approval_id).map(|(_, e)| e);
+        let (task_id, agent_name) = if let Some(e) = entry {
+            let tid = e.task_id;
+            let ak = e.agent_name;
+            let _ = e.tx.send(allow);
+            (tid, ak)
+        } else {
+            (None, String::new())
+        };
+        if updated && let Some(bus) = &self.events {
+            let _ = bus.send(ServerEvent::InterceptResolved {
+                approval_id,
+                task_id,
+                agent_name,
+                status: status.to_string(),
+                ts: Storage::now_ts(),
+            });
         }
         Ok(updated)
     }
@@ -716,9 +754,12 @@ impl GuardEngine {
 }
 
 struct PendingDropGuard<'a> {
-    pending: &'a DashMap<i64, oneshot::Sender<bool>>,
+    pending: &'a DashMap<i64, PendingApprovalEntry>,
     storage: &'a Arc<Storage>,
+    events: Option<&'a broadcast::Sender<ServerEvent>>,
     approval_id: i64,
+    task_id: Option<i64>,
+    agent_name: String,
     armed: bool,
 }
 
@@ -726,9 +767,19 @@ impl Drop for PendingDropGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.pending.remove(&self.approval_id);
-            let _ = self
+            let transitioned = self
                 .storage
-                .decide_intercept_approval(self.approval_id, "denied");
+                .decide_intercept_approval(self.approval_id, "denied")
+                .unwrap_or(false);
+            if transitioned && let Some(bus) = self.events {
+                let _ = bus.send(ServerEvent::InterceptResolved {
+                    approval_id: self.approval_id,
+                    task_id: self.task_id,
+                    agent_name: self.agent_name.clone(),
+                    status: "denied".to_string(),
+                    ts: Storage::now_ts(),
+                });
+            }
         }
     }
 }

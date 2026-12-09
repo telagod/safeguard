@@ -73,6 +73,7 @@ pub struct GraphQuery {
 pub struct ActivityQuery {
     pub limit: Option<usize>,
     pub after_id: Option<i64>,
+    pub before_id: Option<i64>,
     pub brief: Option<String>,
     pub node_id: Option<i64>,
     pub worker: Option<String>,
@@ -296,14 +297,19 @@ pub async fn activity(
     Query(q): Query<ActivityQuery>,
 ) -> impl IntoResponse {
     let storage = state.storage.clone();
-    let brief = is_truthy_flag(q.brief.as_deref()) || q.after_id.is_some();
+    let brief = is_truthy_flag(q.brief.as_deref()) || q.after_id.is_some() || q.before_id.is_some();
     let res = tokio::task::spawn_blocking(move || {
         if let Some(nid) = q.node_id {
             storage.list_activity_by_node_brief(id, nid, q.limit.unwrap_or(100))
         } else if let Some(worker) = q.worker.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             storage.list_activity_by_worker_brief(id, worker, q.limit.unwrap_or(100))
         } else if brief {
-            storage.list_activity_brief(id, q.after_id, q.limit.unwrap_or(80))
+            storage.list_activity_brief_window(
+                id,
+                q.after_id,
+                q.before_id,
+                q.limit.unwrap_or(120),
+            )
         } else {
             storage.list_activity(id, q.limit.unwrap_or(100))
         }
@@ -311,6 +317,42 @@ pub async fn activity(
     .await;
     match res {
         Ok(Ok(items)) => Json(json!({ "items": items })).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn node_detail(
+    State(state): State<AppState>,
+    Path((id, nid)): Path<(i64, i64)>,
+) -> impl IntoResponse {
+    let storage = state.storage.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let Some(node) = storage.get_node_detail(id, nid)? else {
+            return Ok(None);
+        };
+        let anchors = storage.list_node_anchor_assets(nid)?;
+        Ok::<_, safeguard_storage::StorageError>(Some(json!({
+            "node": node,
+            "anchors": anchors,
+        })))
+    })
+    .await;
+    match res {
+        Ok(Ok(Some(payload))) => Json(payload).into_response(),
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "node not found in task" })),
+        )
+            .into_response(),
         Ok(Err(e)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -384,15 +426,15 @@ pub async fn steer_intent(
         )
             .into_response();
     };
-    let sent = state.engine.steer_intent(iid, trimmed.clone());
-    if !sent {
+    let Some(steer_id) = state.engine.steer_intent_with_id(iid, trimmed.clone()) else {
         return Json(json!({ "delivered": false })).into_response();
-    }
+    };
     let owner = if !node.owner.is_empty() {
         node.owner
     } else {
         "worker".to_string()
     };
+    let steer_meta = json!({ "steer_id": steer_id });
     let act_id = state
         .storage
         .record_activity(&safeguard_storage::exploration::NewActivity {
@@ -404,9 +446,10 @@ pub async fn steer_intent(
             is_error: false,
             summary: trimmed.clone(),
             detail: trimmed.clone(),
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read_tokens: 0,
+            span_id: steer_id.clone(),
+            agent_key: "operator".into(),
+            meta: steer_meta.clone(),
+            ..Default::default()
         })
         .ok()
         .map(|ev| ev.id);
@@ -420,10 +463,16 @@ pub async fn steer_intent(
         is_error: false,
         summary: trimmed.clone(),
         detail_preview: trimmed.chars().take(280).collect(),
+        span_id: steer_id.clone(),
+        parent_span_id: String::new(),
+        agent_key: "operator".into(),
+        duration_ms: 0,
+        meta: steer_meta,
         ts: safeguard_storage::Storage::now_ts(),
     });
     Json(json!({
         "delivered": true,
+        "steer_id": steer_id,
         "activity_id": act_id,
         "worker": owner,
     }))
@@ -461,9 +510,8 @@ pub async fn stop_intent(
                 is_error: false,
                 summary: msg.clone(),
                 detail: msg.clone(),
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
+                agent_key: "operator".into(),
+                ..Default::default()
             })
             .ok()
             .map(|ev| ev.id);
@@ -478,6 +526,11 @@ pub async fn stop_intent(
             is_error: false,
             summary: msg.clone(),
             detail_preview: msg,
+            span_id: String::new(),
+            parent_span_id: String::new(),
+            agent_key: "operator".into(),
+            duration_ms: 0,
+            meta: serde_json::Value::Null,
             ts: now,
         });
         let _ = state.events.send(safeguard_core::exploration::ServerEvent::IntentUpdate {

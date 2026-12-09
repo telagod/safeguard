@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Compass,
@@ -37,6 +38,7 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
   blocks,
   intentById,
   currentChatAgent,
+  agents = [],
   currentChatAgentKey,
   retestingFid,
   copiedSecretKey,
@@ -58,6 +60,7 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
   blocks: TimelineBlock[];
   intentById: Map<number, ExplorationNodeItem>;
   currentChatAgent?: AgentRecord;
+  agents?: AgentRecord[];
   currentChatAgentKey: string;
   retestingFid: number | null;
   copiedSecretKey: string | null;
@@ -101,6 +104,7 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
               key={block.key}
               message={block.message}
               agent={currentChatAgent}
+              agents={agents}
               agentFallbackName={currentChatAgentKey}
               onCopy={(txt) => onCopyPlain(`msg-${block.message.id}`, txt)}
               copied={copiedSecretKey === `msg-${block.message.id}`}
@@ -153,7 +157,9 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
                   />
                   <span>
                     {adopted
-                      ? block.applied?.summary || "✓ 已采纳并注入推理"
+                      ? block.appliedTurn
+                        ? `✓ 已于第 ${block.appliedTurn} 轮注入推理`
+                        : block.applied?.summary || "✓ 已采纳并注入推理"
                       : "⏳ 已排入队列，等待本轮工具返回后注入"}
                   </span>
                 </div>
@@ -183,21 +189,51 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
 
         if (block.kind === "milestone") {
           const sev = RISK_BADGE[block.severity] || RISK_BADGE.info;
+          const isLive = block.liveness === "live";
+          const isDead =
+            block.liveness === "revoked" || block.liveness === "exhausted";
           return (
             <div
               key={block.key}
-              className="rounded-xl border border-emerald-500/35 bg-emerald-500/5 dark:bg-emerald-500/10 p-3 text-xs flex items-center justify-between gap-2 flex-wrap"
+              className={`rounded-xl border p-3 text-xs flex items-center justify-between gap-2 flex-wrap ${
+                isLive
+                  ? "border-emerald-500/45 bg-emerald-500/[0.08] dark:bg-emerald-500/[0.12]"
+                  : isDead
+                  ? "border-hairline bg-subtle/40 opacity-75"
+                  : "border-emerald-500/35 bg-emerald-500/5 dark:bg-emerald-500/10"
+              }`}
             >
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <Gem className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
+                {isLive ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <Gem className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                )}
                 <span
                   className={`px-1.5 py-0.5 rounded border text-[10px] shrink-0 ${sev.cls}`}
                 >
                   {sev.label}
                 </span>
+                {block.liveness && block.liveness !== "unverified" && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0 ${
+                      isLive
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        : "bg-subtle text-ink-muted"
+                    }`}
+                  >
+                    {block.liveness.toUpperCase()}
+                    {block.valueTier ? ` · ${block.valueTier}` : ""}
+                  </span>
+                )}
                 <span className="font-semibold text-ink-primary truncate">
                   发现 #{block.findingId} · {block.title}
                 </span>
+                {block.proofTrafficId && (
+                  <span className="text-[10px] font-mono text-ink-muted shrink-0">
+                    流量 #{block.proofTrafficId}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button

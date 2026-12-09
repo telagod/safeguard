@@ -1,44 +1,52 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowDown, Gem, RotateCcw, Undo2, X } from "lucide-react";
 import {
   classifyFinding,
   extractValuationChips,
 } from "../lib/findingTaxonomy";
+import { parseWorkerIdentity } from "../lib/format";
 import { ScoredAsset } from "../lib/priority";
+import { loadOlderTaskActivities } from "../hooks/useCommandData";
 import { ConvSendingMeta, useCommandStore } from "../stores/commandStore";
 import {
   ActionReport,
   AgentRecord,
   Asset,
+  ConversationMessage,
   ExplorationNodeItem,
   Finding,
   PageId,
   Task,
   TaskActivityItem,
-  ConversationMessage,
+  TaskGraphOverview,
 } from "../types";
 import { CommandSubBar } from "./command/CommandSubBar";
+import { InlineApprovalGate } from "./command/InlineApprovalGate";
+import { SwarmHudStrip } from "./command/SwarmHudStrip";
 import { AgentSwimlanesView } from "../features/command/AgentSwimlanesView";
 import { ThinkingBanner } from "../features/command/ChatMessageItem";
 import { CommandHomeEmpty } from "../features/command/CommandHomeEmpty";
+import { ExplorationGraphView } from "../features/command/ExplorationGraphView";
 import { RawStreamView } from "../features/command/RawStreamView";
+import { SwarmWaterfallView } from "../features/command/SwarmWaterfallView";
 import { TaskLootWorkbench } from "../features/command/TaskLootWorkbench";
-import { UnifiedTimelineView } from "../features/command/UnifiedTimelineView";
 import {
   buildTimelineBlocks,
   buildWorkerLanes,
-  collectActivityWorkers,
   ComposerContextRef,
   LiveFindingMilestone,
   MissionFeedTab,
   SteerTargetInfo,
 } from "../features/command/timelineModel";
+import { UnifiedTimelineView } from "../features/command/UnifiedTimelineView";
 
 export type { MissionFeedTab, LiveFindingMilestone, ComposerContextRef };
 
-/** Thin Command Center timeline orchestrator delegating to unified sub-bar and modular subviews. */
+/** Command Center primary viewport orchestrating Swarm HUD, HITL gate, flagship visualizations, chat, and loot. */
 export const MissionTimeline = memo(function MissionTimeline({
   selectedTask,
+  overview = null,
+  agents = [],
   messages,
   currentChatAgent,
   currentChatAgentKey,
@@ -56,6 +64,9 @@ export const MissionTimeline = memo(function MissionTimeline({
   loadingActivityDetailId,
   onToggleActivityDetail,
   onInspectWorker,
+  onInspectNode,
+  onOpenGoals,
+  selectedInspectNodeId = null,
   onTargetWorker,
   onAttachContext,
   onRerunBlockedIntents,
@@ -66,6 +77,7 @@ export const MissionTimeline = memo(function MissionTimeline({
   onNavigate,
   copiedSecretKey,
   onCopyPlain,
+  notify,
   sendingOrContinuing,
   sendingMeta = null,
   activeConvId = null,
@@ -84,6 +96,8 @@ export const MissionTimeline = memo(function MissionTimeline({
   onJumpHighPriorityAssets,
 }: {
   selectedTask: Task | null;
+  overview?: TaskGraphOverview | null;
+  agents?: AgentRecord[];
   messages: ConversationMessage[];
   currentChatAgent?: AgentRecord;
   currentChatAgentKey: string;
@@ -101,6 +115,9 @@ export const MissionTimeline = memo(function MissionTimeline({
   loadingActivityDetailId: number | null;
   onToggleActivityDetail: (rowKey: string, act: TaskActivityItem) => void;
   onInspectWorker: (workerName: string, nodeId?: number | null) => void;
+  onInspectNode?: (nodeId: number, hint?: ExplorationNodeItem | null) => void;
+  onOpenGoals?: () => void;
+  selectedInspectNodeId?: number | null;
   onTargetWorker: (target: SteerTargetInfo) => void;
   onAttachContext: (ctx: ComposerContextRef) => void;
   onRerunBlockedIntents: () => void;
@@ -111,6 +128,7 @@ export const MissionTimeline = memo(function MissionTimeline({
   onNavigate: (p: PageId) => void;
   copiedSecretKey: string | null;
   onCopyPlain: (key: string, text: string) => void;
+  notify?: (kind: "success" | "error" | "info", msg: string) => void;
   sendingOrContinuing: boolean;
   sendingMeta?: ConvSendingMeta | null;
   activeConvId?: number | null;
@@ -148,6 +166,10 @@ export const MissionTimeline = memo(function MissionTimeline({
   const isNearBottomRef = useRef(true);
   const [unseenCount, setUnseenCount] = useState(0);
   const prevSignalCountRef = useRef(0);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [hasMoreOlderByTask, setHasMoreOlderByTask] = useState<
+    Record<number, boolean>
+  >({});
 
   const intentById = useMemo(() => {
     const map = new Map<number, ExplorationNodeItem>();
@@ -158,30 +180,17 @@ export const MissionTimeline = memo(function MissionTimeline({
   const runningWorkerSet = useMemo(() => {
     const set = new Set<string>();
     for (const it of intents) {
-      if (it.state === "running" && it.owner) set.add(it.owner);
+      if (it.state === "running" && it.owner) {
+        set.add(parseWorkerIdentity(it.owner, undefined, agents).slotId);
+      }
     }
     return set;
-  }, [intents]);
+  }, [intents, agents]);
 
   const runningIntents = useMemo(
     () => intents.filter((it) => it.state === "running"),
     [intents]
   );
-
-  const latestByWorker = useMemo(() => {
-    const map: Record<string, TaskActivityItem> = {};
-    for (const act of activities) {
-      if (
-        act.worker &&
-        act.worker !== "operator" &&
-        act.kind !== "steer_queued" &&
-        !map[act.worker]
-      ) {
-        map[act.worker] = act;
-      }
-    }
-    return map;
-  }, [activities]);
 
   const { timelineBlocks, interventionCount } = useMemo(
     () =>
@@ -191,16 +200,13 @@ export const MissionTimeline = memo(function MissionTimeline({
         liveMilestones,
         taskFindings,
         feedTab,
+        agents,
       }),
-    [activities, messages, liveMilestones, taskFindings, feedTab]
+    [activities, messages, liveMilestones, taskFindings, feedTab, agents]
   );
 
-  const activityWorkers = useMemo(
-    () => collectActivityWorkers({ activities, intents }),
-    [activities, intents]
-  );
-
-  const workerLanes = useMemo(
+  // Full roster lanes for HUD strip (unfiltered) vs filtered lanes for Swimlanes view
+  const hudWorkerLanes = useMemo(
     () =>
       buildWorkerLanes({
         activities,
@@ -208,7 +214,10 @@ export const MissionTimeline = memo(function MissionTimeline({
         intentById,
         runningWorkerSet,
         taskStatus: selectedTask?.status,
-        workerFilter,
+        workerFilter: "all",
+        overview,
+        taskFindings,
+        agents,
       }),
     [
       activities,
@@ -216,30 +225,66 @@ export const MissionTimeline = memo(function MissionTimeline({
       intentById,
       runningWorkerSet,
       selectedTask?.status,
-      workerFilter,
+      overview,
+      taskFindings,
+      agents,
     ]
   );
 
-  const workerStepCounts = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const act of activities) {
-      if (act.worker && act.worker !== "operator") {
-        map[act.worker] = (map[act.worker] ?? 0) + 1;
-      }
+  const workerLanes = useMemo(() => {
+    if (workerFilter === "all") return hudWorkerLanes;
+    if (workerFilter === "errors") {
+      return hudWorkerLanes.filter((l) => l.errorCount > 0 || l.hasAnomaly);
     }
-    return map;
-  }, [activities]);
+    const filterSlot = parseWorkerIdentity(workerFilter, undefined, agents).slotId;
+    return hudWorkerLanes.filter(
+      (l) => l.worker === filterSlot || l.worker === workerFilter
+    );
+  }, [hudWorkerLanes, workerFilter, agents]);
 
   const filteredStreamActivities = useMemo(() => {
     if (workerFilter === "all") return activities;
-    if (workerFilter === "errors")
-      return activities.filter((a) => Boolean(a.is_error));
-    return activities.filter((a) => a.worker === workerFilter);
-  }, [activities, workerFilter]);
+    if (workerFilter === "errors") {
+      return activities.filter(
+        (a) => Boolean(a.is_error) || a.kind === "planner_idle"
+      );
+    }
+    const filterSlot = parseWorkerIdentity(workerFilter, undefined, agents).slotId;
+    return activities.filter((a) => {
+      const slot = parseWorkerIdentity(a.worker, a.agent_key, agents).slotId;
+      return a.worker === workerFilter || slot === filterSlot;
+    });
+  }, [activities, workerFilter, agents]);
 
-  const errorActivityCount = useMemo(
-    () => activities.filter((a) => Boolean(a.is_error)).length,
-    [activities]
+  const handleLoadOlder = useCallback(async () => {
+    if (!selectedTask || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const res = await loadOlderTaskActivities(selectedTask.id);
+      setHasMoreOlderByTask((prev) => ({
+        ...prev,
+        [selectedTask.id]: res.hasMore,
+      }));
+      if (res.fetched === 0) {
+        notify?.("info", "已加载至该任务最早一条执行记录");
+      }
+    } catch {
+      notify?.("error", "加载更早执行记录失败");
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [selectedTask, loadingOlder, notify]);
+
+  const handleInspectNodeSafe = useCallback(
+    (nid: number, hint?: ExplorationNodeItem | null) => {
+      if (onInspectNode) {
+        onInspectNode(nid, hint);
+      } else {
+        const it = intentById.get(nid) ?? hint;
+        onInspectWorker(it?.owner || "worker", nid);
+      }
+    },
+    [onInspectNode, intentById, onInspectWorker]
   );
 
   const handleScroll = () => {
@@ -267,7 +312,7 @@ export const MissionTimeline = memo(function MissionTimeline({
 
   useEffect(() => {
     setUnseenCount(0);
-    if (feedTab === "all" || feedTab === "chat") {
+    if (!selectedTask || feedTab === "chat") {
       setTimeout(() => scrollToBottom(false), 30);
     }
   }, [selectedTask?.id, feedTab]);
@@ -284,13 +329,13 @@ export const MissionTimeline = memo(function MissionTimeline({
     const prev = prevSignalCountRef.current;
     prevSignalCountRef.current = signalCount;
     if (signalCount > prev && prev > 0) {
-      if (isNearBottomRef.current && (feedTab === "all" || feedTab === "chat")) {
+      if (isNearBottomRef.current && (!selectedTask || feedTab === "chat")) {
         bottomSentinelRef.current?.scrollIntoView({ behavior: "smooth" });
-      } else if (feedTab === "all" || feedTab === "chat") {
+      } else if (!selectedTask || feedTab === "chat") {
         setUnseenCount((n) => n + Math.max(1, signalCount - prev));
       }
     }
-  }, [signalCount, feedTab]);
+  }, [signalCount, feedTab, selectedTask]);
 
   useEffect(() => {
     const prev = prevStepCountRef.current;
@@ -298,32 +343,13 @@ export const MissionTimeline = memo(function MissionTimeline({
     if (
       liveStepCount > prev &&
       isNearBottomRef.current &&
-      (feedTab === "all" || feedTab === "chat")
+      (!selectedTask || feedTab === "chat")
     ) {
       bottomSentinelRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [liveStepCount, feedTab]);
+  }, [liveStepCount, feedTab, selectedTask]);
 
-  const displayedBlocks = useMemo(() => {
-    if (feedTab === "chat") {
-      return timelineBlocks.filter(
-        (b) =>
-          b.kind === "message" ||
-          b.kind === "steer_receipt" ||
-          b.kind === "directive"
-      );
-    }
-    if (selectedTask && feedTab === "all" && workerFilter !== "all") {
-      return timelineBlocks.filter((b) => {
-        if (b.kind !== "exec_group") return workerFilter !== "errors";
-        if (workerFilter === "errors") return b.hasError || b.isAnomaly;
-        return b.worker === workerFilter;
-      });
-    }
-    return timelineBlocks;
-  }, [timelineBlocks, feedTab, selectedTask, workerFilter]);
-
-  const narrativeBlocks = useMemo(
+  const chatBlocks = useMemo(
     () =>
       timelineBlocks.filter(
         (b) =>
@@ -341,7 +367,7 @@ export const MissionTimeline = memo(function MissionTimeline({
     "orphan_user" | "shutdown_interrupted" | null
   >(() => {
     if (
-      (selectedTask && feedTab !== "all" && feedTab !== "chat") ||
+      (selectedTask && feedTab !== "chat") ||
       sendingOrContinuing ||
       Boolean(sendingMeta) ||
       !onRetryConversation ||
@@ -378,34 +404,67 @@ export const MissionTimeline = memo(function MissionTimeline({
     activeConvId,
   ]);
 
+  const containerMaxWidth = selectedTask
+    ? feedTab === "swarm"
+      ? "max-w-[1440px]"
+      : feedTab === "loot"
+      ? "max-w-[1200px]"
+      : feedTab === "stream"
+      ? "max-w-[1160px]"
+      : "max-w-[920px]"
+    : "max-w-[920px]";
+
+  const totalTelemetryActivitiesCount = useMemo(() => {
+    const serverSumCount = (overview?.worker_summaries ?? []).reduce(
+      (s, w) => s + w.step_count,
+      0
+    );
+    return Math.max(activities.length, serverSumCount);
+  }, [overview?.worker_summaries, activities.length]);
+
   return (
     <div className="flex-1 min-h-0 flex flex-col relative">
       {selectedTask && (
-        <CommandSubBar
-          selectedTask={selectedTask}
-          feedTab={feedTab}
-          onTabChange={setFeedTab}
-          allViewMode={allViewMode}
-          onAllViewModeChange={setAllViewMode}
-          messagesCount={messages.length}
-          interventionCount={interventionCount}
-          totalFindingCount={totalFindingCount}
-          activitiesCount={activities.length}
-          liveStreamPaused={liveStreamPaused}
-          onToggleStreamPaused={() => setLiveStreamPaused((p) => !p)}
-          genReportBusy={genReportBusy}
-          onGenerateTaskLootReport={onGenerateTaskLootReport}
-          activityWorkers={activityWorkers}
-          runningIntents={runningIntents}
-          latestByWorker={latestByWorker}
-          workerStepCounts={workerStepCounts}
-          workerFilter={workerFilter}
-          onWorkerFilterChange={setWorkerFilter}
-          errorActivityCount={errorActivityCount}
-          activeSteerIntentId={steerTarget?.intentId ?? null}
-          onInspectWorker={onInspectWorker}
-          onTargetWorker={onTargetWorker}
-        />
+        <>
+          <CommandSubBar
+            feedTab={feedTab}
+            onTabChange={setFeedTab}
+            allViewMode={allViewMode}
+            onAllViewModeChange={setAllViewMode}
+            messagesCount={messages.length}
+            interventionCount={interventionCount}
+            totalFindingCount={totalFindingCount}
+            activitiesCount={totalTelemetryActivitiesCount}
+            liveStreamPaused={liveStreamPaused}
+            onToggleStreamPaused={() => setLiveStreamPaused((p) => !p)}
+            genReportBusy={genReportBusy}
+            onGenerateTaskLootReport={onGenerateTaskLootReport}
+          />
+          <SwarmHudStrip
+            selectedTask={selectedTask}
+            overview={overview}
+            workerLanes={hudWorkerLanes}
+            taskFindings={taskFindings}
+            totalFindingCount={totalFindingCount}
+            agents={agents}
+            workerFilter={workerFilter}
+            activeSteerIntentId={steerTarget?.intentId ?? null}
+            onSelectWorkerFilter={setWorkerFilter}
+            onInspectWorker={onInspectWorker}
+            onOpenGoals={() =>
+              onOpenGoals ? onOpenGoals() : onInspectWorker("planner", null)
+            }
+            onJumpLootTab={() => setFeedTab("loot")}
+            onTargetWorker={onTargetWorker}
+          />
+          <InlineApprovalGate
+            selectedTask={selectedTask}
+            runningIntents={runningIntents}
+            agents={agents}
+            onTargetWorker={onTargetWorker}
+            notify={notify}
+          />
+        </>
       )}
 
       {/* Main Scrollable Viewport */}
@@ -415,11 +474,7 @@ export const MissionTimeline = memo(function MissionTimeline({
         className="flex-1 overflow-y-auto min-h-0"
       >
         <div
-          className={`${
-            selectedTask && feedTab === "all" && allViewMode === "lanes"
-              ? "max-w-[1060px]"
-              : "max-w-[900px]"
-          } mx-auto w-full px-3 sm:px-6 py-4 sm:py-5 space-y-4`}
+          className={`${containerMaxWidth} mx-auto w-full px-3 sm:px-6 py-4 sm:py-5 space-y-4`}
         >
           {/* Finding-scoped Conversation Banner */}
           {!selectedTask && boundFindings.length > 0 && (
@@ -483,6 +538,56 @@ export const MissionTimeline = memo(function MissionTimeline({
             </div>
           )}
 
+          {/* Task View: Swarm Modes (Waterfall / Causal Graph / Swimlanes) */}
+          {selectedTask && feedTab === "swarm" && (
+            <>
+              {allViewMode === "waterfall" && (
+                <SwarmWaterfallView
+                  selectedTask={selectedTask}
+                  overview={overview}
+                  activities={activities}
+                  taskFindings={taskFindings}
+                  agents={agents}
+                  workerFilter={workerFilter}
+                  onInspectWorker={onInspectWorker}
+                  onInspectNode={(nid) => handleInspectNodeSafe(nid)}
+                  onTargetWorker={onTargetWorker}
+                />
+              )}
+
+              {allViewMode === "graph" && (
+                <ExplorationGraphView
+                  overview={overview}
+                  taskFindings={taskFindings}
+                  agents={agents}
+                  selectedNodeId={selectedInspectNodeId}
+                  onInspectNode={handleInspectNodeSafe}
+                  onTargetWorker={onTargetWorker}
+                  onJumpLootTab={() => setFeedTab("loot")}
+                />
+              )}
+
+              {allViewMode === "lanes" && (
+                <AgentSwimlanesView
+                  selectedTask={selectedTask}
+                  currentChatAgent={currentChatAgent}
+                  workerLanes={workerLanes}
+                  workerFilter={workerFilter}
+                  expandedActivityIds={expandedActivityIds}
+                  activityDetailCache={activityDetailCache}
+                  loadingActivityDetailId={loadingActivityDetailId}
+                  onToggleActivityDetail={onToggleActivityDetail}
+                  onInspectWorker={onInspectWorker}
+                  onInspectNode={handleInspectNodeSafe}
+                  onTargetWorker={onTargetWorker}
+                  onAttachContext={onAttachContext}
+                  onRerunBlockedIntents={onRerunBlockedIntents}
+                />
+              )}
+            </>
+          )}
+
+          {/* Task View: Loot & Verification Funnel */}
           {selectedTask && feedTab === "loot" && (
             <TaskLootWorkbench
               taskFindings={taskFindings}
@@ -499,85 +604,71 @@ export const MissionTimeline = memo(function MissionTimeline({
             />
           )}
 
+          {/* Task View: Raw Telemetry Stream with Filters & Pagination */}
           {selectedTask && feedTab === "stream" && (
             <RawStreamView
               activities={filteredStreamActivities}
+              agents={agents}
               expandedActivityIds={expandedActivityIds}
               activityDetailCache={activityDetailCache}
               loadingActivityDetailId={loadingActivityDetailId}
               onToggleActivityDetail={onToggleActivityDetail}
               onInspectWorker={onInspectWorker}
+              onInspectNode={(nid) => handleInspectNodeSafe(nid)}
+              onLoadOlder={() => void handleLoadOlder()}
+              loadingOlder={loadingOlder}
+              hasMoreOlder={hasMoreOlderByTask[selectedTask.id] ?? true}
             />
           )}
 
-          {(!selectedTask || feedTab === "all" || feedTab === "chat") && (
+          {/* Command Chat View (Task `chat` tab OR Global Conversation) */}
+          {(!selectedTask || feedTab === "chat") && (
             <>
-              {selectedTask && feedTab === "all" && allViewMode === "lanes" ? (
-                <AgentSwimlanesView
-                  selectedTask={selectedTask}
-                  currentChatAgent={currentChatAgent}
-                  currentChatAgentKey={currentChatAgentKey}
-                  narrativeBlocks={narrativeBlocks}
-                  workerLanes={workerLanes}
-                  taskFindings={taskFindings}
-                  workerFilter={workerFilter}
-                  retestingFid={retestingFid}
-                  copiedSecretKey={copiedSecretKey}
-                  expandedActivityIds={expandedActivityIds}
-                  activityDetailCache={activityDetailCache}
-                  loadingActivityDetailId={loadingActivityDetailId}
-                  onToggleActivityDetail={onToggleActivityDetail}
-                  onInspectWorker={onInspectWorker}
-                  onTargetWorker={onTargetWorker}
-                  onAttachContext={onAttachContext}
-                  onRerunBlockedIntents={onRerunBlockedIntents}
-                  onRetestFinding={onRetestFinding}
-                  onStartFindingChat={onStartFindingChat}
-                  onCopyPlain={onCopyPlain}
-                  messages={messages}
-                  convRunning={Boolean(sendingMeta)}
-                  onWithdrawMessage={
-                    onRollbackMessage
-                      ? (msg) =>
-                          onRollbackMessage({
-                            message: msg,
-                            inclusive: true,
-                            restoreToComposer: msg.role === "user",
-                          })
-                      : undefined
-                  }
-                  onRewindToMessage={
-                    onRollbackMessage
-                      ? (msg) =>
-                          onRollbackMessage({
-                            message: msg,
-                            inclusive: false,
-                            restoreToComposer: false,
-                          })
-                      : undefined
-                  }
-                />
-              ) : displayedBlocks.length === 0 ? (
-                <CommandHomeEmpty
-                  selectedTask={selectedTask}
-                  currentChatAgent={currentChatAgent}
-                  currentChatAgentKey={currentChatAgentKey}
-                  boundFindings={boundFindings}
-                  runningTasks={runningTasks}
-                  highPriorityAssets={highPriorityAssets}
-                  loadingHighPriority={loadingHighPriority}
-                  dispatchingAssetId={dispatchingAssetId}
-                  quickPrompts={quickPrompts}
-                  onSelectTask={onSelectTask}
-                  onDispatchHighPriorityAsset={onDispatchHighPriorityAsset}
-                  onJumpHighPriorityAssets={onJumpHighPriorityAssets}
-                  onSendQuickPrompt={onSendQuickPrompt}
-                />
+              {chatBlocks.length === 0 ? (
+                selectedTask ? (
+                  <div className="sg-card p-8 text-center space-y-2.5">
+                    <div className="text-sm font-semibold text-ink-primary">
+                      指挥与联动对话 ({currentChatAgent?.name || currentChatAgentKey})
+                    </div>
+                    <p className="text-xs text-ink-muted max-w-md mx-auto">
+                      在此向专家发出指令、串联多路复测或要求汇总战报，不会干扰「蜂群编排」画布结构。
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                      {quickPrompts.map((qp) => (
+                        <button
+                          key={qp}
+                          type="button"
+                          onClick={() => onSendQuickPrompt(qp)}
+                          className="sg-btn-secondary text-[11px] py-1 px-2.5"
+                        >
+                          {qp}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <CommandHomeEmpty
+                    selectedTask={selectedTask}
+                    currentChatAgent={currentChatAgent}
+                    currentChatAgentKey={currentChatAgentKey}
+                    boundFindings={boundFindings}
+                    runningTasks={runningTasks}
+                    highPriorityAssets={highPriorityAssets}
+                    loadingHighPriority={loadingHighPriority}
+                    dispatchingAssetId={dispatchingAssetId}
+                    quickPrompts={quickPrompts}
+                    onSelectTask={onSelectTask}
+                    onDispatchHighPriorityAsset={onDispatchHighPriorityAsset}
+                    onJumpHighPriorityAssets={onJumpHighPriorityAssets}
+                    onSendQuickPrompt={onSendQuickPrompt}
+                  />
+                )
               ) : (
                 <UnifiedTimelineView
-                  blocks={displayedBlocks}
+                  blocks={chatBlocks}
                   intentById={intentById}
                   currentChatAgent={currentChatAgent}
+                  agents={agents}
                   currentChatAgentKey={currentChatAgentKey}
                   retestingFid={retestingFid}
                   copiedSecretKey={copiedSecretKey}
@@ -672,21 +763,23 @@ export const MissionTimeline = memo(function MissionTimeline({
             </div>
           )}
 
-          {(sendingOrContinuing || sendingMeta) && (
-            <ThinkingBanner
-              agent={currentChatAgent}
-              agentFallbackName={currentChatAgentKey}
-              startedAt={sendingMeta?.startedAt ?? null}
-              sendingMeta={sendingMeta}
-              onStop={sendingMeta ? onStopConversation : undefined}
-            />
-          )}
+          {(!selectedTask || feedTab === "chat") &&
+            (sendingOrContinuing || sendingMeta) && (
+              <ThinkingBanner
+                agent={currentChatAgent}
+                agents={agents}
+                agentFallbackName={currentChatAgentKey}
+                startedAt={sendingMeta?.startedAt ?? null}
+                sendingMeta={sendingMeta}
+                onStop={sendingMeta ? onStopConversation : undefined}
+              />
+            )}
 
           <div ref={bottomSentinelRef} />
         </div>
       </div>
 
-      {unseenCount > 0 && (feedTab === "all" || feedTab === "chat") && (
+      {unseenCount > 0 && (!selectedTask || feedTab === "chat") && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-auto">
           <button
             type="button"
@@ -694,7 +787,7 @@ export const MissionTimeline = memo(function MissionTimeline({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-inverse text-ink-inverse text-xs font-medium shadow-lg hover:opacity-95 transition-opacity"
           >
             <ArrowDown className="w-3.5 h-3.5" />
-            <span>{unseenCount} 条新动态</span>
+            <span>{unseenCount} 条新消息</span>
           </button>
         </div>
       )}

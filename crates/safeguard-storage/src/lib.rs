@@ -216,6 +216,7 @@ mod tests {
                 input_tokens: 100,
                 output_tokens: 50,
                 cache_read_tokens: 20,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(ev.detail, big_detail);
@@ -1481,6 +1482,7 @@ mod tests {
                 input_tokens: 1,
                 output_tokens: 1,
                 cache_read_tokens: 0,
+                ..Default::default()
             })
             .unwrap();
         }
@@ -1531,6 +1533,7 @@ mod tests {
             input_tokens: 1,
             output_tokens: 1,
             cache_read_tokens: 0,
+            ..Default::default()
         })
         .unwrap();
         let listed_after_act = st.list_tasks().unwrap();
@@ -1673,6 +1676,7 @@ mod tests {
             input_tokens: 100,
             output_tokens: 50,
             cache_read_tokens: 0,
+            ..Default::default()
         })
         .unwrap();
         st.insert_llm_call_record(&platform_ext::NewLlmCallRecord {
@@ -2102,6 +2106,159 @@ mod tests {
         let dup = st.get_custom_tool("dup_probe").unwrap().unwrap();
         assert_eq!(dup.use_count, 7);
         assert_eq!(dup.success_count, 3);
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn activity_telemetry_columns_pagination_and_brief_graph_summaries() {
+        let dir = temp_dir("telemetry_graph");
+        let st = Storage::open(&dir, 8, 8).unwrap();
+
+        let rep = st
+            .upsert_assets_batch(
+                &[safeguard_core::asset::AssetInput {
+                    kind: safeguard_core::asset::AssetKind::Endpoint,
+                    host: "api.target.test".into(),
+                    port: 443,
+                    proto_or_method: "https".into(),
+                    path: "/v1/login".into(),
+                    ..Default::default()
+                }],
+                &crate::assets::BatchUpsertOptions::default(),
+            )
+            .unwrap();
+        let aid = rep.asset_ids[0];
+        let task = st
+            .create_task_full("Tel", "Check API", "", 2, &[], &[aid], 0, "worker")
+            .unwrap();
+        let goal_id = st.graph_overview(task.id).unwrap().goals[0].id;
+        let intent = st
+            .add_exploration_node(
+                task.id,
+                NodeKind::Intent,
+                "open",
+                90,
+                "Probe /v1/login",
+                &serde_json::json!({ "agent_key": "api_auditor" }),
+                "planner",
+                &[goal_id],
+                EdgeRel::Spawns,
+                &[aid],
+            )
+            .unwrap();
+        let fact = st
+            .add_exploration_node(
+                task.id,
+                NodeKind::Fact,
+                "valid",
+                50,
+                "JWT endpoint allows alg=none",
+                &serde_json::json!({}),
+                "worker-1@api_auditor",
+                &[intent.id],
+                EdgeRel::Yields,
+                &[aid],
+            )
+            .unwrap();
+
+        let a1 = st
+            .record_activity(&exploration::NewActivity {
+                task_id: task.id,
+                node_id: Some(intent.id),
+                worker: "worker-1@api_auditor".into(),
+                kind: "tool_use".into(),
+                tool: "web_fetch".into(),
+                summary: "call web_fetch".into(),
+                detail: "{\"url\":\"https://api.target.test/v1/login\"}".into(),
+                span_id: "call_1".into(),
+                agent_key: "api_auditor".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let a2 = st
+            .record_activity(&exploration::NewActivity {
+                task_id: task.id,
+                node_id: Some(intent.id),
+                worker: "worker-1@api_auditor".into(),
+                kind: "tool_result".into(),
+                tool: "web_fetch".into(),
+                summary: "web_fetch: 200 OK".into(),
+                detail: "OK".into(),
+                input_tokens: 120,
+                output_tokens: 30,
+                span_id: "call_1".into(),
+                agent_key: "api_auditor".into(),
+                duration_ms: 412,
+                meta: serde_json::json!({ "status": 200 }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(a1.span_id, "call_1");
+        assert_eq!(a2.duration_ms, 412);
+        assert_eq!(a2.agent_key, "api_auditor");
+
+        // Record planner idle anomaly via meta_json
+        st.record_activity(&exploration::NewActivity {
+            task_id: task.id,
+            worker: "planner".into(),
+            kind: "assistant".into(),
+            summary: "No further intents needed".into(),
+            meta: serde_json::json!({ "anomaly": "planner_idle" }),
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Cursor pagination via before_id
+        let page1 = st
+            .list_activity_brief_window(task.id, None, None, 2)
+            .unwrap();
+        assert_eq!(page1.len(), 2);
+        let oldest_on_page1 = page1.last().unwrap().id;
+        let page2 = st
+            .list_activity_brief_window(task.id, None, Some(oldest_on_page1), 2)
+            .unwrap();
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2[0].id, a1.id);
+
+        // graph_overview_brief exposes full edges, facts, anchors, and canonical worker_summaries
+        let brief = st.graph_overview_brief(task.id, 50).unwrap();
+        assert!(brief.facts.iter().any(|n| n.id == fact.id));
+        assert!(
+            brief
+                .edges
+                .iter()
+                .any(|e| e.src_id == intent.id && e.dst_id == fact.id && e.rel == "yields")
+        );
+        assert!(
+            brief
+                .anchors
+                .iter()
+                .any(|an| an.node_id == intent.id && an.host == "api.target.test")
+        );
+        let w1 = brief
+            .worker_summaries
+            .iter()
+            .find(|w| w.worker == "worker-1")
+            .expect("canonical worker-1 summary");
+        assert_eq!(w1.agent_key, "api_auditor");
+        assert_eq!(w1.step_count, 1); // paired tool_use + tool_result = 1 step
+        assert_eq!(w1.total_duration_ms, 412);
+        assert_eq!(w1.input_tokens, 120);
+
+        let pl = brief
+            .worker_summaries
+            .iter()
+            .find(|w| w.worker == "planner")
+            .expect("planner summary");
+        assert!(pl.has_anomaly);
+
+        // Worker brief activity query by canonical slot matches worker-1@api_auditor rows
+        let by_slot = st
+            .list_activity_by_worker_brief(task.id, "worker-1", 20)
+            .unwrap();
+        assert_eq!(by_slot.len(), 2);
 
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);

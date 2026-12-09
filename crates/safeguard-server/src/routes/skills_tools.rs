@@ -135,6 +135,11 @@ pub async fn test_custom_tool(
         conversation_id: None,
         live_steps: None,
         delegation_depth: 0,
+        agent_key: "custom-tool-test".into(),
+        agent_name: String::new(),
+        parent_span_id: String::new(),
+        active_call_id: Mutex::new(String::new()),
+        last_child_traces: Mutex::new(Vec::new()),
         cancel_rx: c_rx,
     });
     let args = if req.args.is_null() {

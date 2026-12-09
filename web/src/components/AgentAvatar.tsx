@@ -15,20 +15,31 @@ export function AgentAvatar({
   avatar,
   color,
   size = "md",
+  className = "",
 }: {
   avatar?: string;
   color?: string;
-  size?: "sm" | "md" | "lg";
+  size?: "xs" | "sm" | "md" | "lg";
+  className?: string;
 }) {
   const cls =
     AGENT_COLOR_STYLE[color || "cyan"] || AGENT_COLOR_STYLE.cyan;
   const dim =
-    size === "sm"
+    size === "xs"
+      ? "w-5 h-5 rounded-md"
+      : size === "sm"
       ? "w-7 h-7 rounded-lg"
       : size === "lg"
       ? "w-10 h-10 rounded-xl"
       : "w-8 h-8 rounded-lg";
-  const iconCls = size === "sm" ? "w-3.5 h-3.5" : size === "lg" ? "w-5 h-5" : "w-4 h-4";
+  const iconCls =
+    size === "xs"
+      ? "w-3 h-3"
+      : size === "sm"
+      ? "w-3.5 h-3.5"
+      : size === "lg"
+      ? "w-5 h-5"
+      : "w-4 h-4";
 
   const renderIcon = () => {
     switch (avatar) {
@@ -55,7 +66,7 @@ export function AgentAvatar({
 
   return (
     <span
-      className={`inline-flex shrink-0 items-center justify-center border ${dim} ${cls}`}
+      className={`inline-flex shrink-0 items-center justify-center border ${dim} ${cls} ${className}`}
     >
       {renderIcon()}
     </span>

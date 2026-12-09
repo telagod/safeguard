@@ -29,8 +29,8 @@ use crate::prompts::{
     planner_system_prompt_static, worker_system_prompt_for,
 };
 use crate::runner::{
-    LiveConvStep, RunMode, RunOptions, ToolTraceEntry, estimate_messages_chars, record_conv_step,
-    run_agent_loop, run_agent_loop_with_messages,
+    LiveConvStep, RunMode, RunOptions, SteerPayload, ToolTraceEntry, estimate_messages_chars,
+    next_span_id, record_conv_step, run_agent_loop, run_agent_loop_with_messages,
 };
 use crate::shell::ShellManager;
 use crate::token_opt::{
@@ -79,7 +79,7 @@ pub struct ExplorationEngine {
     starting_tasks: DashMap<i64, ()>,
     queued_tasks: Mutex<VecDeque<i64>>,
     max_concurrent_tasks: AtomicUsize,
-    intent_steer: DashMap<i64, mpsc::Sender<String>>,
+    intent_steer: DashMap<i64, mpsc::Sender<SteerPayload>>,
     intent_cancel: DashMap<i64, watch::Sender<bool>>,
     running_workers: DashMap<i64, (i64, String)>,
     deleting_tasks: DashMap<i64, ()>,
@@ -105,6 +105,7 @@ impl ExplorationEngine {
         let processes = Arc::new(ProcessSupervisor::init());
         let shells = Arc::new(ShellManager::with_processes(processes.clone()));
         let verifier = VerificationDispatcher::spawn(storage.clone(), None, None);
+        verifier.set_events(events.clone());
         let engine = Self {
             storage,
             guard,
@@ -707,9 +708,8 @@ impl ExplorationEngine {
                     is_error: false,
                     summary: dir_summary.clone(),
                     detail: instr.to_string(),
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    cache_read_tokens: 0,
+                    agent_key: "operator".into(),
+                    ..Default::default()
                 })
                 .ok()
                 .map(|ev| ev.id);
@@ -724,6 +724,11 @@ impl ExplorationEngine {
                     is_error: false,
                     summary: dir_summary,
                     detail_preview: truncate_utf8(instr, 280).to_string(),
+                    span_id: String::new(),
+                    parent_span_id: String::new(),
+                    agent_key: "operator".into(),
+                    duration_ms: 0,
+                    meta: serde_json::Value::Null,
                     ts: Storage::now_ts(),
                 });
             }
@@ -855,10 +860,22 @@ impl ExplorationEngine {
     }
 
     pub fn steer_intent(&self, intent_id: i64, message: String) -> bool {
-        if let Some(tx) = self.intent_steer.get(&intent_id) {
-            tx.try_send(message).is_ok()
+        self.steer_intent_with_id(intent_id, message).is_some()
+    }
+
+    pub fn steer_intent_with_id(&self, intent_id: i64, message: String) -> Option<String> {
+        let tx = self.intent_steer.get(&intent_id)?;
+        let steer_id = next_span_id("steer");
+        if tx
+            .try_send(SteerPayload {
+                steer_id: steer_id.clone(),
+                message,
+            })
+            .is_ok()
+        {
+            Some(steer_id)
         } else {
-            false
+            None
         }
     }
 
@@ -1189,6 +1206,9 @@ impl ExplorationEngine {
             Some(conv_id),
             live_steps.clone(),
             0,
+            &agent.key,
+            &agent.name,
+            "",
         );
 
         let report = run_agent_loop_with_messages(
@@ -1446,13 +1466,19 @@ impl ExplorationEngine {
                             }
                         }
                     });
-                    let ctx = self.build_tool_ctx(
+                    let ctx = self.build_tool_ctx_with_conv(
                         task_id,
                         None,
                         "planner",
                         wake.clone(),
                         todolist.clone(),
                         round_c_rx.clone(),
+                        None,
+                        None,
+                        0,
+                        "planner",
+                        "Planner",
+                        "",
                     );
                     let res = run_agent_loop_with_messages(
                         prov,
@@ -1593,6 +1619,55 @@ impl ExplorationEngine {
                             }
                             if rep.counters.intents_spawned > 0 {
                                 wake.notify_waiters();
+                            } else if !rep.counters.goal_met
+                                && !rep.aborted
+                                && let Ok(after_snap) = self.storage.planner_state_snapshot(task_id)
+                                && after_snap.open_intents == 0
+                                && after_snap.running_intents == 0
+                                && after_snap.goals_open > 0
+                            {
+                                let meta = serde_json::json!({
+                                    "anomaly": "planner_idle",
+                                    "round": round_no,
+                                    "goals_open": after_snap.goals_open,
+                                });
+                                let idle_sum = format!(
+                                    "Planner 第 {round_no} 轮空转：未派发新意图且无进行中任务（尚有 {} 个未完成目标）",
+                                    after_snap.goals_open
+                                );
+                                let act_id = self
+                                    .storage
+                                    .record_activity(&NewActivity {
+                                        task_id,
+                                        worker: "planner".into(),
+                                        kind: "planner_idle".into(),
+                                        tool: "planner".into(),
+                                        summary: idle_sum.clone(),
+                                        agent_key: "planner".into(),
+                                        meta: meta.clone(),
+                                        ..Default::default()
+                                    })
+                                    .ok()
+                                    .map(|ev| ev.id);
+                                if let Some(bus) = &self.events {
+                                    let _ = bus.send(ServerEvent::Activity {
+                                        id: act_id,
+                                        task_id,
+                                        node_id: None,
+                                        worker: "planner".into(),
+                                        kind: "planner_idle".into(),
+                                        tool: "planner".into(),
+                                        is_error: false,
+                                        summary: idle_sum,
+                                        detail_preview: String::new(),
+                                        span_id: String::new(),
+                                        parent_span_id: String::new(),
+                                        agent_key: "planner".into(),
+                                        duration_ms: 0,
+                                        meta,
+                                        ts: Storage::now_ts(),
+                                    });
+                                }
                             }
                         }
                         Err(e) => {
@@ -1861,16 +1936,31 @@ impl ExplorationEngine {
                 fwd_abort: fwd_handle.abort_handle(),
             };
 
+            let eff_agent_key = agent_opt
+                .as_ref()
+                .map(|a| a.key.as_str())
+                .unwrap_or("worker");
+            let eff_agent_name = agent_opt
+                .as_ref()
+                .map(|a| a.name.as_str())
+                .unwrap_or(effective_worker_name.as_str());
+            let intent_span_root = format!("intent-{}", intent.id);
             let mut steer_opt = Some(steer_rx);
             let mut last_res = None;
             for attempt in 0..3u64 {
-                let ctx = self.build_tool_ctx(
+                let ctx = self.build_tool_ctx_with_conv(
                     task_id,
                     Some(intent.id),
                     &effective_worker_name,
                     wake.clone(),
                     todolist.clone(),
                     ic_rx.clone(),
+                    None,
+                    None,
+                    0,
+                    eff_agent_key,
+                    eff_agent_name,
+                    &intent_span_root,
                 );
                 let res = run_agent_loop(
                     eff_prov.clone(),
@@ -2175,12 +2265,21 @@ impl ExplorationEngine {
             req.task_prompt.trim()
         );
 
+        let handoff_span_id = next_span_id("handoff");
+        let handoff_meta = serde_json::json!({
+            "target_agent_key": target.key,
+            "target_agent_name": target.name,
+            "caller_worker": req.caller_worker,
+        });
         record_conv_step(
             self.events.as_ref(),
             req.live_steps.as_ref(),
             req.conversation_id,
             LiveConvStep {
+                call_id: handoff_span_id.clone(),
+                parent_call_id: req.parent_span_id.clone(),
                 agent_key: target.key.clone(),
+                agent_name: target.name.clone(),
                 phase: "handoff_start".into(),
                 turn: 1,
                 tool: "delegate_agent".into(),
@@ -2203,30 +2302,42 @@ impl ExplorationEngine {
                 target.key,
                 truncate_utf8(req.task_prompt.trim(), 100)
             );
-            let _ = self.storage.record_activity(&NewActivity {
-                task_id: req.task_id,
-                node_id: None,
-                worker: req.caller_worker.clone(),
-                kind: "handoff_start".into(),
-                tool: "delegate_agent".into(),
-                is_error: false,
-                summary: sum.clone(),
-                detail: req.task_prompt.clone(),
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-            });
+            let act_id = self
+                .storage
+                .record_activity(&NewActivity {
+                    task_id: req.task_id,
+                    node_id: req.owner_node_id,
+                    worker: req.caller_worker.clone(),
+                    kind: "handoff_start".into(),
+                    tool: "delegate_agent".into(),
+                    is_error: false,
+                    summary: sum.clone(),
+                    detail: req.task_prompt.clone(),
+                    span_id: handoff_span_id.clone(),
+                    parent_span_id: req.parent_span_id.clone(),
+                    agent_key: target.key.clone(),
+                    duration_ms: 0,
+                    meta: handoff_meta.clone(),
+                    ..Default::default()
+                })
+                .ok()
+                .map(|ev| ev.id);
             if let Some(bus) = &self.events {
                 let _ = bus.send(ServerEvent::Activity {
-                    id: None,
+                    id: act_id,
                     task_id: req.task_id,
-                    node_id: None,
+                    node_id: req.owner_node_id,
                     worker: req.caller_worker.clone(),
                     kind: "handoff_start".into(),
                     tool: "delegate_agent".into(),
                     is_error: false,
                     summary: sum,
                     detail_preview: truncate_utf8(req.task_prompt.trim(), 200).to_string(),
+                    span_id: handoff_span_id.clone(),
+                    parent_span_id: req.parent_span_id.clone(),
+                    agent_key: target.key.clone(),
+                    duration_ms: 0,
+                    meta: handoff_meta.clone(),
                     ts: Storage::now_ts(),
                 });
             }
@@ -2238,7 +2349,7 @@ impl ExplorationEngine {
             .unwrap_or_else(|| Arc::new(Notify::new()));
         let ctx = self.build_tool_ctx_with_conv(
             req.task_id.max(0),
-            None,
+            req.owner_node_id,
             &target.key,
             wake,
             Arc::new(Mutex::new(Vec::new())),
@@ -2246,6 +2357,9 @@ impl ExplorationEngine {
             req.conversation_id,
             req.live_steps.clone(),
             next_depth,
+            &target.key,
+            &target.name,
+            &handoff_span_id,
         );
 
         let t0 = std::time::Instant::now();
@@ -2316,7 +2430,10 @@ impl ExplorationEngine {
             req.live_steps.as_ref(),
             req.conversation_id,
             LiveConvStep {
+                call_id: handoff_span_id.clone(),
+                parent_call_id: req.parent_span_id.clone(),
                 agent_key: target.key.clone(),
+                agent_name: target.name.clone(),
                 phase: "handoff_done".into(),
                 turn: 1,
                 tool: "delegate_agent".into(),
@@ -2332,33 +2449,48 @@ impl ExplorationEngine {
             },
         );
         if req.task_id > 0 {
-            let _ = self.storage.record_activity(&NewActivity {
-                task_id: req.task_id,
-                node_id: None,
-                worker: req.caller_worker.clone(),
-                kind: "handoff_done".into(),
-                tool: "delegate_agent".into(),
-                is_error: is_err,
-                summary: step_sum.clone(),
-                detail: outcome
-                    .as_ref()
-                    .map(|o| o.summary.clone())
-                    .unwrap_or_else(|e| e.clone()),
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-            });
+            let act_id = self
+                .storage
+                .record_activity(&NewActivity {
+                    task_id: req.task_id,
+                    node_id: req.owner_node_id,
+                    worker: req.caller_worker.clone(),
+                    kind: "handoff_done".into(),
+                    tool: "delegate_agent".into(),
+                    is_error: is_err,
+                    summary: step_sum.clone(),
+                    detail: outcome
+                        .as_ref()
+                        .map(|o| o.summary.clone())
+                        .unwrap_or_else(|e| e.clone()),
+                    span_id: handoff_span_id.clone(),
+                    parent_span_id: req.parent_span_id.clone(),
+                    agent_key: target.key.clone(),
+                    duration_ms,
+                    meta: handoff_meta.clone(),
+                    ..Default::default()
+                })
+                .ok()
+                .map(|ev| ev.id);
             if let Some(bus) = &self.events {
                 let _ = bus.send(ServerEvent::Activity {
-                    id: None,
+                    id: act_id,
                     task_id: req.task_id,
-                    node_id: None,
+                    node_id: req.owner_node_id,
                     worker: req.caller_worker,
                     kind: "handoff_done".into(),
                     tool: "delegate_agent".into(),
                     is_error: is_err,
                     summary: step_sum,
-                    detail_preview: String::new(),
+                    detail_preview: outcome
+                        .as_ref()
+                        .map(|o| truncate_utf8(&o.summary, 200).to_string())
+                        .unwrap_or_default(),
+                    span_id: handoff_span_id,
+                    parent_span_id: req.parent_span_id,
+                    agent_key: target.key,
+                    duration_ms,
+                    meta: handoff_meta,
                     ts: Storage::now_ts(),
                 });
             }
@@ -2386,6 +2518,9 @@ impl ExplorationEngine {
             None,
             None,
             0,
+            worker_name,
+            "",
+            "",
         )
     }
 
@@ -2401,6 +2536,9 @@ impl ExplorationEngine {
         conversation_id: Option<i64>,
         live_steps: Option<Arc<Mutex<Vec<LiveConvStep>>>>,
         delegation_depth: u8,
+        agent_key: &str,
+        agent_name: &str,
+        parent_span_id: &str,
     ) -> Arc<ToolContext> {
         let (proxy_addr, ca_pem_path) = self.proxy_settings();
         Arc::new(ToolContext {
@@ -2430,6 +2568,11 @@ impl ExplorationEngine {
             conversation_id,
             live_steps,
             delegation_depth,
+            agent_key: agent_key.to_string(),
+            agent_name: agent_name.to_string(),
+            parent_span_id: parent_span_id.to_string(),
+            active_call_id: Mutex::new(String::new()),
+            last_child_traces: Mutex::new(Vec::new()),
             cancel_rx,
         })
     }

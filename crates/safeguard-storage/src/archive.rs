@@ -258,11 +258,17 @@ impl Storage {
                         let stored = self.blobs.put_tx(&tx, detail_bytes, now)?;
                         (None, Some(stored.hash.to_vec()))
                     };
+                let meta_str = if act.meta.is_null() {
+                    "{}".to_string()
+                } else {
+                    serde_json::to_string(&act.meta).unwrap_or_else(|_| "{}".to_string())
+                };
                 tx.execute(
                     "INSERT INTO activity(
                         task_id, node_id, worker, kind, tool, is_error, summary,
-                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens, created_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        detail_inline, detail_blob, input_tokens, output_tokens, cache_read_tokens,
+                        span_id, parent_span_id, agent_key, duration_ms, meta_json, created_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                     params![
                         new_task_id,
                         mapped_node,
@@ -276,6 +282,11 @@ impl Storage {
                         act.input_tokens,
                         act.output_tokens,
                         act.cache_read_tokens,
+                        act.span_id,
+                        act.parent_span_id,
+                        act.agent_key,
+                        act.duration_ms as i64,
+                        meta_str,
                         act.created_at.max(1)
                     ],
                 )?;

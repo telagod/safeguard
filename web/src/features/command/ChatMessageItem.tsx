@@ -23,7 +23,13 @@ import {
   toolDisplayLabel,
 } from "../../lib/format";
 import { ConvSendingMeta } from "../../stores/commandStore";
-import { AgentRecord, ConversationMessage, ToolTraceEntry } from "../../types";
+import { AgentRecord, ConversationMessage, LiveConvStep, ToolTraceEntry } from "../../types";
+import {
+  DelegationTreeCard,
+  extractDelegationBranches,
+  isDelegationToolName,
+  LiveDelegationGrid,
+} from "./DelegationTreeCard";
 
 function buildGroupedTraceSummary(traces: ToolTraceEntry[]): string {
   const counts = new Map<string, number>();
@@ -38,34 +44,12 @@ function buildGroupedTraceSummary(traces: ToolTraceEntry[]): string {
 
 function extractCollaborators(traces: ToolTraceEntry[]): string[] {
   const names = new Set<string>();
-  for (const tr of traces) {
-    if (tr.tool === "retest_finding") {
-      names.add("retester");
-      continue;
+  traces.forEach((tr, idx) => {
+    if (!isDelegationToolName(tr.tool)) return;
+    for (const b of extractDelegationBranches(tr, idx)) {
+      if (b.agentKey) names.add(b.agentKey);
     }
-    if (tr.tool === "delegate_agent") {
-      try {
-        const obj = JSON.parse(tr.output_preview || tr.input_preview || "{}") as Record<
-          string,
-          unknown
-        >;
-        const ak = String(obj.agent_key || "").trim();
-        if (ak) names.add(ak);
-      } catch {
-        const m = (tr.input_preview || "").match(/"agent_key"\s*:\s*"([^"]+)"/);
-        if (m?.[1]) names.add(m[1]);
-      }
-      continue;
-    }
-    if (tr.tool === "delegate_parallel") {
-      const src = `${tr.input_preview || ""} ${tr.output_preview || ""}`;
-      const re = /"agent_key"\s*:\s*"([^"]+)"/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(src)) !== null) {
-        if (m[1]) names.add(m[1]);
-      }
-    }
-  }
+  });
   return Array.from(names);
 }
 
@@ -92,6 +76,7 @@ function RawPayloadDrawer({
 export const ChatMessageItem = memo(function ChatMessageItem({
   message,
   agent,
+  agents,
   agentFallbackName,
   onCopy,
   copied,
@@ -103,6 +88,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
 }: {
   message: ConversationMessage;
   agent?: AgentRecord;
+  agents?: AgentRecord[];
   agentFallbackName: string;
   onCopy: (content: string) => void;
   copied: boolean;
@@ -190,6 +176,14 @@ export const ChatMessageItem = memo(function ChatMessageItem({
       </div>
     );
   }
+
+  const delegationTraces = useMemo(
+    () =>
+      traces
+        .map((tr, origIdx) => ({ tr, origIdx }))
+        .filter(({ tr }) => isDelegationToolName(tr.tool)),
+    [traces]
+  );
 
   const visibleTraces =
     errorsOnly && errorCount > 0
@@ -322,8 +316,18 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                 </div>
               )}
 
-              <div className="border-l border-hairline pl-3 max-h-[360px] overflow-y-auto pr-1 divide-y divide-hairline/70">
+              <div className="border-l border-hairline pl-3 max-h-[420px] overflow-y-auto pr-1 divide-y divide-hairline/70">
                 {visibleTraces.map(({ tr, origIdx }) => {
+                  if (isDelegationToolName(tr.tool)) {
+                    return (
+                      <DelegationTreeCard
+                        key={origIdx}
+                        trace={tr}
+                        index={origIdx}
+                        agents={agents}
+                      />
+                    );
+                  }
                   const { label, summary } = summarizeToolTrace(
                     tr.tool,
                     tr.input_preview,
@@ -389,6 +393,20 @@ export const ChatMessageItem = memo(function ChatMessageItem({
               </div>
             </div>
           )}
+
+          {/* Always surface specialist handoff summary cards cleanly even when raw trace is collapsed */}
+          {!traceOpen && delegationTraces.length > 0 && (
+            <div className="pl-2 space-y-1.5">
+              {delegationTraces.map(({ tr, origIdx }) => (
+                <DelegationTreeCard
+                  key={`summary-del-${origIdx}`}
+                  trace={tr}
+                  index={origIdx}
+                  agents={agents}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -401,12 +419,14 @@ export const ChatMessageItem = memo(function ChatMessageItem({
 
 export const ThinkingBanner = memo(function ThinkingBanner({
   agent,
+  agents,
   agentFallbackName,
   startedAt,
   sendingMeta,
   onStop,
 }: {
   agent?: AgentRecord;
+  agents?: AgentRecord[];
   agentFallbackName: string;
   startedAt: number | null;
   sendingMeta?: ConvSendingMeta | null;
@@ -467,9 +487,31 @@ export const ThinkingBanner = memo(function ThinkingBanner({
     ? "继续分析并规划下一步..."
     : "思考并分析上下文中...";
 
-  const foldedCount = steps.length > 4 && !showAllSteps ? steps.length - 3 : 0;
-  const visibleSteps = foldedCount > 0 ? steps.slice(-3) : steps;
-  const startIndex = foldedCount > 0 ? steps.length - 3 : 0;
+  const rootSteps = useMemo(() => {
+    const handoffMap = new Map<
+      string,
+      { handoffStep: LiveConvStep; children: LiveConvStep[] }
+    >();
+    for (const s of steps) {
+      if ((s.phase === "handoff_start" || s.phase === "handoff_done") && s.call_id) {
+        handoffMap.set(s.call_id, { handoffStep: s, children: [] });
+      }
+    }
+    const top: LiveConvStep[] = [];
+    for (const s of steps) {
+      if (s.phase !== "handoff_start" && s.phase !== "handoff_done" && s.parent_call_id && handoffMap.has(s.parent_call_id)) {
+        handoffMap.get(s.parent_call_id)!.children.push(s);
+      } else {
+        top.push(s);
+      }
+    }
+    const activeHandoffs = Array.from(handoffMap.values());
+    return { top, activeHandoffs };
+  }, [steps]);
+
+  const foldedCount = rootSteps.top.length > 4 && !showAllSteps ? rootSteps.top.length - 3 : 0;
+  const visibleSteps = foldedCount > 0 ? rootSteps.top.slice(-3) : rootSteps.top;
+  const startIndex = foldedCount > 0 ? rootSteps.top.length - 3 : 0;
 
   return (
     <div className="w-full space-y-2 min-w-0">
@@ -519,7 +561,11 @@ export const ThinkingBanner = memo(function ThinkingBanner({
 
       {steps.length > 0 && (
         <div className="pl-2 space-y-1.5">
-          {steps.length > 4 && (
+          {rootSteps.activeHandoffs.length > 0 && (
+            <LiveDelegationGrid handoffs={rootSteps.activeHandoffs} agents={agents} />
+          )}
+
+          {rootSteps.top.length > 4 && (
             <button
               type="button"
               onClick={() => setShowAllSteps((v) => !v)}
@@ -533,7 +579,7 @@ export const ThinkingBanner = memo(function ThinkingBanner({
               ) : (
                 <>
                   <ChevronRight className="w-3 h-3" />
-                  <span>已折叠前 {foldedCount} 步过程 · 展开全部 {steps.length} 步</span>
+                  <span>已折叠前 {foldedCount} 步过程 · 展开全部 {rootSteps.top.length} 步</span>
                 </>
               )}
             </button>

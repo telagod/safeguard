@@ -15,7 +15,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::plain_report::{is_negative_conclusion_finding, score_finding_for_report};
 use crate::process::ProcessSupervisor;
-use crate::runner::{LiveConvStep, RunOptions, record_conv_step, run_agent_loop};
+use crate::runner::{LiveConvStep, RunOptions, ToolTraceEntry, record_conv_step, run_agent_loop};
 use crate::tools::{RunCounters, ToolContext};
 
 pub fn retest_tool_defs() -> Vec<ToolDef> {
@@ -190,8 +190,10 @@ pub async fn run_finding_retest(
         None,
         None,
         None,
+        String::new(),
     )
     .await
+    .map(|(rt, _)| rt)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -227,8 +229,10 @@ pub async fn run_finding_retest_existing(
         None,
         None,
         Some(retest),
+        String::new(),
     )
     .await
+    .map(|(rt, _)| rt)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -267,6 +271,50 @@ pub async fn run_finding_retest_with_context(
         conversation_id,
         live_steps,
         None,
+        String::new(),
+    )
+    .await
+    .map(|(rt, _)| rt)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_finding_retest_with_context_traced(
+    storage: Arc<Storage>,
+    guard: Arc<GuardEngine>,
+    processes: Arc<ProcessSupervisor>,
+    http_client: reqwest::Client,
+    provider: DynProvider,
+    finding: Finding,
+    note: String,
+    proxy_addr: Option<String>,
+    ca_pem_path: Option<PathBuf>,
+    skill_dir: PathBuf,
+    data_dir: PathBuf,
+    events: Option<tokio::sync::broadcast::Sender<safeguard_core::exploration::ServerEvent>>,
+    conversation_id: Option<i64>,
+    live_steps: Option<Arc<std::sync::Mutex<Vec<LiveConvStep>>>>,
+    parent_cancel: Option<watch::Receiver<bool>>,
+    parent_span_id: String,
+) -> Result<(FindingRetest, Vec<ToolTraceEntry>), String> {
+    run_finding_retest_inner(
+        storage,
+        guard,
+        processes,
+        http_client,
+        provider,
+        finding,
+        note,
+        proxy_addr,
+        ca_pem_path,
+        skill_dir,
+        data_dir,
+        Duration::from_secs(120),
+        parent_cancel,
+        events,
+        conversation_id,
+        live_steps,
+        None,
+        parent_span_id,
     )
     .await
 }
@@ -290,7 +338,8 @@ async fn run_finding_retest_inner(
     conversation_id: Option<i64>,
     live_steps: Option<Arc<std::sync::Mutex<Vec<LiveConvStep>>>>,
     existing_retest: Option<FindingRetest>,
-) -> Result<FindingRetest, String> {
+    parent_span_id: String,
+) -> Result<(FindingRetest, Vec<ToolTraceEntry>), String> {
     let retest = match existing_retest {
         Some(r) => r,
         None => storage
@@ -392,11 +441,15 @@ async fn run_finding_retest_inner(
     let shells = Arc::new(crate::shell::ShellManager::with_processes(processes.clone()));
     let (_local_c_tx, local_c_rx) = watch::channel(false);
     let c_rx = parent_cancel.unwrap_or(local_c_rx);
-    let verifier = Some(VerificationDispatcher::spawn(
-        storage.clone(),
-        proxy_addr.as_deref(),
-        None,
-    ));
+    let verifier_disp = VerificationDispatcher::spawn(storage.clone(), proxy_addr.as_deref(), None);
+    verifier_disp.set_events(events.clone());
+    let verifier = Some(verifier_disp);
+    let handoff_span_id = crate::runner::next_span_id("retest");
+    let eff_agent_name = retester_agent
+        .as_ref()
+        .map(|a| a.name.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "漏洞复测专家".to_string());
     let ctx = Arc::new(ToolContext {
         storage: storage.clone(),
         guard,
@@ -424,6 +477,11 @@ async fn run_finding_retest_inner(
         conversation_id,
         live_steps: live_steps.clone(),
         delegation_depth: 1,
+        agent_key: "retester".into(),
+        agent_name: eff_agent_name.clone(),
+        parent_span_id: handoff_span_id.clone(),
+        active_call_id: std::sync::Mutex::new(String::new()),
+        last_child_traces: std::sync::Mutex::new(Vec::new()),
         cancel_rx: c_rx.clone(),
     });
 
@@ -433,7 +491,10 @@ async fn run_finding_retest_inner(
             live_steps.as_ref(),
             conversation_id,
             LiveConvStep {
+                call_id: handoff_span_id.clone(),
+                parent_call_id: parent_span_id.clone(),
                 agent_key: "retester".into(),
+                agent_name: eff_agent_name.clone(),
                 phase: "handoff_start".into(),
                 turn: 1,
                 tool: "retest_finding".into(),
@@ -471,13 +532,18 @@ async fn run_finding_retest_inner(
     .await;
     shells.close_all().await;
 
+    let child_traces = match &res {
+        Ok(rep) => rep.tool_traces.clone(),
+        Err(_) => Vec::new(),
+    };
+
     let updated = storage
         .list_finding_retests(finding.id)
         .map_err(|e| e.to_string())?
         .into_iter()
         .find(|r| r.id == retest.id);
 
-    let out = match (res, updated) {
+    let out: Result<FindingRetest, String> = match (res, updated) {
         (Ok(_), Some(r)) if r.status == "completed" => Ok(r),
         (Ok(rep), _) if rep.aborted => storage
             .complete_finding_retest(
@@ -516,24 +582,28 @@ async fn run_finding_retest_inner(
 
     if conversation_id.is_some() {
         let elapsed_ms = t0.elapsed().as_millis() as u64;
-        let (is_err, sum) = match &out {
+        let (is_err, sum, out_prev) = match &out {
             Ok(rt) => (
                 rt.status != "completed",
                 format!("retester 已返回 · {} · {}", rt.verdict, rt.summary),
+                rt.summary.clone(),
             ),
-            Err(e) => (true, format!("retester 复测异常：{e}")),
+            Err(e) => (true, format!("retester 复测异常：{e}"), e.clone()),
         };
         record_conv_step(
             events.as_ref(),
             live_steps.as_ref(),
             conversation_id,
             LiveConvStep {
+                call_id: handoff_span_id,
+                parent_call_id: parent_span_id,
                 agent_key: "retester".into(),
+                agent_name: eff_agent_name,
                 phase: "handoff_done".into(),
                 turn: 1,
                 tool: "retest_finding".into(),
-                input_preview: String::new(),
-                output_preview: String::new(),
+                input_preview: format!("finding #{}", finding.id),
+                output_preview: out_prev,
                 summary: sum,
                 is_error: is_err,
                 duration_ms: elapsed_ms,
@@ -542,7 +612,7 @@ async fn run_finding_retest_inner(
         );
     }
 
-    out
+    out.map(|rt| (rt, child_traces))
 }
 
 /// Automatically verify top candidate findings/loot before generating an action report,
@@ -643,9 +713,11 @@ pub async fn retest_top_candidates_for_report(
                 None,
                 None,
                 None,
+                String::new(),
             )
             .await
             .ok()
+            .map(|(rt, _)| rt)
         }
     }))
     .buffer_unordered(3)
@@ -711,11 +783,16 @@ mod tests {
     #[test]
     fn retest_fallback_summary_is_never_empty_and_preserves_traces() {
         let traces = vec![ToolTraceEntry {
+            span_id: String::new(),
+            parent_span_id: String::new(),
+            agent_key: "retester".into(),
+            agent_name: String::new(),
             tool: "Bash".into(),
             input_preview: r#"{"command":"curl -s https://api.openai.com/v1/me"}"#.into(),
             output_preview: "HTTP 200 user=api-demo".into(),
             is_error: false,
             duration_ms: 420,
+            children: Vec::new(),
         }];
         let s1 = build_retest_fallback_summary("", &traces);
         assert!(s1.contains("共 1 次工具调用"));

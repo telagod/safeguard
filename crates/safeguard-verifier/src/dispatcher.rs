@@ -1,12 +1,15 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use reqwest::Client;
-use safeguard_core::exploration::{Finding, FindingLiveness, FindingStage, ValueTier};
+use safeguard_core::exploration::{
+    Finding, FindingLiveness, FindingStage, ServerEvent, ValueTier,
+};
 use safeguard_storage::Storage;
+use safeguard_storage::exploration::NewActivity;
 use safeguard_storage::funnel::{FindingVerificationUpdate, NewEvolutionSignal};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, broadcast, mpsc};
 
 use crate::builtins::{
     load_enabled_yaml_verifiers, run_builtin_verifier, seed_builtin_verifiers,
@@ -48,6 +51,7 @@ pub struct VerificationDispatcher {
     cache: Arc<DashMap<[u8; 32], (Instant, VerificationOutcome)>>,
     tx: mpsc::Sender<VerificationJob>,
     deep_tx: Option<mpsc::Sender<DeepRetestRequest>>,
+    events: RwLock<Option<broadcast::Sender<ServerEvent>>>,
     allow_loopback: bool,
 }
 
@@ -96,6 +100,7 @@ impl VerificationDispatcher {
             cache: Arc::new(DashMap::new()),
             tx,
             deep_tx,
+            events: RwLock::new(None),
             allow_loopback,
         });
 
@@ -136,6 +141,86 @@ impl VerificationDispatcher {
         }
 
         dispatcher
+    }
+
+    pub fn set_events(&self, events: Option<broadcast::Sender<ServerEvent>>) {
+        if let Ok(mut g) = self.events.write() {
+            *g = events;
+        }
+    }
+
+    fn emit_finding_verified(&self, updated: &Finding, outcome: &VerificationOutcome) {
+        let bus_opt = self.events.read().ok().and_then(|g| g.clone());
+        let now = Storage::now_ts();
+        if let Some(tid) = updated.task_id.filter(|&t| t > 0) {
+            let tool_name = if outcome.verifier_id.is_empty() {
+                "stage2_gate".to_string()
+            } else {
+                outcome.verifier_id.clone()
+            };
+            let summary = format!(
+                "Stage 2 验活 #{} → {} {} · {}",
+                updated.id,
+                updated.liveness.to_uppercase(),
+                updated.value_tier,
+                outcome.summary
+            );
+            let meta = serde_json::json!({
+                "finding_id": updated.id,
+                "stage": updated.stage,
+                "liveness": updated.liveness,
+                "value_tier": updated.value_tier,
+                "verifier_id": outcome.verifier_id,
+            });
+            let act_id = self
+                .storage
+                .record_activity(&NewActivity {
+                    task_id: tid,
+                    node_id: updated.node_id,
+                    worker: "verifier".into(),
+                    kind: "verification".into(),
+                    tool: tool_name.clone(),
+                    is_error: false,
+                    summary: summary.clone(),
+                    detail: outcome.summary.clone(),
+                    agent_key: "verifier".into(),
+                    duration_ms: outcome.latency_ms.max(0) as u64,
+                    meta: meta.clone(),
+                    ..Default::default()
+                })
+                .ok()
+                .map(|ev| ev.id);
+            if let Some(ref bus) = bus_opt {
+                let _ = bus.send(ServerEvent::Activity {
+                    id: act_id,
+                    task_id: tid,
+                    node_id: updated.node_id,
+                    worker: "verifier".into(),
+                    kind: "verification".into(),
+                    tool: tool_name,
+                    is_error: false,
+                    summary,
+                    detail_preview: outcome.summary.chars().take(240).collect(),
+                    span_id: String::new(),
+                    parent_span_id: String::new(),
+                    agent_key: "verifier".into(),
+                    duration_ms: outcome.latency_ms.max(0) as u64,
+                    meta,
+                    ts: now,
+                });
+            }
+        }
+        if let Some(ref bus) = bus_opt {
+            let _ = bus.send(ServerEvent::FindingVerified {
+                finding_id: updated.id,
+                task_id: updated.task_id,
+                stage: updated.stage.clone(),
+                liveness: updated.liveness.clone(),
+                value_tier: updated.value_tier.clone(),
+                verifier_id: outcome.verifier_id.clone(),
+                ts: now,
+            });
+        }
     }
 
     /// Non-blocking candidate submission from Workers/Tools. Returns true if queued.
@@ -240,21 +325,20 @@ impl VerificationDispatcher {
                     .map_err(|e| e.to_string())?
                     .unwrap_or(finding);
 
-                return Ok((
-                    updated,
-                    VerificationOutcome {
-                        matched: true,
-                        verifier_id: format!("gate1:{code}"),
-                        domain: "general".into(),
-                        liveness: FindingLiveness::Revoked,
-                        value_tier: ValueTier::P3,
-                        summary: reason,
-                        valuation: serde_json::json!({"gate1_rejected": true, "code": code}),
-                        proof_traffic_id: None,
-                        latency_ms: 0,
-                        steps_log: Vec::new(),
-                    },
-                ));
+                let outcome = VerificationOutcome {
+                    matched: true,
+                    verifier_id: format!("gate1:{code}"),
+                    domain: "general".into(),
+                    liveness: FindingLiveness::Revoked,
+                    value_tier: ValueTier::P3,
+                    summary: reason,
+                    valuation: serde_json::json!({"gate1_rejected": true, "code": code}),
+                    proof_traffic_id: None,
+                    latency_ms: 0,
+                    steps_log: Vec::new(),
+                };
+                self.emit_finding_verified(&updated, &outcome);
+                return Ok((updated, outcome));
             }
         };
 
@@ -304,6 +388,8 @@ impl VerificationDispatcher {
                 .map_err(|e| e.to_string())?
                 .unwrap_or(finding);
 
+            self.emit_finding_verified(&updated, &outcome);
+
             // If Stage 2 was inconclusive (unverified), hand off to Stage 3 Deep Retester
             if stage == FindingStage::NeedsReview {
                 self.handoff_deep_retest(
@@ -344,6 +430,8 @@ impl VerificationDispatcher {
             )
             .map_err(|e| e.to_string())?
             .unwrap_or(finding);
+
+        self.emit_finding_verified(&updated, &outcome);
 
         self.handoff_deep_retest(
             finding_id,

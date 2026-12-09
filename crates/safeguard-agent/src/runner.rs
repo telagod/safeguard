@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use safeguard_core::exploration::{ServerEvent, TaskStatus};
 use safeguard_core::text::{truncate_utf8, truncate_utf8_in_place};
@@ -24,10 +25,33 @@ pub enum RunMode {
     InteractiveChat,
 }
 
+static SPAN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_span_id(prefix: &str) -> String {
+    let seq = SPAN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    format!("{prefix}-{ts_ms:x}-{seq:x}")
+}
+
+#[derive(Debug, Clone)]
+pub struct SteerPayload {
+    pub steer_id: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveConvStep {
     #[serde(default)]
+    pub call_id: String,
+    #[serde(default)]
+    pub parent_call_id: String,
+    #[serde(default)]
     pub agent_key: String,
+    #[serde(default)]
+    pub agent_name: String,
     pub phase: String,
     pub turn: usize,
     pub tool: String,
@@ -125,11 +149,21 @@ pub(crate) fn is_premature_transition_reply(text: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolTraceEntry {
+    #[serde(default)]
+    pub span_id: String,
+    #[serde(default)]
+    pub parent_span_id: String,
+    #[serde(default)]
+    pub agent_key: String,
+    #[serde(default)]
+    pub agent_name: String,
     pub tool: String,
     pub input_preview: String,
     pub output_preview: String,
     pub is_error: bool,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<ToolTraceEntry>,
 }
 
 pub struct RunReport {
@@ -149,7 +183,7 @@ pub async fn run_agent_loop(
     tools: Vec<ToolDef>,
     ctx: Arc<ToolContext>,
     opts: RunOptions,
-    steer_rx: Option<mpsc::Receiver<String>>,
+    steer_rx: Option<mpsc::Receiver<SteerPayload>>,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<RunReport, LlmError> {
     run_agent_loop_with_messages(
@@ -173,7 +207,7 @@ pub async fn run_agent_loop_with_messages(
     tools: Vec<ToolDef>,
     ctx: Arc<ToolContext>,
     opts: RunOptions,
-    mut steer_rx: Option<mpsc::Receiver<String>>,
+    mut steer_rx: Option<mpsc::Receiver<SteerPayload>>,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<RunReport, LlmError> {
     let mut messages = if initial_messages.is_empty() {
@@ -265,10 +299,18 @@ pub async fn run_agent_loop_with_messages(
 
         if let Some(rx) = steer_rx.as_mut() {
             while let Ok(steer) = rx.try_recv() {
-                let trimmed = steer.trim();
+                let trimmed = steer.message.trim();
                 if !trimmed.is_empty() {
                     messages.push(Message::user(format!("[指令修正] {trimmed}")));
-                    emit_activity(
+                    let steer_meta = if steer.steer_id.trim().is_empty() {
+                        serde_json::json!({ "applied_turn": turn + 1 })
+                    } else {
+                        serde_json::json!({
+                            "steer_id": steer.steer_id.trim(),
+                            "applied_turn": turn + 1,
+                        })
+                    };
+                    emit_activity_ext(
                         &ctx,
                         "steer_applied",
                         "steer",
@@ -278,6 +320,10 @@ pub async fn run_agent_loop_with_messages(
                         0,
                         0,
                         0,
+                        steer.steer_id.trim(),
+                        &ctx.parent_span_id,
+                        0,
+                        steer_meta,
                     );
                 }
             }
@@ -363,7 +409,14 @@ pub async fn run_agent_loop_with_messages(
             &ctx,
             &opts,
             LiveConvStep {
-                agent_key: ctx.worker_name.clone(),
+                call_id: String::new(),
+                parent_call_id: ctx.parent_span_id.clone(),
+                agent_key: if ctx.agent_key.is_empty() {
+                    ctx.worker_name.clone()
+                } else {
+                    ctx.agent_key.clone()
+                },
+                agent_name: ctx.agent_name.clone(),
                 phase: "thinking".into(),
                 turn: turn + 1,
                 tool: String::new(),
@@ -406,7 +459,7 @@ pub async fn run_agent_loop_with_messages(
                 });
             }
         };
-        let resp = match llm_res {
+        let (resp, llm_lat_ms) = match llm_res {
             Ok((r, meta)) => {
                 let lat = call_t0.elapsed().as_millis() as i64;
                 let resp_preview = if record_full {
@@ -431,7 +484,7 @@ pub async fn run_agent_loop_with_messages(
                     req_json: req_preview.clone(),
                     resp_json: resp_preview,
                 });
-                r
+                (r, lat.max(0) as u64)
             }
             Err(e) => {
                 let lat = call_t0.elapsed().as_millis() as i64;
@@ -466,7 +519,8 @@ pub async fn run_agent_loop_with_messages(
             .map(|(id, name, input)| (id.to_string(), name.to_string(), input.clone()))
             .collect();
 
-        emit_activity(
+        let turn_span_id = next_span_id("turn");
+        emit_activity_ext(
             &ctx,
             "assistant",
             "",
@@ -476,6 +530,13 @@ pub async fn run_agent_loop_with_messages(
             resp.usage.input_tokens,
             resp.usage.output_tokens,
             resp.usage.cache_read_tokens,
+            &turn_span_id,
+            &ctx.parent_span_id,
+            llm_lat_ms,
+            serde_json::json!({
+                "turn": turn + 1,
+                "tool_calls": calls.len(),
+            }),
         );
 
         if !calls.is_empty() {
@@ -488,7 +549,14 @@ pub async fn run_agent_loop_with_messages(
                     &ctx,
                     &opts,
                     LiveConvStep {
-                        agent_key: ctx.worker_name.clone(),
+                        call_id: next_span_id("thought"),
+                        parent_call_id: ctx.parent_span_id.clone(),
+                        agent_key: if ctx.agent_key.is_empty() {
+                            ctx.worker_name.clone()
+                        } else {
+                            ctx.agent_key.clone()
+                        },
+                        agent_name: ctx.agent_name.clone(),
                         phase: "thought".into(),
                         turn: turn + 1,
                         tool: String::new(),
@@ -581,7 +649,7 @@ pub async fn run_agent_loop_with_messages(
                          请更换思路、切换端点/参数或直接将当前发现写回探索图。"
                     )
                 };
-                emit_activity(
+                emit_activity_ext(
                     &ctx,
                     "tool_result",
                     &tool_name,
@@ -591,6 +659,13 @@ pub async fn run_agent_loop_with_messages(
                     0,
                     0,
                     0,
+                    &call_id,
+                    &turn_span_id,
+                    0,
+                    serde_json::json!({
+                        "anomaly": "loop_breaker",
+                        "trips": loop_breaker_trips,
+                    }),
                 );
                 result_blocks.push(ContentBlock::ToolResult {
                     tool_use_id: call_id,
@@ -632,7 +707,17 @@ pub async fn run_agent_loop_with_messages(
                 continue;
             }
 
-            emit_activity(
+            let tool_span_id = if call_id.trim().is_empty() {
+                next_span_id("call")
+            } else {
+                call_id.clone()
+            };
+            let step_agent_key = if ctx.agent_key.is_empty() {
+                ctx.worker_name.clone()
+            } else {
+                ctx.agent_key.clone()
+            };
+            emit_activity_ext(
                 &ctx,
                 "tool_use",
                 &tool_name,
@@ -642,12 +727,19 @@ pub async fn run_agent_loop_with_messages(
                 0,
                 0,
                 0,
+                &tool_span_id,
+                &turn_span_id,
+                0,
+                serde_json::Value::Null,
             );
             emit_conv_step(
                 &ctx,
                 &opts,
                 LiveConvStep {
-                    agent_key: ctx.worker_name.clone(),
+                    call_id: tool_span_id.clone(),
+                    parent_call_id: ctx.parent_span_id.clone(),
+                    agent_key: step_agent_key.clone(),
+                    agent_name: ctx.agent_name.clone(),
                     phase: "tool_start".into(),
                     turn: turn + 1,
                     tool: tool_name.clone(),
@@ -659,6 +751,13 @@ pub async fn run_agent_loop_with_messages(
                     ts: Storage::now_ts(),
                 },
             );
+
+            if let Ok(mut active) = ctx.active_call_id.lock() {
+                *active = tool_span_id.clone();
+            }
+            if let Ok(mut children) = ctx.last_child_traces.lock() {
+                children.clear();
+            }
 
             let mut tool_c_rx = cancel_rx.clone();
             let tool_t0 = std::time::Instant::now();
@@ -684,20 +783,33 @@ pub async fn run_agent_loop_with_messages(
                     deadline = (deadline + credit).min(hard_max_deadline);
                 }
             }
+            let child_traces = ctx
+                .last_child_traces
+                .lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default();
             let trace_in = truncate(&input.to_string(), 320);
             let trace_out = truncate(&out, 512);
             tool_traces.push(ToolTraceEntry {
+                span_id: tool_span_id.clone(),
+                parent_span_id: ctx.parent_span_id.clone(),
+                agent_key: step_agent_key.clone(),
+                agent_name: ctx.agent_name.clone(),
                 tool: tool_name.clone(),
                 input_preview: trace_in.clone(),
                 output_preview: trace_out.clone(),
                 is_error: is_err,
                 duration_ms: tool_ms,
+                children: child_traces,
             });
             emit_conv_step(
                 &ctx,
                 &opts,
                 LiveConvStep {
-                    agent_key: ctx.worker_name.clone(),
+                    call_id: tool_span_id.clone(),
+                    parent_call_id: ctx.parent_span_id.clone(),
+                    agent_key: step_agent_key,
+                    agent_name: ctx.agent_name.clone(),
                     phase: "tool_done".into(),
                     turn: turn + 1,
                     tool: tool_name.clone(),
@@ -727,7 +839,7 @@ pub async fn run_agent_loop_with_messages(
                 consecutive_waf_blocks = 0;
             }
 
-            emit_activity(
+            emit_activity_ext(
                 &ctx,
                 "tool_result",
                 &tool_name,
@@ -737,6 +849,10 @@ pub async fn run_agent_loop_with_messages(
                 0,
                 0,
                 0,
+                &tool_span_id,
+                &turn_span_id,
+                tool_ms,
+                serde_json::Value::Null,
             );
 
             let llm_out = if opts.distill_outputs {
@@ -1033,7 +1149,14 @@ async fn run_interactive_synthesis(
         ctx,
         opts,
         LiveConvStep {
-            agent_key: ctx.worker_name.clone(),
+            call_id: String::new(),
+            parent_call_id: ctx.parent_span_id.clone(),
+            agent_key: if ctx.agent_key.is_empty() {
+                ctx.worker_name.clone()
+            } else {
+                ctx.agent_key.clone()
+            },
+            agent_name: ctx.agent_name.clone(),
             phase: "synthesizing".into(),
             turn: turn + 1,
             tool: String::new(),
@@ -1338,27 +1461,51 @@ pub fn record_conv_step(
         && let Some(buf) = live_steps
         && let Ok(mut guard) = buf.lock()
     {
-        if step.phase == "tool_done"
-            && let Some(pos) = guard.iter().rposition(|s| {
-                s.phase == "tool_start"
-                    && s.tool == step.tool
-                    && s.turn == step.turn
-                    && s.agent_key == step.agent_key
-            })
-        {
-            guard[pos] = step.clone();
+        let start_phase = match step.phase.as_str() {
+            "tool_done" => Some("tool_start"),
+            "handoff_done" => Some("handoff_start"),
+            _ => None,
+        };
+        if let Some(target_start) = start_phase {
+            let matched = if !step.call_id.is_empty() {
+                guard
+                    .iter()
+                    .rposition(|s| s.phase == target_start && s.call_id == step.call_id)
+            } else {
+                None
+            }
+            .or_else(|| {
+                if step.phase == "tool_done" {
+                    guard.iter().rposition(|s| {
+                        s.phase == target_start
+                            && s.tool == step.tool
+                            && s.turn == step.turn
+                            && s.agent_key == step.agent_key
+                    })
+                } else {
+                    None
+                }
+            });
+            if let Some(pos) = matched {
+                guard[pos] = step.clone();
+            } else {
+                guard.push(step.clone());
+            }
         } else {
             guard.push(step.clone());
         }
-        if guard.len() > 120 {
-            let drain_n = guard.len() - 120;
+        if guard.len() > 160 {
+            let drain_n = guard.len() - 160;
             guard.drain(..drain_n);
         }
     }
     if let Some(bus) = events {
         let _ = bus.send(ServerEvent::ConversationStep {
             conversation_id,
+            call_id: step.call_id,
+            parent_call_id: step.parent_call_id,
             agent_key: step.agent_key,
+            agent_name: step.agent_name,
             phase: step.phase,
             turn: step.turn,
             tool: step.tool,
@@ -1374,7 +1521,17 @@ pub fn record_conv_step(
 
 fn emit_conv_step(ctx: &ToolContext, opts: &RunOptions, mut step: LiveConvStep) {
     if step.agent_key.is_empty() {
-        step.agent_key = ctx.worker_name.clone();
+        step.agent_key = if ctx.agent_key.is_empty() {
+            ctx.worker_name.clone()
+        } else {
+            ctx.agent_key.clone()
+        };
+    }
+    if step.agent_name.is_empty() && !ctx.agent_name.is_empty() {
+        step.agent_name = ctx.agent_name.clone();
+    }
+    if step.parent_call_id.is_empty() && !ctx.parent_span_id.is_empty() {
+        step.parent_call_id = ctx.parent_span_id.clone();
     }
     record_conv_step(
         ctx.events.as_ref(),
@@ -1498,6 +1655,44 @@ fn emit_activity(
     output_tokens: i64,
     cache_read_tokens: i64,
 ) {
+    emit_activity_ext(
+        ctx,
+        kind,
+        tool,
+        is_error,
+        summary,
+        detail,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        "",
+        &ctx.parent_span_id,
+        0,
+        serde_json::Value::Null,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_activity_ext(
+    ctx: &ToolContext,
+    kind: &str,
+    tool: &str,
+    is_error: bool,
+    summary: String,
+    detail: &str,
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read_tokens: i64,
+    span_id: &str,
+    parent_span_id: &str,
+    duration_ms: u64,
+    meta: serde_json::Value,
+) {
+    let eff_agent_key = if ctx.agent_key.is_empty() {
+        ctx.worker_name.clone()
+    } else {
+        ctx.agent_key.clone()
+    };
     let act_id = if ctx.task_id > 0 {
         ctx.storage
             .record_activity(&NewActivity {
@@ -1512,6 +1707,11 @@ fn emit_activity(
                 input_tokens,
                 output_tokens,
                 cache_read_tokens,
+                span_id: span_id.to_string(),
+                parent_span_id: parent_span_id.to_string(),
+                agent_key: eff_agent_key.clone(),
+                duration_ms,
+                meta: meta.clone(),
             })
             .ok()
             .map(|ev| ev.id)
@@ -1529,6 +1729,11 @@ fn emit_activity(
             is_error,
             summary,
             detail_preview: truncate(detail, 280),
+            span_id: span_id.to_string(),
+            parent_span_id: parent_span_id.to_string(),
+            agent_key: eff_agent_key,
+            duration_ms,
+            meta,
             ts: Storage::now_ts(),
         });
     }
@@ -1706,6 +1911,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: "worker".into(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: Mutex::new(String::new()),
+            last_child_traces: Mutex::new(Vec::new()),
             cancel_rx: c_rx,
         });
 
@@ -1856,12 +2066,20 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: Mutex::new(String::new()),
+            last_child_traces: Mutex::new(Vec::new()),
             cancel_rx: c_rx.clone(),
         });
 
         let (steer_tx, steer_rx) = tokio::sync::mpsc::channel(4);
         steer_tx
-            .send("skip docs and inspect git .env commits".to_string())
+            .send(SteerPayload {
+                steer_id: "steer-unit-1".into(),
+                message: "skip docs and inspect git .env commits".to_string(),
+            })
             .await
             .unwrap();
         let prov: DynProvider = Arc::new(SimpleDoneProvider);
@@ -1883,10 +2101,11 @@ mod tests {
             .list_activity_by_node_brief(task.id, node.id, 20)
             .unwrap();
         assert!(
-            acts.iter()
-                .any(|a| a.kind == "steer_applied"
-                    && a.detail.contains("skip docs and inspect git .env commits")),
-            "expected steer_applied in activity table, got {acts:?}"
+            acts.iter().any(|a| a.kind == "steer_applied"
+                && a.detail.contains("skip docs and inspect git .env commits")
+                && a.meta["steer_id"] == "steer-unit-1"
+                && a.meta["applied_turn"] == 1),
+            "expected steer_applied with steer_id & applied_turn in activity table, got {acts:?}"
         );
 
         let mut saw_sse = false;
@@ -1896,6 +2115,7 @@ mod tests {
                 kind,
                 node_id,
                 detail_preview,
+                meta,
                 ..
             } = ev
                 && kind == "steer_applied"
@@ -1903,6 +2123,8 @@ mod tests {
                 assert!(id.is_some());
                 assert_eq!(node_id, Some(node.id));
                 assert!(detail_preview.contains("skip docs"));
+                assert_eq!(meta["steer_id"], "steer-unit-1");
+                assert_eq!(meta["applied_turn"], 1);
                 saw_sse = true;
             }
         }
@@ -2016,6 +2238,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: Mutex::new(String::new()),
+            last_child_traces: Mutex::new(Vec::new()),
             cancel_rx: c_rx.clone(),
         });
 
@@ -2146,6 +2373,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: Mutex::new(String::new()),
+            last_child_traces: Mutex::new(Vec::new()),
             cancel_rx: c_rx.clone(),
         });
 
@@ -2324,6 +2556,11 @@ mod tests {
             conversation_id: None,
             live_steps: None,
             delegation_depth: 1,
+            agent_key: "retester".into(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: Mutex::new(String::new()),
+            last_child_traces: Mutex::new(Vec::new()),
             cancel_rx: c_rx.clone(),
         });
         let seen_tools = Arc::new(Mutex::new(Vec::new()));
@@ -2413,6 +2650,11 @@ mod tests {
             conversation_id: conv_id,
             live_steps: None,
             delegation_depth: 0,
+            agent_key: String::new(),
+            agent_name: String::new(),
+            parent_span_id: String::new(),
+            active_call_id: Mutex::new(String::new()),
+            last_child_traces: Mutex::new(Vec::new()),
             cancel_rx: c_rx.clone(),
         });
         (dir, storage, ctx, c_rx)

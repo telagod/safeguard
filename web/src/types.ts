@@ -321,15 +321,23 @@ export interface EvolutionProposal {
 }
 
 export interface ToolTraceEntry {
+  span_id?: string;
+  parent_span_id?: string;
+  agent_key?: string;
+  agent_name?: string;
   tool: string;
   input_preview: string;
   output_preview: string;
   is_error: boolean;
   duration_ms: number;
+  children?: ToolTraceEntry[];
 }
 
 export interface LiveConvStep {
+  call_id?: string;
+  parent_call_id?: string;
   agent_key?: string;
+  agent_name?: string;
   phase:
     | "thinking"
     | "thought"
@@ -656,7 +664,60 @@ export interface ExplorationNodeItem {
   priority: number;
   summary: string;
   owner: string;
+  payload?: Record<string, unknown>;
   created_at: number;
+  updated_at?: number;
+}
+
+export interface ExplorationEdgeItem {
+  src_id: number;
+  dst_id: number;
+  rel: string;
+}
+
+export interface NodeAnchorBrief {
+  node_id: number;
+  asset_id: number;
+  host: string;
+  port: number;
+  category: string;
+}
+
+export interface WorkerTelemetrySummary {
+  worker: string;
+  agent_key: string;
+  step_count: number;
+  error_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  total_duration_ms: number;
+  first_ts: number;
+  last_ts: number;
+  latest_node_id: number | null;
+  latest_tool: string;
+  latest_kind: string;
+  latest_summary: string;
+  has_anomaly: boolean;
+}
+
+export interface PlannerStateSnapshot {
+  fingerprint: number;
+  open_intents: number;
+  running_intents: number;
+  done_intents: number;
+  facts_count: number;
+  findings_count: number;
+  goals_open: number;
+  hints_count: number;
+}
+
+export interface ExplorationNodeDetailResponse {
+  node: ExplorationNodeItem & {
+    payload?: Record<string, unknown>;
+    delete_reason?: string;
+  };
+  anchors: NodeAnchorBrief[];
 }
 
 export interface TaskConstraintItem {
@@ -678,6 +739,11 @@ export interface TaskGraphOverview {
   facts: ExplorationNodeItem[];
   findings: ExplorationNodeItem[];
   hints: ExplorationNodeItem[];
+  digests?: ExplorationNodeItem[];
+  edges?: ExplorationEdgeItem[];
+  anchors?: NodeAnchorBrief[];
+  worker_summaries?: WorkerTelemetrySummary[];
+  planner_stats?: PlannerStateSnapshot | null;
 }
 
 export interface TaskActivityItem {
@@ -693,5 +759,10 @@ export interface TaskActivityItem {
   input_tokens?: number;
   output_tokens?: number;
   cache_read_tokens?: number;
+  span_id?: string;
+  parent_span_id?: string;
+  agent_key?: string;
+  duration_ms?: number;
+  meta?: Record<string, unknown> | null;
   created_at: number;
 }

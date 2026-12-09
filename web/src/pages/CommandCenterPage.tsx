@@ -46,6 +46,7 @@ import {
   Conversation,
   ConversationMessage,
   DashboardSummary,
+  ExplorationNodeItem,
   Finding,
   PageId,
   Task,
@@ -216,7 +217,7 @@ export function CommandCenterPage({
     Boolean(selectedIsRunning && !liveStreamPaused)
   );
   const activityQuery = useTaskActivityQuery(selectedTaskId);
-  const lootQuery = useTaskLootQuery(selectedTaskId, feedTab === "loot");
+  const lootQuery = useTaskLootQuery(selectedTaskId, selectedTaskId !== null);
 
   const taskOverview = overviewQuery.data ?? null;
   const taskActivity = activityQuery.data ?? [];
@@ -347,8 +348,9 @@ export function CommandCenterPage({
         const matched = missionTasks.find((t) => t.id === tid);
         selectTask(tid, matched?.status);
       }
-      if (
-        rawTab === "all" ||
+      if (rawTab === "all" || rawTab === "swarm") {
+        setFeedTab("swarm");
+      } else if (
         rawTab === "chat" ||
         rawTab === "loot" ||
         rawTab === "stream"
@@ -701,6 +703,17 @@ export function CommandCenterPage({
     [taskOverview, setPeekDrawer]
   );
 
+  const handleInspectNode = useCallback(
+    (nodeId: number, hint?: ExplorationNodeItem | null) => {
+      setPeekDrawer({
+        mode: "node",
+        nodeId,
+        nodeHint: hint ?? taskOverview?.intents.find((i) => i.id === nodeId) ?? null,
+      });
+    },
+    [taskOverview, setPeekDrawer]
+  );
+
   const handleTargetWorker = useCallback(
     (target: SteerTargetInfo) => {
       setSteerTarget(target);
@@ -1047,6 +1060,8 @@ export function CommandCenterPage({
 
         <MissionTimeline
           selectedTask={selectedTask}
+          overview={taskOverview}
+          agents={agents}
           messages={messages}
           currentChatAgent={currentChatAgent}
           currentChatAgentKey={currentChatAgentKey}
@@ -1064,6 +1079,15 @@ export function CommandCenterPage({
           loadingActivityDetailId={loadingActivityDetailId}
           onToggleActivityDetail={handleToggleActivityDetail}
           onInspectWorker={handleInspectWorker}
+          onInspectNode={handleInspectNode}
+          onOpenGoals={() => setPeekDrawer({ mode: "goals" })}
+          selectedInspectNodeId={
+            peekDrawer?.mode === "node"
+              ? peekDrawer.nodeId
+              : peekDrawer?.mode === "worker"
+              ? peekDrawer.intentId
+              : null
+          }
           onTargetWorker={handleTargetWorker}
           onAttachContext={handleAttachContext}
           onRerunBlockedIntents={() => void actions.handleRerunBlockedIntents()}
@@ -1074,6 +1098,7 @@ export function CommandCenterPage({
           onNavigate={onNavigate}
           copiedSecretKey={copiedSecretKey}
           onCopyPlain={(k, v) => void handleCopyPlain(k, v)}
+          notify={notify}
           sendingOrContinuing={actions.sending || actions.continuingTask || Boolean(activeSendingMeta)}
           sendingMeta={activeSendingMeta}
           activeConvId={activeConvId}
@@ -1150,9 +1175,12 @@ export function CommandCenterPage({
               onChangePeek={setPeekDrawer}
               onClose={() => setPeekDrawer(null)}
               allActivities={taskActivity}
+              overview={taskOverview}
               intents={sortedIntents}
               goals={taskOverview?.goals ?? []}
               constraints={taskOverview?.constraints ?? []}
+              taskFindings={taskFindings}
+              agents={agents}
               activityDetailCache={activityDetailCache}
               loadingActivityDetailId={loadingActivityDetailId}
               onToggleActivityDetail={handleToggleActivityDetail}
@@ -1165,6 +1193,7 @@ export function CommandCenterPage({
               onRerunIntent={(iid) => void actions.handleRerunSingleIntent(iid)}
               onStopIntent={(iid) => void actions.handleStopSingleIntent(iid)}
               onRerunBlockedIntents={() => void actions.handleRerunBlockedIntents()}
+              onJumpLootTab={() => setFeedTab("loot")}
               newGoalText={newGoalText}
               onNewGoalTextChange={setNewGoalText}
               addingGoal={actions.addingGoal}

@@ -219,12 +219,17 @@ function ConsoleApp() {
       const t = String(ev.type || "");
       if (t === "activity" || t === "intent_update") return;
       if (t === "intercept_pending") {
+        const who = String(ev.agent_name || ev.agent || "agent");
+        const tool = String(ev.tool_name || ev.tool || "");
         notify(
           "info",
-          `高危动作等待审批：${String(ev.agent || "agent")} · ${String(ev.tool || "")}`
+          `高危动作等待审批：${who}${tool ? ` · ${tool}` : ""}`
         );
         void queryClient.invalidateQueries({ queryKey: qk.approvals });
-        setApprovalsOpen(true);
+        return;
+      }
+      if (t === "intercept_resolved") {
+        void queryClient.invalidateQueries({ queryKey: qk.approvals });
         return;
       }
       if (t === "report_generated") {

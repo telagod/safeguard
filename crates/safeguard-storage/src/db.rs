@@ -348,6 +348,14 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("custom_tools", "source", "TEXT NOT NULL DEFAULT 'manual'")?;
     ensure_col("conversations", "agent_key", "TEXT NOT NULL DEFAULT 'dispatcher'")?;
     ensure_col("conversation_messages", "tool_calls_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    ensure_col("activity", "span_id", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("activity", "parent_span_id", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("activity", "agent_key", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("activity", "duration_ms", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_col("activity", "meta_json", "TEXT NOT NULL DEFAULT '{}'")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_activity_task_span ON activity(task_id, span_id) WHERE span_id != '';",
+    )?;
     ensure_col("tasks", "agent_key", "TEXT NOT NULL DEFAULT 'worker'")?;
     ensure_col("llm_profiles", "timeout_secs", "INTEGER NOT NULL DEFAULT 180")?;
     ensure_col("llm_profiles", "temperature", "REAL")?;

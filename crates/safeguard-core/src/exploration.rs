@@ -332,6 +332,16 @@ pub struct ActivityEvent {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub span_id: String,
+    #[serde(default)]
+    pub parent_span_id: String,
+    #[serde(default)]
+    pub agent_key: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub meta: serde_json::Value,
     pub created_at: i64,
 }
 
@@ -407,6 +417,16 @@ pub enum ServerEvent {
         summary: String,
         #[serde(default)]
         detail_preview: String,
+        #[serde(default)]
+        span_id: String,
+        #[serde(default)]
+        parent_span_id: String,
+        #[serde(default)]
+        agent_key: String,
+        #[serde(default)]
+        duration_ms: u64,
+        #[serde(default)]
+        meta: serde_json::Value,
         ts: i64,
     },
     IntentUpdate {
@@ -428,6 +448,13 @@ pub enum ServerEvent {
         agent_name: String,
         tool_name: String,
         reason: String,
+        ts: i64,
+    },
+    InterceptResolved {
+        approval_id: i64,
+        task_id: Option<i64>,
+        agent_name: String,
+        status: String,
         ts: i64,
     },
     FindingCreated {
@@ -486,6 +513,12 @@ pub enum ServerEvent {
         is_error: bool,
         #[serde(default)]
         duration_ms: u64,
+        #[serde(default)]
+        call_id: String,
+        #[serde(default)]
+        parent_call_id: String,
+        #[serde(default)]
+        agent_name: String,
         ts: i64,
     },
     ConversationError {

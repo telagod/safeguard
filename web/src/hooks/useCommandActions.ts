@@ -166,7 +166,7 @@ export function useCommandActions(args: CommandActionsArgs) {
           "success",
           `任务 #${tid} 已由「${res.previous_status}」切回运行中并唤醒执行`
         );
-        if (feedTab === "loot") setFeedTab("all");
+        if (feedTab === "loot") setFeedTab("swarm");
         bumpScroll();
         await queryClient.invalidateQueries({ queryKey: qk.tasks });
         await queryClient.invalidateQueries({ queryKey: qk.taskOverview(tid) });
@@ -208,6 +208,7 @@ export function useCommandActions(args: CommandActionsArgs) {
     try {
       const res = await api.post<{
         delivered: boolean;
+        steer_id?: string;
         activity_id?: number;
         worker?: string;
       }>(`/tasks/${tid}/intents/${target.intentId}/steer`, {
@@ -218,7 +219,7 @@ export function useCommandActions(args: CommandActionsArgs) {
         setSteerTarget(null);
         setContextRef(null);
         if (feedTab === "loot" || feedTab === "stream") {
-          setFeedTab("all");
+          setFeedTab("swarm");
         }
         const optAct: TaskActivityItem = {
           id: res.activity_id,
@@ -230,11 +231,13 @@ export function useCommandActions(args: CommandActionsArgs) {
           is_error: false,
           summary: trimmed,
           detail: trimmed,
+          span_id: res.steer_id,
+          meta: res.steer_id ? { steer_id: res.steer_id } : null,
           created_at: Math.floor(Date.now() / 1000),
         };
         queryClient.setQueryData<TaskActivityItem[]>(
           qk.taskActivity(tid),
-          (prev = []) => mergeActivityLists([optAct], prev, 150)
+          (prev = []) => mergeActivityLists([optAct], prev, 400)
         );
         bumpScroll();
         notify("success", `已向 ${target.worker} (#${target.intentId}) 排入定向纠偏`);
@@ -594,7 +597,7 @@ export function useCommandActions(args: CommandActionsArgs) {
       }
       if (!textOverride || clearComposer) setChatInput("");
       setContextRef(null);
-      if (selectedTaskId && (feedTab === "loot" || feedTab === "stream")) {
+      if (selectedTaskId && feedTab !== "chat") {
         setFeedTab("chat");
       }
       bumpScroll();

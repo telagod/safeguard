@@ -6,7 +6,8 @@ import { ActiveConversationRun, Conversation, LiveConvStep } from "../types";
 
 export type SidebarThreadFilter = "all" | "running" | "chat" | "task" | "archived";
 export type ComposerSendMode = "chat" | "continue";
-export type MissionAllViewMode = "lanes" | "timeline";
+export type MissionAllViewMode = "waterfall" | "graph" | "lanes";
+export type SwarmViewMode = MissionAllViewMode;
 
 export interface ConvSendingMeta {
   startedAt: number;
@@ -91,7 +92,7 @@ export const useCommandStore = create<CommandState>((set) => ({
   desktopSidebarOpen: true,
   mobileSidebarOpen: false,
   peekDrawer: null,
-  feedTab: "all",
+  feedTab: "swarm",
 
   threadSearch: "",
   threadFilter: "all",
@@ -101,7 +102,7 @@ export const useCommandStore = create<CommandState>((set) => ({
   activeConvAgent: "dispatcher",
 
   taskSendMode: "continue",
-  allViewMode: "lanes",
+  allViewMode: "waterfall",
   steerTarget: null,
   contextRef: null,
   workerFilter: "all",
@@ -169,17 +170,35 @@ export const useCommandStore = create<CommandState>((set) => ({
       let nextSteps = cur.steps;
       if (step.phase && step.phase !== "thinking") {
         nextSteps = [...cur.steps];
-        if (step.phase === "tool_done") {
+        const donePair: Record<string, string> = {
+          tool_done: "tool_start",
+          handoff_done: "handoff_start",
+        };
+        const targetStart = donePair[step.phase];
+        if (targetStart) {
           let matchIdx = -1;
-          for (let i = nextSteps.length - 1; i >= 0; i--) {
-            if (
-              nextSteps[i].phase === "tool_start" &&
-              nextSteps[i].tool === step.tool &&
-              nextSteps[i].turn === step.turn &&
-              (nextSteps[i].agent_key || "") === (step.agent_key || "")
-            ) {
-              matchIdx = i;
-              break;
+          if (step.call_id) {
+            for (let i = nextSteps.length - 1; i >= 0; i--) {
+              if (
+                nextSteps[i].phase === targetStart &&
+                nextSteps[i].call_id === step.call_id
+              ) {
+                matchIdx = i;
+                break;
+              }
+            }
+          }
+          if (matchIdx < 0 && step.phase === "tool_done") {
+            for (let i = nextSteps.length - 1; i >= 0; i--) {
+              if (
+                nextSteps[i].phase === "tool_start" &&
+                nextSteps[i].tool === step.tool &&
+                nextSteps[i].turn === step.turn &&
+                (nextSteps[i].agent_key || "") === (step.agent_key || "")
+              ) {
+                matchIdx = i;
+                break;
+              }
             }
           }
           if (matchIdx >= 0) {
@@ -195,14 +214,15 @@ export const useCommandStore = create<CommandState>((set) => ({
             prevLast.phase === step.phase &&
             prevLast.turn === step.turn &&
             prevLast.tool === step.tool &&
+            prevLast.call_id === step.call_id &&
             prevLast.summary === step.summary &&
             prevLast.input_preview === step.input_preview;
           if (!isDup) {
             nextSteps.push(step);
           }
         }
-        if (nextSteps.length > 120) {
-          nextSteps = nextSteps.slice(-120);
+        if (nextSteps.length > 200) {
+          nextSteps = nextSteps.slice(-200);
         }
       }
       return {
@@ -287,7 +307,7 @@ export const useCommandStore = create<CommandState>((set) => ({
       contextRef: null,
       workerFilter: "all",
       taskSendMode: "continue",
-      feedTab: "all",
+      feedTab: "swarm",
     });
   },
 
@@ -318,8 +338,8 @@ export const useCommandStore = create<CommandState>((set) => ({
     set({
       mobileSidebarOpen: false,
       peekDrawer: null,
-      feedTab: "all",
-      allViewMode: "lanes",
+      feedTab: "swarm",
+      allViewMode: "waterfall",
       threadSearch: "",
       threadFilter: "all",
       selectedTaskId: null,

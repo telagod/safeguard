@@ -166,6 +166,11 @@ CREATE TABLE IF NOT EXISTS activity (
     input_tokens      INTEGER NOT NULL DEFAULT 0,
     output_tokens     INTEGER NOT NULL DEFAULT 0,
     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    span_id           TEXT NOT NULL DEFAULT '',
+    parent_span_id    TEXT NOT NULL DEFAULT '',
+    agent_key         TEXT NOT NULL DEFAULT '',
+    duration_ms       INTEGER NOT NULL DEFAULT 0,
+    meta_json         TEXT NOT NULL DEFAULT '{}',
     created_at        INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_activity_task ON activity(task_id, id DESC);

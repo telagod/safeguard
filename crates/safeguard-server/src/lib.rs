@@ -92,6 +92,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/{id}/llm", put(routes::workflows::set_task_llm))
         .route("/tasks/{id}/control", post(routes::tasks::control_task))
         .route("/tasks/{id}/graph", get(routes::tasks::graph))
+        .route("/tasks/{id}/nodes/{nid}", get(routes::tasks::node_detail))
         .route("/tasks/{id}/coverage", get(routes::tasks::coverage))
         .route("/tasks/{id}/activity", get(routes::tasks::activity))
         .route("/tasks/{id}/activity/{act_id}", get(routes::tasks::activity_one))
@@ -2319,6 +2320,7 @@ mod tests {
                 input_tokens: 12,
                 output_tokens: 8,
                 cache_read_tokens: 0,
+                ..Default::default()
             })
             .unwrap()
             .id;
@@ -2331,8 +2333,26 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        assert!(g_brief["edges"].as_array().unwrap().is_empty());
-        assert!(g_brief["facts"].as_array().unwrap().is_empty());
+        assert!(!g_brief["edges"].as_array().unwrap().is_empty());
+        assert!(g_brief["worker_summaries"].is_array());
+        assert!(
+            g_brief["worker_summaries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["worker"] == "worker-1")
+        );
+        let first_goal_id = g_brief["goals"][0]["id"].as_i64().unwrap();
+        let (st_node, node_body) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/tasks/{}/nodes/{}", task.id, first_goal_id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st_node, StatusCode::OK);
+        assert_eq!(node_body["node"]["id"], first_goal_id);
 
         let (st, act_brief) = json_req(
             &app,
@@ -3070,7 +3090,10 @@ mod tests {
         let (cancel_tx, _cancel_rx) = watch::channel(false);
         let steps = Arc::new(Mutex::new(vec![
             safeguard_agent::runner::LiveConvStep {
+                call_id: "c1".into(),
+                parent_call_id: String::new(),
                 agent_key: "dispatcher".into(),
+                agent_name: "Dispatcher".into(),
                 phase: "tool_result".into(),
                 turn: 1,
                 tool: "list_findings".into(),
@@ -3082,7 +3105,10 @@ mod tests {
                 ts: 100,
             },
             safeguard_agent::runner::LiveConvStep {
+                call_id: "h1".into(),
+                parent_call_id: String::new(),
                 agent_key: "worker".into(),
+                agent_name: "Worker".into(),
                 phase: "handoff_done".into(),
                 turn: 2,
                 tool: "delegate_agent".into(),
@@ -3575,5 +3601,63 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_steps_to_tool_traces_nests_parallel_handoffs_by_call_id() {
+        let steps = vec![
+            safeguard_agent::runner::LiveConvStep {
+                call_id: "h-1".into(),
+                parent_call_id: "par-1".into(),
+                agent_key: "retester".into(),
+                agent_name: "Retester".into(),
+                phase: "handoff_done".into(),
+                turn: 1,
+                tool: "delegate_agent".into(),
+                input_preview: "branch 1".into(),
+                output_preview: "ok 1".into(),
+                summary: "ok 1".into(),
+                is_error: false,
+                duration_ms: 200,
+                ts: 10,
+            },
+            safeguard_agent::runner::LiveConvStep {
+                call_id: "sub-1".into(),
+                parent_call_id: "h-1".into(),
+                agent_key: "retester".into(),
+                agent_name: "Retester".into(),
+                phase: "tool_done".into(),
+                turn: 1,
+                tool: "web_fetch".into(),
+                input_preview: "https://a.test".into(),
+                output_preview: "200 OK".into(),
+                summary: "web_fetch: 200 OK".into(),
+                is_error: false,
+                duration_ms: 80,
+                ts: 11,
+            },
+            safeguard_agent::runner::LiveConvStep {
+                call_id: "par-1".into(),
+                parent_call_id: String::new(),
+                agent_key: "dispatcher".into(),
+                agent_name: "Dispatcher".into(),
+                phase: "tool_done".into(),
+                turn: 1,
+                tool: "delegate_parallel".into(),
+                input_preview: "{}".into(),
+                output_preview: "succeeded".into(),
+                summary: "done".into(),
+                is_error: false,
+                duration_ms: 210,
+                ts: 12,
+            },
+        ];
+
+        let nested = crate::state::live_steps_to_tool_traces(&steps);
+        assert_eq!(nested.len(), 1);
+        assert_eq!(nested[0]["tool"], "delegate_parallel");
+        assert_eq!(nested[0]["children"][0]["tool"], "handoff");
+        assert_eq!(nested[0]["children"][0]["span_id"], "h-1");
+        assert_eq!(nested[0]["children"][0]["children"][0]["tool"], "web_fetch");
     }
 }

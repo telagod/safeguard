@@ -37,7 +37,7 @@ export interface TaskLootPayload {
 export function mergeActivityLists(
   incoming: TaskActivityItem[],
   prev: TaskActivityItem[],
-  cap = 150
+  cap = 400
 ): TaskActivityItem[] {
   const seenIds = new Set<number>();
   const seenFallbacks = new Set<string>();
@@ -175,7 +175,7 @@ export function useTaskOverviewQuery(
     enabled: tid !== null,
     queryFn: ({ signal }) =>
       api.get<TaskGraphOverview>(
-        `/tasks/${tid}/graph?brief=1&intent_limit=60`,
+        `/tasks/${tid}/graph?brief=1&intent_limit=120`,
         signal
       ),
     refetchInterval: refetchWhileRunning
@@ -195,12 +195,48 @@ export function useTaskActivityQuery(tid: number | null) {
     enabled: tid !== null,
     queryFn: async ({ signal }) => {
       const res = await api.get<{ items: TaskActivityItem[] }>(
-        `/tasks/${tid}/activity?brief=1&limit=80`,
+        `/tasks/${tid}/activity?brief=1&limit=150`,
         signal
       );
-      return mergeActivityLists(res.items || [], [], 150);
+      return mergeActivityLists(res.items || [], [], 400);
     },
   });
+}
+
+/** Cursor-paginate older task activity rows older than the lowest cached ID. */
+export async function loadOlderTaskActivities(
+  tid: number
+): Promise<{ fetched: number; hasMore: boolean }> {
+  const existing =
+    queryClient.getQueryData<TaskActivityItem[]>(qk.taskActivity(tid)) ?? [];
+  let minId = Infinity;
+  for (const a of existing) {
+    if (typeof a.id === "number" && a.id > 0 && a.id < minId) {
+      minId = a.id;
+    }
+  }
+  const pageSize = 150;
+  const url =
+    Number.isFinite(minId) && minId < Infinity
+      ? `/tasks/${tid}/activity?brief=1&before_id=${minId}&limit=${pageSize}`
+      : `/tasks/${tid}/activity?brief=1&limit=${pageSize}`;
+  const res = await api.get<{ items: TaskActivityItem[] }>(url);
+  const incoming = res.items || [];
+  if (incoming.length > 0) {
+    queryClient.setQueryData<TaskActivityItem[]>(
+      qk.taskActivity(tid),
+      (prev = []) =>
+        mergeActivityLists(
+          incoming,
+          prev,
+          Math.max(800, prev.length + incoming.length + 50)
+        )
+    );
+  }
+  return {
+    fetched: incoming.length,
+    hasMore: incoming.length >= pageSize,
+  };
 }
 
 /** Incrementally pull new task activity rows after the highest cached ID. */
@@ -215,15 +251,16 @@ export async function refreshTaskActivityIncremental(tid: number) {
   }
   const url =
     maxActId > 0
-      ? `/tasks/${tid}/activity?brief=1&after_id=${maxActId}&limit=80`
-      : `/tasks/${tid}/activity?brief=1&limit=80`;
+      ? `/tasks/${tid}/activity?brief=1&after_id=${maxActId}&limit=120`
+      : `/tasks/${tid}/activity?brief=1&limit=150`;
   try {
     const res = await api.get<{ items: TaskActivityItem[] }>(url);
     const incoming = res.items || [];
     if (incoming.length > 0 || maxActId === 0) {
       queryClient.setQueryData<TaskActivityItem[]>(
         qk.taskActivity(tid),
-        (prev = []) => mergeActivityLists(incoming, prev, 150)
+        (prev = []) =>
+          mergeActivityLists(incoming, prev, Math.max(400, prev.length + incoming.length))
       );
       const tickerAct = incoming.find(
         (a) =>
@@ -249,10 +286,11 @@ export async function refreshTaskActivityIncremental(tid: number) {
 }
 
 /** Fetch findings and action reports lazily only when the Loot tab is active. */
-export function useTaskLootQuery(tid: number | null, enabled: boolean) {
+export function useTaskLootQuery(tid: number | null, enabled = true) {
   return useQuery({
     queryKey: qk.taskLoot(tid),
     enabled: tid !== null && enabled,
+    staleTime: 15_000,
     queryFn: async ({ signal }): Promise<TaskLootPayload> => {
       const [findRes, rptRes] = await Promise.all([
         api.get<{ items: Finding[] }>(
@@ -449,7 +487,8 @@ export function useCommandSseSync({
           if (matching.length > 0) {
             queryClient.setQueryData<TaskActivityItem[]>(
               qk.taskActivity(curTid),
-              (prev = []) => mergeActivityLists(matching, prev, 150)
+              (prev = []) =>
+                mergeActivityLists(matching, prev, Math.max(400, prev.length + matching.length))
             );
           }
         }
@@ -561,7 +600,47 @@ export function useCommandSseSync({
           const ts = Number(ev.ts || Math.floor(Date.now() / 1000));
           onMilestoneRef.current({ finding_id: fid, title, severity, ts });
           void queryClient.invalidateQueries({ queryKey: qk.taskLoot(curTid) });
+          void queryClient.invalidateQueries({ queryKey: qk.taskOverview(curTid) });
         }
+        return;
+      }
+
+      if (evType === "finding_verified") {
+        const evTid = ev.task_id ? Number(ev.task_id) : null;
+        const fid = Number(ev.finding_id || 0);
+        const stage = String(ev.stage || "");
+        const liveness = String(ev.liveness || "");
+        const valueTier = String(ev.value_tier || "");
+        const verifierId = String(ev.verifier_id || "");
+        const ts = Number(ev.ts || Math.floor(Date.now() / 1000));
+        if (curTid && (!evTid || evTid === curTid)) {
+          queryClient.setQueryData<TaskLootPayload>(qk.taskLoot(curTid), (prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              findings: prev.findings.map((f) =>
+                f.id === fid
+                  ? {
+                      ...f,
+                      stage: stage || f.stage,
+                      liveness: liveness || f.liveness,
+                      value_tier: valueTier || f.value_tier,
+                      verifier_id: verifierId || f.verifier_id,
+                      verified_at: ts,
+                    }
+                  : f
+              ),
+            };
+          });
+          void queryClient.invalidateQueries({ queryKey: qk.taskLoot(curTid) });
+          void queryClient.invalidateQueries({ queryKey: qk.taskOverview(curTid) });
+        }
+        void queryClient.invalidateQueries({ queryKey: qk.funnelStats });
+        return;
+      }
+
+      if (evType === "intercept_pending" || evType === "intercept_resolved") {
+        void queryClient.invalidateQueries({ queryKey: qk.approvals });
         return;
       }
 
@@ -569,8 +648,13 @@ export function useCommandSseSync({
         const cid = Number(ev.conversation_id || 0);
         if (cid > 0) {
           const agentKey = typeof ev.agent_key === "string" ? ev.agent_key : "";
+          const agentName = typeof ev.agent_name === "string" ? ev.agent_name : "";
           const step: LiveConvStep = {
+            call_id: typeof ev.call_id === "string" ? ev.call_id : "",
+            parent_call_id:
+              typeof ev.parent_call_id === "string" ? ev.parent_call_id : "",
             agent_key: agentKey,
+            agent_name: agentName,
             phase: String(ev.phase || "thinking"),
             turn: Number(ev.turn || 1),
             tool: String(ev.tool || ""),
@@ -648,6 +732,10 @@ export function useCommandSseSync({
       }
 
       if (curTid === tid && !liveStreamPausedRef.current) {
+        const metaObj =
+          ev.meta && typeof ev.meta === "object"
+            ? (ev.meta as Record<string, unknown>)
+            : null;
         pendingActs.push({
           id: actId,
           task_id: tid,
@@ -661,6 +749,13 @@ export function useCommandSseSync({
           is_error: isErr,
           summary: summaryText,
           detail: detailPreview,
+          span_id: typeof ev.span_id === "string" ? ev.span_id : undefined,
+          parent_span_id:
+            typeof ev.parent_span_id === "string" ? ev.parent_span_id : undefined,
+          agent_key: typeof ev.agent_key === "string" ? ev.agent_key : undefined,
+          duration_ms:
+            typeof ev.duration_ms === "number" ? ev.duration_ms : undefined,
+          meta: metaObj,
           created_at: ts,
         });
       }

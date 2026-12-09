@@ -146,6 +146,8 @@ pub struct ActiveConversationRun {
 }
 
 pub fn live_steps_to_tool_traces(steps: &[LiveConvStep]) -> Vec<serde_json::Value> {
+    use std::collections::{HashMap, HashSet};
+
     let mut selected: Vec<&LiveConvStep> = steps
         .iter()
         .filter(|s| matches!(s.phase.as_str(), "tool_done" | "tool_result" | "handoff_done"))
@@ -156,22 +158,95 @@ pub fn live_steps_to_tool_traces(steps: &[LiveConvStep]) -> Vec<serde_json::Valu
             .filter(|s| !s.tool.is_empty() && s.phase != "thinking")
             .collect();
     }
-    selected
-        .into_iter()
-        .map(|s| {
-            serde_json::json!({
-                "tool": s.tool,
-                "input_preview": s.input_preview,
-                "output_preview": if s.output_preview.is_empty() {
-                    s.summary.clone()
-                } else {
-                    s.output_preview.clone()
-                },
-                "is_error": s.is_error,
-                "duration_ms": s.duration_ms,
-            })
-        })
-        .collect()
+
+    let step_to_json = |s: &LiveConvStep, children: Vec<serde_json::Value>| -> serde_json::Value {
+        let mut obj = serde_json::json!({
+            "span_id": s.call_id,
+            "parent_span_id": s.parent_call_id,
+            "agent_key": s.agent_key,
+            "agent_name": s.agent_name,
+            "tool": if s.phase == "handoff_done" || s.phase == "handoff_start" {
+                "handoff".to_string()
+            } else {
+                s.tool.clone()
+            },
+            "input_preview": s.input_preview,
+            "output_preview": if s.output_preview.is_empty() {
+                s.summary.clone()
+            } else {
+                s.output_preview.clone()
+            },
+            "is_error": s.is_error,
+            "duration_ms": s.duration_ms,
+        });
+        if !children.is_empty() {
+            obj["children"] = serde_json::Value::Array(children);
+        }
+        obj
+    };
+
+    let handoff_ids: HashSet<&str> = selected
+        .iter()
+        .filter(|s| (s.phase == "handoff_done" || s.phase == "handoff_start") && !s.call_id.is_empty())
+        .map(|s| s.call_id.as_str())
+        .collect();
+
+    if handoff_ids.is_empty() {
+        return selected.into_iter().map(|s| step_to_json(s, Vec::new())).collect();
+    }
+
+    let mut handoff_children: HashMap<&str, Vec<serde_json::Value>> = HashMap::new();
+    let mut root_outer_ids: HashSet<&str> = HashSet::new();
+    for s in &selected {
+        if s.phase != "handoff_done" && s.phase != "handoff_start" {
+            if !s.parent_call_id.is_empty() && handoff_ids.contains(s.parent_call_id.as_str()) {
+                handoff_children
+                    .entry(s.parent_call_id.as_str())
+                    .or_default()
+                    .push(step_to_json(s, Vec::new()));
+            } else if !s.call_id.is_empty() {
+                root_outer_ids.insert(s.call_id.as_str());
+            }
+        }
+    }
+
+    let mut outer_handoffs: HashMap<&str, Vec<serde_json::Value>> = HashMap::new();
+    let mut unattached_handoffs: Vec<serde_json::Value> = Vec::new();
+    for s in &selected {
+        if s.phase == "handoff_done" || s.phase == "handoff_start" {
+            let children = if s.call_id.is_empty() {
+                Vec::new()
+            } else {
+                handoff_children.remove(s.call_id.as_str()).unwrap_or_default()
+            };
+            let h_val = step_to_json(s, children);
+            if !s.parent_call_id.is_empty() && root_outer_ids.contains(s.parent_call_id.as_str()) {
+                outer_handoffs
+                    .entry(s.parent_call_id.as_str())
+                    .or_default()
+                    .push(h_val);
+            } else {
+                unattached_handoffs.push(h_val);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for s in &selected {
+        if s.phase != "handoff_done" && s.phase != "handoff_start" {
+            if !s.parent_call_id.is_empty() && handoff_ids.contains(s.parent_call_id.as_str()) {
+                continue;
+            }
+            let children = if s.call_id.is_empty() {
+                Vec::new()
+            } else {
+                outer_handoffs.remove(s.call_id.as_str()).unwrap_or_default()
+            };
+            out.push(step_to_json(s, children));
+        }
+    }
+    out.extend(unattached_handoffs);
+    out
 }
 
 pub fn build_shutdown_interrupted_reply(
