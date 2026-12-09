@@ -3,7 +3,7 @@ name: Prometheus / Grafana Unauthenticated Exposure
 domain: data-infra
 description: Verifies unauthenticated Prometheus (/api/v1/targets) or Grafana (/api/org) exposure.
 match:
-  keywords: ["prometheus", "grafana", "9090", "3000", "metrics"]
+  keywords: ["prometheus", "grafana", "/api/v1/targets"]
   requires_secret: false
   requires_base_url: true
 steps:

@@ -198,8 +198,10 @@ pub fn spawn_scheduler(state: AppState) -> (watch::Sender<bool>, JoinHandle<()>)
                         .ok()
                         .flatten()
                         .is_none_or(|v| !matches!(v.trim(), "0" | "false" | "off"));
-                    if auto_sweep_enabled && !state.sweeper.is_running() {
-                        if !auto_sweep_checked_boot {
+                    if auto_sweep_enabled {
+                        if state.sweeper.is_running() {
+                            auto_sweep_checked_boot = true;
+                        } else if !auto_sweep_checked_boot {
                             auto_sweep_checked_boot = true;
                             if let Ok(stats) = state.storage.funnel_stats(None)
                                 && (stats.candidate > 0 || stats.unverified > 0)
@@ -218,12 +220,11 @@ pub fn spawn_scheduler(state: AppState) -> (watch::Sender<bool>, JoinHandle<()>)
                                 state.clone(),
                                 SweepOptions {
                                     reclassify_assets: false,
-                                    backfill_links: true,
-                                    verify_legacy_findings: true,
-                                    include_deep_retest: true,
                                     deep_limit: 8,
                                     stale_hours: Some(24),
                                     max_findings: 1000,
+                                    refresh_reports: false,
+                                    ..SweepOptions::default()
                                 },
                             );
                         }

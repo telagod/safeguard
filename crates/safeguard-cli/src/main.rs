@@ -273,6 +273,13 @@ enum EvolveCmd {
         #[arg(long, value_delimiter = ',')]
         ids: Vec<i64>,
     },
+    /// Run hygiene + LLM Portfolio Architect analysis (optionally on live server & auto-applying)
+    Analyze {
+        #[arg(long)]
+        live: bool,
+        #[arg(long)]
+        auto_apply: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -290,6 +297,16 @@ enum FunnelCmd {
         deep_limit: usize,
         #[arg(long)]
         no_deep: bool,
+        #[arg(long, default_value_t = 12)]
+        concurrency: usize,
+        #[arg(long, default_value = "medium")]
+        min_severity: String,
+        #[arg(long)]
+        skip_retested_hours: Option<u64>,
+        #[arg(long)]
+        no_refresh_reports: bool,
+        #[arg(long)]
+        live: bool,
         #[arg(long)]
         stale_hours: Option<u64>,
         #[arg(long, default_value_t = 2000)]
@@ -381,7 +398,7 @@ async fn main() -> Result<()> {
         Commands::Report { action } => handle_report(cfg, action),
         Commands::Guard { action } => handle_guard(cfg, action),
         Commands::Auth { action } => handle_auth(cfg, action),
-        Commands::Evolve { action } => handle_evolve(cfg, action),
+        Commands::Evolve { action } => handle_evolve(cfg, action).await,
         Commands::Funnel { action } => handle_funnel(cfg, action).await,
         Commands::Verifier { action } => handle_verifier(cfg, action),
         Commands::Update { action } => handle_update(cfg, action).await,
@@ -889,7 +906,128 @@ fn handle_auth(cfg: AppConfig, action: AuthCmd) -> Result<()> {
     Ok(())
 }
 
-fn handle_evolve(cfg: AppConfig, action: EvolveCmd) -> Result<()> {
+fn live_api_client(cfg: &AppConfig) -> Result<(reqwest::Client, String, String)> {
+    let base_url = std::env::var("SAFEGUARD_API_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let port = cfg
+                .addr
+                .rsplit_once(':')
+                .map(|(_, p)| p.trim())
+                .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                .unwrap_or("27897");
+            format!("http://127.0.0.1:{port}")
+        });
+    let storage = safeguard_storage::Storage::open(&cfg.data_dir, 8, 8)
+        .map_err(|e| anyhow::anyhow!("open storage: {e}"))?;
+    let epoch = storage
+        .get_setting(safeguard_server::auth::AUTH_EPOCH_KEY)
+        .ok()
+        .flatten()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let jwt_key = safeguard_server::auth::load_or_create_jwt_key(&cfg.data_dir)
+        .map_err(|e| anyhow::anyhow!("load jwt key: {e}"))?;
+    let token = safeguard_server::auth::sign_jwt(&jwt_key, "admin", epoch)
+        .map_err(|e| anyhow::anyhow!("sign jwt: {e}"))?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(60))
+        .build()?;
+    Ok((client, base_url, token))
+}
+
+async fn api_json_request(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    token: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<serde_json::Value> {
+    let mut req = client.request(method, url).bearer_auth(token);
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    let resp = req.send().await?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        anyhow::bail!("HTTP {status} from {url}: {text}");
+    }
+    serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("invalid JSON from {url}: {e} ({text})"))
+}
+
+async fn handle_evolve(cfg: AppConfig, action: EvolveCmd) -> Result<()> {
+    if let EvolveCmd::Analyze { live: true, auto_apply } = action {
+        let (client, base, token) = live_api_client(&cfg)?;
+        let hygiene = api_json_request(
+            &client,
+            reqwest::Method::POST,
+            &format!("{base}/api/v1/evolution/hygiene"),
+            &token,
+            None,
+        )
+        .await?;
+        eprintln!(
+            "[evolve] hygiene done: noisy_pruned={} hollow={} zombie={}",
+            hygiene["noisy_signals_pruned"],
+            hygiene["hollow_skills_detected"],
+            hygiene["zombie_scripts_detected"]
+        );
+
+        let start = api_json_request(
+            &client,
+            reqwest::Method::POST,
+            &format!("{base}/api/v1/evolution/analyze/start"),
+            &token,
+            Some(&serde_json::json!({})),
+        )
+        .await?;
+        let mut status = start["status"].clone();
+        loop {
+            if !status["running"].as_bool().unwrap_or(false) {
+                break;
+            }
+            eprintln!(
+                "[evolve] phase={} progress={}% {}",
+                status["phase"].as_str().unwrap_or(""),
+                status["progress_pct"].as_u64().unwrap_or(0),
+                status["message"].as_str().unwrap_or("")
+            );
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            status = api_json_request(
+                &client,
+                reqwest::Method::GET,
+                &format!("{base}/api/v1/evolution/analyze/status"),
+                &token,
+                None,
+            )
+            .await?;
+        }
+        let mut apply_res = serde_json::Value::Null;
+        if auto_apply {
+            apply_res = api_json_request(
+                &client,
+                reqwest::Method::POST,
+                &format!("{base}/api/v1/evolution/proposals/apply-batch"),
+                &token,
+                Some(&serde_json::json!({ "all_pending": true })),
+            )
+            .await?;
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "hygiene": hygiene,
+                "analyze": status,
+                "auto_apply": apply_res,
+            }))?
+        );
+        return Ok(());
+    }
+
     let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
     match action {
         EvolveCmd::Radar {
@@ -980,11 +1118,157 @@ fn handle_evolve(cfg: AppConfig, action: EvolveCmd) -> Result<()> {
                 }))?
             );
         }
+        EvolveCmd::Analyze { live: false, auto_apply } => {
+            let hygiene = safeguard_agent::evolution::run_evolution_hygiene(
+                &state.storage,
+                &state.cfg.skill_dir,
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
+            let prov = state.engine.provider_for_task(0);
+            let report = safeguard_agent::evolution::analyze_and_propose_report(
+                &state.storage,
+                &state.cfg.skill_dir,
+                prov.as_ref(),
+                None,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+            let created_ids: Vec<i64> = report.created.iter().map(|p| p.id).collect();
+            let applied = if auto_apply {
+                let res = safeguard_agent::evolution::apply_evolution_proposals_batch(
+                    &state.storage,
+                    &state.cfg.skill_dir,
+                    &[],
+                    true,
+                );
+                res.applied.iter().map(|p| p.id).collect::<Vec<i64>>()
+            } else {
+                Vec::new()
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "hygiene": hygiene,
+                    "created_ids": created_ids,
+                    "auto_applied_ids": applied,
+                }))?
+            );
+        }
+        EvolveCmd::Analyze { live: true, .. } => unreachable!(),
     }
     Ok(())
 }
 
 async fn handle_funnel(cfg: AppConfig, action: FunnelCmd) -> Result<()> {
+    if let FunnelCmd::Sweep {
+        deep_limit,
+        no_deep,
+        concurrency,
+        min_severity,
+        skip_retested_hours,
+        no_refresh_reports,
+        live: true,
+        stale_hours,
+        max_findings,
+    } = action
+    {
+        let (client, base, token) = live_api_client(&cfg)?;
+        let cur = api_json_request(
+            &client,
+            reqwest::Method::GET,
+            &format!("{base}/api/v1/funnel/sweep/status"),
+            &token,
+            None,
+        )
+        .await?;
+        if cur["running"].as_bool().unwrap_or(false) {
+            eprintln!("[sweep] stopping existing in-flight sweep before starting full sweep...");
+            let _ = api_json_request(
+                &client,
+                reqwest::Method::POST,
+                &format!("{base}/api/v1/funnel/sweep/stop"),
+                &token,
+                Some(&serde_json::json!({})),
+            )
+            .await;
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let s = api_json_request(
+                    &client,
+                    reqwest::Method::GET,
+                    &format!("{base}/api/v1/funnel/sweep/status"),
+                    &token,
+                    None,
+                )
+                .await?;
+                if !s["running"].as_bool().unwrap_or(false) {
+                    break;
+                }
+            }
+        }
+        let body = serde_json::json!({
+            "run_hygiene": true,
+            "reclassify_assets": true,
+            "backfill_links": true,
+            "verify_legacy_findings": true,
+            "include_deep_retest": !no_deep,
+            "deep_limit": deep_limit,
+            "deep_concurrency": concurrency,
+            "min_deep_severity": min_severity,
+            "skip_recently_retested_hours": skip_retested_hours,
+            "refresh_reports": !no_refresh_reports,
+            "stale_hours": stale_hours,
+            "max_findings": max_findings,
+        });
+        let started = api_json_request(
+            &client,
+            reqwest::Method::POST,
+            &format!("{base}/api/v1/funnel/sweep"),
+            &token,
+            Some(&body),
+        )
+        .await?;
+        if !started["started"].as_bool().unwrap_or(false) {
+            anyhow::bail!("failed to start live sweep: {}", started);
+        }
+        let mut last_phase = String::new();
+        let mut ticks = 0usize;
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let snap = api_json_request(
+                &client,
+                reqwest::Method::GET,
+                &format!("{base}/api/v1/funnel/sweep/status"),
+                &token,
+                None,
+            )
+            .await?;
+            let phase = snap["phase"].as_str().unwrap_or("").to_string();
+            let running = snap["running"].as_bool().unwrap_or(false);
+            ticks += 1;
+            if phase != last_phase || ticks.is_multiple_of(3) || !running {
+                eprintln!(
+                    "[sweep] phase={} proc={}/{} live={} lim={} dead={} unreach={} deep={}/{} reports={}",
+                    phase,
+                    snap["processed_findings"],
+                    snap["total_findings_queued"],
+                    snap["verified_live"],
+                    snap["verified_limited"],
+                    snap["verified_dead"],
+                    snap["marked_unreachable"],
+                    snap["deep_retested"],
+                    snap["deep_total_queued"],
+                    snap["reports_refreshed"],
+                );
+                last_phase = phase;
+            }
+            if !running {
+                println!("{}", serde_json::to_string_pretty(&snap)?);
+                return Ok(());
+            }
+        }
+    }
+
     let state = AppState::init(cfg).map_err(|e| anyhow::anyhow!(e))?;
     match action {
         FunnelCmd::Stats {
@@ -1027,21 +1311,32 @@ async fn handle_funnel(cfg: AppConfig, action: FunnelCmd) -> Result<()> {
         FunnelCmd::Sweep {
             deep_limit,
             no_deep,
+            concurrency,
+            min_severity,
+            skip_retested_hours,
+            no_refresh_reports,
+            live: false,
             stale_hours,
             max_findings,
         } => {
             let opts = safeguard_server::sweeper::SweepOptions {
+                run_hygiene: true,
                 reclassify_assets: true,
                 backfill_links: true,
                 verify_legacy_findings: true,
                 include_deep_retest: !no_deep,
                 deep_limit,
+                deep_concurrency: concurrency,
+                min_deep_severity: min_severity,
+                skip_recently_retested_hours: skip_retested_hours,
+                refresh_reports: !no_refresh_reports,
                 stale_hours,
                 max_findings,
             };
             let status = state.sweeper.run_sweep_blocking(state.clone(), opts).await;
             println!("{}", serde_json::to_string_pretty(&status)?);
         }
+        FunnelCmd::Sweep { live: true, .. } => unreachable!(),
     }
     Ok(())
 }

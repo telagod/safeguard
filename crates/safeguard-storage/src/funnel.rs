@@ -142,6 +142,14 @@ pub struct NewCandidateFinding {
     pub lineage: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HistoricalHygieneStats {
+    pub titles_restored: usize,
+    pub radar_verifiers_removed: usize,
+    pub poisoned_findings_reset: usize,
+    pub status_normalized: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FindingVerificationUpdate {
     pub stage: FindingStage,
@@ -285,7 +293,11 @@ impl Storage {
                     description = excluded.description,
                     kind = excluded.kind,
                     enabled = excluded.enabled,
-                    yaml_body = CASE WHEN length(excluded.yaml_body) > 0 THEN excluded.yaml_body ELSE verifiers.yaml_body END,
+                    yaml_body = CASE
+                        WHEN excluded.kind = 'builtin' THEN ''
+                        WHEN length(excluded.yaml_body) > 0 THEN excluded.yaml_body
+                        ELSE verifiers.yaml_body
+                    END,
                     source = excluded.source,
                     updated_at = excluded.updated_at",
                 params![
@@ -1136,6 +1148,129 @@ impl Storage {
         })
     }
 
+    /// Rehabilitate legacy placeholder titles, remove bogus auto-drafted `radar_*`
+    /// catch-all verifiers, reset findings poisoned by overbroad Stage 2 rules,
+    /// and normalize inconsistent status/stage pairs. Idempotent.
+    pub fn run_historical_findings_hygiene(&self) -> Result<HistoricalHygieneStats> {
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            let mut stats = HistoricalHygieneStats::default();
+
+            // 1. Recover real titles for `Legacy Finding #<id>` rows from report_md `# Heading` or summary.
+            let legacy_rows: Vec<(i64, String, String, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, title, summary, report_md FROM findings WHERE title LIKE 'Legacy Finding #%'",
+                )?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            for (fid, _old_title, summary, report_md) in legacy_rows {
+                if let Some(restored) = recover_legacy_finding_title(&summary, &report_md) {
+                    stats.titles_restored += tx.execute(
+                        "UPDATE findings SET title = ?2, updated_at = ?3 WHERE id = ?1",
+                        params![fid, restored, now],
+                    )?;
+                }
+            }
+
+            // 2. Purge catch-all `radar_*` YAML verifiers that treat any HTTP 200 on `/` as live P1.
+            stats.radar_verifiers_removed += tx.execute(
+                "DELETE FROM verifiers
+                 WHERE id IN (
+                     'radar_vuln_credential_exposure',
+                     'radar_vuln_information_disclosure',
+                     'radar_secret_aws_access_key'
+                 )
+                 OR (id LIKE 'radar_%' AND yaml_body LIKE '%url: \"{{base_url}}/\"%' AND yaml_body LIKE '%steps.probe.status == 200%')",
+                [],
+            )?;
+
+            // 3. Reset findings misclassified by removed `radar_*` verifiers or overbroad YAML keywords.
+            let reset_radar = tx.execute(
+                "UPDATE findings SET
+                    stage = 'needs_review',
+                    liveness = 'unverified',
+                    status = CASE WHEN status IN ('fixed', 'false_positive') THEN status ELSE 'open' END,
+                    verifier_id = '',
+                    verified_at = NULL,
+                    updated_at = ?1
+                 WHERE verifier_id LIKE 'radar_%'
+                   AND (stage != 'needs_review' OR liveness != 'unverified' OR verifier_id != '')",
+                params![now],
+            )?;
+
+            let reset_overbroad = tx.execute(
+                "UPDATE findings SET
+                    stage = 'needs_review',
+                    liveness = 'unverified',
+                    status = CASE WHEN status IN ('fixed', 'false_positive') THEN status ELSE 'open' END,
+                    verifier_id = '',
+                    verified_at = NULL,
+                    updated_at = ?1
+                 WHERE (
+                     verifier_id = 'spring_actuator_env'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%actuator%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%heapdump%'
+                 ) OR (
+                     verifier_id = 'docker_registry_unauth'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%docker registry%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%harbor%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%_catalog%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%container registry%'
+                 ) OR (
+                     verifier_id = 'k8s_kubelet_unauth'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%kubelet%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%kubernetes api%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%apiserver%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%:6443%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%:10250%'
+                 ) OR (
+                     verifier_id = 'prometheus_grafana_unauth'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%prometheus%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%grafana%'
+                 ) OR (
+                     verifier_id = 'ollama_vllm_unauth'
+                     AND stage = 'archived_dead'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%ollama%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%vllm%'
+                     AND LOWER(title || ' ' || vuln_type) NOT LIKE '%11434%'
+                 )",
+                params![now],
+            )?;
+            stats.poisoned_findings_reset = reset_radar + reset_overbroad;
+
+            // 4. Normalize inconsistent status/stage combinations.
+            let norm_fixed = tx.execute(
+                "UPDATE findings SET
+                    stage = 'archived_dead',
+                    liveness = 'revoked',
+                    value_tier = 'P3',
+                    updated_at = ?1
+                 WHERE status IN ('fixed', 'false_positive') AND stage != 'archived_dead'",
+                params![now],
+            )?;
+            let norm_dead_confirmed = tx.execute(
+                "UPDATE findings SET
+                    status = 'fixed',
+                    updated_at = ?1
+                 WHERE stage = 'archived_dead' AND status = 'confirmed'",
+                params![now],
+            )?;
+            stats.status_normalized = norm_fixed + norm_dead_confirmed;
+
+            tx.commit()?;
+            Ok(stats)
+        })
+    }
+
     pub fn update_finding_intel(
         &self,
         finding_id: i64,
@@ -1381,4 +1516,38 @@ fn recompute_asset_verification_tx(
         params![asset_id, verified_tier, live_count, dead_count, now],
     )?;
     Ok(())
+}
+
+fn recover_legacy_finding_title(summary: &str, report_md: &str) -> Option<String> {
+    let strip_prefix = |raw: &str| -> String {
+        let trimmed = raw.trim().trim_matches('*').trim();
+        for p in ["漏洞报告：", "漏洞报告:", "漏洞记录：", "漏洞记录:"] {
+            if let Some(rest) = trimmed.strip_prefix(p) {
+                return rest.trim().to_string();
+            }
+        }
+        trimmed.to_string()
+    };
+
+    for line in report_md.lines() {
+        let s = line.trim();
+        if let Some(h1) = s.strip_prefix("# ") {
+            let cand = strip_prefix(h1);
+            if cand.chars().count() >= 6 && !cand.starts_with("Legacy Finding") {
+                return Some(cand.chars().take(140).collect());
+            }
+        }
+    }
+
+    if let Some(first_line) = summary.lines().map(str::trim).find(|s| !s.is_empty()) {
+        let clause = first_line
+            .split(['。', '；'])
+            .next()
+            .unwrap_or(first_line)
+            .trim();
+        if clause.chars().count() >= 6 && !clause.starts_with("Legacy Finding") {
+            return Some(clause.chars().take(140).collect());
+        }
+    }
+    None
 }

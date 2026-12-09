@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -5,10 +7,14 @@ use futures_util::stream::{self, StreamExt};
 use safeguard_agent::evolution::{
     analyze_and_propose_report, repair_corrupted_custom_scripts, run_evolution_hygiene,
 };
+use safeguard_agent::plain_report::{generate_plain_report, is_negative_conclusion_finding};
 use safeguard_agent::retester::run_finding_retest;
-use safeguard_core::exploration::{FindingLiveness, FindingStage, Severity};
+use safeguard_core::exploration::{FindingLiveness, FindingStage, Severity, ValueTier};
 use safeguard_storage::Storage;
-use safeguard_verifier::{extract_candidate_context, infer_finding_domain};
+use safeguard_storage::funnel::FindingVerificationUpdate;
+use safeguard_verifier::{
+    CandidateContext, extract_candidate_context, infer_finding_domain, seed_builtin_verifiers,
+};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -257,6 +263,8 @@ impl EvolutionJobTracker {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SweepOptions {
     #[serde(default = "default_true")]
+    pub run_hygiene: bool,
+    #[serde(default = "default_true")]
     pub reclassify_assets: bool,
     #[serde(default = "default_true")]
     pub backfill_links: bool,
@@ -266,6 +274,14 @@ pub struct SweepOptions {
     pub include_deep_retest: bool,
     #[serde(default = "default_deep_limit")]
     pub deep_limit: usize,
+    #[serde(default = "default_deep_concurrency")]
+    pub deep_concurrency: usize,
+    #[serde(default = "default_min_deep_severity")]
+    pub min_deep_severity: String,
+    #[serde(default = "default_skip_retested_hours")]
+    pub skip_recently_retested_hours: Option<u64>,
+    #[serde(default = "default_true")]
+    pub refresh_reports: bool,
     #[serde(default)]
     pub stale_hours: Option<u64>,
     #[serde(default = "default_max_findings")]
@@ -280,6 +296,18 @@ fn default_deep_limit() -> usize {
     12
 }
 
+fn default_deep_concurrency() -> usize {
+    8
+}
+
+fn default_min_deep_severity() -> String {
+    "high".into()
+}
+
+fn default_skip_retested_hours() -> Option<u64> {
+    Some(2)
+}
+
 fn default_max_findings() -> usize {
     2000
 }
@@ -287,11 +315,16 @@ fn default_max_findings() -> usize {
 impl Default for SweepOptions {
     fn default() -> Self {
         Self {
+            run_hygiene: true,
             reclassify_assets: true,
             backfill_links: true,
             verify_legacy_findings: true,
             include_deep_retest: true,
             deep_limit: default_deep_limit(),
+            deep_concurrency: default_deep_concurrency(),
+            min_deep_severity: default_min_deep_severity(),
+            skip_recently_retested_hours: default_skip_retested_hours(),
+            refresh_reports: true,
             stale_hours: None,
             max_findings: default_max_findings(),
         }
@@ -304,6 +337,10 @@ pub struct SweepStatus {
     pub phase: String,
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
+    pub titles_restored: usize,
+    pub radar_verifiers_removed: usize,
+    pub poisoned_findings_reset: usize,
+    pub status_normalized: usize,
     pub reclassified_assets: usize,
     pub linked_findings: usize,
     pub domains_backfilled: usize,
@@ -311,12 +348,17 @@ pub struct SweepStatus {
     pub processed_findings: usize,
     pub gate1_rejected: usize,
     pub verified_live: usize,
+    pub verified_limited: usize,
     pub verified_dead: usize,
     pub needs_review: usize,
+    pub marked_unreachable: usize,
+    pub deep_total_queued: usize,
     pub deep_retested: usize,
     pub deep_live: usize,
+    pub deep_limited: usize,
     pub deep_dead: usize,
     pub assets_updated: usize,
+    pub reports_refreshed: usize,
     pub last_error: Option<String>,
 }
 
@@ -427,14 +469,52 @@ impl FunnelSweeper {
             "info",
             "safeguard::sweeper",
             format!(
-                "Starting automatic legacy asset & finding sweep (reclassify={}, backfill={}, stage2={}, deep={}, deep_limit={})",
+                "Starting automatic legacy asset & finding sweep (hygiene={}, reclassify={}, backfill={}, stage2={}, deep={}, deep_limit={}, concurrency={}, min_sev={})",
+                opts.run_hygiene,
                 opts.reclassify_assets,
                 opts.backfill_links,
                 opts.verify_legacy_findings,
                 opts.include_deep_retest,
-                opts.deep_limit
+                opts.deep_limit,
+                opts.deep_concurrency,
+                opts.min_deep_severity
             ),
         );
+
+        // Phase 0: Recover legacy titles, purge catch-all radar verifiers, reset poisoned rows
+        if opts.run_hygiene && !self.cancel.load(Ordering::SeqCst) {
+            self.update(|s| s.phase = "hygiene_cleanup".into());
+            let st = state.storage.clone();
+            match tokio::task::spawn_blocking(move || {
+                seed_builtin_verifiers(&st);
+                st.run_historical_findings_hygiene()
+            })
+            .await
+            {
+                Ok(Ok(h)) => {
+                    self.update(|s| {
+                        s.titles_restored = h.titles_restored;
+                        s.radar_verifiers_removed = h.radar_verifiers_removed;
+                        s.poisoned_findings_reset = h.poisoned_findings_reset;
+                        s.status_normalized = h.status_normalized;
+                    });
+                    info!(
+                        titles = h.titles_restored,
+                        radar_removed = h.radar_verifiers_removed,
+                        poisoned_reset = h.poisoned_findings_reset,
+                        normalized = h.status_normalized,
+                        "historical findings hygiene finished"
+                    );
+                }
+                Ok(Err(e)) => {
+                    warn!(error = %e, "run_historical_findings_hygiene failed");
+                    self.update(|s| s.last_error = Some(e.to_string()));
+                }
+                Err(e) => {
+                    self.update(|s| s.last_error = Some(e.to_string()));
+                }
+            }
+        }
 
         // Phase A: Reclassify unlocked assets using the 8-category taxonomy
         if opts.reclassify_assets && !self.cancel.load(Ordering::SeqCst) {
@@ -455,8 +535,15 @@ impl FunnelSweeper {
             }
         }
 
-        // Load candidate legacy findings
-        let stale_before = opts.stale_hours.map(|h| Storage::now_ts() - (h as i64) * 3600);
+        // Load candidate legacy findings (`stale_hours == 0` includes findings updated in this second)
+        let stale_before = opts.stale_hours.map(|h| {
+            let now = Storage::now_ts();
+            if h == 0 {
+                now + 1
+            } else {
+                now - (h as i64) * 3600
+            }
+        });
         let findings = match state
             .storage
             .list_findings_needing_verification(stale_before, opts.max_findings.clamp(1, 5000))
@@ -527,7 +614,8 @@ impl FunnelSweeper {
         }
 
         // Phase C: High-concurrency Stage 2 deterministic verification (zero LLM tokens)
-        let mut stage3_candidates: Vec<i64> = Vec::new();
+        let min_sev_rank = severity_rank_str(&opts.min_deep_severity);
+        let mut stage3_candidates: Vec<(i64, u8)> = Vec::new();
         if opts.verify_legacy_findings && !findings.is_empty() && !self.cancel.load(Ordering::SeqCst)
         {
             self.update(|s| s.phase = "stage2_verifying".into());
@@ -550,13 +638,47 @@ impl FunnelSweeper {
                 }
                 match res {
                     Ok((updated, outcome)) => {
+                        let mut marked_internal_unreachable = false;
+                        if updated.stage == FindingStage::NeedsReview.as_str()
+                            && outcome.liveness != FindingLiveness::Unreachable
+                        {
+                            let ctx = extract_candidate_context(&state.storage, &updated);
+                            if is_internal_only_candidate(&ctx) {
+                                let _ = state.storage.update_finding_verification(
+                                    fid,
+                                    &FindingVerificationUpdate {
+                                        stage: FindingStage::NeedsReview,
+                                        liveness: FindingLiveness::Unreachable,
+                                        value_tier: ValueTier::parse_str(&updated.value_tier),
+                                        domain: None,
+                                        verifier_id: "gate1:internal_only_target".into(),
+                                        proof_traffic_id: None,
+                                        valuation: serde_json::json!({
+                                            "unreachable_reason": "rfc1918_or_cluster_internal_only",
+                                            "target_host": ctx.target_host,
+                                        }),
+                                        lineage_patch: None,
+                                        summary_note: Some("私网/集群内目标，公网沙箱不可达".into()),
+                                        status_override: None,
+                                        emit_verified_notification: false,
+                                    },
+                                );
+                                marked_internal_unreachable = true;
+                            }
+                        }
+
                         self.update(|s| {
                             s.processed_findings += 1;
-                            if outcome.verifier_id.starts_with("gate1:") {
+                            if marked_internal_unreachable {
+                                s.needs_review += 1;
+                                s.marked_unreachable += 1;
+                            } else if outcome.verifier_id.starts_with("gate1:") {
                                 s.gate1_rejected += 1;
                                 s.verified_dead += 1;
                             } else if outcome.liveness == FindingLiveness::Live {
                                 s.verified_live += 1;
+                            } else if outcome.liveness == FindingLiveness::Limited {
+                                s.verified_limited += 1;
                             } else if outcome.liveness.is_dead()
                                 || updated.stage == FindingStage::ArchivedDead.as_str()
                             {
@@ -565,10 +687,15 @@ impl FunnelSweeper {
                                 s.needs_review += 1;
                             }
                         });
-                        if updated.stage == FindingStage::NeedsReview.as_str()
-                            && matches!(sev, Severity::Critical | Severity::High)
+
+                        let sev_rank = severity_rank(sev);
+                        if !marked_internal_unreachable
+                            && updated.stage == FindingStage::NeedsReview.as_str()
+                            && outcome.liveness != FindingLiveness::Unreachable
+                            && sev_rank <= min_sev_rank
+                            && !is_negative_conclusion_finding(&updated)
                         {
-                            stage3_candidates.push(fid);
+                            stage3_candidates.push((fid, sev_rank));
                         }
                     }
                     Err(e) => {
@@ -581,65 +708,114 @@ impl FunnelSweeper {
             }
         }
 
-        // Phase D: Bounded Stage 3 Deep Retester for high/critical unmatched findings (only if LLM is configured)
-        let deep_limit = opts.deep_limit.min(50);
+        // Phase D: High-concurrency Stage 3 Deep Retester (prioritize never-retested & high severity)
+        let deep_limit = opts.deep_limit.min(5000);
+        let provider_opt = state.engine.provider_for_task(0);
         if opts.include_deep_retest
             && deep_limit > 0
             && !stage3_candidates.is_empty()
             && !self.cancel.load(Ordering::SeqCst)
-            && let Some(provider) = state.engine.provider_for_task(0)
+            && let Some(provider) = provider_opt.clone()
         {
             self.update(|s| s.phase = "stage3_deep_retest".into());
-            let selected: Vec<i64> = stage3_candidates.into_iter().take(deep_limit).collect();
-            let (proxy_addr, ca_pem_path) = state.engine.proxy_settings();
-            let http_client = state.http_client.clone();
+            let now_ts = Storage::now_ts();
+            let latest_retests = state
+                .storage
+                .list_latest_retests_map(None)
+                .unwrap_or_default();
+            let skip_cutoff = opts
+                .skip_recently_retested_hours
+                .filter(|&h| h > 0)
+                .map(|h| now_ts - (h as i64) * 3600);
 
-            let mut deep_stream = stream::iter(selected.into_iter().map(|fid| {
-                let st = state.storage.clone();
-                let gd = state.guard.clone();
-                let pr = state.engine.processes();
-                let hc = http_client.clone();
-                let pv = provider.clone();
-                let pa = proxy_addr.clone();
-                let ca = ca_pem_path.clone();
-                let sd = state.cfg.skill_dir.clone();
-                let dd = state.cfg.data_dir.clone();
-                async move {
-                    let Ok(Some(f)) = st.get_finding(fid) else {
-                        return None;
-                    };
-                    run_finding_retest(
-                        st,
-                        gd,
-                        pr,
-                        hc,
-                        pv,
-                        f,
-                        "旧资产全自动整理复测（Stage 3 深度验证与额度评估）".into(),
-                        pa,
-                        ca,
-                        sd,
-                        dd,
-                    )
-                    .await
-                    .ok()
-                }
-            }))
-            .buffer_unordered(3);
-
-            while let Some(rt_opt) = deep_stream.next().await {
-                if self.cancel.load(Ordering::SeqCst) {
-                    break;
-                }
-                if let Some(rt) = rt_opt {
-                    self.update(|s| {
-                        s.deep_retested += 1;
-                        match rt.verdict.as_str() {
-                            "reproducible" => s.deep_live += 1,
-                            "fixed" => s.deep_dead += 1,
-                            _ => {}
+            let mut ranked: Vec<(u8, u8, i64)> = stage3_candidates
+                .into_iter()
+                .filter_map(|(fid, sev_rank)| {
+                    if let Some(rt) = latest_retests.get(&fid) {
+                        if let Some(cutoff) = skip_cutoff {
+                            let ts = rt.completed_at.unwrap_or(rt.created_at);
+                            if rt.status == "completed" && ts >= cutoff {
+                                return None;
+                            }
                         }
-                    });
+                        if rt.status == "completed" && rt.verdict == "fixed" {
+                            return None;
+                        }
+                        let has_completed = u8::from(rt.status == "completed");
+                        Some((has_completed, sev_rank, fid))
+                    } else {
+                        Some((0, sev_rank, fid))
+                    }
+                })
+                .collect();
+            ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| b.2.cmp(&a.2)));
+
+            let selected: Vec<i64> = ranked.into_iter().take(deep_limit).map(|(_, _, fid)| fid).collect();
+            self.update(|s| s.deep_total_queued = selected.len());
+
+            if !selected.is_empty() {
+                let (proxy_addr, ca_pem_path) = state.engine.proxy_settings();
+                let http_client = state.http_client.clone();
+                let concurrency = opts.deep_concurrency.clamp(1, 32);
+
+                let mut deep_stream = stream::iter(selected.into_iter().map(|fid| {
+                    let st = state.storage.clone();
+                    let gd = state.guard.clone();
+                    let pr = state.engine.processes();
+                    let hc = http_client.clone();
+                    let pv = provider.clone();
+                    let pa = proxy_addr.clone();
+                    let ca = ca_pem_path.clone();
+                    let sd = state.cfg.skill_dir.clone();
+                    let dd = state.cfg.data_dir.clone();
+                    async move {
+                        let Ok(Some(f)) = st.get_finding(fid) else {
+                            return None;
+                        };
+                        let rt = run_finding_retest(
+                            st.clone(),
+                            gd,
+                            pr,
+                            hc,
+                            pv,
+                            f,
+                            "历史全量复盘与 Stage 3 深度验证（存活判定与额度画像）".into(),
+                            pa,
+                            ca,
+                            sd,
+                            dd,
+                        )
+                        .await
+                        .ok()?;
+                        let refreshed = st.get_finding(fid).ok().flatten();
+                        Some((rt, refreshed))
+                    }
+                }))
+                .buffer_unordered(concurrency);
+
+                while let Some(res_opt) = deep_stream.next().await {
+                    if self.cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Some((rt, refreshed)) = res_opt {
+                        let is_limited = refreshed
+                            .as_ref()
+                            .is_some_and(|f| f.liveness == FindingLiveness::Limited.as_str());
+                        self.update(|s| {
+                            s.deep_retested += 1;
+                            match rt.verdict.as_str() {
+                                "reproducible" => {
+                                    if is_limited {
+                                        s.deep_limited += 1;
+                                    } else {
+                                        s.deep_live += 1;
+                                    }
+                                }
+                                "fixed" => s.deep_dead += 1,
+                                _ => {}
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -653,6 +829,77 @@ impl FunnelSweeper {
             {
                 self.update(|s| s.assets_updated = updated_assets);
             }
+        }
+
+        // Phase F: Regenerate canonical task Living Briefings & sync topic briefings
+        if opts.refresh_reports && !self.cancel.load(Ordering::SeqCst) {
+            self.update(|s| s.phase = "refreshing_reports".into());
+            let _ = state.storage.with_writer(|conn| {
+                safeguard_storage::reports_evolution::consolidate_duplicate_action_reports(conn)
+            });
+            let existing_reports = state
+                .storage
+                .list_action_reports(None, None, None, 200)
+                .unwrap_or_default();
+            let mut task_ids: BTreeSet<i64> = BTreeSet::new();
+            for r in &existing_reports {
+                if let Some(tid) = r
+                    .scope_key
+                    .strip_prefix("task:")
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
+                    task_ids.insert(tid);
+                }
+            }
+            if let Ok(verified_live) =
+                state
+                    .storage
+                    .list_findings_filtered(None, Some("verified"), None, None, 500)
+            {
+                for f in verified_live {
+                    if let Some(tid) = f.task_id.filter(|&id| id > 0) {
+                        task_ids.insert(tid);
+                    }
+                }
+            }
+
+            let mut refreshed = 0usize;
+            for tid in task_ids {
+                if self.cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                if generate_plain_report(
+                    &state.storage,
+                    provider_opt.as_ref(),
+                    Some(tid),
+                    None,
+                    None,
+                )
+                .await
+                .is_ok()
+                {
+                    refreshed += 1;
+                }
+            }
+            for r in &existing_reports {
+                if self.cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                if !r.scope_key.starts_with("task:")
+                    && state
+                        .storage
+                        .sync_action_report_now(
+                            r.id,
+                            Some("历史全面复盘整理后自动对齐战利品活体状态"),
+                        )
+                        .ok()
+                        .flatten()
+                        .is_some()
+                {
+                    refreshed += 1;
+                }
+            }
+            self.update(|s| s.reports_refreshed = refreshed);
         }
 
         let cancelled = self.cancel.load(Ordering::SeqCst);
@@ -673,19 +920,118 @@ impl FunnelSweeper {
             "info",
             "safeguard::sweeper",
             format!(
-                "Legacy sweep {} (reclassified={}, linked={}, processed={}/{}, live={}, dead={}, gate1={}, review={}, deep={}, assets_updated={})",
+                "Legacy sweep {} (titles={}, poisoned_reset={}, processed={}/{}, live={}, limited={}, dead={}, deep={}/{}, reports={})",
                 snap.phase,
-                snap.reclassified_assets,
-                snap.linked_findings,
+                snap.titles_restored,
+                snap.poisoned_findings_reset,
                 snap.processed_findings,
                 snap.total_findings_queued,
                 snap.verified_live,
+                snap.verified_limited,
                 snap.verified_dead,
-                snap.gate1_rejected,
-                snap.needs_review,
                 snap.deep_retested,
-                snap.assets_updated
+                snap.deep_total_queued,
+                snap.reports_refreshed
             ),
         );
     }
+}
+
+fn severity_rank(sev: Severity) -> u8 {
+    match sev {
+        Severity::Critical => 0,
+        Severity::High => 1,
+        Severity::Medium => 2,
+        Severity::Low => 3,
+        Severity::Info => 4,
+    }
+}
+
+fn severity_rank_str(raw: &str) -> u8 {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "critical" => 0,
+        "high" => 1,
+        "medium" => 2,
+        "low" => 3,
+        "info" => 4,
+        _ => 1,
+    }
+}
+
+fn is_internal_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    if h == "localhost"
+        || h.ends_with(".cluster.local")
+        || h.ends_with(".svc")
+        || h.ends_with(".local")
+    {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+            }
+            IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+        };
+    }
+    false
+}
+
+fn has_public_http_url(raw_text: &str) -> bool {
+    let mut rest = raw_text;
+    loop {
+        let next_idx = match (rest.find("http://"), rest.find("https://")) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(idx) = next_idx else {
+            break;
+        };
+        let after = &rest[idx..];
+        let scheme_len = if after.starts_with("https://") { 8 } else { 7 };
+        let tail = &after[scheme_len..];
+        let authority = tail
+            .split(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']' | '}' | ',' | ';'))
+            .next()
+            .unwrap_or("");
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        let host = if host_port.starts_with('[') {
+            host_port
+                .split(']')
+                .next()
+                .map(|s| s.trim_start_matches('['))
+                .unwrap_or("")
+        } else {
+            host_port.split(':').next().unwrap_or("")
+        };
+        if !host.is_empty() && !is_internal_host(host) && (host.contains('.') || host.parse::<IpAddr>().is_ok()) {
+            return true;
+        }
+        rest = &tail[authority.len()..];
+    }
+    false
+}
+
+fn is_internal_only_candidate(ctx: &CandidateContext) -> bool {
+    if ctx.secret_kind.is_some() || ctx.secret.is_some() {
+        return false;
+    }
+    let Some(ref host) = ctx.target_host else {
+        return false;
+    };
+    is_internal_host(host) && !has_public_http_url(&ctx.raw_text)
 }

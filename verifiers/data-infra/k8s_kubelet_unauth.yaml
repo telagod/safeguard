@@ -3,7 +3,7 @@ name: Kubernetes API / Kubelet Unauthenticated Access
 domain: data-infra
 description: Verifies unauthenticated Kubernetes API Server (/api/v1/namespaces) or Kubelet (/pods) exposure.
 match:
-  keywords: ["kubernetes", "k8s", "kubelet", "6443", "10250", "/pods"]
+  keywords: ["kubernetes api", "kube-apiserver", "kubelet", ":6443", ":10250", "/api/v1/namespaces"]
   requires_secret: false
   requires_base_url: true
 steps:

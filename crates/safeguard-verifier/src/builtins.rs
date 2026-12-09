@@ -135,7 +135,12 @@ pub const EMBEDDED_YAML_PACKS: &[(&str, &str)] = &[
 pub fn seed_builtin_verifiers(storage: &Storage) -> usize {
     let mut count = 0;
     for b in BUILTIN_RUST_VERIFIERS {
-        if storage.get_verifier(b.id).ok().flatten().is_none()
+        let existing = storage.get_verifier(b.id).ok().flatten();
+        let needs_upsert = match &existing {
+            None => true,
+            Some(v) => v.kind != "builtin" || v.source != "builtin" || !v.yaml_body.is_empty(),
+        };
+        if needs_upsert
             && storage
                 .upsert_verifier(&SaveVerifierInput {
                     id: b.id.into(),
@@ -143,7 +148,7 @@ pub fn seed_builtin_verifiers(storage: &Storage) -> usize {
                     domain: b.domain.into(),
                     description: b.description.into(),
                     kind: "builtin".into(),
-                    enabled: true,
+                    enabled: existing.as_ref().is_none_or(|v| v.enabled),
                     yaml_body: String::new(),
                     source: "builtin".into(),
                 })
@@ -153,22 +158,28 @@ pub fn seed_builtin_verifiers(storage: &Storage) -> usize {
         }
     }
     for (_key, yaml) in EMBEDDED_YAML_PACKS {
-        if let Ok(spec) = parse_and_validate_yaml_verifier(yaml)
-            && storage.get_verifier(&spec.id).ok().flatten().is_none()
-            && storage
-                .upsert_verifier(&SaveVerifierInput {
-                    id: spec.id,
-                    name: spec.name,
-                    domain: spec.domain,
-                    description: spec.description,
-                    kind: "yaml".into(),
-                    enabled: true,
-                    yaml_body: (*yaml).to_string(),
-                    source: "builtin_pack".into(),
-                })
-                .is_ok()
-        {
-            count += 1;
+        if let Ok(spec) = parse_and_validate_yaml_verifier(yaml) {
+            let existing = storage.get_verifier(&spec.id).ok().flatten();
+            let needs_upsert = match &existing {
+                None => true,
+                Some(v) => v.source == "builtin_pack" && v.yaml_body != *yaml,
+            };
+            if needs_upsert
+                && storage
+                    .upsert_verifier(&SaveVerifierInput {
+                        id: spec.id,
+                        name: spec.name,
+                        domain: spec.domain,
+                        description: spec.description,
+                        kind: "yaml".into(),
+                        enabled: existing.as_ref().is_none_or(|v| v.enabled),
+                        yaml_body: (*yaml).to_string(),
+                        source: "builtin_pack".into(),
+                    })
+                    .is_ok()
+            {
+                count += 1;
+            }
         }
     }
     count

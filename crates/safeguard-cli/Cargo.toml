@@ -20,6 +20,7 @@ safeguard-server = { path = "../safeguard-server" }
 anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true
+reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true

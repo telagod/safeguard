@@ -1437,6 +1437,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "reqwest",
  "rustls",
  "safeguard-agent",
  "safeguard-core",

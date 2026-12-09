@@ -2458,4 +2458,132 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn historical_findings_hygiene_recovers_titles_and_rehabilitates_poisoned_rows() {
+        use safeguard_core::exploration::{FindingLiveness, FindingStage, ValueTier};
+
+        let dir = temp_dir("hist_hygiene");
+        let st = Storage::open(&dir, 16, 16).unwrap();
+        let task = st.create_task("HygieneTask", "Test", "", 1, &[]).unwrap();
+
+        st.upsert_verifier(&funnel::SaveVerifierInput {
+            id: "radar_vuln_information_disclosure".into(),
+            name: "bogus".into(),
+            domain: "web-api".into(),
+            description: "bogus".into(),
+            kind: "yaml".into(),
+            enabled: true,
+            yaml_body: "url: \"{{base_url}}/\"\nsteps.probe.status == 200".into(),
+            source: "evolution#25".into(),
+        })
+        .unwrap();
+
+        let (f_leg, _) = st
+            .create_candidate_finding(&funnel::NewCandidateFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: None,
+                title: "Legacy Finding #1".into(),
+                severity: Severity::High,
+                vuln_type: "credential_exposure".into(),
+                summary: "GCP Firebase Admin private key exposed。Second sentence".into(),
+                evidence: serde_json::json!({}),
+                domain: "cloud-iam".into(),
+                stage: FindingStage::NeedsReview,
+                liveness: FindingLiveness::Unverified,
+                value_tier: ValueTier::P1,
+                lineage: serde_json::json!({}),
+            })
+            .unwrap();
+        st.with_writer(|conn| {
+            conn.execute(
+                "UPDATE findings SET report_md = '# 漏洞报告：Firebase Service Account 明文泄露', verifier_id = 'spring_actuator_env', stage = 'archived_dead', liveness = 'revoked', status = 'confirmed' WHERE id = ?1",
+                rusqlite::params![f_leg.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let (f_rad, _) = st
+            .create_candidate_finding(&funnel::NewCandidateFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: None,
+                title: "False Live Key".into(),
+                severity: Severity::Medium,
+                vuln_type: "information_disclosure".into(),
+                summary: "Root HTTP 200".into(),
+                evidence: serde_json::json!({}),
+                domain: "web-api".into(),
+                stage: FindingStage::NeedsReview,
+                liveness: FindingLiveness::Unverified,
+                value_tier: ValueTier::P2,
+                lineage: serde_json::json!({}),
+            })
+            .unwrap();
+        st.with_writer(|conn| {
+            conn.execute(
+                "UPDATE findings SET verifier_id = 'radar_vuln_information_disclosure', stage = 'verified', liveness = 'live', status = 'confirmed', verified_at = 12345 WHERE id = ?1",
+                rusqlite::params![f_rad.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let (f_dead_conf, _) = st
+            .create_candidate_finding(&funnel::NewCandidateFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: None,
+                title: "Dead Key With Confirmed Status".into(),
+                severity: Severity::High,
+                vuln_type: "api_key_leak".into(),
+                summary: "Dead key".into(),
+                evidence: serde_json::json!({}),
+                domain: "ai-llm".into(),
+                stage: FindingStage::ArchivedDead,
+                liveness: FindingLiveness::Revoked,
+                value_tier: ValueTier::P3,
+                lineage: serde_json::json!({}),
+            })
+            .unwrap();
+        st.with_writer(|conn| {
+            conn.execute(
+                "UPDATE findings SET verifier_id = 'openai_key', status = 'confirmed' WHERE id = ?1",
+                rusqlite::params![f_dead_conf.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let stats = st.run_historical_findings_hygiene().unwrap();
+        assert_eq!(stats.titles_restored, 1);
+        assert_eq!(stats.radar_verifiers_removed, 1);
+        assert_eq!(stats.poisoned_findings_reset, 2);
+        assert_eq!(stats.status_normalized, 1);
+
+        let updated_leg = st.get_finding(f_leg.id).unwrap().unwrap();
+        assert_eq!(updated_leg.title, "Firebase Service Account 明文泄露");
+        assert_eq!(updated_leg.stage, "needs_review");
+        assert_eq!(updated_leg.liveness, "unverified");
+        assert_eq!(updated_leg.verifier_id, "");
+        assert_eq!(updated_leg.status, "open");
+
+        let updated_dead_conf = st.get_finding(f_dead_conf.id).unwrap().unwrap();
+        assert_eq!(updated_dead_conf.status, "fixed");
+
+        let updated_rad = st.get_finding(f_rad.id).unwrap().unwrap();
+        assert_eq!(updated_rad.stage, "needs_review");
+        assert_eq!(updated_rad.liveness, "unverified");
+        assert_eq!(updated_rad.status, "open");
+        assert!(
+            st.get_verifier("radar_vuln_information_disclosure")
+                .unwrap()
+                .is_none()
+        );
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -28,6 +28,15 @@ pub fn is_negative_conclusion_finding(f: &Finding) -> bool {
         "无当前可用",
         "占位符模板",
         "仅泄露非机密",
+        "封死性结论",
+        "非漏洞",
+        "排除性结论",
+        "0 硬编码",
+        "未发现明文",
+        "纯样例仓无",
+        "线判死",
+        "全部受阻",
+        "二进制面证伪",
     ];
     neg_markers.iter().any(|m| hay.contains(m))
 }
@@ -60,6 +69,13 @@ pub fn score_finding_for_report(f: &Finding, retest: Option<&FindingRetest>) -> 
             "P1" => 1100,
             "P2" => 700,
             _ => 300,
+        };
+    } else if f.liveness == "limited" {
+        score += match f.value_tier.as_str() {
+            "P0" => 900,
+            "P1" => 650,
+            "P2" => 400,
+            _ => 200,
         };
     }
     if f.status == "confirmed" {
@@ -290,6 +306,18 @@ pub async fn generate_plain_report(
                 if item.lineage.is_null() {
                     item.lineage = det.lineage.clone();
                 }
+            }
+        }
+        let mut seen_fids: HashSet<i64> =
+            loot_items.iter().filter_map(|i| i.finding_id).collect();
+        for det in &fallback_loot {
+            let is_verified = matches!(det.liveness.as_str(), "live" | "limited")
+                || det.verify_status == "retest_verified";
+            if is_verified
+                && let Some(fid) = det.finding_id
+                && seen_fids.insert(fid)
+            {
+                loot_items.push(det.clone());
             }
         }
     }
@@ -701,13 +729,18 @@ pub fn extract_deterministic_loot_items(
 ) -> Vec<VerifiedLootItem> {
     let mut out = Vec::new();
     for &f in findings {
-        if out.len() >= 12 {
-            break;
-        }
         let rt = latest_retests.get(&f.id);
-        let stage2_live = f.liveness == "live" && matches!(f.stage.as_str(), "verified" | "reported");
+        let stage2_live = matches!(f.liveness.as_str(), "live" | "limited")
+            && matches!(f.stage.as_str(), "verified" | "reported");
         let rt_ok = stage2_live
             || rt.is_some_and(|r| r.status == "completed" && r.verdict == "reproducible");
+        if rt_ok {
+            if out.len() >= 120 {
+                break;
+            }
+        } else if out.len() >= 12 {
+            continue;
+        }
         if f.stage == "archived_dead" || matches!(f.liveness.as_str(), "revoked" | "exhausted") {
             continue;
         }

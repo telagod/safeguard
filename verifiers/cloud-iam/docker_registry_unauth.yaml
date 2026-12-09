@@ -3,7 +3,7 @@ name: Docker Registry / Harbor Unauthenticated Catalog
 domain: cloud-iam
 description: Verifies anonymous read access to Docker Registry v2 /_catalog and enumerates exposed repositories.
 match:
-  keywords: ["docker registry", "harbor", "/v2/", "_catalog", "registry"]
+  keywords: ["docker registry", "harbor", "/v2/_catalog", "v2/_catalog", "container registry"]
   requires_secret: false
   requires_base_url: true
 steps:

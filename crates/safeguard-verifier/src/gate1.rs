@@ -466,6 +466,7 @@ pub fn evaluate_gate1(storage: &Storage, finding: &Finding) -> Gate1Decision {
 
     // 1. Reject obvious negative/non-finding summaries
     let title_lower = finding.title.to_ascii_lowercase();
+    let vt_lower = finding.vuln_type.to_ascii_lowercase();
     let neg_markers = [
         "未发现泄露",
         "无泄露",
@@ -474,8 +475,30 @@ pub fn evaluate_gate1(storage: &Storage, finding: &Finding) -> Gate1Decision {
         "no vulnerability found",
         "no leak found",
         "false positive",
+        "封死性结论",
+        "非漏洞",
+        "排除性结论",
+        "0 硬编码",
+        "未发现明文",
+        "纯样例仓无",
+        "线判死",
+        "二进制面证伪",
+        "无静态 ai key",
+        "全部受阻/无命中",
+        "未鉴权绕过未成功",
+        "默认凭据比对无命中",
     ];
-    if neg_markers.iter().any(|m| title_lower.contains(m)) {
+    let neg_vuln_types = [
+        "secret-exposure-none",
+        "recon-closure",
+        "recon-status",
+        "exposure-assessment",
+    ];
+    if neg_markers
+        .iter()
+        .any(|m| title_lower.contains(m) || vt_lower.contains(m))
+        || neg_vuln_types.iter().any(|vt| vt_lower.contains(vt))
+    {
         return Gate1Decision::Reject {
             code: "negative_finding",
             reason: "Gate 1 blocked negative/non-finding statement".into(),
