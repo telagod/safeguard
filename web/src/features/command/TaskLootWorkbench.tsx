@@ -20,7 +20,7 @@ import {
 import { findingFunnelBucket } from "../../lib/findingTaxonomy";
 import { formatDateTime, formatTimeAgo, RISK_BADGE } from "../../lib/format";
 import { ActionReport, Finding, PageId } from "../../types";
-import { LIVENESS_BADGE } from "../reports/reportsMeta";
+import { LIVENESS_BADGE, LOOT_STATUS_META } from "../reports/reportsMeta";
 import { ComposerContextRef } from "./timelineModel";
 
 const LOOT_SORT_OPTIONS: Array<{ key: FindingSortKey; label: string }> = [
@@ -70,6 +70,19 @@ export const TaskLootWorkbench = memo(function TaskLootWorkbench({
   const [sevFilter, setSevFilter] = useState<string[]>([]);
   const [searchText, setSearchText] = useState("");
   const [visibleCap, setVisibleCap] = useState(80);
+  const [expandAllBriefLoot, setExpandAllBriefLoot] = useState(false);
+  const [hideBriefed, setHideBriefed] = useState(true);
+
+  const canonicalReport = taskReports[0] ?? null;
+  const canonicalLoot = canonicalReport?.loot_items ?? [];
+  const briefedFindingIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const item of canonicalLoot) {
+      if (item.finding_id) ids.add(item.finding_id);
+      for (const sfid of item.source_finding_ids ?? []) ids.add(sfid);
+    }
+    return ids;
+  }, [canonicalLoot]);
 
   const nowSec = useMemo(
     () => Math.floor(Date.now() / 1000),
@@ -92,6 +105,7 @@ export const TaskLootWorkbench = memo(function TaskLootWorkbench({
   const sortedLootFindings = useMemo(() => {
     const tokens = searchText.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const filtered = taskFindings.filter((f) => {
+      if (hideBriefed && briefedFindingIds.has(f.id)) return false;
       const bucket = findingFunnelBucket(f);
       if (livenessFilter === "live" && bucket !== "live") return false;
       if (livenessFilter === "review" && bucket !== "review") return false;
@@ -115,7 +129,17 @@ export const TaskLootWorkbench = memo(function TaskLootWorkbench({
     });
 
     return sortFindings(filtered, sortKey, sortDir, nowSec);
-  }, [taskFindings, livenessFilter, sevFilter, searchText, sortKey, sortDir, nowSec]);
+  }, [
+    taskFindings,
+    hideBriefed,
+    briefedFindingIds,
+    livenessFilter,
+    sevFilter,
+    searchText,
+    sortKey,
+    sortDir,
+    nowSec,
+  ]);
 
   const hasFilter =
     livenessFilter !== "all" || sevFilter.length > 0 || searchText.trim() !== "";
@@ -128,10 +152,20 @@ export const TaskLootWorkbench = memo(function TaskLootWorkbench({
         </div>
       ) : null}
 
-      {taskReports.length > 0 && (
+      {canonicalReport && (
         <div className="space-y-2.5">
-          <div className="text-xs font-semibold text-ink-primary flex items-center justify-between">
-            <span>明文直出战利品简报 ({taskReports.length})</span>
+          <div className="text-xs font-semibold text-ink-primary flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span>活体战利品主简报</span>
+              {(canonicalReport.revision ?? 1) > 1 && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 font-mono text-[10.5px]">
+                  v{canonicalReport.revision}
+                </span>
+              )}
+              <span className="text-[11px] font-normal text-ink-muted">
+                {canonicalLoot.length} 项独立战利品
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate("reports")}
@@ -140,75 +174,113 @@ export const TaskLootWorkbench = memo(function TaskLootWorkbench({
               打开完整简报区
             </button>
           </div>
-          <div className="grid grid-cols-1 gap-3">
-            {taskReports.map((rpt) => (
-              <div
-                key={rpt.id}
-                className="p-3.5 rounded-xl border border-hairline bg-surface space-y-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-ink-primary truncate">
-                    #{rpt.id} {rpt.title}
-                  </span>
-                  <span className="text-[11px] text-ink-muted shrink-0">
-                    {formatTimeAgo(rpt.created_at)}
-                  </span>
-                </div>
-                {(rpt.loot_items ?? []).length > 0 ? (
-                  <div className="grid grid-cols-1 gap-2">
-                    {(rpt.loot_items ?? []).map((item, idx) => (
-                      <div
-                        key={idx}
-                        className="p-2.5 rounded-lg border border-hairline bg-elevated space-y-1.5 text-xs"
-                      >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="font-semibold text-ink-primary">
-                            {item.title}
-                          </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                            {item.verify_status === "retest_verified"
-                              ? "已复测可用"
-                              : item.verify_status === "observed_usable"
-                              ? "实测可用"
-                              : item.verify_status}
-                          </span>
-                        </div>
-                        {item.secret_plain && (
-                          <div className="flex items-start justify-between gap-2 p-2 rounded bg-code text-[#F2EFE9] font-mono text-[11px]">
-                            <span className="break-all select-all">
-                              {item.secret_plain}
+
+          <div className="p-3.5 rounded-xl border border-hairline bg-surface space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-ink-primary truncate">
+                #{canonicalReport.id} {canonicalReport.title}
+              </span>
+              <span className="text-[11px] text-ink-muted shrink-0">
+                {formatTimeAgo(canonicalReport.updated_at || canonicalReport.created_at)}
+              </span>
+            </div>
+            {canonicalReport.change_summary && (
+              <div className="text-[11.5px] text-emerald-800 dark:text-emerald-300 bg-emerald-500/[0.08] border border-emerald-500/25 rounded-lg px-2.5 py-1.5">
+                {canonicalReport.change_summary}
+              </div>
+            )}
+            {canonicalLoot.length > 0 ? (
+              (() => {
+                const active = canonicalLoot.filter((i) => i.verify_status !== "invalid");
+                const visible = expandAllBriefLoot ? active : active.slice(0, 3);
+                const invalidCnt = canonicalLoot.length - active.length;
+                return (
+                  <div className="space-y-2">
+                    {visible.map((item, idx) => {
+                      const stMeta =
+                        LOOT_STATUS_META[item.verify_status] ||
+                        LOOT_STATUS_META.unverified;
+                      return (
+                        <div
+                          key={`${item.finding_id ?? idx}-${idx}`}
+                          className="p-2.5 rounded-lg border border-hairline bg-elevated space-y-1.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="font-semibold text-ink-primary">
+                              {item.title}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onCopyPlain(
-                                  `rpt-${rpt.id}-${idx}`,
-                                  item.secret_plain
-                                )
-                              }
-                              className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20"
-                            >
-                              {copiedSecretKey === `rpt-${rpt.id}-${idx}` ? (
-                                <Check className="w-3 h-3 text-emerald-400" />
-                              ) : (
-                                <ClipboardCopy className="w-3 h-3" />
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {item.quota_note && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200">
+                                  {item.quota_note}
+                                </span>
                               )}
-                            </button>
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded border ${stMeta.cls}`}
+                              >
+                                {stMeta.label}
+                              </span>
+                            </div>
                           </div>
+                          {item.secret_plain && (
+                            <div className="flex items-start justify-between gap-2 p-2 rounded bg-code text-[#F2EFE9] font-mono text-[11px]">
+                              <span className="break-all select-all">
+                                {item.secret_plain}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onCopyPlain(
+                                    `rpt-${canonicalReport.id}-${idx}`,
+                                    item.secret_plain
+                                  )
+                                }
+                                className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20"
+                              >
+                                {copiedSecretKey === `rpt-${canonicalReport.id}-${idx}` ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <ClipboardCopy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                          )}
+                          {item.verify_cmd && (
+                            <CodeBlock label="验证命令" code={item.verify_cmd} />
+                          )}
+                        </div>
+                      );
+                    })}
+                    {(active.length > 3 || invalidCnt > 0) && (
+                      <div className="flex items-center justify-between text-[11px] pt-0.5">
+                        {active.length > 3 ? (
+                          <button
+                            type="button"
+                            onClick={() => setExpandAllBriefLoot((v) => !v)}
+                            className="text-ink-secondary hover:text-ink-primary underline"
+                          >
+                            {expandAllBriefLoot
+                              ? "收起为 Top 3 战利品"
+                              : `展开其余 ${active.length - 3} 项战利品`}
+                          </button>
+                        ) : (
+                          <span />
                         )}
-                        {item.verify_cmd && (
-                          <CodeBlock label="验证命令" code={item.verify_cmd} />
+                        {invalidCnt > 0 && (
+                          <span className="text-ink-muted">
+                            另有 {invalidCnt} 项已失效归档（完整简报页可查）
+                          </span>
                         )}
                       </div>
-                    ))}
+                    )}
                   </div>
-                ) : (
-                  <p className="text-xs text-ink-muted line-clamp-2">
-                    {rpt.what_is_it}
-                  </p>
-                )}
-              </div>
-            ))}
+                );
+              })()
+            ) : (
+              <p className="text-xs text-ink-muted line-clamp-2">
+                {canonicalReport.what_is_it}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -281,6 +353,20 @@ export const TaskLootWorkbench = memo(function TaskLootWorkbench({
           />
 
           <div className="flex items-center gap-1 flex-wrap">
+            {briefedFindingIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setHideBriefed((v) => !v)}
+                className={`h-6 px-2 rounded border text-[11px] transition-colors ${
+                  hideBriefed
+                    ? "bg-emerald-500/12 text-emerald-800 dark:text-emerald-200 border-emerald-500/35 font-medium"
+                    : "border-edge bg-surface text-ink-secondary hover:bg-subtle"
+                }`}
+                title="隐藏已在上方主简报展示过的条目，避免同屏重复"
+              >
+                {hideBriefed ? `已去重简报 (${briefedFindingIds.size})` : "显示全部含简报"}
+              </button>
+            )}
             {LOOT_SEV_GROUPS.map((g) => {
               const active = sevFilter.includes(g.key);
               return (

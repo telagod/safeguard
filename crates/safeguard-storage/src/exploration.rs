@@ -3442,7 +3442,7 @@ fn scan_finding_brief_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
     })
 }
 
-fn scan_retest_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FindingRetest> {
+pub(crate) fn scan_retest_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FindingRetest> {
     let z: Option<Vec<u8>> = r.get(6)?;
     let evidence = z
         .as_deref()

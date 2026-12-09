@@ -30,6 +30,8 @@ pub struct CreateConversationReq {
     pub title: String,
     pub profile_id: Option<i64>,
     pub task_id: Option<i64>,
+    #[serde(default)]
+    pub source_report_id: Option<i64>,
     pub agent_key: Option<String>,
     #[serde(default)]
     pub finding_ids: Vec<i64>,
@@ -437,12 +439,13 @@ pub async fn create_conversation(
             eff_title = format!("战果专项 · {} 条精选战果", finding_ids.len());
         }
     }
-    match state.storage.create_conversation_with_findings(
+    match state.storage.create_conversation_with_context(
         &eff_title,
         req.profile_id,
         req.task_id,
         agent_key,
         &finding_ids,
+        req.source_report_id,
     ) {
         Ok(conv) => (StatusCode::CREATED, Json(conv)).into_response(),
         Err(e) => ApiError::bad_request(e.to_string()).into_response(),
@@ -775,6 +778,47 @@ pub async fn stop_conversation_run(
         false
     };
     Json(json!({ "stopped": stopped }))
+}
+
+pub async fn sync_conversation_briefing(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match state.engine.sync_conversation_briefing(id).await {
+        Ok((traces, report_opt, message_id)) => {
+            state.invalidate_summary_cache();
+            if let Some(ref rpt) = report_opt {
+                let _ = state.events.send(ServerEvent::ReportGenerated {
+                    report_id: rpt.id,
+                    task_id: rpt.task_id,
+                    title: rpt.title.clone(),
+                    ts: Storage::now_ts(),
+                });
+            }
+            if let Some(mid) = message_id {
+                let task_id = state
+                    .storage
+                    .get_conversation(id)
+                    .ok()
+                    .flatten()
+                    .and_then(|c| c.task_id);
+                let _ = state.events.send(ServerEvent::ConversationReply {
+                    conversation_id: id,
+                    task_id,
+                    message_id: mid,
+                    ts: Storage::now_ts(),
+                });
+            }
+            Json(json!({
+                "ok": true,
+                "message_id": message_id,
+                "traces": traces,
+                "report": report_opt,
+            }))
+            .into_response()
+        }
+        Err(e) => ApiError::bad_request(e).into_response(),
+    }
 }
 
 pub async fn chat_mentions(

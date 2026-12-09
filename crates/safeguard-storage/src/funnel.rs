@@ -157,6 +157,22 @@ pub struct FindingVerificationUpdate {
     pub emit_verified_notification: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FindingIntelPatch {
+    pub liveness: Option<FindingLiveness>,
+    pub value_tier: Option<ValueTier>,
+    pub status_override: Option<String>,
+    pub quota_summary: Option<String>,
+    pub capability_note: Option<String>,
+    pub verify_proof: Option<String>,
+    pub verify_cmd: Option<String>,
+    pub related_resources: Vec<String>,
+    pub valuation_patch: Option<serde_json::Value>,
+    pub evidence_patch: Option<serde_json::Value>,
+    pub summary_note: Option<String>,
+    pub verifier_id: Option<String>,
+}
+
 fn normalize_signal_kind(raw: &str) -> Result<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "unmatched_verifier" => Ok("unmatched_verifier"),
@@ -680,7 +696,7 @@ impl Storage {
                     _ => stats.candidate += 1,
                 }
                 match liveness.as_str() {
-                    "live" => stats.live += 1,
+                    "live" | "limited" => stats.live += 1,
                     "exhausted" => stats.exhausted += 1,
                     "revoked" => stats.revoked += 1,
                     "unreachable" => stats.unreachable += 1,
@@ -1119,6 +1135,196 @@ impl Storage {
             Ok(count)
         })
     }
+
+    pub fn update_finding_intel(
+        &self,
+        finding_id: i64,
+        patch: &FindingIntelPatch,
+    ) -> Result<Option<Finding>> {
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            let cur: Option<Finding> = tx
+                .query_row(
+                    &format!("SELECT {FINDING_SELECT_COLS} FROM findings WHERE id = ?1"),
+                    [finding_id],
+                    scan_finding_row,
+                )
+                .optional()?;
+            let Some(cur) = cur else {
+                return Ok(None);
+            };
+
+            let new_liveness = patch
+                .liveness
+                .unwrap_or_else(|| FindingLiveness::parse_str(&cur.liveness));
+            let new_stage = if patch.liveness.is_some() {
+                match new_liveness {
+                    FindingLiveness::Live | FindingLiveness::Limited => FindingStage::Verified,
+                    FindingLiveness::Revoked | FindingLiveness::Exhausted => {
+                        FindingStage::ArchivedDead
+                    }
+                    _ => FindingStage::NeedsReview,
+                }
+            } else {
+                FindingStage::parse_str(&cur.stage)
+            };
+            let new_tier = patch
+                .value_tier
+                .unwrap_or_else(|| ValueTier::parse_str(&cur.value_tier));
+            let new_status = if let Some(s) = patch
+                .status_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                s.to_string()
+            } else if new_liveness.is_usable()
+                && matches!(new_stage, FindingStage::Verified | FindingStage::Reported)
+            {
+                "confirmed".to_string()
+            } else if new_stage == FindingStage::ArchivedDead && cur.status == "open" {
+                "ignored".to_string()
+            } else {
+                cur.status.clone()
+            };
+
+            let mut valuation = cur.valuation.clone();
+            if !valuation.is_object() {
+                valuation = serde_json::json!({});
+            }
+            if let Some(vp) = &patch.valuation_patch {
+                merge_json_objects(&mut valuation, vp);
+            }
+            if let Some(q) = patch.quota_summary.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(obj) = valuation.as_object_mut()
+            {
+                obj.insert("quota_summary".into(), serde_json::json!(q));
+            }
+            if let Some(cap) = patch.capability_note.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(obj) = valuation.as_object_mut()
+            {
+                obj.insert("capability_summary".into(), serde_json::json!(cap));
+            }
+            if !patch.related_resources.is_empty()
+                && let Some(obj) = valuation.as_object_mut()
+            {
+                let mut merged: Vec<String> = obj
+                    .get("related_resources")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for r in &patch.related_resources {
+                    let rt = r.trim();
+                    if !rt.is_empty() && !merged.iter().any(|x| x == rt) {
+                        merged.push(rt.to_string());
+                    }
+                }
+                merged.truncate(100);
+                let cnt = merged.len();
+                obj.insert("related_resources".into(), serde_json::json!(merged));
+                obj.insert("related_resources_count".into(), serde_json::json!(cnt));
+            }
+
+            let mut evidence = cur.evidence.clone();
+            if !evidence.is_object() {
+                evidence = serde_json::json!({});
+            }
+            if let Some(ep) = &patch.evidence_patch {
+                merge_json_objects(&mut evidence, ep);
+            }
+            if let Some(vp) = patch.verify_proof.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(obj) = evidence.as_object_mut()
+            {
+                obj.insert("verify_proof".into(), serde_json::json!(vp));
+            }
+            if let Some(vc) = patch.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(obj) = evidence.as_object_mut()
+            {
+                obj.insert("verify_cmd".into(), serde_json::json!(vc));
+            }
+            if let Some(cap) = patch.capability_note.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(obj) = evidence.as_object_mut()
+            {
+                obj.insert("capability".into(), serde_json::json!(cap));
+            }
+
+            let ev_zstd = if evidence.as_object().is_some_and(|m| m.is_empty()) {
+                None
+            } else {
+                Some(compress_inline(&serde_json::to_vec(&evidence)?)?)
+            };
+
+            let mut new_summary = cur.summary.clone();
+            let note_opt = patch
+                .summary_note
+                .as_deref()
+                .or(patch.quota_summary.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(note) = note_opt
+                && !new_summary.contains(note)
+            {
+                new_summary = if new_summary.trim().is_empty() {
+                    note.to_string()
+                } else {
+                    format!("{} | {}", new_summary.trim(), note)
+                };
+            }
+
+            let verifier_id = patch
+                .verifier_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("");
+            let val_json = serde_json::to_string(&valuation)?;
+
+            tx.execute(
+                "UPDATE findings SET
+                    stage = ?2,
+                    liveness = ?3,
+                    value_tier = ?4,
+                    verifier_id = CASE WHEN length(?5) > 0 THEN ?5 ELSE verifier_id END,
+                    valuation_json = ?6,
+                    evidence_zstd = COALESCE(?7, evidence_zstd),
+                    status = ?8,
+                    summary = ?9,
+                    verified_at = COALESCE(verified_at, ?10),
+                    updated_at = ?10
+                 WHERE id = ?1",
+                params![
+                    finding_id,
+                    new_stage.as_str(),
+                    new_liveness.as_str(),
+                    new_tier.as_str(),
+                    verifier_id,
+                    val_json,
+                    ev_zstd.as_deref(),
+                    new_status,
+                    new_summary,
+                    now
+                ],
+            )?;
+
+            if let Some(asset_id) = cur.asset_id {
+                recompute_asset_verification_tx(&tx, asset_id, now)?;
+            }
+
+            let updated = tx.query_row(
+                &format!("SELECT {FINDING_SELECT_COLS} FROM findings WHERE id = ?1"),
+                [finding_id],
+                scan_finding_row,
+            )?;
+            tx.commit()?;
+            Ok(Some(updated))
+        })
+    }
 }
 
 fn recompute_asset_verification_tx(
@@ -1145,7 +1351,7 @@ fn recompute_asset_verification_tx(
         let lv = FindingLiveness::parse_str(&liveness);
         let st = FindingStage::parse_str(&stage);
         let tier = ValueTier::parse_str(&tier_s);
-        if lv == FindingLiveness::Live && matches!(st, FindingStage::Verified | FindingStage::Reported)
+        if lv.is_usable() && matches!(st, FindingStage::Verified | FindingStage::Reported)
         {
             live_count += 1;
             best_tier = Some(match best_tier {

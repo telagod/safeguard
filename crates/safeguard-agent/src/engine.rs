@@ -16,6 +16,7 @@ use safeguard_llm::{ContentBlock, DynProvider, Message, Role, ToolDef};
 use safeguard_storage::Storage;
 use safeguard_storage::exploration::NewActivity;
 use safeguard_storage::orchestration_ext::ConversationMessage;
+use safeguard_storage::reports_evolution::ActionReport;
 use safeguard_verifier::VerificationDispatcher;
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -944,6 +945,26 @@ impl ExplorationEngine {
         let skills = resolve_skills_for_agent(&self.skill_dir, &agent);
         let scripts = self.storage.list_custom_tools().unwrap_or_default();
 
+        let conv_opt = self.storage.get_conversation(conv_id).ok().flatten();
+        let locked_finding_ids = conv_opt
+            .as_ref()
+            .map(|c| c.context_finding_ids.clone())
+            .unwrap_or_default();
+        let source_report_id = conv_opt.as_ref().and_then(|c| c.source_report_id);
+        let eff_task_id = task_id.or_else(|| {
+            for &fid in &locked_finding_ids {
+                if let Ok(Some(f)) = self.storage.get_finding(fid)
+                    && let Some(tid) = f.task_id
+                    && tid > 0
+                {
+                    return Some(tid);
+                }
+            }
+            source_report_id
+                .and_then(|rid| self.storage.get_action_report(rid).ok().flatten())
+                .and_then(|r| r.task_id)
+        });
+
         let counts = self.storage.asset_counts(None).ok();
         let tasks = self.storage.list_tasks().unwrap_or_default();
         let active_tasks = tasks
@@ -951,7 +972,7 @@ impl ExplorationEngine {
             .filter(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Paused))
             .count();
         let rpt_counts = self.storage.action_report_counts().ok();
-        let mut ctx_summary = if let Some(tid) = task_id
+        let mut ctx_summary = if let Some(tid) = eff_task_id
             && let Ok(ov) = self.storage.graph_overview(tid)
         {
             // Ensure task-bound conversations always have core continuation, retest & report tools.
@@ -969,6 +990,8 @@ impl ExplorationEngine {
                 "list_running_workers",
                 "steer_worker",
                 "retest_finding",
+                "update_finding_intel",
+                "sync_task_briefing",
                 "generate_action_report",
             ];
             let all_defs: Vec<ToolDef> = crate::capabilities::all_builtin_tool_defs();
@@ -1082,13 +1105,6 @@ impl ExplorationEngine {
         }
 
         // Inject full structured context for conversations scoped to specific finding(s) / loot.
-        let locked_finding_ids = self
-            .storage
-            .get_conversation(conv_id)
-            .ok()
-            .flatten()
-            .map(|c| c.context_finding_ids)
-            .unwrap_or_default();
         if !locked_finding_ids.is_empty()
             && let Some(findings_ctx) = self.format_findings_context_blocks(
                 &locked_finding_ids,
@@ -1096,13 +1112,15 @@ impl ExplorationEngine {
                 "用户专门选定了以下战果开启本会话，请始终围绕这些战果进行精准验证、深度利用评估、横向关联或报告输出；\
                  需要实测核验时优先调用 `run_verifier` / `retest_finding` / `delegate_agent` / `web_fetch` / `Bash`；\
                  涉及多枚 Key 或多个端点核验时，优先在同一轮并行发起调用或用一条短脚本批量实测，避免逐条串行消耗交互轮次；\
-                 需要完整明文输出凭据或 PoC 时直接给出可执行命令与实测结果。",
+                 若本轮实测改变了该战果的存活/配额状态（如发现低配额 limited、额度耗尽 exhausted、已失效 revoked）或筛出了新的关联资源/能力边界，在结束回答前务必调用 `update_finding_intel`（会自动同步关联主简报）或 `sync_task_briefing` 正式落库。",
             )
         {
             let required_names = [
                 "list_findings",
                 "get_finding",
                 "retest_finding",
+                "update_finding_intel",
+                "sync_task_briefing",
                 "run_verifier",
                 "list_agents",
                 "delegate_agent",
@@ -1192,8 +1210,8 @@ impl ExplorationEngine {
             }
         }
 
-        let eff_tid = task_id.unwrap_or(0);
-        let wake = task_id
+        let eff_tid = eff_task_id.unwrap_or(0);
+        let wake = eff_task_id
             .and_then(|tid| self.runtimes.get(&tid).map(|r| r.planner_wake.clone()))
             .unwrap_or_else(|| Arc::new(Notify::new()));
         let ctx = self.build_tool_ctx_with_conv(
@@ -1211,12 +1229,18 @@ impl ExplorationEngine {
             "",
         );
 
-        let report = run_agent_loop_with_messages(
-            prov,
-            system,
+        let writeback_tools: Vec<ToolDef> = tools
+            .iter()
+            .filter(|t| matches!(t.name.as_str(), "update_finding_intel" | "sync_task_briefing"))
+            .cloned()
+            .collect();
+
+        let mut report = run_agent_loop_with_messages(
+            prov.clone(),
+            system.clone(),
             msgs,
             tools,
-            ctx,
+            ctx.clone(),
             RunOptions {
                 max_turns: agent.max_turns.clamp(8, 64) as usize,
                 timeout: Duration::from_secs(agent.timeout_seconds.clamp(60, 1800) as u64),
@@ -1231,10 +1255,88 @@ impl ExplorationEngine {
                 synthesis_timeout: Some(Duration::from_secs(180)),
             },
             None,
-            cancel_rx,
+            cancel_rx.clone(),
         )
         .await
         .map_err(|e| e.to_string())?;
+
+        // Post-loop writeback guardrail for finding-locked conversations:
+        // if active probing ran and yielded conclusions without persisting via sync tools, perform a fast 1-turn check.
+        let executed_probing = report.tool_traces.iter().any(|t| {
+            matches!(
+                t.tool.as_str(),
+                "Bash"
+                    | "web_fetch"
+                    | "run_verifier"
+                    | "delegate_agent"
+                    | "delegate_parallel"
+                    | "traffic_search"
+                    | "query_assets"
+                    | "get_finding"
+            )
+        });
+        let already_synced = report.tool_traces.iter().any(|t| {
+            matches!(
+                t.tool.as_str(),
+                "update_finding_intel"
+                    | "sync_task_briefing"
+                    | "retest_finding"
+                    | "generate_action_report"
+            )
+        });
+        if !report.aborted
+            && !locked_finding_ids.is_empty()
+            && executed_probing
+            && !already_synced
+            && !writeback_tools.is_empty()
+            && !report.final_text.trim().is_empty()
+            && !*cancel_rx.borrow()
+        {
+            let fid_list = locked_finding_ids
+                .iter()
+                .map(|id| format!("#{id}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let guardrail_prompt = format!(
+                "【状态对账检查】刚才针对战果 {fid_list} 执行了实测与分析。\n\
+                 请严格对照下方刚刚生成的回复内容：如果回复中发现了新的存活/配额状态（如 `limited` 低配额/限流、`exhausted` 耗尽、`revoked` 失效、`live` 可用）、新的能力边界或筛出了一批关联资源，请**立即调用 `update_finding_intel`（会自动同步关联主简报）或 `sync_task_briefing` 写入数据库**。\n\
+                 如无状态变更（仅纯问询解释），直接简短回答「无需更新状态」即可，严禁再次执行探测。\n\n\
+                 [刚才生成的助手回复]\n{}",
+                truncate_utf8(report.final_text.trim(), 6000)
+            );
+            if let Ok(wb_report) = run_agent_loop_with_messages(
+                prov,
+                "你是 Safeguard 状态对账助手，仅负责将已实测确认的新状态/配额/关联资源同步写入 findings 与 action_reports。".to_string(),
+                vec![Message::user(guardrail_prompt)],
+                writeback_tools,
+                ctx,
+                RunOptions {
+                    max_turns: 2,
+                    timeout: Duration::from_secs(30),
+                    context_window_chars: 24_000,
+                    max_tokens: Some(1024),
+                    distill_outputs: false,
+                    stats: Some(self.token_stats.clone()),
+                    session_id: format!("conv-{conv_id}-writeback"),
+                    mode: RunMode::InteractiveChat,
+                    conversation_id: Some(conv_id),
+                    live_steps: None,
+                    synthesis_timeout: Some(Duration::from_secs(20)),
+                },
+                None,
+                cancel_rx,
+            )
+            .await
+            {
+                for tr in wb_report.tool_traces {
+                    if !tr.is_error
+                        && matches!(tr.tool.as_str(), "update_finding_intel" | "sync_task_briefing")
+                    {
+                        report.tool_traces.push(tr);
+                    }
+                }
+            }
+        }
 
         let final_text = if report.aborted && report.final_text.trim().is_empty() {
             if report.tool_traces.is_empty() {
@@ -1250,6 +1352,161 @@ impl ExplorationEngine {
         };
 
         Ok((final_text, report.tool_traces))
+    }
+
+    pub async fn sync_conversation_briefing(
+        self: &Arc<Self>,
+        conv_id: i64,
+    ) -> Result<(Vec<ToolTraceEntry>, Option<ActionReport>, Option<i64>), String> {
+        let conv = self
+            .storage
+            .get_conversation(conv_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "conversation not found".to_string())?;
+        let messages = self
+            .storage
+            .list_conversation_messages(conv_id)
+            .unwrap_or_default();
+        let last_assistant = messages.iter().rev().find(|m| m.role == "assistant");
+        let last_msg_id = last_assistant.map(|m| m.id);
+        let last_reply = last_assistant
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        let last_user = messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .map(|m| m.content.as_str())
+            .unwrap_or("");
+
+        let eff_task_id = conv.task_id.or_else(|| {
+            for &fid in &conv.context_finding_ids {
+                if let Ok(Some(f)) = self.storage.get_finding(fid)
+                    && let Some(tid) = f.task_id
+                    && tid > 0
+                {
+                    return Some(tid);
+                }
+            }
+            conv.source_report_id
+                .and_then(|rid| self.storage.get_action_report(rid).ok().flatten())
+                .and_then(|r| r.task_id)
+        });
+
+        let mut synced_traces: Vec<ToolTraceEntry> = Vec::new();
+        if !last_reply.trim().is_empty()
+            && let Some(prov) = self
+                .provider_for_profile(conv.profile_id)
+                .or_else(|| self.provider())
+        {
+            let writeback_tools: Vec<ToolDef> = crate::capabilities::all_builtin_tool_defs()
+                .into_iter()
+                .filter(|t| matches!(t.name.as_str(), "update_finding_intel" | "sync_task_briefing"))
+                .collect();
+            let findings_ctx = if !conv.context_finding_ids.is_empty() {
+                self.format_findings_context_blocks(
+                    &conv.context_finding_ids,
+                    "[关联锁定战果]",
+                    "请将最新助手结论写入以下关联战果及对应活体主简报。",
+                )
+                .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let prompt = format!(
+                "{findings_ctx}\n\
+                 [用户提问]\n{}\n\n\
+                 [助手最新实测回复]\n{}\n\n\
+                 请提取上述回复中的最新存活/配额状态（如 limited/exhausted/revoked/live）、能力变化与筛选出的关联资源清单，调用 `update_finding_intel` 和/或 `sync_task_briefing` 写入数据库与主简报；如果确无实测状态更新，请调用 `sync_task_briefing` 更新变更摘要或直接说明。",
+                truncate_utf8(last_user, 800),
+                truncate_utf8(&last_reply, 6000)
+            );
+            let (_c_tx, c_rx) = watch::channel(false);
+            let wake = eff_task_id
+                .and_then(|tid| self.runtimes.get(&tid).map(|r| r.planner_wake.clone()))
+                .unwrap_or_else(|| Arc::new(Notify::new()));
+            let ctx = self.build_tool_ctx_with_conv(
+                eff_task_id.unwrap_or(0),
+                None,
+                "dispatcher",
+                wake,
+                Arc::new(Mutex::new(Vec::new())),
+                c_rx.clone(),
+                Some(conv_id),
+                None,
+                0,
+                "dispatcher",
+                "总调度官",
+                "",
+            );
+            if let Ok(wb) = run_agent_loop_with_messages(
+                prov,
+                "你是 Safeguard 战果状态与简报对账助手。严格只依据已给出的助手实测回复，调用工具同步数据库与活体主简报。".to_string(),
+                vec![Message::user(prompt)],
+                writeback_tools,
+                ctx,
+                RunOptions {
+                    max_turns: 3,
+                    timeout: Duration::from_secs(45),
+                    context_window_chars: 28_000,
+                    max_tokens: Some(1200),
+                    distill_outputs: false,
+                    stats: Some(self.token_stats.clone()),
+                    session_id: format!("conv-{conv_id}-manual-sync"),
+                    mode: RunMode::InteractiveChat,
+                    conversation_id: Some(conv_id),
+                    live_steps: None,
+                    synthesis_timeout: Some(Duration::from_secs(20)),
+                },
+                None,
+                c_rx,
+            )
+            .await
+            {
+                for tr in wb.tool_traces {
+                    if !tr.is_error
+                        && matches!(tr.tool.as_str(), "update_finding_intel" | "sync_task_briefing")
+                    {
+                        synced_traces.push(tr);
+                    }
+                }
+            }
+        }
+
+        if let Some(msg_id) = last_msg_id
+            && !synced_traces.is_empty()
+        {
+            let tc_vals: Vec<serde_json::Value> = synced_traces
+                .iter()
+                .filter_map(|t| serde_json::to_value(t).ok())
+                .collect();
+            let _ = self
+                .storage
+                .append_conversation_message_tool_traces(msg_id, &tc_vals);
+        }
+
+        let mut report_opt: Option<ActionReport> = None;
+        if let Some(rid) = conv.source_report_id
+            && let Ok(Some(rpt)) = self.storage.sync_action_report_now(rid, None)
+        {
+            report_opt = crate::plain_report::refresh_action_report_markdown(&self.storage, rpt.id)
+                .ok()
+                .flatten()
+                .or(Some(rpt));
+        } else if let Some(tid) = eff_task_id
+            && let Ok(list) = self
+                .storage
+                .list_action_reports(None, None, Some(tid), 1)
+            && let Some(first) = list.first()
+            && let Ok(Some(rpt)) = self.storage.sync_action_report_now(first.id, None)
+        {
+            report_opt = crate::plain_report::refresh_action_report_markdown(&self.storage, rpt.id)
+                .ok()
+                .flatten()
+                .or(Some(rpt));
+        }
+
+        Ok((synced_traces, report_opt, last_msg_id))
     }
 
     pub async fn chat_main_agent(

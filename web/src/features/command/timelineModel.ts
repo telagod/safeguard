@@ -996,18 +996,38 @@ export function buildSwarmWaterfallModel({
 
   let minTs = Infinity;
   let maxTs = 0;
-  for (const lane of lanes) {
-    if (lane.firstTs > 0 && lane.firstTs < minTs) minTs = lane.firstTs;
-    if (lane.lastTs > maxTs) maxTs = lane.lastTs;
-    for (const ep of lane.epochs) {
-      if (ep.startedAt > 0 && ep.startedAt < minTs) minTs = ep.startedAt;
-      if (ep.endedAt > maxTs) maxTs = ep.endedAt;
+  // Anchor the waterfall window to the actually loaded activity window + currently running intents
+  // so multi-day tasks do not stretch recent 200 events into an empty 48-hour canvas.
+  for (const act of activities) {
+    const t = Number(act.created_at || 0);
+    if (t > 0) {
+      if (t < minTs) minTs = t;
+      if (t > maxTs) maxTs = t;
+    }
+  }
+  for (const it of intents) {
+    if (it.state === "running") {
+      const t = Number(it.updated_at || it.created_at || 0);
+      if (t > 0 && t < minTs) minTs = t;
+    }
+  }
+  for (const sr of steers) {
+    if (sr.ts > 0 && sr.ts >= minTs - 60) {
+      if (sr.ts < minTs) minTs = sr.ts;
+      if (sr.ts > maxTs) maxTs = sr.ts;
+    }
+  }
+  if (!Number.isFinite(minTs) || minTs === Infinity) {
+    for (const lane of lanes) {
+      if (lane.firstTs > 0 && lane.firstTs < minTs) minTs = lane.firstTs;
+      if (lane.lastTs > maxTs) maxTs = lane.lastTs;
     }
   }
   for (const f of taskFindings) {
     const t = Number(f.verified_at || f.created_at || 0);
-    if (t > 0 && t < minTs) minTs = t;
-    if (t > maxTs) maxTs = t;
+    if (t > 0 && Number.isFinite(minTs) && t >= minTs) {
+      if (t > maxTs) maxTs = t;
+    }
   }
 
   if (!Number.isFinite(minTs) || minTs === Infinity) {

@@ -269,6 +269,8 @@ const TOOL_LABEL_ZH: Record<string, string> = {
   save_skill: "更新 Skill 手册",
   list_reports: "查看简报列表",
   generate_action_report: "生成行动简报",
+  update_finding_intel: "回写战果状态与估值",
+  sync_task_briefing: "同步活体简报",
   analyze_evolution: "进化诊断分析",
   propose_evolution: "提交进化提案",
   list_companies: "查看企业范围",

@@ -54,6 +54,9 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
   onCopyPlain,
   messages = [],
   convRunning = false,
+  canSyncBriefing = false,
+  syncingBriefing = false,
+  onSyncBriefing,
   onWithdrawMessage,
   onRewindToMessage,
 }: {
@@ -76,6 +79,9 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
   onCopyPlain: (key: string, text: string) => void;
   messages?: ConversationMessage[];
   convRunning?: boolean;
+  canSyncBriefing?: boolean;
+  syncingBriefing?: boolean;
+  onSyncBriefing?: () => void;
   onWithdrawMessage?: (msg: ConversationMessage) => void;
   onRewindToMessage?: (msg: ConversationMessage) => void;
 }) {
@@ -111,6 +117,9 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
               isLastMessage={isLastMessage}
               laterMessageCount={laterMessageCount}
               convRunning={convRunning}
+              canSyncBriefing={canSyncBriefing}
+              syncingBriefing={syncingBriefing}
+              onSyncBriefing={onSyncBriefing}
               onWithdraw={onWithdrawMessage}
               onRewindTo={onRewindToMessage}
             />

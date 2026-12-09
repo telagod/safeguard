@@ -1516,7 +1516,7 @@ mod tests {
         assert!(!rpt.loot_items.is_empty());
         assert_eq!(rpt.loot_items[0].verify_status, "retest_verified");
         assert_eq!(rpt.loot_items[0].secret_plain, "AIzaSyRealUnmaskedKeyValue9988");
-        assert!(rpt.markdown.contains("复测可用战利品（明文直出）"));
+        assert!(rpt.markdown.contains("可用战利品（明文直出）"));
         assert!(rpt.markdown.contains("AIzaSyRealUnmaskedKeyValue9988"));
         assert!(!rpt.markdown.contains("<REDACTED"));
 

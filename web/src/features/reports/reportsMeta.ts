@@ -18,6 +18,10 @@ export const LIVENESS_BADGE: Record<string, { label: string; cls: string }> = {
     label: "LIVE 活体",
     cls: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35",
   },
+  limited: {
+    label: "LIMITED 配额受限",
+    cls: "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35",
+  },
   exhausted: {
     label: "EXHAUSTED 无额",
     cls: "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30",
@@ -41,9 +45,13 @@ export const LOOT_STATUS_META: Record<string, { label: string; cls: string }> = 
     label: "已复测可用",
     cls: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35",
   },
+  limited_usable: {
+    label: "可用 · 配额受限",
+    cls: "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35",
+  },
   observed_usable: {
     label: "实测可用",
-    cls: "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35",
+    cls: "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/35",
   },
   invalid: {
     label: "已失效",

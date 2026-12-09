@@ -92,6 +92,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
             "record_fact",
             "report_finding",
             "get_finding",
+            "update_finding_intel",
             "run_verifier",
             "report_capability_gap",
             "search_worker_traces",
@@ -123,6 +124,8 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
             "list_agents",
             "get_finding",
             "retest_finding",
+            "update_finding_intel",
+            "sync_task_briefing",
             "delegate_agent",
             "delegate_parallel",
         ],
@@ -146,9 +149,11 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
         tools: &[
             "list_reports",
             "generate_action_report",
+            "sync_task_briefing",
             "list_findings",
             "get_finding",
             "retest_finding",
+            "update_finding_intel",
             "delegate_agent",
         ],
     },
@@ -369,6 +374,43 @@ pub fn extra_platform_tool_defs() -> Vec<ToolDef> {
                     "what_can_it_do":{"type":"string"},
                     "how_to_use":{"type":"string"},
                     "next_steps":{"type":"string"}
+                }
+            }),
+        ),
+        tool_def(
+            "update_finding_intel",
+            "回写战果/漏洞的最新实测状态、配额/限流边界、实际能力说明与横向筛出的关联资源清单，并默认同步更新所属任务的活体主简报（revision + 1）。",
+            json!({
+                "type":"object",
+                "required":["finding_id"],
+                "properties":{
+                    "finding_id":{"type":"integer","description":"待更新的战果/漏洞 ID"},
+                    "liveness":{"type":"string","enum":["live","limited","exhausted","revoked","unreachable","unverified"],"description":"最新存活与可用性状态：live=满血可用，limited=可用但低配额/限流/区域受限，exhausted=额度耗尽，revoked=已吊销/失效"},
+                    "value_tier":{"type":"string","enum":["P0","P1","P2","P3"],"description":"调整后的实战价值分级"},
+                    "status":{"type":"string","enum":["open","confirmed","fixed","false_positive","ignored"]},
+                    "quota_summary":{"type":"string","description":"一句话配额与限流结论（例如：部署级低配额，仅限区域调用或已近上限）"},
+                    "capability_note":{"type":"string","description":"更新后的实际权限与能力说明"},
+                    "verify_proof":{"type":"string","description":"实测返回证据摘要"},
+                    "verify_cmd":{"type":"string","description":"更新后的可直接执行验证命令"},
+                    "related_resources":{"type":"array","items":{"type":"string"},"description":"同订阅/同租户/关联面筛选出的资源账号或端点列表"},
+                    "sync_briefing":{"type":"boolean","description":"是否立即增量同步关联主简报（默认 true）"},
+                    "change_summary":{"type":"string","description":"本轮同步到简报的变更说明"}
+                }
+            }),
+        ),
+        tool_def(
+            "sync_task_briefing",
+            "增量更新当前任务或指定战果所属的唯一活体主简报（revision + 1），同步本轮对话确认的边界变化、能力修正或验证命令，不新建重复简报。",
+            json!({
+                "type":"object",
+                "properties":{
+                    "report_id":{"type":"integer"},
+                    "task_id":{"type":"integer"},
+                    "finding_id":{"type":"integer"},
+                    "change_summary":{"type":"string","description":"一句话描述本版相对上一版的核心变更"},
+                    "capability_override":{"type":"string"},
+                    "verify_proof_override":{"type":"string"},
+                    "verify_cmd_override":{"type":"string"}
                 }
             }),
         ),

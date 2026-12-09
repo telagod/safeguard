@@ -84,6 +84,9 @@ export const MissionTimeline = memo(function MissionTimeline({
   onStopConversation,
   onRetryConversation,
   onRollbackMessage,
+  canSyncBriefing = false,
+  syncingBriefing = false,
+  onSyncBriefing,
   boundFindings = [],
   onStartFindingChat,
   onRemoveBoundFinding,
@@ -139,6 +142,9 @@ export const MissionTimeline = memo(function MissionTimeline({
     inclusive: boolean;
     restoreToComposer: boolean;
   }) => void;
+  canSyncBriefing?: boolean;
+  syncingBriefing?: boolean;
+  onSyncBriefing?: () => void;
   boundFindings?: Finding[];
   onStartFindingChat?: (findings: Finding[]) => void;
   onRemoveBoundFinding?: (findingId: number) => void;
@@ -684,6 +690,9 @@ export const MissionTimeline = memo(function MissionTimeline({
                   onCopyPlain={onCopyPlain}
                   messages={messages}
                   convRunning={Boolean(sendingMeta)}
+                  canSyncBriefing={canSyncBriefing}
+                  syncingBriefing={syncingBriefing}
+                  onSyncBriefing={onSyncBriefing}
                   onWithdrawMessage={
                     onRollbackMessage
                       ? (msg) =>

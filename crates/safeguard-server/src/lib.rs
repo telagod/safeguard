@@ -247,6 +247,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/conversations/{id}/stop", post(routes::conversations::stop_conversation_run))
         .route("/conversations/{id}/retry", post(routes::conversations::retry_conversation_run))
         .route("/conversations/{id}/rollback", post(routes::conversations::rollback_conversation))
+        .route("/conversations/{id}/sync-briefing", post(routes::conversations::sync_conversation_briefing))
         .route("/chat/mentions", get(routes::conversations::chat_mentions))
         .route("/chat/upload", post(routes::conversations::chat_upload))
         .route("/agents", get(routes::agents_hub::list_agents_full).post(routes::agents_hub::create_agent))
@@ -272,6 +273,7 @@ pub fn build_router(state: AppState) -> Router {
                 .patch(routes::agents_hub::patch_report)
                 .delete(routes::agents_hub::delete_report),
         )
+        .route("/reports/{id}/sync", post(routes::agents_hub::sync_report))
         .route("/evolution/proposals", get(routes::agents_hub::list_evolution_proposals))
         .route("/evolution/proposals/apply-batch", post(routes::funnel::apply_evolution_batch))
         .route("/evolution/analyze", post(routes::agents_hub::trigger_evolution_analyze))
@@ -2503,7 +2505,7 @@ mod tests {
         assert!(stop_missing["error"].is_string());
 
         // Verify task & conversation archiving and archived filter via HTTP APIs
-        let orig_task_upd = task.updated_at;
+        let orig_task_upd = state.storage.get_task(task.id).unwrap().unwrap().updated_at;
         let (st, arch_task) = json_req(
             &app,
             "PATCH",

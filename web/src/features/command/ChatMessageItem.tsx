@@ -2,12 +2,14 @@ import { memo, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
   GitBranch,
   History,
   Loader2,
+  RefreshCw,
   Square,
   Terminal,
   Undo2,
@@ -83,6 +85,9 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   isLastMessage = false,
   laterMessageCount = 0,
   convRunning = false,
+  canSyncBriefing = false,
+  syncingBriefing = false,
+  onSyncBriefing,
   onWithdraw,
   onRewindTo,
 }: {
@@ -95,6 +100,9 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   isLastMessage?: boolean;
   laterMessageCount?: number;
   convRunning?: boolean;
+  canSyncBriefing?: boolean;
+  syncingBriefing?: boolean;
+  onSyncBriefing?: () => void;
   onWithdraw?: (msg: ConversationMessage) => void;
   onRewindTo?: (msg: ConversationMessage) => void;
 }) {
@@ -120,6 +128,66 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     () => (traces.length > 0 ? extractCollaborators(traces) : []),
     [traces]
   );
+  const syncReceipts = useMemo(() => {
+    const items: Array<{
+      key: string;
+      findingId?: number;
+      liveness?: string;
+      valueTier?: string;
+      quotaSummary?: string;
+      relatedCount?: number;
+      reportRevision?: number;
+      changeSummary?: string;
+    }> = [];
+    traces.forEach((tr, idx) => {
+      if (
+        tr.is_error ||
+        (tr.tool !== "update_finding_intel" && tr.tool !== "sync_task_briefing")
+      ) {
+        return;
+      }
+      let parsed: Record<string, unknown> = {};
+      try {
+        if (tr.output_preview && tr.output_preview.trim().startsWith("{")) {
+          parsed = JSON.parse(tr.output_preview) as Record<string, unknown>;
+        }
+      } catch {
+        parsed = {};
+      }
+      items.push({
+        key: `${tr.tool}-${idx}`,
+        findingId:
+          typeof parsed.finding_id === "number" ? parsed.finding_id : undefined,
+        liveness:
+          typeof parsed.liveness === "string" ? parsed.liveness : undefined,
+        valueTier:
+          typeof parsed.value_tier === "string" ? parsed.value_tier : undefined,
+        quotaSummary:
+          typeof parsed.quota_summary === "string"
+            ? parsed.quota_summary
+            : undefined,
+        relatedCount:
+          typeof parsed.related_resources_count === "number"
+            ? parsed.related_resources_count
+            : undefined,
+        reportRevision:
+          typeof parsed.report_revision === "number"
+            ? parsed.report_revision
+            : typeof parsed.revision === "number"
+            ? parsed.revision
+            : undefined,
+        changeSummary:
+          typeof parsed.change_summary === "string"
+            ? parsed.change_summary
+            : typeof parsed.capability_summary === "string"
+            ? parsed.capability_summary
+            : tr.output_preview
+            ? tr.output_preview.slice(0, 140)
+            : undefined,
+      });
+    });
+    return items;
+  }, [traces]);
 
   if (isUser) {
     const canRollback = message.id > 0 && Boolean(onWithdraw);
@@ -413,6 +481,69 @@ export const ChatMessageItem = memo(function ChatMessageItem({
       <div className="pl-0.5 min-w-0">
         <MarkdownContent content={message.content} />
       </div>
+
+      {syncReceipts.length > 0 && (
+        <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/[0.08] dark:bg-emerald-500/[0.12] px-3 py-2 text-xs space-y-1">
+          {syncReceipts.map((rc) => (
+            <div
+              key={rc.key}
+              className="flex items-center justify-between gap-2 flex-wrap"
+            >
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap text-emerald-800 dark:text-emerald-200 font-medium">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>状态已回写同步</span>
+                {rc.findingId && (
+                  <span className="font-mono px-1.5 py-0.5 rounded bg-surface/80 border border-emerald-500/25 text-[10.5px]">
+                    #{rc.findingId}
+                    {rc.liveness ? ` · ${rc.liveness.toUpperCase()}` : ""}
+                    {rc.valueTier ? ` · ${rc.valueTier}` : ""}
+                  </span>
+                )}
+                {rc.relatedCount != null && rc.relatedCount > 0 && (
+                  <span className="font-mono px-1.5 py-0.5 rounded bg-surface/80 border border-emerald-500/25 text-[10.5px]">
+                    {rc.relatedCount} 关联资源
+                  </span>
+                )}
+                {rc.reportRevision && (
+                  <span className="font-mono px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10.5px]">
+                    主简报 v{rc.reportRevision}
+                  </span>
+                )}
+              </div>
+              {(rc.quotaSummary || rc.changeSummary) && (
+                <span className="text-[11px] text-emerald-700/90 dark:text-emerald-300/90 truncate max-w-full">
+                  {rc.quotaSummary || rc.changeSummary}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {isLastMessage &&
+        canSyncBriefing &&
+        syncReceipts.length === 0 &&
+        !convRunning &&
+        onSyncBriefing &&
+        message.id > 0 && (
+          <div className="pt-0.5">
+            <button
+              type="button"
+              disabled={syncingBriefing}
+              onClick={onSyncBriefing}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-hairline bg-surface hover:border-emerald-500/45 hover:bg-emerald-500/8 text-[11px] font-medium text-ink-secondary hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors"
+            >
+              <RefreshCw
+                className={`w-3 h-3 ${syncingBriefing ? "animate-spin" : ""}`}
+              />
+              <span>
+                {syncingBriefing
+                  ? "正在同步战果与主简报..."
+                  : "同步本轮结论至战果与主简报"}
+              </span>
+            </button>
+          </div>
+        )}
     </div>
   );
 });

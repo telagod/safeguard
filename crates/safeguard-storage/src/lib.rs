@@ -2263,4 +2263,199 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn living_briefing_upsert_dedup_consolidation_and_intel_sync() {
+        use safeguard_core::exploration::{FindingLiveness, ValueTier};
+
+        let dir = temp_dir("living_briefing");
+        let st = Storage::open(&dir, 8, 8).unwrap();
+        let rep = st
+            .upsert_assets_batch(
+                &[AssetInput {
+                    kind: AssetKind::Endpoint,
+                    host: "llm.target.test".into(),
+                    port: 443,
+                    proto_or_method: "https".into(),
+                    path: "/v1/chat/completions".into(),
+                    ..Default::default()
+                }],
+                &crate::assets::BatchUpsertOptions::default(),
+            )
+            .unwrap();
+        let aid = rep.asset_ids[0];
+        let task = st
+            .create_task_full("Briefing Task", "Verify keys", "", 1, &[], &[aid], 0, "worker")
+            .unwrap();
+
+        let shared_secret = "sk-live-secret-abcdef123456";
+        let f1 = st
+            .create_finding(&exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: Some(aid),
+                title: "OpenAI API Key #1".into(),
+                severity: Severity::Critical,
+                vuln_type: "api_key_leak".into(),
+                summary: "Leaked key".into(),
+                evidence: serde_json::json!({
+                    "secret_plain": shared_secret,
+                    "target": "https://a.target.test/v1/chat/completions",
+                }),
+            })
+            .unwrap();
+        let f2 = st
+            .create_finding(&exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: Some(aid),
+                title: "OpenAI API Key #2".into(),
+                severity: Severity::Critical,
+                vuln_type: "api_key_leak".into(),
+                summary: "Duplicate endpoint key".into(),
+                evidence: serde_json::json!({
+                    "secret_plain": shared_secret,
+                    "target": "https://b.target.test/v1/models",
+                }),
+            })
+            .unwrap();
+
+        let req = reports_evolution::NewActionReport {
+            task_id: Some(task.id),
+            title: "Task Briefing".into(),
+            risk_level: "critical".into(),
+            asset_count: 1,
+            finding_count: 2,
+            asset_ids: vec![aid],
+            loot_items: vec![
+                reports_evolution::VerifiedLootItem {
+                    finding_id: Some(f1.id),
+                    kind: "api_key".into(),
+                    title: "OpenAI Key".into(),
+                    target: "https://a.target.test/v1/chat/completions".into(),
+                    secret_plain: shared_secret.into(),
+                    capability: "LLM inference".into(),
+                    verify_cmd: "curl -s https://a.target.test/v1/models".into(),
+                    verify_status: "verified_live".into(),
+                    verify_proof: "200 OK".into(),
+                    liveness: "live".into(),
+                    value_tier: "P0".into(),
+                    ..Default::default()
+                },
+                reports_evolution::VerifiedLootItem {
+                    finding_id: Some(f2.id),
+                    kind: "api_key".into(),
+                    title: "OpenAI Key Dup".into(),
+                    target: "https://b.target.test/v1/models".into(),
+                    secret_plain: shared_secret.into(),
+                    capability: "LLM inference".into(),
+                    verify_cmd: "curl -s https://b.target.test/v1/models".into(),
+                    verify_status: "verified_live".into(),
+                    verify_proof: "200 OK".into(),
+                    liveness: "live".into(),
+                    value_tier: "P0".into(),
+                    ..Default::default()
+                },
+            ],
+            what_is_it: "API Key".into(),
+            what_can_it_do: "Calls LLM".into(),
+            how_to_use: "curl".into(),
+            next_steps: "Rotate".into(),
+            markdown: "# Initial".into(),
+            generated_by: "reporter".into(),
+        };
+
+        let rpt1 = st.upsert_action_report(&req, None, Some("v1 init")).unwrap();
+        assert_eq!(rpt1.scope_key, format!("task:{}", task.id));
+        assert_eq!(rpt1.revision, 1);
+        assert_eq!(rpt1.loot_items.len(), 1);
+        assert!(rpt1.loot_items[0].source_finding_ids.contains(&f1.id));
+        assert!(rpt1.loot_items[0].source_finding_ids.contains(&f2.id));
+        assert!(
+            rpt1.loot_items[0]
+                .related_targets
+                .iter()
+                .any(|t| t.contains("b.target.test"))
+        );
+
+        let rpt2 = st
+            .upsert_action_report(&req, None, Some("v2 refresh"))
+            .unwrap();
+        assert_eq!(rpt2.id, rpt1.id);
+        assert_eq!(rpt2.revision, 2);
+        assert_eq!(rpt2.history.len(), 1);
+
+        // Insert a legacy duplicate row with empty scope_key and re-open Storage to trigger startup consolidation
+        st.with_writer(|conn| {
+            conn.execute(
+                "INSERT INTO action_reports (task_id, title, risk_level, status, asset_count, finding_count, loot_items_json, scope_key, created_at, updated_at)
+                 VALUES (?1, 'Legacy Dup', 'high', 'read', 1, 1, ?2, '', 100, 100)",
+                rusqlite::params![
+                    task.id,
+                    serde_json::to_string(&req.loot_items).unwrap(),
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(st);
+
+        let st = Storage::open(&dir, 8, 8).unwrap();
+        let reports = st
+            .list_action_reports(None, None, Some(task.id), 20)
+            .unwrap();
+        assert_eq!(reports.len(), 1);
+        let canonical_id = reports[0].id;
+
+        let updated_finding = st
+            .update_finding_intel(
+                f1.id,
+                &funnel::FindingIntelPatch {
+                    liveness: Some(FindingLiveness::Limited),
+                    value_tier: Some(ValueTier::P1),
+                    quota_summary: Some("50 req/min limit; /v1/models only".into()),
+                    capability_note: Some("Limited inference quota".into()),
+                    verify_proof: Some("HTTP 200 /v1/models (remaining=50)".into()),
+                    verify_cmd: Some("curl -s https://a.target.test/v1/models".into()),
+                    related_resources: vec!["https://c.target.test/v1/embeddings".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .expect("finding updated");
+        assert_eq!(updated_finding.liveness, "limited");
+
+        let synced = st
+            .sync_finding_into_action_report(
+                f1.id,
+                Some(canonical_id),
+                Some("Chat verified limited quota"),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .expect("synced briefing");
+        assert!(synced.revision > rpt2.revision);
+
+        let fetched = st
+            .get_action_report(canonical_id)
+            .unwrap()
+            .expect("canonical briefing exists");
+        assert_eq!(fetched.loot_items.len(), 1);
+        let item = &fetched.loot_items[0];
+        assert_eq!(item.liveness, "limited");
+        assert_eq!(item.verify_status, "limited_usable");
+        assert!(item.quota_note.contains("50 req/min"));
+        assert!(
+            item.related_targets
+                .iter()
+                .any(|t| t.contains("c.target.test")),
+            "expected c.target.test in related_targets: {:?}",
+            item.related_targets
+        );
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

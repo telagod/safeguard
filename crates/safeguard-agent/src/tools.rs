@@ -22,7 +22,7 @@ use safeguard_llm::{DynProvider, ToolDef};
 use safeguard_storage::Storage;
 use safeguard_storage::assets::BatchUpsertOptions;
 use safeguard_storage::funnel::{
-    FindingVerificationUpdate, NewCandidateFinding, NewEvolutionSignal,
+    FindingIntelPatch, FindingVerificationUpdate, NewCandidateFinding, NewEvolutionSignal,
 };
 use safeguard_storage::orchestration_ext::{SaveCustomTool, normalize_custom_tool_key};
 use safeguard_storage::reports_evolution::{NewActionReport, NewEvolutionProposal};
@@ -335,6 +335,9 @@ fn is_mutating_tool(name: &str) -> bool {
             | "add_company_scope"
             | "set_goals"
             | "retest_finding"
+            | "update_finding_intel"
+            | "sync_task_briefing"
+            | "generate_action_report"
             | "delegate_agent"
             | "delegate_parallel"
     )
@@ -445,6 +448,8 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
         "update_asset_triage" => exec_update_asset_triage(ctx, input),
         "list_reports" => exec_list_reports(ctx, input),
         "generate_action_report" => exec_generate_action_report(ctx, input).await,
+        "update_finding_intel" => exec_update_finding_intel(ctx, input),
+        "sync_task_briefing" => exec_sync_task_briefing(ctx, input).await,
         "analyze_evolution" => exec_analyze_evolution(ctx, input).await,
         "propose_evolution" => exec_propose_evolution(ctx, input),
         other if other.starts_with("mcp__") => exec_mcp_tool(ctx, other, input).await,
@@ -3213,6 +3218,301 @@ async fn exec_generate_action_report(ctx: &ToolContext, input: &Value) -> (Strin
     }
 }
 
+fn conv_context_ids_and_report(ctx: &ToolContext) -> (Vec<i64>, Option<i64>) {
+    if let Some(cid) = ctx.conversation_id
+        && let Ok(Some(conv)) = ctx.storage.get_conversation(cid)
+    {
+        return (conv.context_finding_ids, conv.source_report_id);
+    }
+    (Vec::new(), None)
+}
+
+fn parse_str_array(val: Option<&Value>) -> Vec<String> {
+    let Some(arr) = val.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn exec_update_finding_intel(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let (conv_fids, source_report_id) = conv_context_ids_and_report(ctx);
+    let fid_opt = input
+        .get("finding_id")
+        .and_then(|v| v.as_i64())
+        .filter(|&n| n > 0)
+        .or_else(|| (conv_fids.len() == 1).then_some(conv_fids[0]));
+    let Some(finding_id) = fid_opt else {
+        return ("missing finding_id for update_finding_intel".into(), true);
+    };
+
+    let liveness = input
+        .get("liveness")
+        .and_then(|v| v.as_str())
+        .map(FindingLiveness::parse_str);
+    let value_tier = input
+        .get("value_tier")
+        .and_then(|v| v.as_str())
+        .map(ValueTier::parse_str);
+    let status_override = input
+        .get("status")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let quota_summary = input
+        .get("quota_summary")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let capability_note = input
+        .get("capability_note")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let verify_proof = input
+        .get("verify_proof")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let verify_cmd = input
+        .get("verify_cmd")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let related_resources = parse_str_array(input.get("related_resources"));
+    let sync_briefing = input
+        .get("sync_briefing")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let change_summary = input
+        .get("change_summary")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| quota_summary.clone())
+        .or_else(|| {
+            (!related_resources.is_empty())
+                .then(|| format!("核实更新战果 #{finding_id}，筛出 {} 项关联资源", related_resources.len()))
+        });
+
+    let patch = FindingIntelPatch {
+        liveness,
+        value_tier,
+        status_override,
+        quota_summary: quota_summary.clone(),
+        capability_note: capability_note.clone(),
+        verify_proof: verify_proof.clone(),
+        verify_cmd: verify_cmd.clone(),
+        related_resources: related_resources.clone(),
+        valuation_patch: input
+            .get("valuation")
+            .cloned()
+            .filter(|v| v.is_object()),
+        evidence_patch: input
+            .get("evidence")
+            .cloned()
+            .filter(|v| v.is_object()),
+        summary_note: input
+            .get("summary_note")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        verifier_id: Some(format!("conv:{}", ctx.worker_name)),
+    };
+
+    let updated = match ctx.storage.update_finding_intel(finding_id, &patch) {
+        Ok(Some(f)) => f,
+        Ok(None) => return (format!("finding #{finding_id} not found"), true),
+        Err(e) => return (e.to_string(), true),
+    };
+
+    if let Some(bus) = &ctx.events {
+        let _ = bus.send(ServerEvent::FindingVerified {
+            finding_id: updated.id,
+            task_id: updated.task_id.or((ctx.task_id > 0).then_some(ctx.task_id)),
+            stage: updated.stage.clone(),
+            liveness: updated.liveness.clone(),
+            value_tier: updated.value_tier.clone(),
+            verifier_id: updated.verifier_id.clone(),
+            ts: Storage::now_ts(),
+        });
+    }
+
+    let mut synced_report = None;
+    if sync_briefing
+        && let Ok(Some(rpt)) = ctx.storage.sync_finding_into_action_report(
+            finding_id,
+            source_report_id,
+            change_summary.as_deref(),
+            capability_note.as_deref(),
+            verify_proof.as_deref(),
+            verify_cmd.as_deref(),
+        )
+    {
+        let final_rpt = crate::plain_report::refresh_action_report_markdown(&ctx.storage, rpt.id)
+            .ok()
+            .flatten()
+            .unwrap_or(rpt);
+        if let Some(bus) = &ctx.events {
+            let _ = bus.send(ServerEvent::ReportGenerated {
+                report_id: final_rpt.id,
+                task_id: final_rpt.task_id,
+                title: final_rpt.title.clone(),
+                ts: Storage::now_ts(),
+            });
+        }
+        synced_report = Some(final_rpt);
+    }
+
+    let related_cnt = updated
+        .valuation
+        .get("related_resources_count")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(related_resources.len() as u64);
+
+    (
+        serde_json::to_string(&json!({
+            "ok": true,
+            "tool_receipt": "finding_intel_synced",
+            "finding_id": updated.id,
+            "title": updated.title,
+            "liveness": updated.liveness,
+            "value_tier": updated.value_tier,
+            "status": updated.status,
+            "quota_summary": updated.valuation.get("quota_summary").and_then(|v| v.as_str()).unwrap_or(""),
+            "related_resources_count": related_cnt,
+            "report_id": synced_report.as_ref().map(|r| r.id),
+            "report_revision": synced_report.as_ref().map(|r| r.revision),
+            "change_summary": synced_report.as_ref().map(|r| r.change_summary.as_str()).unwrap_or(""),
+        }))
+        .unwrap_or_default(),
+        false,
+    )
+}
+
+async fn exec_sync_task_briefing(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let (conv_fids, conv_report_id) = conv_context_ids_and_report(ctx);
+    let report_id_opt = input
+        .get("report_id")
+        .and_then(|v| v.as_i64())
+        .filter(|&n| n > 0)
+        .or(conv_report_id);
+    let finding_id_opt = input
+        .get("finding_id")
+        .and_then(|v| v.as_i64())
+        .filter(|&n| n > 0)
+        .or_else(|| conv_fids.first().copied());
+    let task_id_opt = input
+        .get("task_id")
+        .and_then(|v| v.as_i64())
+        .filter(|&n| n > 0)
+        .or((ctx.task_id > 0).then_some(ctx.task_id))
+        .or_else(|| {
+            finding_id_opt
+                .and_then(|fid| ctx.storage.get_finding(fid).ok().flatten())
+                .and_then(|f| f.task_id)
+        });
+    let change_summary = input
+        .get("change_summary")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let cap_ov = input
+        .get("capability_override")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let proof_ov = input
+        .get("verify_proof_override")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let cmd_ov = input
+        .get("verify_cmd_override")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut report_opt = if let Some(fid) = finding_id_opt {
+        ctx.storage
+            .sync_finding_into_action_report(
+                fid,
+                report_id_opt,
+                change_summary.as_deref(),
+                cap_ov.as_deref(),
+                proof_ov.as_deref(),
+                cmd_ov.as_deref(),
+            )
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+
+    if report_opt.is_none()
+        && let Some(rid) = report_id_opt
+    {
+        report_opt = ctx
+            .storage
+            .sync_action_report_now(rid, change_summary.as_deref())
+            .ok()
+            .flatten();
+    }
+
+    if report_opt.is_none()
+        && let Some(tid) = task_id_opt
+    {
+        let prov = ctx
+            .engine_ctrl
+            .as_ref()
+            .and_then(|c| c.provider_for_agent_ctrl("reporter", Some(tid)));
+        let title = input
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        report_opt = crate::plain_report::generate_plain_report(
+            &ctx.storage,
+            prov.as_ref(),
+            Some(tid),
+            None,
+            title,
+        )
+        .await
+        .ok();
+    }
+
+    let Some(rpt) = report_opt else {
+        return ("no matching action report or task found to sync".into(), true);
+    };
+    let final_rpt = crate::plain_report::refresh_action_report_markdown(&ctx.storage, rpt.id)
+        .ok()
+        .flatten()
+        .unwrap_or(rpt);
+    if let Some(bus) = &ctx.events {
+        let _ = bus.send(ServerEvent::ReportGenerated {
+            report_id: final_rpt.id,
+            task_id: final_rpt.task_id,
+            title: final_rpt.title.clone(),
+            ts: Storage::now_ts(),
+        });
+    }
+    (
+        serde_json::to_string(&json!({
+            "ok": true,
+            "tool_receipt": "briefing_synced",
+            "report_id": final_rpt.id,
+            "revision": final_rpt.revision,
+            "title": final_rpt.title,
+            "change_summary": final_rpt.change_summary,
+        }))
+        .unwrap_or_default(),
+        false,
+    )
+}
+
 async fn exec_analyze_evolution(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let tid = input
         .get("task_id")
@@ -3351,12 +3651,13 @@ fn exec_submit_retest(ctx: &ToolContext, input: &Value) -> (String, bool) {
                 _ => FindingLiveness::Unverified,
             });
             let stage = match liveness {
-                FindingLiveness::Live => FindingStage::Verified,
+                FindingLiveness::Live | FindingLiveness::Limited => FindingStage::Verified,
                 FindingLiveness::Revoked | FindingLiveness::Exhausted => FindingStage::ArchivedDead,
                 _ => FindingStage::NeedsReview,
             };
             let value_tier = explicit_tier.unwrap_or(match liveness {
                 FindingLiveness::Live => ValueTier::P1,
+                FindingLiveness::Limited => ValueTier::P2,
                 FindingLiveness::Revoked | FindingLiveness::Exhausted => ValueTier::P3,
                 _ => ValueTier::P2,
             });
@@ -3390,6 +3691,23 @@ fn exec_submit_retest(ctx: &ToolContext, input: &Value) -> (String, bool) {
                     verifier_id,
                     ts: Storage::now_ts(),
                 });
+            }
+            if let Ok(Some(rpt)) = ctx
+                .storage
+                .sync_finding_into_action_report(r.finding_id, None, None, None, None, None)
+            {
+                let refreshed = crate::plain_report::refresh_action_report_markdown(&ctx.storage, rpt.id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(rpt);
+                if let Some(ref bus) = ctx.events {
+                    let _ = bus.send(ServerEvent::ReportGenerated {
+                        report_id: refreshed.id,
+                        task_id: refreshed.task_id,
+                        title: refreshed.title,
+                        ts: Storage::now_ts(),
+                    });
+                }
             }
 
             // Stage 5 in-loop evolution: if Retester distilled a valid YAML verifier draft, propose it!

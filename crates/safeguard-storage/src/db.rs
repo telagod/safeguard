@@ -366,6 +366,15 @@ fn apply_column_migrations(conn: &Connection) -> Result<()> {
     ensure_col("llm_profiles", "input_modalities_json", "TEXT NOT NULL DEFAULT '[\"text\"]'")?;
     ensure_col("llm_profiles", "reasoning_efforts_json", "TEXT NOT NULL DEFAULT ''")?;
     ensure_col("action_reports", "loot_items_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    ensure_col("conversations", "source_report_id", "INTEGER")?;
+    ensure_col("action_reports", "scope_key", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("action_reports", "revision", "INTEGER NOT NULL DEFAULT 1")?;
+    ensure_col("action_reports", "change_summary", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_col("action_reports", "history_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_action_reports_scope ON action_reports(scope_key, id DESC) WHERE scope_key != '';",
+    )?;
+    crate::reports_evolution::consolidate_duplicate_action_reports(conn)?;
     migrate_match_target_check(
         conn,
         "intercept_rules",

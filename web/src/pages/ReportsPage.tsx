@@ -110,7 +110,7 @@ export function ReportsPage({
   onJumpTask?: (taskId: number) => void;
   onStartFindingConversation?: (
     findingIds: number[],
-    opts?: { title?: string; agentKey?: string }
+    opts?: { title?: string; agentKey?: string; sourceReportId?: number }
   ) => Promise<void> | void;
   notify: (kind: "success" | "error" | "info", msg: string) => void;
 }) {
@@ -812,15 +812,14 @@ export function ReportsPage({
         item.finding_id,
         "从人话简报明文战利品区发起实测复验，确认当前是否可用并输出明文结果"
       );
-      const updated = await generateReportAsync({
-        task_id: report.task_id ?? undefined,
-        title: report.title || undefined,
-        retest_candidates: false,
-      });
+      const updated = await api.post<ActionReport>(
+        `/reports/${report.id}/sync`,
+        {}
+      );
       await queryClient.invalidateQueries({ queryKey: qk.reportsRoot });
       selectReport(updated.id);
       onRefreshGlobal();
-      notify("success", `已完成 #${item.finding_id} 实测复验并同步明文简报`);
+      notify("success", `已完成 #${item.finding_id} 实测复验并同步简报 v${updated.revision ?? 1}`);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "实测复验失败");
     } finally {
@@ -877,6 +876,22 @@ export function ReportsPage({
       selectedFinding.report_md ??
       ""
     : "";
+
+  useEffect(() => {
+    if (tab !== "plain" || !selectedReportId) return;
+    const rpt = reports.find((r) => r.id === selectedReportId);
+    if (!rpt || rpt.status !== "unread") return;
+    const timer = window.setTimeout(() => {
+      void api
+        .patch(`/reports/${selectedReportId}`, { status: "read" })
+        .then(() => {
+          void queryClient.invalidateQueries({ queryKey: qk.reportsRoot });
+          onRefreshGlobal();
+        })
+        .catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [tab, selectedReportId, reports, onRefreshGlobal]);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
@@ -1187,10 +1202,11 @@ export function ReportsPage({
           onJumpTask={onJumpTask}
           onStartChat={
             onStartFindingConversation
-              ? (fids, title) =>
+              ? (fids, title, sourceReportId) =>
                   void onStartFindingConversation(fids, {
                     title,
                     agentKey: chatAgentKey || "dispatcher",
+                    sourceReportId,
                   })
               : undefined
           }

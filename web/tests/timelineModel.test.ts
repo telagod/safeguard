@@ -258,4 +258,112 @@ describe("timelineModel", () => {
     expect(ms && ms.kind === "milestone" ? ms.liveness : "").toBe("live");
     expect(ms && ms.kind === "milestone" ? ms.valueTier : "").toBe("P0");
   });
+
+  it("anchors waterfall [minTs, maxTs] to loaded activities instead of 48h-old worker_summaries.first_ts", () => {
+    const oldStart = 1796650000;
+    const recentA = 1796827000;
+    const recentB = 1796827120;
+    const overview: TaskGraphOverview = {
+      task: { id: 10, max_workers: 2 },
+      round_no: 5,
+      coverage: { scoped_total: 10, tested_total: 10, coverage_pct: 100 },
+      constraints: [],
+      goals: [
+        {
+          id: 1,
+          kind: "goal",
+          state: "met",
+          priority: 100,
+          summary: "Audit",
+          owner: "planner",
+          created_at: oldStart,
+        },
+      ],
+      intents: [],
+      facts: [],
+      findings: [],
+      hints: [],
+      anchors: [],
+      worker_summaries: [
+        {
+          worker: "worker-1@api_auditor",
+          agent_key: "api_auditor",
+          step_count: 500,
+          error_count: 20,
+          input_tokens: 100_000,
+          output_tokens: 10_000,
+          cache_read_tokens: 50_000,
+          total_duration_ms: 90_000,
+          first_ts: oldStart,
+          last_ts: oldStart + 1000,
+          latest_node_id: null,
+          latest_tool: "web_fetch",
+          latest_kind: "tool_result",
+          latest_summary: "old historical step",
+          has_anomaly: false,
+        },
+        {
+          worker: "verifier",
+          agent_key: "verifier",
+          step_count: 12,
+          error_count: 0,
+          input_tokens: 4_000,
+          output_tokens: 600,
+          cache_read_tokens: 0,
+          total_duration_ms: 4_200,
+          first_ts: recentA,
+          last_ts: recentB,
+          latest_node_id: null,
+          latest_tool: "verify_secret",
+          latest_kind: "tool_result",
+          latest_summary: "verified key",
+          has_anomaly: false,
+        },
+      ],
+    };
+    const activities: TaskActivityItem[] = [
+      {
+        id: 901,
+        task_id: 10,
+        node_id: null,
+        worker: "verifier",
+        kind: "tool_use",
+        tool: "verify_secret",
+        summary: "verify key",
+        detail: "{}",
+        span_id: "v1",
+        created_at: recentA,
+      },
+      {
+        id: 902,
+        task_id: 10,
+        node_id: null,
+        worker: "verifier",
+        kind: "tool_result",
+        tool: "verify_secret",
+        summary: "200 OK",
+        detail: "ok",
+        span_id: "v1",
+        duration_ms: 450,
+        created_at: recentB,
+      },
+    ];
+
+    const wf = buildSwarmWaterfallModel({
+      activities,
+      overview,
+      agents: MOCK_AGENTS,
+      taskStatus: "completed",
+    });
+
+    expect(wf.minTs).toBeGreaterThanOrEqual(recentA - 5);
+    expect(wf.minTs).not.toBe(oldStart);
+    expect(wf.maxTs).toBeGreaterThanOrEqual(recentB);
+    const verifierTrack = wf.tracks.find((t) => t.slotId === "verifier");
+    const worker1Track = wf.tracks.find((t) => t.slotId === "worker-1");
+    expect(verifierTrack).toBeDefined();
+    expect(verifierTrack?.epochs.length).toBeGreaterThan(0);
+    expect(worker1Track).toBeDefined();
+    expect(worker1Track?.epochs.length).toBe(0);
+  });
 });

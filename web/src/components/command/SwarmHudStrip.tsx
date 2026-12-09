@@ -54,7 +54,9 @@ export const SwarmHudStrip = memo(function SwarmHudStrip({
   const plannerStats = overview?.planner_stats;
 
   const { achievedGoals, totalGoals } = useMemo(() => {
-    const achieved = goals.filter((g) => g.state === "achieved" || g.state === "done").length;
+    const achieved = goals.filter(
+      (g) => g.state === "achieved" || g.state === "done" || g.state === "met"
+    ).length;
     return { achievedGoals: achieved, totalGoals: goals.length };
   }, [goals]);
 
@@ -106,8 +108,9 @@ export const SwarmHudStrip = memo(function SwarmHudStrip({
     selectedTask.status === "running" || selectedTask.status === "settling";
 
   return (
-    <div className="border-b border-hairline bg-subtle/45 px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0">
-      <div className="flex items-center gap-1.5 min-w-0">
+    <div className="border-b border-hairline bg-subtle/45 px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2 min-w-0 shrink-0">
+      {/* Left Fixed Segment: Goals + Intent Frontier + All Reset */}
+      <div className="flex items-center gap-1.5 shrink-0">
         {/* Goal Progress Pill */}
         <button
           type="button"
@@ -165,7 +168,10 @@ export const SwarmHudStrip = memo(function SwarmHudStrip({
         >
           全蜂群 ({workerLanes.length})
         </button>
+      </div>
 
+      {/* Middle Scrollable Roster Slot Container (never collides with right badges) */}
+      <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
         {/* Canonical Agent Roster Chips */}
         {workerLanes.map((lane) => {
           const id =
@@ -176,6 +182,8 @@ export const SwarmHudStrip = memo(function SwarmHudStrip({
             activeSteerIntentId === lane.activeIntent.id &&
             lane.activeIntent.state === "running";
           const isPlanner = lane.worker === "planner";
+          const hasLiveAlert =
+            lane.hasAnomaly || lane.activeIntent?.state === "blocked";
           const showPersonaSuffix =
             !isPlanner &&
             !id.isVerifier &&
@@ -192,8 +200,8 @@ export const SwarmHudStrip = memo(function SwarmHudStrip({
                   ? "border-emerald-500 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200"
                   : isActiveFilter
                   ? "border-inverse bg-inverse text-ink-inverse"
-                  : lane.errorCount > 0 || lane.hasAnomaly
-                  ? "border-amber-500/40 bg-amber-500/5 text-ink-primary"
+                  : hasLiveAlert
+                  ? "border-amber-500/45 bg-amber-500/8 text-ink-primary"
                   : "border-hairline bg-surface text-ink-primary hover:border-edge-strong"
               }`}
               title={stepTitle}
@@ -241,8 +249,8 @@ export const SwarmHudStrip = memo(function SwarmHudStrip({
                 >
                   {lane.rawCount}
                 </span>
-                {lane.errorCount > 0 && (
-                  <AlertTriangle className="w-3 h-3 text-rose-500 shrink-0" />
+                {hasLiveAlert && (
+                  <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
                 )}
               </button>
 
@@ -287,7 +295,7 @@ export const SwarmHudStrip = memo(function SwarmHudStrip({
       </div>
 
       {/* Right Summary: Live Loot Funnel + Total Tokens */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1.5 shrink-0 pl-2 border-l border-hairline">
         <button
           type="button"
           onClick={onJumpLootTab}

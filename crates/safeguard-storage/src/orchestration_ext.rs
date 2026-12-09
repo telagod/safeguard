@@ -5,7 +5,7 @@ use crate::db::Storage;
 use crate::error::{Result, StorageError};
 
 const CONV_SELECT_COLS: &str =
-    "id, title, profile_id, task_id, agent_key, archived, archived_at, created_at, updated_at, context_finding_ids_json";
+    "id, title, profile_id, task_id, agent_key, archived, archived_at, created_at, updated_at, context_finding_ids_json, source_report_id";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Conversation {
@@ -13,6 +13,8 @@ pub struct Conversation {
     pub title: String,
     pub profile_id: Option<i64>,
     pub task_id: Option<i64>,
+    #[serde(default)]
+    pub source_report_id: Option<i64>,
     pub agent_key: String,
     #[serde(default)]
     pub context_finding_ids: Vec<i64>,
@@ -336,6 +338,25 @@ impl Storage {
         agent_key: &str,
         context_finding_ids: &[i64],
     ) -> Result<Conversation> {
+        self.create_conversation_with_context(
+            title,
+            profile_id,
+            task_id,
+            agent_key,
+            context_finding_ids,
+            None,
+        )
+    }
+
+    pub fn create_conversation_with_context(
+        &self,
+        title: &str,
+        profile_id: Option<i64>,
+        task_id: Option<i64>,
+        agent_key: &str,
+        context_finding_ids: &[i64],
+        source_report_id: Option<i64>,
+    ) -> Result<Conversation> {
         let now = Self::now_ts();
         let t = if title.trim().is_empty() {
             "新对话"
@@ -356,9 +377,9 @@ impl Storage {
         let fids_json = serde_json::to_string(&dedup_ids).unwrap_or_else(|_| "[]".into());
         self.with_writer(|conn| {
             conn.execute(
-                "INSERT INTO conversations(title, profile_id, task_id, agent_key, context_finding_ids_json, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                params![t, profile_id, task_id, ak, fids_json, now],
+                "INSERT INTO conversations(title, profile_id, task_id, agent_key, context_finding_ids_json, source_report_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![t, profile_id, task_id, ak, fids_json, source_report_id, now],
             )?;
             let id = conn.last_insert_rowid();
             let sql = format!("SELECT {CONV_SELECT_COLS} FROM conversations WHERE id = ?1");
@@ -538,6 +559,36 @@ impl Storage {
                 tool_calls: tool_calls.to_vec(),
                 created_at: now,
             })
+        })
+    }
+
+    pub fn append_conversation_message_tool_traces(
+        &self,
+        msg_id: i64,
+        extra: &[serde_json::Value],
+    ) -> Result<bool> {
+        if extra.is_empty() {
+            return Ok(false);
+        }
+        self.with_writer(|conn| {
+            let cur_raw: Option<String> = conn
+                .query_row(
+                    "SELECT tool_calls_json FROM conversation_messages WHERE id = ?1",
+                    [msg_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(raw) = cur_raw else {
+                return Ok(false);
+            };
+            let mut list: Vec<serde_json::Value> =
+                serde_json::from_str(&raw).unwrap_or_default();
+            list.extend(extra.iter().cloned());
+            let next_json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
+            Ok(conn.execute(
+                "UPDATE conversation_messages SET tool_calls_json = ?2 WHERE id = ?1",
+                params![msg_id, next_json],
+            )? > 0)
         })
     }
 
@@ -1344,6 +1395,7 @@ fn scan_conv_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         title: r.get(1)?,
         profile_id: r.get(2)?,
         task_id: r.get(3)?,
+        source_report_id: r.get(10).ok().flatten(),
         agent_key: if ak.trim().is_empty() {
             "dispatcher".to_string()
         } else {

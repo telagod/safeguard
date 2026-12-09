@@ -254,13 +254,22 @@ export interface Task {
 
 export interface VerifiedLootItem {
   finding_id: number | null;
+  source_finding_ids?: number[];
   kind: string;
   title: string;
   target: string;
+  related_targets?: string[];
   secret_plain: string;
   capability: string;
+  quota_note?: string;
   verify_cmd: string;
-  verify_status: "retest_verified" | "observed_usable" | "unverified" | "invalid" | string;
+  verify_status:
+    | "retest_verified"
+    | "limited_usable"
+    | "observed_usable"
+    | "unverified"
+    | "invalid"
+    | string;
   verify_proof: string;
   retested_at?: number | null;
   liveness?: string;
@@ -270,6 +279,15 @@ export interface VerifiedLootItem {
   proof_traffic_id?: number | null;
   valuation?: Record<string, unknown>;
   lineage?: Record<string, unknown>;
+}
+
+export interface ActionReportRevision {
+  revision: number;
+  title: string;
+  change_summary: string;
+  finding_count: number;
+  loot_count: number;
+  updated_at: number;
 }
 
 export interface ActionReport {
@@ -288,6 +306,10 @@ export interface ActionReport {
   next_steps: string;
   markdown: string;
   generated_by: string;
+  scope_key?: string;
+  revision?: number;
+  change_summary?: string;
+  history?: ActionReportRevision[];
   created_at: number;
   updated_at: number;
 }
@@ -370,6 +392,7 @@ export interface Conversation {
   title: string;
   profile_id: number | null;
   task_id: number | null;
+  source_report_id?: number | null;
   agent_key: string;
   context_finding_ids?: number[];
   archived?: boolean;

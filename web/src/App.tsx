@@ -304,7 +304,7 @@ function ConsoleApp() {
   const handleStartFindingConversation = useCallback(
     async (
       findingIds: number[],
-      opts?: { title?: string; agentKey?: string }
+      opts?: { title?: string; agentKey?: string; sourceReportId?: number }
     ) => {
       const cleanIds = Array.from(new Set(findingIds.filter((n) => n > 0)));
       if (cleanIds.length === 0) return;
@@ -313,6 +313,7 @@ function ConsoleApp() {
           title: opts?.title || "",
           agent_key: opts?.agentKey || "dispatcher",
           finding_ids: cleanIds,
+          source_report_id: opts?.sourceReportId,
         });
         queryClient.setQueryData<Conversation[]>(
           qk.globalConversations,

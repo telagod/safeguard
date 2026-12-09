@@ -478,6 +478,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     title                    TEXT NOT NULL DEFAULT '新对话',
     profile_id               INTEGER,
     task_id                  INTEGER,
+    source_report_id         INTEGER,
     agent_key                TEXT NOT NULL DEFAULT 'dispatcher',
     context_finding_ids_json TEXT NOT NULL DEFAULT '[]',
     archived                 INTEGER NOT NULL DEFAULT 0,
@@ -536,6 +537,10 @@ CREATE TABLE IF NOT EXISTS action_reports (
     markdown        TEXT NOT NULL DEFAULT '',
     generated_by    TEXT NOT NULL DEFAULT 'reporter',
     loot_items_json TEXT NOT NULL DEFAULT '[]',
+    scope_key       TEXT NOT NULL DEFAULT '',
+    revision        INTEGER NOT NULL DEFAULT 1,
+    change_summary  TEXT NOT NULL DEFAULT '',
+    history_json    TEXT NOT NULL DEFAULT '[]',
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL
 );

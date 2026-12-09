@@ -4,8 +4,11 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ClipboardCopy,
   FileText,
+  History,
   KeyRound,
   MessageSquare,
   Play,
@@ -73,19 +76,53 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
   onCopySecret: (key: string, val: string) => void;
   onJumpFinding: (fid: number) => void;
   onJumpTask?: (tid: number) => void;
-  onStartChat?: (findingIds: number[], title: string) => void;
+  onStartChat?: (
+    findingIds: number[],
+    title: string,
+    sourceReportId?: number
+  ) => void;
 }) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const [expandedTargetsKey, setExpandedTargetsKey] = useState<
+    Record<string, boolean>
+  >({});
 
   const selectedReport = useMemo(
     () => reports.find((r) => r.id === selectedReportId) || null,
     [reports, selectedReportId]
   );
 
-  const howToSegments = useMemo(
-    () => (selectedReport ? parseHowToSegments(selectedReport.how_to_use) : []),
-    [selectedReport]
-  );
+  const { activeLoot, archivedLoot } = useMemo(() => {
+    const items = selectedReport?.loot_items ?? [];
+    const active: VerifiedLootItem[] = [];
+    const archived: VerifiedLootItem[] = [];
+    for (const item of items) {
+      if (item.verify_status === "invalid") archived.push(item);
+      else active.push(item);
+    }
+    return { activeLoot: active, archivedLoot: archived };
+  }, [selectedReport]);
+
+  const howToSegments = useMemo(() => {
+    if (!selectedReport) return [];
+    const segs = parseHowToSegments(selectedReport.how_to_use);
+    const activeCmds = new Set(
+      activeLoot
+        .map((it) => (it.verify_cmd || "").trim())
+        .filter(Boolean)
+    );
+    return segs.filter((seg) => {
+      if (seg.kind !== "code") return true;
+      const cleanCode = seg.value
+        .split("\n")
+        .filter((l) => !l.trim().startsWith("#"))
+        .join("\n")
+        .trim();
+      return !activeCmds.has(seg.value.trim()) && !activeCmds.has(cleanCode);
+    });
+  }, [selectedReport, activeLoot]);
 
   return (
     <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:divide-x lg:divide-hairline overflow-hidden bg-surface">
@@ -184,6 +221,11 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                       <span className={`px-1.5 py-0.5 rounded border ${st.cls}`}>
                         {st.label}
                       </span>
+                      {(r.revision ?? 1) > 1 && (
+                        <span className="px-1.5 py-0.5 rounded border border-hairline bg-surface font-mono text-[10.5px] text-ink-secondary">
+                          v{r.revision}
+                        </span>
+                      )}
                       {Array.isArray(r.loot_items) && r.loot_items.length > 0 && (
                         <span className="px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium">
                           战利品 {r.loot_items.length}
@@ -266,6 +308,56 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                 </h2>
 
                 <div className="flex items-center gap-2 flex-wrap">
+                  {(selectedReport.revision ?? 1) > 1 && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-semibold">
+                      v{selectedReport.revision} 活体主简报
+                    </span>
+                  )}
+                  {(selectedReport.history?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setHistoryOpen((o) => !o)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-hairline bg-subtle text-[11px] text-ink-secondary hover:text-ink-primary"
+                    >
+                      <History className="w-3 h-3" />
+                      <span>修订历史 ({selectedReport.history?.length})</span>
+                    </button>
+                  )}
+                </div>
+
+                {(selectedReport.change_summary || historyOpen) && (
+                  <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] dark:bg-emerald-500/[0.1] px-3 py-2 text-xs space-y-1.5">
+                    {selectedReport.change_summary && (
+                      <div className="text-emerald-900 dark:text-emerald-200 font-medium">
+                        本版变更：{selectedReport.change_summary}
+                      </div>
+                    )}
+                    {historyOpen && (selectedReport.history?.length ?? 0) > 0 && (
+                      <div className="pt-1 border-t border-emerald-500/20 space-y-1 text-[11px] text-ink-secondary">
+                        {[...(selectedReport.history ?? [])]
+                          .reverse()
+                          .map((h) => (
+                            <div
+                              key={h.revision}
+                              className="flex items-center justify-between gap-2"
+                            >
+                              <span className="truncate">
+                                <span className="font-mono font-semibold mr-1.5">
+                                  v{h.revision}
+                                </span>
+                                {h.change_summary || h.title}
+                              </span>
+                              <span className="shrink-0 font-mono text-ink-muted">
+                                {formatTimeAgo(h.updated_at)}
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 flex-wrap">
                   {onStartChat &&
                     (() => {
                       const reportFindingIds = Array.from(
@@ -286,7 +378,8 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                           onClick={() =>
                             onStartChat(
                               reportFindingIds,
-                              `简报战果 · ${selectedReport.title.slice(0, 26)}`
+                              `简报战果 · ${selectedReport.title.slice(0, 26)}`,
+                              selectedReport.id
                             )
                           }
                           className="sg-btn-primary h-8 text-xs px-3 py-0"
@@ -396,10 +489,13 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                   <div className="flex items-center gap-2 flex-wrap">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span className="text-xs font-bold uppercase tracking-wider text-ink-primary">
-                      复测可用战利品（明文直出）
+                      可用战利品（明文直出）
                     </span>
                     <span className="px-2 py-0.5 text-[11px] font-mono rounded-full bg-subtle text-ink-primary border border-hairline">
-                      {(selectedReport.loot_items ?? []).length} 项
+                      {activeLoot.length} 项可用
+                      {archivedLoot.length > 0
+                        ? ` · ${archivedLoot.length} 项已归档`
+                        : ""}
                     </span>
                   </div>
                   <span className="text-[11px] text-ink-muted">
@@ -434,7 +530,7 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {(selectedReport.loot_items ?? []).map((item, idx) => {
+                    {activeLoot.map((item, idx) => {
                       const stMeta =
                         LOOT_STATUS_META[item.verify_status] ||
                         LOOT_STATUS_META.unverified;
@@ -444,6 +540,15 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                         item.finding_id !== null &&
                         item.finding_id !== undefined &&
                         retestingLootFid === item.finding_id;
+                      const sourceIds =
+                        item.source_finding_ids && item.source_finding_ids.length > 0
+                          ? item.source_finding_ids
+                          : item.finding_id
+                          ? [item.finding_id]
+                          : [];
+                      const relatedTargets = item.related_targets ?? [];
+                      const targetsOpen = Boolean(expandedTargetsKey[copyKey]);
+
                       return (
                         <div
                           key={copyKey}
@@ -457,22 +562,26 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                                 >
                                   {stMeta.label}
                                 </span>
+                                {item.quota_note && (
+                                  <span className="px-2 py-0.5 text-[11px] rounded border border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200 whitespace-nowrap">
+                                    {item.quota_note}
+                                  </span>
+                                )}
                                 {item.kind && (
                                   <span className="px-1.5 py-0.5 text-[11px] font-mono rounded bg-subtle text-ink-secondary whitespace-nowrap">
                                     {item.kind}
                                   </span>
                                 )}
-                                {item.finding_id ? (
+                                {sourceIds.map((fid) => (
                                   <button
+                                    key={fid}
                                     type="button"
-                                    onClick={() =>
-                                      onJumpFinding(item.finding_id!)
-                                    }
+                                    onClick={() => onJumpFinding(fid)}
                                     className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-hairline text-ink-secondary hover:bg-subtle whitespace-nowrap"
                                   >
-                                    #{item.finding_id}
+                                    #{fid}
                                   </button>
-                                ) : null}
+                                ))}
                                 <span className="font-semibold text-sm text-ink-primary break-words">
                                   {item.title || "已验证战利品"}
                                 </span>
@@ -485,16 +594,17 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                             </div>
 
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              {item.finding_id && onStartChat ? (
+                              {sourceIds.length > 0 && onStartChat ? (
                                 <button
                                   type="button"
                                   disabled={startingChatBusy}
                                   onClick={() =>
                                     onStartChat(
-                                      [item.finding_id!],
-                                      `战果深挖 · #${item.finding_id} ${(
+                                      sourceIds,
+                                      `战果深挖 · #${sourceIds[0]} ${(
                                         item.title || "战利品"
-                                      ).slice(0, 26)}`
+                                      ).slice(0, 26)}`,
+                                      selectedReport.id
                                     )
                                   }
                                   className="sg-btn-primary text-xs px-2.5 py-1"
@@ -565,6 +675,43 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                             </div>
                           )}
 
+                          {relatedTargets.length > 0 && (
+                            <div className="rounded-lg border border-hairline bg-subtle/40 px-2.5 py-1.5 text-xs">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedTargetsKey((p) => ({
+                                    ...p,
+                                    [copyKey]: !targetsOpen,
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1.5 font-medium text-ink-secondary hover:text-ink-primary"
+                              >
+                                {targetsOpen ? (
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  同源 / 关联资源矩阵 ({relatedTargets.length})
+                                </span>
+                              </button>
+                              {targetsOpen && (
+                                <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1 font-mono text-[11px] text-ink-secondary max-h-40 overflow-y-auto">
+                                  {relatedTargets.map((t, ti) => (
+                                    <div
+                                      key={ti}
+                                      className="truncate px-1.5 py-0.5 rounded bg-surface border border-hairline"
+                                      title={t}
+                                    >
+                                      {t}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           {(item.capability || item.verify_proof) && (
                             <div className="grid grid-cols-1 gap-1.5 text-xs text-ink-secondary">
                               {item.capability && (
@@ -597,6 +744,72 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                         </div>
                       );
                     })}
+
+                    {archivedLoot.length > 0 && (
+                      <div className="rounded-xl border border-hairline bg-subtle/35 p-3">
+                        <button
+                          type="button"
+                          onClick={() => setArchivedOpen((o) => !o)}
+                          className="w-full flex items-center justify-between text-xs text-ink-muted hover:text-ink-primary"
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            {archivedOpen ? (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              已失效 / 额度耗尽归档 ({archivedLoot.length} 项)
+                            </span>
+                          </span>
+                          <span className="text-[11px]">自动降权收纳</span>
+                        </button>
+                        {archivedOpen && (
+                          <div className="mt-2.5 space-y-2">
+                            {archivedLoot.map((item, idx) => (
+                              <div
+                                key={`arch-${item.finding_id ?? idx}-${idx}`}
+                                className="p-2.5 rounded-lg border border-hairline bg-surface/80 flex items-center justify-between gap-2 text-xs opacity-80"
+                              >
+                                <div className="min-w-0 flex items-center gap-2">
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300 text-[10px]">
+                                    已失效
+                                  </span>
+                                  {item.finding_id && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onJumpFinding(item.finding_id!)
+                                      }
+                                      className="font-mono text-ink-muted hover:underline shrink-0"
+                                    >
+                                      #{item.finding_id}
+                                    </button>
+                                  )}
+                                  <span className="truncate text-ink-secondary">
+                                    {item.title}
+                                  </span>
+                                </div>
+                                {item.finding_id && (
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      retestingLootFid === item.finding_id
+                                    }
+                                    onClick={() =>
+                                      onRetestLootItem(item, selectedReport)
+                                    }
+                                    className="sg-btn-secondary h-6 px-2 py-0 text-[11px] shrink-0"
+                                  >
+                                    重验
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </section>
@@ -621,32 +834,34 @@ export const PlainReportsWorkbench = memo(function PlainReportsWorkbench({
                 </p>
               </section>
 
-              <section className="pt-4 border-t border-hairline space-y-3">
-                <div className="flex items-center gap-1.5 sg-kicker text-emerald-600 dark:text-emerald-400">
-                  <Terminal className="w-3.5 h-3.5" />
-                  <span>复现与验证步骤</span>
-                </div>
-                {howToSegments.length === 0 ? (
-                  <p className="text-xs text-ink-muted">暂无具体操作步骤</p>
-                ) : (
-                  howToSegments.map((seg, idx) =>
-                    seg.kind === "code" ? (
-                      <CodeBlock
-                        key={idx}
-                        code={seg.value}
-                        label={seg.lang ? `命令 (${seg.lang})` : "验证命令"}
-                      />
-                    ) : (
-                      <p
-                        key={idx}
-                        className="text-[13.5px] text-ink-primary leading-relaxed whitespace-pre-wrap break-words"
-                      >
-                        {seg.value}
-                      </p>
+              {(howToSegments.length > 0 || activeLoot.length === 0) && (
+                <section className="pt-4 border-t border-hairline space-y-3">
+                  <div className="flex items-center gap-1.5 sg-kicker text-emerald-600 dark:text-emerald-400">
+                    <Terminal className="w-3.5 h-3.5" />
+                    <span>复现与通用注意事项</span>
+                  </div>
+                  {howToSegments.length === 0 ? (
+                    <p className="text-xs text-ink-muted">暂无额外通用操作步骤</p>
+                  ) : (
+                    howToSegments.map((seg, idx) =>
+                      seg.kind === "code" ? (
+                        <CodeBlock
+                          key={idx}
+                          code={seg.value}
+                          label={seg.lang ? `命令 (${seg.lang})` : "验证命令"}
+                        />
+                      ) : (
+                        <p
+                          key={idx}
+                          className="text-[13.5px] text-ink-primary leading-relaxed whitespace-pre-wrap break-words"
+                        >
+                          {seg.value}
+                        </p>
+                      )
                     )
-                  )
-                )}
-              </section>
+                  )}
+                </section>
+              )}
 
               <section className="pt-4 border-t border-hairline">
                 <div className="flex items-center gap-1.5 sg-kicker mb-2">

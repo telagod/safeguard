@@ -81,6 +81,7 @@ export const SwarmWaterfallView = memo(function SwarmWaterfallView({
   onTargetWorker: (target: SteerTargetInfo) => void;
 }) {
   const [windowMode, setWindowMode] = useState<TimeWindowMode>("all");
+  const [showIdleTracks, setShowIdleTracks] = useState(false);
   const [hoveredSpan, setHoveredSpan] = useState<{
     trackSlot: string;
     title: string;
@@ -134,6 +135,41 @@ export const SwarmWaterfallView = memo(function SwarmWaterfallView({
       ticks: tickList,
     };
   }, [model.minTs, model.maxTs, windowMode]);
+
+  const { visibleTracks, idleTracks } = useMemo(() => {
+    const active: typeof model.tracks = [];
+    const idle: typeof model.tracks = [];
+    for (const tr of model.tracks) {
+      const hasVisibleSpan = tr.epochs.some((ep) =>
+        ep.spans.some((sp) => sp.endMs >= viewMinMs)
+      );
+      const hasVisibleEpoch = tr.epochs.some(
+        (ep) => ep.endedAt * 1000 + 2000 >= viewMinMs && ep.spans.length > 0
+      );
+      const hasVisiblePin = tr.findingPins.some((p) => {
+        const ms = p.ts * 1000;
+        return ms >= viewMinMs && ms <= viewMaxMs;
+      });
+      const hasVisibleSteer = tr.steers.some((s) => {
+        const ms = s.ts * 1000;
+        return ms >= viewMinMs && ms <= viewMaxMs;
+      });
+      if (
+        workerFilter !== "all" ||
+        showIdleTracks ||
+        tr.lane.isRunning ||
+        hasVisibleSpan ||
+        hasVisibleEpoch ||
+        hasVisiblePin ||
+        hasVisibleSteer
+      ) {
+        active.push(tr);
+      } else {
+        idle.push(tr);
+      }
+    }
+    return { visibleTracks: active, idleTracks: idle };
+  }, [model.tracks, viewMinMs, viewMaxMs, workerFilter, showIdleTracks]);
 
   if (model.tracks.length === 0) {
     return (
@@ -217,28 +253,30 @@ export const SwarmWaterfallView = memo(function SwarmWaterfallView({
             <div className="w-[184px] sm:w-[216px] shrink-0 px-3 flex items-center border-r border-hairline font-sans font-medium text-ink-secondary">
               Agent 轨道 / 画像
             </div>
-            <div className="flex-1 relative px-2">
-              {ticks.map((tk, idx) => (
-                <div
-                  key={idx}
-                  style={{ left: `${tk.leftPct}%` }}
-                  className={`absolute top-0 bottom-0 flex items-center ${
-                    idx === ticks.length - 1
-                      ? "-translate-x-full pr-1"
-                      : idx > 0
-                      ? "-translate-x-1/2"
-                      : "pl-1"
-                  }`}
-                >
-                  <span className="tabular-nums">{tk.label}</span>
-                </div>
-              ))}
+            <div className="flex-1 relative">
+              <div className="absolute inset-y-0 left-3 right-3">
+                {ticks.map((tk, idx) => (
+                  <div
+                    key={idx}
+                    style={{ left: `${tk.leftPct}%` }}
+                    className={`absolute top-0 bottom-0 flex items-center ${
+                      idx === ticks.length - 1
+                        ? "-translate-x-full pr-1"
+                        : idx > 0
+                        ? "-translate-x-1/2"
+                        : "pl-1"
+                    }`}
+                  >
+                    <span className="tabular-nums">{tk.label}</span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 
           {/* Tracks */}
           <div className="divide-y divide-hairline">
-            {model.tracks.map((track) => {
+            {visibleTracks.map((track) => {
               const id = track.identity;
               const isPlanner = track.slotId === "planner";
               const lane = track.lane;
@@ -307,9 +345,9 @@ export const SwarmWaterfallView = memo(function SwarmWaterfallView({
                     <div className="flex items-center justify-between gap-1 text-[10px] text-ink-muted">
                       <span className="truncate">{id.personaName}</span>
                       <span className="font-mono tabular-nums shrink-0 flex items-center gap-1">
-                        {lane.errorCount > 0 && (
-                          <span className="text-rose-600 dark:text-rose-300 font-semibold">
-                            {lane.errorCount}错
+                        {lane.hasAnomaly && (
+                          <span className="text-amber-600 dark:text-amber-300 font-semibold">
+                            异常
                           </span>
                         )}
                         <span>{lane.rawCount}步</span>
@@ -324,7 +362,9 @@ export const SwarmWaterfallView = memo(function SwarmWaterfallView({
                   </div>
 
                   {/* Waterfall Span Lane */}
-                  <div className="flex-1 relative px-2 py-2 overflow-hidden">
+                  <div className="flex-1 relative py-2 overflow-hidden">
+                    <div className="relative w-full h-full px-3">
+                      <div className="relative w-full h-full">
                     {/* Vertical Subtle Grid Lines */}
                     {ticks.slice(1, 4).map((tk, idx) => (
                       <div
@@ -613,10 +653,39 @@ export const SwarmWaterfallView = memo(function SwarmWaterfallView({
                         })}
                       </div>
                     )}
+                      </div>
+                    </div>
                   </div>
                 </div>
               );
             })}
+
+            {idleTracks.length > 0 && (
+              <div className="px-3 py-2 bg-subtle/35 flex items-center justify-between gap-2 text-[11px] text-ink-muted flex-wrap">
+                <span>
+                  已折叠 {idleTracks.length} 个当前时间窗无近期活动的槽位（
+                  {idleTracks.map((t) => t.identity.displaySlot).join(" / ")}）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowIdleTracks(true)}
+                  className="text-ink-secondary hover:text-ink-primary underline font-medium"
+                >
+                  展开查看历史轨道
+                </button>
+              </div>
+            )}
+            {showIdleTracks && workerFilter === "all" && (
+              <div className="px-3 py-1.5 bg-subtle/35 flex justify-end text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setShowIdleTracks(false)}
+                  className="text-ink-secondary hover:text-ink-primary underline"
+                >
+                  折叠当前窗口无活动槽位
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>

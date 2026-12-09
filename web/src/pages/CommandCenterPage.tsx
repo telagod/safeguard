@@ -136,6 +136,7 @@ export function CommandCenterPage({
     deleteCount: number;
   } | null>(null);
   const [rollbackBusy, setRollbackBusy] = useState(false);
+  const [syncingBriefing, setSyncingBriefing] = useState(false);
 
   const highPriorityQuery = useHighPriorityAssetsQuery(selectedTaskId === null, true);
   const highPriorityAssets = highPriorityQuery.data ?? [];
@@ -901,6 +902,43 @@ export function CommandCenterPage({
     [messages, activeSendingMeta, executeRollback]
   );
 
+  const handleSyncConvBriefing = useCallback(async () => {
+    const cid = activeConvIdRef.current;
+    if (!cid || syncingBriefing) return;
+    setSyncingBriefing(true);
+    try {
+      const res = await api.post<{
+        ok: boolean;
+        report?: { id: number; revision?: number; title: string } | null;
+      }>(`/conversations/${cid}/sync-briefing`, {});
+      await queryClient.invalidateQueries({ queryKey: qk.convMessages(cid) });
+      await queryClient.invalidateQueries({ queryKey: qk.reportsRoot });
+      await queryClient.invalidateQueries({ queryKey: qk.findings });
+      await queryClient.invalidateQueries({
+        queryKey: ["conversation", "findings"],
+      });
+      if (selectedTaskIdRef.current) {
+        await queryClient.invalidateQueries({
+          queryKey: qk.taskLoot(selectedTaskIdRef.current),
+        });
+      }
+      onRefresh();
+      notify(
+        "success",
+        res.report
+          ? `已同步战果并更新主简报 v${res.report.revision ?? 1}`
+          : "已提取并同步最新战果状态"
+      );
+    } catch (err) {
+      notify(
+        "error",
+        err instanceof Error ? err.message : "同步战果与主简报失败"
+      );
+    } finally {
+      setSyncingBriefing(false);
+    }
+  }, [syncingBriefing, onRefresh, notify]);
+
   useEffect(() => {
     if (!activeConvId || !activeSendingMeta) return;
     const targetConvId = activeConvId;
@@ -1109,6 +1147,12 @@ export function CommandCenterPage({
             activeConvId ? () => void actions.handleRetryConversation(activeConvId) : undefined
           }
           onRollbackMessage={handleRequestRollbackMessage}
+          canSyncBriefing={
+            Boolean(activeConvId) &&
+            (boundFindingIds.length > 0 || Boolean(selectedTask))
+          }
+          syncingBriefing={syncingBriefing}
+          onSyncBriefing={() => void handleSyncConvBriefing()}
           boundFindings={boundFindings}
           onStartFindingChat={(picked) => void handleStartFindingChat(picked)}
           onRemoveBoundFinding={(fid) => void handleRemoveBoundFinding(fid)}

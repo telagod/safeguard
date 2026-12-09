@@ -357,7 +357,7 @@ impl VerificationDispatcher {
             self.maybe_emit_high_noise_signal(&outcome.verifier_id);
 
             let stage = match outcome.liveness {
-                FindingLiveness::Live => FindingStage::Verified,
+                FindingLiveness::Live | FindingLiveness::Limited => FindingStage::Verified,
                 FindingLiveness::Revoked | FindingLiveness::Exhausted => FindingStage::ArchivedDead,
                 FindingLiveness::Unreachable | FindingLiveness::Unverified => {
                     FindingStage::NeedsReview

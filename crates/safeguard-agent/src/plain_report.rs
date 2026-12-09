@@ -7,7 +7,9 @@ use safeguard_core::text::truncate_utf8;
 use safeguard_llm::{DynProvider, LlmRequest, Message};
 use safeguard_storage::Storage;
 use safeguard_storage::exploration::FindingRetest;
-use safeguard_storage::reports_evolution::{ActionReport, NewActionReport, VerifiedLootItem};
+use safeguard_storage::reports_evolution::{
+    ActionReport, NewActionReport, VerifiedLootItem, dedup_and_group_loot_items,
+};
 use serde_json::{Value, json};
 
 pub fn is_negative_conclusion_finding(f: &Finding) -> bool {
@@ -292,6 +294,8 @@ pub async fn generate_plain_report(
         }
     }
 
+    let loot_items = dedup_and_group_loot_items(&loot_items);
+
     let markdown = render_plain_markdown(
         &title,
         &risk_level,
@@ -303,26 +307,106 @@ pub async fn generate_plain_report(
     );
 
     storage
-        .create_action_report(&NewActionReport {
-            task_id,
-            title,
-            risk_level,
-            asset_count: assets.len() as i64,
-            finding_count: findings.len() as i64,
-            asset_ids,
-            loot_items,
-            what_is_it,
-            what_can_it_do,
-            how_to_use,
-            next_steps,
-            markdown,
-            generated_by: if used_llm {
-                "reporter-llm".into()
-            } else {
-                "reporter-auto".into()
+        .upsert_action_report(
+            &NewActionReport {
+                task_id,
+                title,
+                risk_level,
+                asset_count: assets.len() as i64,
+                finding_count: findings.len() as i64,
+                asset_ids,
+                loot_items,
+                what_is_it,
+                what_can_it_do,
+                how_to_use,
+                next_steps,
+                markdown,
+                generated_by: if used_llm {
+                    "reporter-llm".into()
+                } else {
+                    "reporter-auto".into()
+                },
             },
-        })
+            None,
+            None,
+        )
         .map_err(|e| e.to_string())
+}
+
+pub fn refresh_action_report_markdown(
+    storage: &Arc<Storage>,
+    report_id: i64,
+) -> Result<Option<ActionReport>, String> {
+    let Some(rpt) = storage
+        .get_action_report(report_id)
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let md = render_plain_markdown(
+        &rpt.title,
+        &rpt.risk_level,
+        &rpt.loot_items,
+        &rpt.what_is_it,
+        &rpt.what_can_it_do,
+        &rpt.how_to_use,
+        &rpt.next_steps,
+    );
+    storage
+        .save_action_report_markdown(report_id, &md)
+        .map_err(|e| e.to_string())?;
+    storage
+        .get_action_report(report_id)
+        .map_err(|e| e.to_string())
+}
+
+fn push_loot_md(out: &mut String, idx: usize, item: &VerifiedLootItem) {
+    let status_zh = match item.verify_status.as_str() {
+        "retest_verified" => "已复测可用",
+        "limited_usable" => "可用·配额受限",
+        "observed_usable" => "实测可用",
+        "invalid" => "已失效",
+        _ => "待复测",
+    };
+    out.push_str(&format!(
+        "### {}. [{}] {}\n",
+        idx + 1,
+        status_zh,
+        item.title
+    ));
+    if !item.target.trim().is_empty() {
+        out.push_str(&format!("- **目标**: `{}`\n", item.target.trim()));
+    }
+    if !item.quota_note.trim().is_empty() {
+        out.push_str(&format!("- **配额 / 额度边界**: {}\n", item.quota_note.trim()));
+    }
+    if !item.related_targets.is_empty() {
+        let preview: Vec<&str> = item.related_targets.iter().take(6).map(String::as_str).collect();
+        out.push_str(&format!(
+            "- **关联资源 ({})**: {}\n",
+            item.related_targets.len(),
+            preview.join(", ")
+        ));
+    }
+    if !item.secret_plain.trim().is_empty() {
+        out.push_str(&format!(
+            "- **完整明文凭据/内容**:\n```text\n{}\n```\n",
+            item.secret_plain.trim()
+        ));
+    }
+    if !item.capability.trim().is_empty() {
+        out.push_str(&format!("- **实际能力**: {}\n", item.capability.trim()));
+    }
+    if !item.verify_proof.trim().is_empty() {
+        out.push_str(&format!("- **验证证据**: {}\n", item.verify_proof.trim()));
+    }
+    if !item.verify_cmd.trim().is_empty() {
+        out.push_str(&format!(
+            "- **验证/使用命令**:\n```bash\n{}\n```\n",
+            item.verify_cmd.trim()
+        ));
+    }
+    out.push('\n');
 }
 
 pub fn render_plain_markdown(
@@ -335,51 +419,28 @@ pub fn render_plain_markdown(
     next_steps: &str,
 ) -> String {
     let mut out = format!("# {title}（风险：{risk_level}）\n\n");
-    if !loot_items.is_empty() {
-        out.push_str("## 复测可用战利品（明文直出）\n");
-        for (idx, item) in loot_items.iter().enumerate() {
-            let status_zh = match item.verify_status.as_str() {
-                "retest_verified" => "已复测可用",
-                "observed_usable" => "实测可用",
-                "invalid" => "已失效",
-                _ => "待复测",
-            };
-            out.push_str(&format!(
-                "### {}. [{}] {}\n",
-                idx + 1,
-                status_zh,
-                item.title
-            ));
-            if !item.target.trim().is_empty() {
-                out.push_str(&format!("- **目标**: `{}`\n", item.target.trim()));
-            }
-            if !item.secret_plain.trim().is_empty() {
-                out.push_str(&format!(
-                    "- **完整明文凭据/内容**:\n```text\n{}\n```\n",
-                    item.secret_plain.trim()
-                ));
-            }
-            if !item.capability.trim().is_empty() {
-                out.push_str(&format!("- **实际能力**: {}\n", item.capability.trim()));
-            }
-            if !item.verify_proof.trim().is_empty() {
-                out.push_str(&format!("- **验证证据**: {}\n", item.verify_proof.trim()));
-            }
-            if !item.verify_cmd.trim().is_empty() {
-                out.push_str(&format!(
-                    "- **验证/使用命令**:\n```bash\n{}\n```\n",
-                    item.verify_cmd.trim()
-                ));
-            }
-            out.push('\n');
+    let (invalid_loot, active_loot): (Vec<&VerifiedLootItem>, Vec<&VerifiedLootItem>) =
+        loot_items.iter().partition(|it| it.verify_status == "invalid");
+    if !active_loot.is_empty() {
+        out.push_str("## 可用战利品（明文直出）\n");
+        for (idx, item) in active_loot.iter().enumerate() {
+            push_loot_md(&mut out, idx, item);
+        }
+    }
+    if !invalid_loot.is_empty() {
+        out.push_str("## 已失效 / 额度耗尽归档\n");
+        for (idx, item) in invalid_loot.iter().enumerate() {
+            push_loot_md(&mut out, idx, item);
         }
     }
     out.push_str(&format!(
         "## 这是什么\n{what_is_it}\n\n\
-         ## 能做什么\n{what_can_it_do}\n\n\
-         ## 怎么用\n{how_to_use}\n\n\
-         ## 下一步\n{next_steps}\n"
+         ## 能做什么\n{what_can_it_do}\n\n"
     ));
+    if !how_to_use.trim().is_empty() {
+        out.push_str(&format!("## 怎么用\n{}\n\n", how_to_use.trim()));
+    }
+    out.push_str(&format!("## 下一步\n{next_steps}\n"));
     out
 }
 
@@ -404,7 +465,7 @@ async fn try_llm_plain_report(
                铁律：\n\
                1. 先报战利品！将所有已复测可用或高可信实测可用的战利品放入 `loot_items` 数组，按可利用价值从高到低排列；已失效、无效候选、纯否定结论不要充数放进 `loot_items`。\n\
                2. 【绝对明文直出】`secret_plain` 和 `verify_cmd` 必须原原本本输出输入证据中的**完整明文**（API Key、Token、账号密码、Cookie、连接串、注入参数、后台 URL）——严禁打码（如 `****`、`***`）、严禁截断（`...`）、严禁输出 `<REDACTED>`、严禁脱敏或加密！\n\
-               3. 说人话、只写关键、不要过程！`what_is_it` / `what_can_it_do` / `how_to_use` / `next_steps` 必须直接写结论、影响、用法与处置，严禁写排查过程、时间线流水账、intent 编号、\"此前未验\"、\"验证控制在 ≤1 次\"、\"调用了什么工具\" 等过程废话。\n\
+               3. 说人话、只写关键、不要过程且严禁重复！`loot_items` 已经集中展示逐条战利品的明文、能力与验证命令；因此 `what_is_it` 仅概括宏观资产范围与活体/受限/失效比例，`what_can_it_do` 仅归纳整体配额边界与横向关联资源面，`how_to_use` 只写跨条目通用注意事项或留空字符串 `\"\"`（严禁在正文里再次复述上方战利品列表或粘贴相同 `verify_cmd` 代码块）！\n\
                4. 严格只返回 JSON 对象：\n\
                {\"title\":\"...\",\"risk_level\":\"critical|high|medium|low|info\",\
                \"loot_items\":[{\"finding_id\":123,\"kind\":\"api_key|credential|token|endpoint|database|admin_access|other\",\"title\":\"一句话战利品名称\",\"target\":\"端点或目标\",\"secret_plain\":\"完整未打码明文\",\"capability\":\"拿到后能干嘛\",\"verify_cmd\":\"可直接复制执行的完整明文命令\",\"verify_status\":\"retest_verified|observed_usable|unverified\",\"verify_proof\":\"实测返回证据\"}],\
@@ -495,7 +556,7 @@ async fn try_llm_plain_report(
         .unwrap_or("针对已复测可用战利品按验证命令直接利用或及时止损收敛权限。")
         .trim()
         .to_string();
-    if what_is_it.is_empty() || how_to_use.is_empty() {
+    if what_is_it.is_empty() || (how_to_use.is_empty() && loot_items.is_empty()) {
         return None;
     }
     Some((
@@ -720,7 +781,9 @@ pub fn extract_deterministic_loot_items(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| truncate_utf8(&f.summary, 280).to_string());
 
-        let verify_status = if rt_ok {
+        let verify_status = if f.liveness == "limited" {
+            "limited_usable"
+        } else if rt_ok {
             "retest_verified"
         } else if f.status == "confirmed" {
             "observed_usable"
@@ -747,6 +810,7 @@ pub fn extract_deterministic_loot_items(
 
         out.push(VerifiedLootItem {
             finding_id: Some(f.id),
+            source_finding_ids: vec![f.id],
             kind: kind.to_string(),
             title: f.title.clone(),
             target,
@@ -765,6 +829,7 @@ pub fn extract_deterministic_loot_items(
             proof_traffic_id: f.proof_traffic_id,
             valuation: f.valuation.clone(),
             lineage: f.lineage.clone(),
+            ..Default::default()
         });
     }
     out
@@ -828,21 +893,38 @@ fn build_deterministic_plain_report(
                 sample_hosts.join("、")
             }
         )
-    } else {
+    } else if !loot_items.is_empty() {
         let verified_cnt = loot_items
             .iter()
             .filter(|i| i.verify_status == "retest_verified")
             .count();
+        let limited_cnt = loot_items
+            .iter()
+            .filter(|i| i.verify_status == "limited_usable")
+            .count();
+        let invalid_cnt = loot_items
+            .iter()
+            .filter(|i| i.verify_status == "invalid")
+            .count();
+        format!(
+            "累计排查 {} 项资产（{}）及 {} 条发现，已去重归纳出 {} 项独立战利品（满血可用 {} 项、受限/低配额 {} 项、已失效 {} 项），明文凭据与实测命令见上方台账。",
+            assets.len(),
+            cat_desc,
+            findings.len(),
+            loot_items.len(),
+            verified_cnt,
+            limited_cnt,
+            invalid_cnt
+        )
+    } else {
         let top_titles: Vec<String> = findings
             .iter()
             .take(5)
             .map(|f| format!("[{}] {}", f.severity.as_str().to_uppercase(), f.title))
             .collect();
         format!(
-            "共筛选出 {} 项高优发现（其中上方置顶 {} 项战利品、已独立复测可用 {} 项），重点包括：{}。",
+            "共筛选出 {} 项高优发现，重点包括：{}。",
             findings.len(),
-            loot_items.len(),
-            verified_cnt,
             top_titles.join("；")
         )
     };
@@ -856,22 +938,29 @@ fn build_deterministic_plain_report(
                 facts.iter().take(4).cloned().collect::<Vec<_>>().join("；")
             )
         }
+    } else if !loot_items.is_empty() {
+        let quota_notes: Vec<String> = loot_items
+            .iter()
+            .filter(|it| !it.quota_note.trim().is_empty())
+            .map(|it| format!("{}（{}）", truncate_utf8(&it.title, 36), it.quota_note.trim()))
+            .take(4)
+            .collect();
+        if quota_notes.is_empty() {
+            "各可用战利品的权限范围与实测响应已内嵌至上方卡片，可直接对照 `实际能力` 与 `验证证据` 使用或收敛权限。".to_string()
+        } else {
+            format!("配额与边界重点提示：{}。", quota_notes.join("；"))
+        }
     } else {
         let summaries: Vec<String> = findings
             .iter()
             .take(5)
             .map(|f| format!("• {}：{}", f.title, truncate_utf8(&f.summary, 280)))
             .collect();
-        format!("核心战利品与实际能力如下：\n{}", summaries.join("\n"))
+        format!("核心发现与实际影响如下：\n{}", summaries.join("\n"))
     };
 
     let mut how_lines: Vec<String> = Vec::new();
-    for item in loot_items.iter().take(5) {
-        if !item.verify_cmd.trim().is_empty() {
-            how_lines.push(format!("# {}\n{}", item.title, item.verify_cmd.trim()));
-        }
-    }
-    if how_lines.is_empty() {
+    if loot_items.is_empty() {
         for f in findings.iter().take(4) {
             let safe_title = f.title.replace(['\r', '\n'], " ");
             if let Some(url) = f
@@ -887,7 +976,7 @@ fn build_deterministic_plain_report(
             }
         }
     }
-    if how_lines.is_empty() {
+    if loot_items.is_empty() && how_lines.is_empty() {
         for a in assets.iter().take(4) {
             let safe_host = a.host.replace('\'', "'\"'\"'").replace(['\r', '\n'], "");
             if matches!(a.proto_or_method.as_str(), "http" | "https" | "GET" | "POST")
@@ -911,7 +1000,9 @@ fn build_deterministic_plain_report(
             }
         }
     }
-    let how_to_use = if how_lines.is_empty() {
+    let how_to_use = if !loot_items.is_empty() {
+        String::new()
+    } else if how_lines.is_empty() {
         "可在「指挥中心」选中该任务后，直接在对话框下达新指令继续提取与验证。".to_string()
     } else {
         how_lines.join("\n\n")

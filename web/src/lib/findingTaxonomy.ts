@@ -170,7 +170,7 @@ export function classifyFinding(f: Pick<Finding, "domain" | "verifier_id" | "vul
 export type FunnelBucket = "live" | "review" | "dead";
 
 export function findingFunnelBucket(f: Pick<Finding, "stage" | "liveness">): FunnelBucket {
-  if (f.liveness === "live") return "live";
+  if (f.liveness === "live" || f.liveness === "limited") return "live";
   if (
     f.stage === "archived_dead" ||
     f.liveness === "revoked" ||
@@ -192,6 +192,12 @@ export function extractValuationChips(f: Finding): ValuationChip[] {
   const val = f.valuation && typeof f.valuation === "object" ? f.valuation : null;
 
   if (val) {
+    if (typeof val.quota_summary === "string" && val.quota_summary.trim()) {
+      chips.push({ label: val.quota_summary.slice(0, 26), tone: "amber" });
+    }
+    if (typeof val.related_resources_count === "number" && val.related_resources_count > 0) {
+      chips.push({ label: `${val.related_resources_count} 关联资源`, tone: "sky" });
+    }
     const balUsd =
       typeof val.balance_usd === "number"
         ? val.balance_usd
@@ -294,6 +300,9 @@ const VALUATION_KEY_ZH: Record<string, string> = {
   endpoint: "接口地址",
   region: "区域",
   role: "角色",
+  quota_summary: "配额边界",
+  capability_summary: "能力结论",
+  related_resources_count: "关联资源数",
 };
 
 const VALUATION_LIST_KEY_ZH: Record<string, string> = {
@@ -302,6 +311,7 @@ const VALUATION_LIST_KEY_ZH: Record<string, string> = {
   models: "可用模型",
   roles: "关联角色",
   indices: "索引列表",
+  related_resources: "关联资源清单",
 };
 
 const STAGE_ZH: Record<string, string> = {

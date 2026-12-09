@@ -857,6 +857,33 @@ pub async fn patch_report(
     }
 }
 
+pub async fn sync_report(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match state.storage.sync_action_report_now(id, None) {
+        Ok(Some(rpt)) => {
+            let final_rpt = safeguard_agent::plain_report::refresh_action_report_markdown(
+                &state.storage,
+                rpt.id,
+            )
+            .ok()
+            .flatten()
+            .unwrap_or(rpt);
+            state.invalidate_summary_cache();
+            let _ = state.events.send(ServerEvent::ReportGenerated {
+                report_id: final_rpt.id,
+                task_id: final_rpt.task_id,
+                title: final_rpt.title.clone(),
+                ts: Storage::now_ts(),
+            });
+            Json(final_rpt).into_response()
+        }
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "report not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 pub async fn delete_report(
     State(state): State<AppState>,
     Path(id): Path<i64>,

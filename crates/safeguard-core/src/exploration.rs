@@ -186,6 +186,7 @@ pub enum FindingLiveness {
     #[default]
     Unverified,
     Live,
+    Limited,
     Exhausted,
     Revoked,
     Unreachable,
@@ -196,6 +197,7 @@ impl FindingLiveness {
         match self {
             Self::Unverified => "unverified",
             Self::Live => "live",
+            Self::Limited => "limited",
             Self::Exhausted => "exhausted",
             Self::Revoked => "revoked",
             Self::Unreachable => "unreachable",
@@ -205,11 +207,16 @@ impl FindingLiveness {
     pub fn parse_str(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "live" | "active" | "valid" => Self::Live,
+            "limited" | "low_quota" | "restricted" | "degraded" => Self::Limited,
             "exhausted" | "quota_exceeded" | "zero_balance" | "rate_limited" => Self::Exhausted,
             "revoked" | "expired" | "invalid" | "dead" => Self::Revoked,
             "unreachable" | "timeout" => Self::Unreachable,
             _ => Self::Unverified,
         }
+    }
+
+    pub fn is_usable(self) -> bool {
+        matches!(self, Self::Live | Self::Limited)
     }
 
     pub fn is_dead(self) -> bool {
