@@ -218,7 +218,7 @@ export function useCommandActions(args: CommandActionsArgs) {
         setChatInput("");
         setSteerTarget(null);
         setContextRef(null);
-        if (feedTab === "loot" || feedTab === "stream") {
+        if (feedTab === "loot") {
           setFeedTab("swarm");
         }
         const optAct: TaskActivityItem = {

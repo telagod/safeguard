@@ -153,7 +153,7 @@ fn secret_patterns() -> &'static [SecretPattern] {
             SecretPattern {
                 kind: "aws_access_key",
                 domain: "cloud-iam",
-                re: Regex::new(r"AKIA[0-9A-Z]{16}").unwrap(),
+                re: Regex::new(r"(?:AKIA|ASIA)[0-9A-Z]{16}").unwrap(),
             },
         ]
     })
@@ -172,6 +172,9 @@ fn host_port_regex() -> &'static Regex {
 /// Infer domain from finding metadata + extracted clues.
 pub fn infer_finding_domain(title: &str, vuln_type: &str, summary: &str, secret_kind: Option<&str>) -> &'static str {
     if let Some(sk) = secret_kind {
+        if sk == "gcp_service_account" {
+            return "cloud-iam";
+        }
         for p in secret_patterns() {
             if p.kind == sk {
                 return p.domain;
@@ -244,6 +247,57 @@ fn extract_origin(url: &str) -> Option<(String, String, Option<u16>)> {
     Some((origin, host, port))
 }
 
+fn extract_gcp_service_account_json(evidence: &serde_json::Value, raw_text: &str) -> Option<String> {
+    let has_sa_fields = |v: &serde_json::Value| {
+        v.get("client_email").and_then(|x| x.as_str()).is_some()
+            && v.get("private_key")
+                .and_then(|x| x.as_str())
+                .is_some_and(|p| p.contains("BEGIN PRIVATE KEY"))
+    };
+    if has_sa_fields(evidence) {
+        return serde_json::to_string(evidence).ok();
+    }
+    let pk_idx = raw_text.find("BEGIN PRIVATE KEY")?;
+    for (idx, _) in raw_text[..pk_idx].rmatch_indices('{') {
+        let slice = &raw_text[idx..];
+        let mut depth = 0usize;
+        let mut in_str = false;
+        let mut esc = false;
+        for (off, ch) in slice.char_indices() {
+            if esc {
+                esc = false;
+                continue;
+            }
+            if ch == '\\' && in_str {
+                esc = true;
+                continue;
+            }
+            if ch == '"' {
+                in_str = !in_str;
+                continue;
+            }
+            if in_str {
+                continue;
+            }
+            if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    let cand = &slice[..=off];
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(cand)
+                        && has_sa_fields(&val)
+                    {
+                        return serde_json::to_string(&val).ok();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    None
+}
+
 fn collect_json_strings(val: &serde_json::Value, out: &mut Vec<String>) {
     match val {
         serde_json::Value::String(s) => out.push(s.clone()),
@@ -298,6 +352,14 @@ pub fn extract_candidate_context(storage: &Storage, finding: &Finding) -> Candid
             secret_kind = Some(pat.kind.to_string());
             break;
         }
+    }
+    if secret.is_none()
+        && raw_text.contains("BEGIN PRIVATE KEY")
+        && raw_text.to_ascii_lowercase().contains("service_account")
+        && let Some(sa_json) = extract_gcp_service_account_json(&finding.evidence, &raw_text)
+    {
+        secret = Some(sa_json);
+        secret_kind = Some("gcp_service_account".into());
     }
     // Refine deepseek / azure / litellm hints when secret starts with sk-
     let hay_lower = raw_text.to_ascii_lowercase();

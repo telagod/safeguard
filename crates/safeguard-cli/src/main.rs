@@ -268,6 +268,11 @@ enum EvolveCmd {
         #[arg(long)]
         auto_apply: bool,
     },
+    /// Apply specific or all pending evolution proposals directly
+    Apply {
+        #[arg(long, value_delimiter = ',')]
+        ids: Vec<i64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -957,6 +962,23 @@ fn handle_evolve(cfg: AppConfig, action: EvolveCmd) -> Result<()> {
                     res.failed.len()
                 );
             }
+        }
+        EvolveCmd::Apply { ids } => {
+            let res = safeguard_agent::evolution::apply_evolution_proposals_batch(
+                &state.storage,
+                &state.cfg.skill_dir,
+                &ids,
+                ids.is_empty(),
+            );
+            let applied_ids: Vec<i64> = res.applied.iter().map(|p| p.id).collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "applied_count": applied_ids.len(),
+                    "applied_ids": applied_ids,
+                    "failed": res.failed,
+                }))?
+            );
         }
     }
     Ok(())

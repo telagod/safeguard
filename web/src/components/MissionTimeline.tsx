@@ -23,12 +23,9 @@ import {
 import { CommandSubBar } from "./command/CommandSubBar";
 import { InlineApprovalGate } from "./command/InlineApprovalGate";
 import { SwarmHudStrip } from "./command/SwarmHudStrip";
-import { AgentSwimlanesView } from "../features/command/AgentSwimlanesView";
 import { ThinkingBanner } from "../features/command/ChatMessageItem";
 import { CommandHomeEmpty } from "../features/command/CommandHomeEmpty";
-import { ExplorationGraphView } from "../features/command/ExplorationGraphView";
 import { RawStreamView } from "../features/command/RawStreamView";
-import { SwarmWaterfallView } from "../features/command/SwarmWaterfallView";
 import { TaskLootWorkbench } from "../features/command/TaskLootWorkbench";
 import {
   buildTimelineBlocks,
@@ -66,7 +63,6 @@ export const MissionTimeline = memo(function MissionTimeline({
   onInspectWorker,
   onInspectNode,
   onOpenGoals,
-  selectedInspectNodeId = null,
   onTargetWorker,
   onAttachContext,
   onRerunBlockedIntents,
@@ -120,7 +116,6 @@ export const MissionTimeline = memo(function MissionTimeline({
   onInspectWorker: (workerName: string, nodeId?: number | null) => void;
   onInspectNode?: (nodeId: number, hint?: ExplorationNodeItem | null) => void;
   onOpenGoals?: () => void;
-  selectedInspectNodeId?: number | null;
   onTargetWorker: (target: SteerTargetInfo) => void;
   onAttachContext: (ctx: ComposerContextRef) => void;
   onRerunBlockedIntents: () => void;
@@ -158,8 +153,6 @@ export const MissionTimeline = memo(function MissionTimeline({
 }) {
   const feedTab = useCommandStore((s) => s.feedTab);
   const setFeedTab = useCommandStore((s) => s.setFeedTab);
-  const allViewMode = useCommandStore((s) => s.allViewMode);
-  const setAllViewMode = useCommandStore((s) => s.setAllViewMode);
   const workerFilter = useCommandStore((s) => s.workerFilter);
   const setWorkerFilter = useCommandStore((s) => s.setWorkerFilter);
   const liveStreamPaused = useCommandStore((s) => s.liveStreamPaused);
@@ -211,7 +204,6 @@ export const MissionTimeline = memo(function MissionTimeline({
     [activities, messages, liveMilestones, taskFindings, feedTab, agents]
   );
 
-  // Full roster lanes for HUD strip (unfiltered) vs filtered lanes for Swimlanes view
   const hudWorkerLanes = useMemo(
     () =>
       buildWorkerLanes({
@@ -236,31 +228,6 @@ export const MissionTimeline = memo(function MissionTimeline({
       agents,
     ]
   );
-
-  const workerLanes = useMemo(() => {
-    if (workerFilter === "all") return hudWorkerLanes;
-    if (workerFilter === "errors") {
-      return hudWorkerLanes.filter((l) => l.errorCount > 0 || l.hasAnomaly);
-    }
-    const filterSlot = parseWorkerIdentity(workerFilter, undefined, agents).slotId;
-    return hudWorkerLanes.filter(
-      (l) => l.worker === filterSlot || l.worker === workerFilter
-    );
-  }, [hudWorkerLanes, workerFilter, agents]);
-
-  const filteredStreamActivities = useMemo(() => {
-    if (workerFilter === "all") return activities;
-    if (workerFilter === "errors") {
-      return activities.filter(
-        (a) => Boolean(a.is_error) || a.kind === "planner_idle"
-      );
-    }
-    const filterSlot = parseWorkerIdentity(workerFilter, undefined, agents).slotId;
-    return activities.filter((a) => {
-      const slot = parseWorkerIdentity(a.worker, a.agent_key, agents).slotId;
-      return a.worker === workerFilter || slot === filterSlot;
-    });
-  }, [activities, workerFilter, agents]);
 
   const handleLoadOlder = useCallback(async () => {
     if (!selectedTask || loadingOlder) return;
@@ -324,9 +291,7 @@ export const MissionTimeline = memo(function MissionTimeline({
   }, [selectedTask?.id, feedTab]);
 
   const signalCount =
-    feedTab === "stream"
-      ? filteredStreamActivities.length
-      : timelineBlocks.length;
+    feedTab === "swarm" ? activities.length : timelineBlocks.length;
 
   const prevStepCountRef = useRef(0);
   const liveStepCount = sendingMeta?.steps?.length ?? 0;
@@ -412,11 +377,9 @@ export const MissionTimeline = memo(function MissionTimeline({
 
   const containerMaxWidth = selectedTask
     ? feedTab === "swarm"
-      ? "max-w-[1440px]"
+      ? "max-w-[1120px]"
       : feedTab === "loot"
       ? "max-w-[1200px]"
-      : feedTab === "stream"
-      ? "max-w-[1160px]"
       : "max-w-[920px]"
     : "max-w-[920px]";
 
@@ -435,8 +398,6 @@ export const MissionTimeline = memo(function MissionTimeline({
           <CommandSubBar
             feedTab={feedTab}
             onTabChange={setFeedTab}
-            allViewMode={allViewMode}
-            onAllViewModeChange={setAllViewMode}
             messagesCount={messages.length}
             interventionCount={interventionCount}
             totalFindingCount={totalFindingCount}
@@ -544,53 +505,27 @@ export const MissionTimeline = memo(function MissionTimeline({
             </div>
           )}
 
-          {/* Task View: Swarm Modes (Waterfall / Causal Graph / Swimlanes) */}
+          {/* Task View: Single Paired Execution Feed */}
           {selectedTask && feedTab === "swarm" && (
-            <>
-              {allViewMode === "waterfall" && (
-                <SwarmWaterfallView
-                  selectedTask={selectedTask}
-                  overview={overview}
-                  activities={activities}
-                  taskFindings={taskFindings}
-                  agents={agents}
-                  workerFilter={workerFilter}
-                  onInspectWorker={onInspectWorker}
-                  onInspectNode={(nid) => handleInspectNodeSafe(nid)}
-                  onTargetWorker={onTargetWorker}
-                />
-              )}
-
-              {allViewMode === "graph" && (
-                <ExplorationGraphView
-                  overview={overview}
-                  taskFindings={taskFindings}
-                  agents={agents}
-                  selectedNodeId={selectedInspectNodeId}
-                  onInspectNode={handleInspectNodeSafe}
-                  onTargetWorker={onTargetWorker}
-                  onJumpLootTab={() => setFeedTab("loot")}
-                />
-              )}
-
-              {allViewMode === "lanes" && (
-                <AgentSwimlanesView
-                  selectedTask={selectedTask}
-                  currentChatAgent={currentChatAgent}
-                  workerLanes={workerLanes}
-                  workerFilter={workerFilter}
-                  expandedActivityIds={expandedActivityIds}
-                  activityDetailCache={activityDetailCache}
-                  loadingActivityDetailId={loadingActivityDetailId}
-                  onToggleActivityDetail={onToggleActivityDetail}
-                  onInspectWorker={onInspectWorker}
-                  onInspectNode={handleInspectNodeSafe}
-                  onTargetWorker={onTargetWorker}
-                  onAttachContext={onAttachContext}
-                  onRerunBlockedIntents={onRerunBlockedIntents}
-                />
-              )}
-            </>
+            <RawStreamView
+              activities={activities}
+              intents={intents}
+              workerLanes={hudWorkerLanes}
+              taskStatus={selectedTask.status}
+              workerFilter={workerFilter}
+              onClearWorkerFilter={() => setWorkerFilter("all")}
+              onTargetWorker={onTargetWorker}
+              agents={agents}
+              expandedActivityIds={expandedActivityIds}
+              activityDetailCache={activityDetailCache}
+              loadingActivityDetailId={loadingActivityDetailId}
+              onToggleActivityDetail={onToggleActivityDetail}
+              onInspectWorker={onInspectWorker}
+              onInspectNode={(nid, hint) => handleInspectNodeSafe(nid, hint)}
+              onLoadOlder={() => void handleLoadOlder()}
+              loadingOlder={loadingOlder}
+              hasMoreOlder={hasMoreOlderByTask[selectedTask.id] ?? true}
+            />
           )}
 
           {/* Task View: Loot & Verification Funnel */}
@@ -610,23 +545,6 @@ export const MissionTimeline = memo(function MissionTimeline({
             />
           )}
 
-          {/* Task View: Raw Telemetry Stream with Filters & Pagination */}
-          {selectedTask && feedTab === "stream" && (
-            <RawStreamView
-              activities={filteredStreamActivities}
-              agents={agents}
-              expandedActivityIds={expandedActivityIds}
-              activityDetailCache={activityDetailCache}
-              loadingActivityDetailId={loadingActivityDetailId}
-              onToggleActivityDetail={onToggleActivityDetail}
-              onInspectWorker={onInspectWorker}
-              onInspectNode={(nid) => handleInspectNodeSafe(nid)}
-              onLoadOlder={() => void handleLoadOlder()}
-              loadingOlder={loadingOlder}
-              hasMoreOlder={hasMoreOlderByTask[selectedTask.id] ?? true}
-            />
-          )}
-
           {/* Command Chat View (Task `chat` tab OR Global Conversation) */}
           {(!selectedTask || feedTab === "chat") && (
             <>
@@ -637,7 +555,7 @@ export const MissionTimeline = memo(function MissionTimeline({
                       指挥与联动对话 ({currentChatAgent?.name || currentChatAgentKey})
                     </div>
                     <p className="text-xs text-ink-muted max-w-md mx-auto">
-                      在此向专家发出指令、串联多路复测或要求汇总战报，不会干扰「蜂群编排」画布结构。
+                      在此向专家发出指令、串联多路复测或要求汇总战报，不会干扰任务执行主流程。
                     </p>
                     <div className="flex flex-wrap justify-center gap-1.5 pt-1">
                       {quickPrompts.map((qp) => (

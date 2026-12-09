@@ -3,6 +3,7 @@ name: OpenAPI / Swagger / GraphQL Introspection Exposure
 domain: web-api
 description: Verifies exposed OpenAPI/Swagger specifications or enabled GraphQL introspection schemas.
 match:
+  vuln_types: ["swagger", "openapi", "graphql", "api_doc", "information_disclosure", "exposure", "unauth"]
   keywords: ["swagger", "openapi", "api-docs", "graphql", "introspection"]
   requires_secret: false
   requires_base_url: true

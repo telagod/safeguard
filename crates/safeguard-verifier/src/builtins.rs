@@ -71,6 +71,18 @@ pub const BUILTIN_RUST_VERIFIERS: &[BuiltinVerifierMeta] = &[
         description: "Verifies glpat- tokens via /api/v4/user and /personal_access_tokens/self, extracting admin flag and scopes.",
     },
     BuiltinVerifierMeta {
+        id: "aws_sts_identity",
+        name: "AWS AccessKeyId / STS SigV4 Identity Oracle",
+        domain: "cloud-iam",
+        description: "Verifies AKIA/ASIA AWS keys with companion SecretAccessKey via SigV4 sts:GetCallerIdentity, or runs signed dummy KeyId existence oracle when only AccessKeyId is leaked.",
+    },
+    BuiltinVerifierMeta {
+        id: "gcp_service_account",
+        name: "GCP Service Account RS256 OAuth2 Key",
+        domain: "cloud-iam",
+        description: "Signs an RS256 JWT assertion from leaked GCP service account JSON private_key and exchanges it at oauth2.googleapis.com/token.",
+    },
+    BuiltinVerifierMeta {
         id: "redis_unauth",
         name: "Redis Unauthenticated TCP Probe",
         domain: "data-infra",
@@ -198,6 +210,8 @@ pub fn select_builtin_verifier(storage: &Storage, ctx: &CandidateContext) -> Opt
         Some("azure_openai") => Some("azure_openai_key"),
         Some("github_pat") => Some("github_pat"),
         Some("gitlab_pat") => Some("gitlab_pat"),
+        Some("aws_access_key") => Some("aws_sts_identity"),
+        Some("gcp_service_account") => Some("gcp_service_account"),
         Some("openai") => {
             // If a custom non-OpenAI base_url is present (e.g. litellm/one-api), prefer YAML litellm_proxy_key
             if let Some(ref bu) = ctx.base_url {
@@ -251,6 +265,10 @@ pub async fn run_builtin_verifier(
         "azure_openai_key" => verify_azure_openai(ctx, client, storage, allow_loopback).await,
         "github_pat" => verify_github_pat(ctx, client, storage, allow_loopback).await,
         "gitlab_pat" => verify_gitlab_pat(ctx, client, storage, allow_loopback).await,
+        "aws_sts_identity" => verify_aws_sts_identity(ctx, client, storage, allow_loopback).await,
+        "gcp_service_account" => {
+            verify_gcp_service_account(ctx, client, storage, allow_loopback).await
+        }
         "redis_unauth" => verify_redis_unauth(ctx, storage, allow_loopback).await,
         "elasticsearch_unauth" => {
             verify_elasticsearch_unauth(ctx, client, storage, allow_loopback).await
@@ -918,15 +936,65 @@ async fn verify_gemini(
                 };
             }
             let low = body.to_ascii_lowercase();
+            if st == 403 && !low.contains("api_key_invalid") && !low.contains("api key not valid") {
+                if base == "https://generativelanguage.googleapis.com" {
+                    let id_url = format!("https://identitytoolkit.googleapis.com/v1/projects?key={secret}");
+                    if let Ok((id_st, _id_body, _id_h, id_tid)) = execute_http_probe_and_capture(
+                        client,
+                        storage,
+                        "GET",
+                        &id_url,
+                        &headers,
+                        None,
+                        None,
+                        8,
+                        allow_loopback,
+                    )
+                    .await
+                        && id_st == 200
+                    {
+                        return VerificationOutcome {
+                            matched: true,
+                            verifier_id: "gemini_key".into(),
+                            domain: "ai-llm".into(),
+                            liveness: FindingLiveness::Live,
+                            value_tier: ValueTier::P1,
+                            summary: "Live Firebase/Google API key (Identity Toolkit active; Gemini API disabled)".into(),
+                            valuation: serde_json::json!({
+                                "provider": "gemini",
+                                "http_status": st,
+                                "identitytoolkit_status": id_st,
+                            }),
+                            proof_traffic_id: id_tid.or(tid),
+                            latency_ms: started.elapsed().as_millis() as i64,
+                            steps_log: vec![
+                                serde_json::json!({"step":"models","status":st,"traffic_id":tid}),
+                                serde_json::json!({"step":"identitytoolkit","status":id_st,"traffic_id":id_tid}),
+                            ],
+                        };
+                    }
+                }
+                return VerificationOutcome {
+                    matched: true,
+                    verifier_id: "gemini_key".into(),
+                    domain: "ai-llm".into(),
+                    liveness: FindingLiveness::Limited,
+                    value_tier: ValueTier::P2,
+                    summary: "Valid Google API key (passed key validation; HTTP 403 service/restriction scoped on Gemini)".into(),
+                    valuation: serde_json::json!({"provider": "gemini", "http_status": st, "restricted": true}),
+                    proof_traffic_id: tid,
+                    latency_ms: started.elapsed().as_millis() as i64,
+                    steps_log: vec![serde_json::json!({"step":"models","status":st,"traffic_id":tid})],
+                };
+            }
             let (liveness, tier, summary) = if st == 400
                 && (low.contains("api_key_invalid") || low.contains("api key not valid"))
                 || st == 401
-                || st == 403
             {
                 (
                     FindingLiveness::Revoked,
                     ValueTier::P3,
-                    format!("Gemini key invalid/restricted (HTTP {st})"),
+                    format!("Gemini key invalid (HTTP {st})"),
                 )
             } else if st == 429 || low.contains("quota") || low.contains("resource_exhausted") {
                 (
@@ -1474,6 +1542,313 @@ async fn verify_elasticsearch_unauth(
             value_tier: ValueTier::P2,
             summary: format!("Elasticsearch unreachable: {e}"),
             valuation: serde_json::json!({"provider": "elasticsearch", "error": e}),
+            proof_traffic_id: None,
+            latency_ms: started.elapsed().as_millis() as i64,
+            steps_log: Vec::new(),
+        },
+    }
+}
+
+async fn verify_aws_sts_identity(
+    ctx: &CandidateContext,
+    client: &Client,
+    storage: &Storage,
+    allow_loopback: bool,
+) -> VerificationOutcome {
+    let started = Instant::now();
+    let Some(ref access_key) = ctx.secret else {
+        return VerificationOutcome::unmatched();
+    };
+    let (companion_secret, session_token) =
+        crate::crypto_primitives::extract_aws_companion_creds(&ctx.raw_text, access_key);
+    let has_companion = companion_secret.is_some();
+    let eff_secret = companion_secret
+        .as_deref()
+        .unwrap_or("0000000000000000000000000000000000000000");
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let headers = crate::crypto_primitives::sign_aws_sigv4_sts_headers(
+        access_key,
+        eff_secret,
+        if has_companion { session_token.as_deref() } else { None },
+        now_secs,
+    );
+    let base = ctx
+        .base_url
+        .as_deref()
+        .filter(|u| {
+            u.contains("sts.amazonaws.com") || u.contains("127.0.0.1") || u.contains("localhost")
+        })
+        .unwrap_or("https://sts.amazonaws.com")
+        .trim_end_matches('/');
+    let url = format!("{base}/?Action=GetCallerIdentity&Version=2011-06-15");
+
+    match execute_http_probe_and_capture(
+        client,
+        storage,
+        "GET",
+        &url,
+        &headers,
+        None,
+        None,
+        10,
+        allow_loopback,
+    )
+    .await
+    {
+        Ok((st, body, _h, tid)) => {
+            if has_companion && st == 200 {
+                let parsed: Option<serde_json::Value> = serde_json::from_str(&body).ok();
+                let res_obj = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("GetCallerIdentityResponse"))
+                    .and_then(|v| v.get("GetCallerIdentityResult"));
+                let account = res_obj
+                    .and_then(|v| v.get("Account"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or_else(|| extract_xml_tag(&body, "Account"))
+                    .unwrap_or_default();
+                let arn = res_obj
+                    .and_then(|v| v.get("Arn"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or_else(|| extract_xml_tag(&body, "Arn"))
+                    .unwrap_or_default();
+                let tier = if arn.contains(":root") {
+                    ValueTier::P0
+                } else {
+                    ValueTier::P1
+                };
+                return VerificationOutcome {
+                    matched: true,
+                    verifier_id: "aws_sts_identity".into(),
+                    domain: "cloud-iam".into(),
+                    liveness: FindingLiveness::Live,
+                    value_tier: tier,
+                    summary: format!("Live AWS IAM key via STS GetCallerIdentity ({arn})"),
+                    valuation: serde_json::json!({
+                        "provider": "aws",
+                        "account": account,
+                        "arn": arn,
+                    }),
+                    proof_traffic_id: tid,
+                    latency_ms: started.elapsed().as_millis() as i64,
+                    steps_log: vec![serde_json::json!({"step":"sts_get_caller_identity","status":st,"traffic_id":tid})],
+                };
+            }
+            let low = body.to_ascii_lowercase();
+            let (liveness, tier, summary, valuation) = if low.contains("invalidclienttokenid") {
+                (
+                    FindingLiveness::Revoked,
+                    ValueTier::P3,
+                    "AWS AccessKeyId does not exist or is inactive (InvalidClientTokenId)".into(),
+                    serde_json::json!({"provider":"aws","key_id_exists":false,"http_status":st}),
+                )
+            } else if low.contains("expiredtoken") {
+                if !has_companion {
+                    (
+                        FindingLiveness::Unverified,
+                        ValueTier::P2,
+                        "AWS temporary ASIA KeyId recognized (STS oracle); SecretAccessKey required".into(),
+                        serde_json::json!({"provider":"aws","key_id_exists":true,"http_status":st}),
+                    )
+                } else {
+                    (
+                        FindingLiveness::Revoked,
+                        ValueTier::P3,
+                        "AWS temporary ASIA session token expired".into(),
+                        serde_json::json!({"provider":"aws","expired":true,"http_status":st}),
+                    )
+                }
+            } else if low.contains("signaturedoesnotmatch") {
+                if !has_companion {
+                    (
+                        FindingLiveness::Unverified,
+                        ValueTier::P2,
+                        "AWS AccessKeyId exists in IAM (STS oracle); SecretAccessKey required for full verification".into(),
+                        serde_json::json!({"provider":"aws","key_id_exists":true,"http_status":st}),
+                    )
+                } else {
+                    (
+                        FindingLiveness::Revoked,
+                        ValueTier::P3,
+                        "AWS SecretAccessKey mismatch (SignatureDoesNotMatch)".into(),
+                        serde_json::json!({"provider":"aws","key_id_exists":true,"http_status":st}),
+                    )
+                }
+            } else {
+                (
+                    FindingLiveness::Unverified,
+                    ValueTier::P2,
+                    format!("AWS STS probe returned HTTP {st}"),
+                    serde_json::json!({"provider":"aws","http_status":st}),
+                )
+            };
+            VerificationOutcome {
+                matched: true,
+                verifier_id: "aws_sts_identity".into(),
+                domain: "cloud-iam".into(),
+                liveness,
+                value_tier: tier,
+                summary,
+                valuation,
+                proof_traffic_id: tid,
+                latency_ms: started.elapsed().as_millis() as i64,
+                steps_log: vec![serde_json::json!({"step":"sts_oracle","status":st,"has_companion":has_companion,"traffic_id":tid})],
+            }
+        }
+        Err(e) => VerificationOutcome {
+            matched: true,
+            verifier_id: "aws_sts_identity".into(),
+            domain: "cloud-iam".into(),
+            liveness: FindingLiveness::Unreachable,
+            value_tier: ValueTier::P2,
+            summary: format!("AWS STS unreachable: {e}"),
+            valuation: serde_json::json!({"provider": "aws", "error": e}),
+            proof_traffic_id: None,
+            latency_ms: started.elapsed().as_millis() as i64,
+            steps_log: Vec::new(),
+        },
+    }
+}
+
+fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = start + xml[start..].find(&close)?;
+    Some(xml[start..end].trim().to_string())
+}
+
+async fn verify_gcp_service_account(
+    ctx: &CandidateContext,
+    client: &Client,
+    storage: &Storage,
+    allow_loopback: bool,
+) -> VerificationOutcome {
+    let started = Instant::now();
+    let Some(ref raw_secret) = ctx.secret else {
+        return VerificationOutcome::unmatched();
+    };
+    let Ok(sa_json) = serde_json::from_str::<serde_json::Value>(raw_secret) else {
+        return VerificationOutcome::unmatched();
+    };
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let (jwt, mut token_uri, client_email, project_id) =
+        match crate::crypto_primitives::build_gcp_service_account_jwt_assertion(
+            &sa_json,
+            "https://www.googleapis.com/auth/cloud-platform",
+            now_secs,
+        ) {
+            Ok(v) => v,
+            Err(err) => {
+                return VerificationOutcome {
+                    matched: true,
+                    verifier_id: "gcp_service_account".into(),
+                    domain: "cloud-iam".into(),
+                    liveness: FindingLiveness::Unverified,
+                    value_tier: ValueTier::P2,
+                    summary: format!("GCP service account key parse failed: {err}"),
+                    valuation: serde_json::json!({"provider":"gcp_service_account","error":err}),
+                    proof_traffic_id: None,
+                    latency_ms: started.elapsed().as_millis() as i64,
+                    steps_log: Vec::new(),
+                };
+            }
+        };
+    if let Some(ref bu) = ctx.base_url
+        && (bu.contains("127.0.0.1") || bu.contains("localhost"))
+    {
+        token_uri = format!("{}/token", bu.trim_end_matches('/'));
+    }
+    let body_form = format!(
+        "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={jwt}"
+    );
+    let headers = HashMap::new();
+    match execute_http_probe_and_capture(
+        client,
+        storage,
+        "POST",
+        &token_uri,
+        &headers,
+        Some(body_form.into_bytes()),
+        Some("application/x-www-form-urlencoded"),
+        10,
+        allow_loopback,
+    )
+    .await
+    {
+        Ok((st, body, _h, tid)) => {
+            if st == 200
+                && let Ok(j) = serde_json::from_str::<serde_json::Value>(&body)
+                && j.get("access_token").and_then(|v| v.as_str()).is_some()
+            {
+                let expires_in = j.get("expires_in").and_then(|v| v.as_i64()).unwrap_or(3600);
+                return VerificationOutcome {
+                    matched: true,
+                    verifier_id: "gcp_service_account".into(),
+                    domain: "cloud-iam".into(),
+                    liveness: FindingLiveness::Live,
+                    value_tier: ValueTier::P0,
+                    summary: format!("Live GCP Service Account OAuth2 exchange succeeded ({client_email})"),
+                    valuation: serde_json::json!({
+                        "provider": "gcp_service_account",
+                        "client_email": client_email,
+                        "project_id": project_id,
+                        "expires_in": expires_in,
+                    }),
+                    proof_traffic_id: tid,
+                    latency_ms: started.elapsed().as_millis() as i64,
+                    steps_log: vec![serde_json::json!({"step":"oauth2_token","status":st,"traffic_id":tid})],
+                };
+            }
+            let low = body.to_ascii_lowercase();
+            let (liveness, tier, summary) = if matches!(st, 400 | 401) && low.contains("invalid_grant")
+            {
+                (
+                    FindingLiveness::Revoked,
+                    ValueTier::P3,
+                    "GCP Service Account key revoked or disabled (invalid_grant)".into(),
+                )
+            } else {
+                (
+                    FindingLiveness::Unverified,
+                    ValueTier::P2,
+                    format!("GCP OAuth2 probe returned HTTP {st}"),
+                )
+            };
+            VerificationOutcome {
+                matched: true,
+                verifier_id: "gcp_service_account".into(),
+                domain: "cloud-iam".into(),
+                liveness,
+                value_tier: tier,
+                summary,
+                valuation: serde_json::json!({
+                    "provider": "gcp_service_account",
+                    "client_email": client_email,
+                    "project_id": project_id,
+                    "http_status": st,
+                }),
+                proof_traffic_id: tid,
+                latency_ms: started.elapsed().as_millis() as i64,
+                steps_log: vec![serde_json::json!({"step":"oauth2_token","status":st,"traffic_id":tid})],
+            }
+        }
+        Err(e) => VerificationOutcome {
+            matched: true,
+            verifier_id: "gcp_service_account".into(),
+            domain: "cloud-iam".into(),
+            liveness: FindingLiveness::Unreachable,
+            value_tier: ValueTier::P2,
+            summary: format!("GCP OAuth2 unreachable: {e}"),
+            valuation: serde_json::json!({"provider":"gcp_service_account","error":e}),
             proof_traffic_id: None,
             latency_ms: started.elapsed().as_millis() as i64,
             steps_log: Vec::new(),

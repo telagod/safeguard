@@ -47,6 +47,8 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
             "run_verifier",
             "tcp_probe",
             "shodan_host_lookup",
+            "wayback_cdx",
+            "compute_totp",
         ],
     },
     CapabilityGroupMeta {
@@ -94,6 +96,9 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
             "get_finding",
             "update_finding_intel",
             "run_verifier",
+            "lookup_secret_provenance",
+            "wayback_cdx",
+            "compute_totp",
             "report_capability_gap",
             "search_worker_traces",
             "get_worker_trace",
@@ -110,6 +115,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
             "traffic_blob",
             "bind_finding_traffic",
             "get_finding",
+            "lookup_secret_provenance",
         ],
     },
     CapabilityGroupMeta {
@@ -152,6 +158,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
             "sync_task_briefing",
             "list_findings",
             "get_finding",
+            "lookup_secret_provenance",
             "retest_finding",
             "update_finding_intel",
             "delegate_agent",
@@ -173,7 +180,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
         key: "retest",
         label: "漏洞复测裁决",
         description: "独立复现验证漏洞/战利品当前可用性并提交 reproducible / fixed / inconclusive 结论。",
-        tools: &["submit_retest_verdict", "get_finding", "retest_finding", "run_verifier", "list_skills", "read_skill", "report_capability_gap"],
+        tools: &["submit_retest_verdict", "get_finding", "lookup_secret_provenance", "retest_finding", "run_verifier", "compute_totp", "list_skills", "read_skill", "report_capability_gap"],
     },
 ];
 

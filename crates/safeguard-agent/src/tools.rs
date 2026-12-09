@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
 use reqwest::Client;
@@ -26,7 +26,7 @@ use safeguard_storage::funnel::{
 };
 use safeguard_storage::orchestration_ext::{SaveCustomTool, normalize_custom_tool_key};
 use safeguard_storage::reports_evolution::{NewActionReport, NewEvolutionProposal};
-use safeguard_storage::traffic::TrafficFilter;
+use safeguard_storage::traffic::{CapturedTraffic, TrafficFilter};
 use safeguard_verifier::{
     CandidateContext, Gate1Decision, VerificationDispatcher, evaluate_gate1, infer_finding_domain,
     initial_tier_from_severity, parse_and_validate_yaml_verifier,
@@ -46,6 +46,7 @@ use crate::workspace::{list_dir, read_file as ws_read, task_workspace_root, writ
 const BASH_OUTPUT_CAP: usize = 32 * 1024;
 const BASH_HARD_FLOOD_BYTES: usize = 4 * 1024 * 1024;
 const WEBFETCH_BODY_CAP: usize = 32 * 1024;
+const WEBFETCH_CAPTURE_CAP: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodoItem {
@@ -244,17 +245,20 @@ pub fn planner_tool_defs() -> Vec<ToolDef> {
         tool_def("list_skill_files", "列出指定 Skill 目录下的附属参考文档与脚本文件。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
         tool_def("read_skill_file", "读取指定 Skill 目录内的附属文档或脚本（如 reference.md、scripts/harvest_static.py）。", json!({"type":"object","required":["name","path"],"properties":{"name":{"type":"string"},"path":{"type":"string"}}})),
         tool_def("shodan_host_lookup", "被动测绘查询指定 IP 的 Shodan 开放端口、服务指纹、组件及历史 CVE（不向目标发包）。", json!({"type":"object","required":["ip"],"properties":{"ip":{"type":"string"}}})),
+        tool_def("lookup_secret_provenance", "按明文凭据/Key 片段一键反查关联漏洞以及本地录制流量中的具体 URL、仓库/文件路径与行号上下文（无需重新扫源站）。", json!({"type":"object","required":["secret"],"properties":{"secret":{"type":"string"},"limit":{"type":"integer"}}})),
+        tool_def("wayback_cdx", "只读查询 Wayback Machine (web.archive.org) CDX 历史快照索引，返回快照时间戳与原始归档读取 URL。", json!({"type":"object","required":["url_pattern"],"properties":{"url_pattern":{"type":"string"},"filter_status":{"type":"string"},"limit":{"type":"integer"}}})),
+        tool_def("compute_totp", "纯本地计算 RFC 6238 TOTP 动态验证码（支持 Base32 seed 或 otpauth:// URI），并校验种子位数，零网络请求。", json!({"type":"object","required":["seed"],"properties":{"seed":{"type":"string"},"timestamp_secs":{"type":"integer"},"period":{"type":"integer"},"digits":{"type":"integer"}}})),
     ]
 }
 
 pub fn worker_tool_defs() -> Vec<ToolDef> {
     vec![
-        tool_def("Bash", "在受 Guard 管控和流量代理环境中执行 shell 命令（输出截断 32KiB；代理单响应上限约 2MB，禁止直接整包 curl 下载百 MB/GB 级镜像层或大归档，大文件需先 HEAD 查体积或 Range 分段探测）。", json!({"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_secs":{"type":"integer"}}})),
+        tool_def("Bash", "在受 Guard 管控和流量代理环境中执行 shell 命令（输出截断 32KiB；代理单响应上限约 16MB，禁止直接整包 curl 下载百 MB/GB 级镜像层或大归档，大文件需先 HEAD 查体积或 Range 分段探测）。", json!({"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_secs":{"type":"integer"}}})),
         tool_def("shell_open", "开启受控长连接交互式进程会话（如 ssh/nc/python -i，受 Guard 拦截）。", json!({"type":"object","required":["command"],"properties":{"command":{"type":"string"}}})),
         tool_def("shell_send", "向指定交互式 shell 会话发送输入行（受 Guard 拦截）。", json!({"type":"object","required":["session_id","text"],"properties":{"session_id":{"type":"string"},"text":{"type":"string"}}})),
         tool_def("shell_read", "读取交互式 shell 会话缓冲输出并查询存活状态。", json!({"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"},"wait_ms":{"type":"integer"}}})),
         tool_def("shell_close", "关闭指定交互式 shell 会话。", json!({"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"}}})),
-        tool_def("web_fetch", "发起 HTTP/HTTPS 请求获取目标响应状态、头与正文。", json!({"type":"object","required":["url"],"properties":{"url":{"type":"string"},"method":{"type":"string"},"body":{"type":"string"}}})),
+        tool_def("web_fetch", "发起 HTTP/HTTPS 请求获取目标响应状态、头与正文（自动录流量并支持自定义请求头、offset/max_bytes 切片读取及官方验活域名免审）。", json!({"type":"object","required":["url"],"properties":{"url":{"type":"string"},"method":{"type":"string"},"headers":{"type":"object","description":"可选自定义 HTTP 请求头（如 Authorization、User-Agent、Accept、Range 等）"},"body":{"type":"string"},"offset":{"type":"integer","description":"可选响应正文起始字节偏移，默认 0"},"max_bytes":{"type":"integer","description":"可选单次返回响应正文最大字节数（1024-65536，默认 32768）"}}})),
         tool_def("js_harvest", "纯 Rust 并发静态测绘：抓取目标 HTML 与 JS Bundle，提取 API 路由、候选凭据（过 Gate 1 占位符过滤）与外部后端域名，零 Python 依赖。", json!({"type":"object","required":["url"],"properties":{"url":{"type":"string"},"max_files":{"type":"integer"}}})),
         tool_def("mpa_spider", "纯 Rust 同源有界并发爬虫：递归发现多页应用路径、状态码、标题与内联 API 路由。", json!({"type":"object","required":["url"],"properties":{"url":{"type":"string"},"max_pages":{"type":"integer"},"max_depth":{"type":"integer"}}})),
         tool_def("route_extract", "纯 Rust 路由与权限面解析：从 OpenAPI/Swagger JSON 或文本/URL 中提取端点列表与高/中/低风险分级。", json!({"type":"object","properties":{"url":{"type":"string"},"text":{"type":"string"}}})),
@@ -278,6 +282,9 @@ pub fn worker_tool_defs() -> Vec<ToolDef> {
         tool_def("list_skill_files", "列出指定 Skill 目录下的附属参考文档与脚本文件。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
         tool_def("read_skill_file", "读取指定 Skill 目录内的附属文档或脚本（如 reference.md、scripts/harvest_static.py）。", json!({"type":"object","required":["name","path"],"properties":{"name":{"type":"string"},"path":{"type":"string"}}})),
         tool_def("shodan_host_lookup", "被动测绘查询指定 IP 的 Shodan 开放端口、服务指纹、组件及历史 CVE（不向目标发包）。", json!({"type":"object","required":["ip"],"properties":{"ip":{"type":"string"}}})),
+        tool_def("lookup_secret_provenance", "按明文凭据/Key 片段一键反查关联漏洞以及本地录制流量中的具体 URL、仓库/文件路径与行号上下文（无需重新扫源站）。", json!({"type":"object","required":["secret"],"properties":{"secret":{"type":"string"},"limit":{"type":"integer"}}})),
+        tool_def("wayback_cdx", "只读查询 Wayback Machine (web.archive.org) CDX 历史快照索引，返回快照时间戳与原始归档读取 URL。", json!({"type":"object","required":["url_pattern"],"properties":{"url_pattern":{"type":"string"},"filter_status":{"type":"string"},"limit":{"type":"integer"}}})),
+        tool_def("compute_totp", "纯本地计算 RFC 6238 TOTP 动态验证码（支持 Base32 seed 或 otpauth:// URI），并校验种子位数，零网络请求。", json!({"type":"object","required":["seed"],"properties":{"seed":{"type":"string"},"timestamp_secs":{"type":"integer"},"period":{"type":"integer"},"digits":{"type":"integer"}}})),
     ]
 }
 
@@ -293,6 +300,7 @@ pub fn main_agent_tool_defs() -> Vec<ToolDef> {
         tool_def("add_hint", "向探索图注入人工战略提示，并立即唤醒 Planner。", json!({"type":"object","required":["text"],"properties":{"text":{"type":"string"}}})),
         tool_def("traffic_search", "检索已录制代理流量。", json!({"type":"object","properties":{"host":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer"}}})),
         tool_def("traffic_get", "读取单条录制流量详情。", json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}})),
+        tool_def("lookup_secret_provenance", "按明文凭据/Key 片段一键反查关联战果与录制流量出处（含仓路径与行号）。", json!({"type":"object","required":["secret"],"properties":{"secret":{"type":"string"},"limit":{"type":"integer"}}})),
         tool_def("read_skill", "读取内置 Skill。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
         tool_def("list_skill_files", "列出指定 Skill 目录下的附属文件。", json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}})),
         tool_def("read_skill_file", "读取指定 Skill 目录内的附属文档或脚本。", json!({"type":"object","required":["name","path"],"properties":{"name":{"type":"string"},"path":{"type":"string"}}})),
@@ -316,6 +324,9 @@ fn is_read_cacheable_tool(name: &str, _input: &Value) -> bool {
             | "get_finding"
             | "list_untested_assets"
             | "traffic_search"
+            | "lookup_secret_provenance"
+            | "wayback_cdx"
+            | "compute_totp"
             | "list_scripts"
             | "list_goals"
     )
@@ -433,6 +444,9 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
         "list_skill_files" => exec_list_skill_files(ctx, input),
         "read_skill_file" => exec_read_skill_file(ctx, input),
         "shodan_host_lookup" => exec_shodan_host_lookup(ctx, input).await,
+        "lookup_secret_provenance" => exec_lookup_secret_provenance(ctx, input),
+        "wayback_cdx" => exec_wayback_cdx(ctx, input).await,
+        "compute_totp" => exec_compute_totp(input),
         "submit_retest_verdict" => exec_submit_retest(ctx, input),
         "list_tasks" => exec_list_tasks(ctx, input),
         "dispatch_task" => exec_dispatch_task(ctx, input),
@@ -881,7 +895,28 @@ fn retest_host_exempt_from_task_scope(
             .contains(&host_lower)
 }
 
-async fn validate_web_target(ctx: &ToolContext, raw_url: &str) -> Result<reqwest::Url, String> {
+fn readonly_verify_or_archive_exempt_from_task_scope(
+    method: &reqwest::Method,
+    host: &str,
+    resolved_ips: &[std::net::IpAddr],
+) -> bool {
+    if !matches!(*method, reqwest::Method::GET | reqwest::Method::HEAD) {
+        return false;
+    }
+    if resolved_ips.is_empty() || resolved_ips.iter().any(|ip| is_non_public_ip(*ip)) {
+        return false;
+    }
+    let host_lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    is_known_credential_verify_host(&host_lower)
+        || host_lower == "archive.org"
+        || host_lower == "web.archive.org"
+}
+
+async fn validate_web_target_with_method(
+    ctx: &ToolContext,
+    raw_url: &str,
+    method: &reqwest::Method,
+) -> Result<reqwest::Url, String> {
     let parsed = reqwest::Url::parse(raw_url.trim()).map_err(|e| format!("invalid url: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(format!("unsupported url scheme: {}", parsed.scheme()));
@@ -914,6 +949,7 @@ async fn validate_web_target(ctx: &ToolContext, raw_url: &str) -> Result<reqwest
         && let Ok(scope_idx) = ctx.storage.build_task_scope_index(ctx.task_id)
         && !scope_idx.is_allowed(host, &resolved_ips)
         && !retest_host_exempt_from_task_scope(ctx, host, &resolved_ips)
+        && !readonly_verify_or_archive_exempt_from_task_scope(method, host, &resolved_ips)
     {
         return Err(format!(
             "url host '{host}' is outside authorized task scope (task #{})",
@@ -921,6 +957,79 @@ async fn validate_web_target(ctx: &ToolContext, raw_url: &str) -> Result<reqwest
         ));
     }
     Ok(parsed)
+}
+
+static SOFTBRIDGE_NEXT_MS: AtomicU64 = AtomicU64::new(0);
+
+async fn pace_softbridge_if_needed(host: &str) {
+    let low = host.trim().to_ascii_lowercase();
+    if low != "r.jina.ai" && low != "lite.duckduckgo.com" {
+        return;
+    }
+    const MIN_INTERVAL_MS: u64 = 3_100;
+    const MAX_WAIT_MS: u64 = 12_000;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let wait_ms = loop {
+        let prev = SOFTBRIDGE_NEXT_MS.load(Ordering::SeqCst);
+        let base = prev.max(now_ms);
+        let wait = base.saturating_sub(now_ms).min(MAX_WAIT_MS);
+        let next = base + MIN_INTERVAL_MS;
+        if SOFTBRIDGE_NEXT_MS
+            .compare_exchange(prev, next, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            break wait;
+        }
+    };
+    if wait_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+    }
+}
+
+fn parse_custom_webfetch_headers(
+    input: &Value,
+) -> Result<Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>, String> {
+    let mut out = Vec::new();
+    let Some(obj) = input.get("headers").and_then(|v| v.as_object()) else {
+        return Ok(out);
+    };
+    for (k, v) in obj {
+        let key_trimmed = k.trim();
+        let val_str = v.as_str().unwrap_or("").trim();
+        if key_trimmed.contains('\r')
+            || key_trimmed.contains('\n')
+            || val_str.contains('\r')
+            || val_str.contains('\n')
+        {
+            return Err(format!("invalid header CRLF in '{key_trimmed}'"));
+        }
+        let low = key_trimmed.to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "host" | "content-length" | "transfer-encoding" | "connection" | "upgrade" | "keep-alive"
+        ) || low.starts_with("proxy-")
+        {
+            return Err(format!("forbidden HTTP header override: '{key_trimmed}'"));
+        }
+        let hname = reqwest::header::HeaderName::from_bytes(key_trimmed.as_bytes())
+            .map_err(|e| format!("invalid header name '{key_trimmed}': {e}"))?;
+        let hval = reqwest::header::HeaderValue::from_str(val_str)
+            .map_err(|e| format!("invalid header value for '{key_trimmed}': {e}"))?;
+        out.push((hname, hval));
+    }
+    Ok(out)
+}
+
+fn is_sensitive_redirect_header(name: &reqwest::header::HeaderName) -> bool {
+    let low = name.as_str().to_ascii_lowercase();
+    low == "authorization"
+        || low == "cookie"
+        || low == "proxy-authorization"
+        || low.contains("api-key")
+        || low.contains("x-api-key")
 }
 
 async fn exec_web_fetch(ctx: &ToolContext, input: &Value) -> (String, bool) {
@@ -933,11 +1042,22 @@ async fn exec_web_fetch(ctx: &ToolContext, input: &Value) -> (String, bool) {
         .unwrap_or("GET")
         .to_ascii_uppercase();
     let method = reqwest::Method::from_bytes(method_str.as_bytes()).unwrap_or(reqwest::Method::GET);
+    let custom_headers = match parse_custom_webfetch_headers(input) {
+        Ok(h) => h,
+        Err(msg) => return (msg, true),
+    };
+    let offset = input.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let max_bytes = input
+        .get("max_bytes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(WEBFETCH_BODY_CAP as u64)
+        .clamp(1024, 65_536) as usize;
 
-    let mut cur_url = match validate_web_target(ctx, url).await {
+    let mut cur_url = match validate_web_target_with_method(ctx, url, &method).await {
         Ok(u) => u,
         Err(msg) => return (msg, true),
     };
+    let orig_host = cur_url.host_str().map(str::to_ascii_lowercase);
     if let Ok(mut c) = ctx.counters.lock() {
         c.probes_executed += 1;
     }
@@ -950,15 +1070,49 @@ async fn exec_web_fetch(ctx: &ToolContext, input: &Value) -> (String, bool) {
     // Manually follow up to 5 redirects, validating every hop against Blacklist & TaskScope.
     let mut cur_method = method;
     let mut cur_body = req_body;
+    let mut cross_origin_redirected = false;
     for hop in 0..=5 {
-        let mut rb = ctx.http_client.request(cur_method.clone(), cur_url.clone());
-        if let Some(ref b) = cur_body {
-            rb = rb.body(b.clone());
+        if let Some(host) = cur_url.host_str() {
+            pace_softbridge_if_needed(host).await;
         }
-        let mut resp = match rb.send().await {
+        let build_req = |m: &reqwest::Method, u: &reqwest::Url, b: Option<&String>| {
+            let mut rb = ctx.http_client.request(m.clone(), u.clone());
+            for (hn, hv) in &custom_headers {
+                if cross_origin_redirected && is_sensitive_redirect_header(hn) {
+                    continue;
+                }
+                rb = rb.header(hn, hv);
+            }
+            if let Some(body_s) = b {
+                rb = rb.body(body_s.clone());
+            }
+            rb
+        };
+
+        let mut resp = match build_req(&cur_method, &cur_url, cur_body.as_ref())
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(e) => return (format!("request error: {}", e.without_url()), true),
         };
+        if resp.status().as_u16() == 429 {
+            let retry_after = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(3)
+                .clamp(1, 8);
+            tokio::time::sleep(Duration::from_secs(retry_after)).await;
+            if let Ok(retry_resp) = build_req(&cur_method, &cur_url, cur_body.as_ref())
+                .send()
+                .await
+            {
+                resp = retry_resp;
+            }
+        }
+
         let status = resp.status();
         if status.is_redirection()
             && hop < 5
@@ -968,11 +1122,20 @@ async fn exec_web_fetch(ctx: &ToolContext, input: &Value) -> (String, bool) {
                 .and_then(|v| v.to_str().ok())
             && let Ok(next_url) = cur_url.join(loc)
         {
-            match validate_web_target(ctx, next_url.as_str()).await {
+            let next_method = if matches!(status.as_u16(), 301..=303) {
+                reqwest::Method::GET
+            } else {
+                cur_method.clone()
+            };
+            match validate_web_target_with_method(ctx, next_url.as_str(), &next_method).await {
                 Ok(valid_next) => {
+                    let next_host = valid_next.host_str().map(str::to_ascii_lowercase);
+                    if next_host != orig_host {
+                        cross_origin_redirected = true;
+                    }
                     cur_url = valid_next;
+                    cur_method = next_method;
                     if matches!(status.as_u16(), 301..=303) {
-                        cur_method = reqwest::Method::GET;
                         cur_body = None;
                     }
                     continue;
@@ -985,28 +1148,358 @@ async fn exec_web_fetch(ctx: &ToolContext, input: &Value) -> (String, bool) {
         for (k, v) in resp.headers() {
             hdrs.push_str(&format!("{k}: {}\n", String::from_utf8_lossy(v.as_bytes())));
         }
+        let resp_ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+
         let mut buf = Vec::new();
-        let mut truncated = false;
+        let mut capture_capped = false;
         while let Ok(Some(chunk)) = resp.chunk().await {
-            let remain = WEBFETCH_BODY_CAP.saturating_sub(buf.len());
+            let remain = WEBFETCH_CAPTURE_CAP.saturating_sub(buf.len());
             if remain == 0 {
-                truncated = true;
+                capture_capped = true;
                 break;
             }
             let take = chunk.len().min(remain);
             buf.extend_from_slice(&chunk[..take]);
             if take < chunk.len() {
-                truncated = true;
+                capture_capped = true;
                 break;
             }
         }
-        let mut body = String::from_utf8_lossy(&buf).into_owned();
-        if truncated {
-            body.push_str("\n...[response body truncated at 32KiB]");
+
+        let mut req_head = String::new();
+        for (hn, hv) in &custom_headers {
+            if cross_origin_redirected && is_sensitive_redirect_header(hn) {
+                continue;
+            }
+            if let Ok(vs) = hv.to_str() {
+                req_head.push_str(&format!("{}: {vs}\r\n", hn.as_str()));
+            }
         }
-        return (format!("HTTP {code}\n{hdrs}\n{body}"), code >= 500);
+        let now_ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let captured = CapturedTraffic {
+            ts: now_ts,
+            host: cur_url.host_str().unwrap_or("").to_string(),
+            method: cur_method.as_str().to_string(),
+            url: cur_url.as_str().to_string(),
+            status: code,
+            content_type: resp_ct,
+            req_head,
+            req_body: cur_body.as_deref().unwrap_or("").as_bytes().to_vec(),
+            resp_head: hdrs.clone(),
+            resp_body: buf.clone(),
+        };
+        let traffic_id = ctx
+            .storage
+            .insert_traffic_batch(&[captured])
+            .ok()
+            .and_then(|ids| ids.into_iter().next());
+        let resp_blob_hex = traffic_id
+            .and_then(|tid| ctx.storage.get_traffic_detail(tid).ok().flatten())
+            .and_then(|d| d.resp_blob_hex);
+
+        let full_text = String::from_utf8_lossy(&buf);
+        let total_chars_bytes = full_text.len();
+        let slice_start = if offset >= total_chars_bytes {
+            total_chars_bytes
+        } else {
+            let mut s = offset;
+            while s > 0 && !full_text.is_char_boundary(s) {
+                s -= 1;
+            }
+            s
+        };
+        let sliced = truncate_utf8(&full_text[slice_start..], max_bytes);
+        let returned_bytes = sliced.len();
+        let has_more = slice_start + returned_bytes < total_chars_bytes || capture_capped;
+        let mut out_body = sliced.to_string();
+        if has_more {
+            out_body.push_str(&format!(
+                "\n...[response body sliced at offset={slice_start}, returned={returned_bytes}, total={}; {}]",
+                buf.len(),
+                if let Some(ref hex) = resp_blob_hex {
+                    format!("use web_fetch(offset={}) or traffic_blob(hash_hex=\"{hex}\")", slice_start + returned_bytes)
+                } else {
+                    format!("use web_fetch(offset={}) to read remaining", slice_start + returned_bytes)
+                }
+            ));
+        }
+
+        let meta_line = format!(
+            "[traffic_id={} total_bytes={} offset={} returned_bytes={} truncated={}{}]",
+            traffic_id.map(|id| id.to_string()).unwrap_or_else(|| "none".into()),
+            buf.len(),
+            slice_start,
+            returned_bytes,
+            has_more,
+            resp_blob_hex
+                .as_deref()
+                .map(|h| format!(" resp_blob_hex={h}"))
+                .unwrap_or_default()
+        );
+        return (format!("HTTP {code}\n{meta_line}\n{hdrs}\n{out_body}"), code >= 500);
     }
     ("too many redirects".into(), true)
+}
+
+fn extract_repo_hint_from_url(url: &str) -> Option<String> {
+    for prefix in [
+        "https://raw.githubusercontent.com/",
+        "https://github.com/",
+        "https://gitlab.com/",
+    ] {
+        if let Some(rest) = url.strip_prefix(prefix) {
+            let parts: Vec<&str> = rest.split('/').collect();
+            if parts.len() >= 2 {
+                return Some(format!("{}/{}", parts[0], parts[1]));
+            }
+        }
+    }
+    None
+}
+
+fn exec_lookup_secret_provenance(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(secret) = input
+        .get("secret")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| s.len() >= 6)
+    else {
+        return ("missing or too short secret (>= 6 chars required)".into(), true);
+    };
+    let lim = input
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(15)
+        .clamp(1, 50) as usize;
+    let secret_low = secret.to_ascii_lowercase();
+
+    let findings: Vec<Value> = ctx
+        .storage
+        .search_findings(None, None, Some(secret), None, lim)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| {
+            json!({
+                "id": f.id,
+                "task_id": f.task_id,
+                "title": f.title,
+                "liveness": f.liveness,
+                "value_tier": f.value_tier,
+                "proof_traffic_id": f.proof_traffic_id,
+                "evidence_preview": truncate_utf8(&f.evidence.to_string(), 500),
+            })
+        })
+        .collect();
+
+    let summaries = ctx
+        .storage
+        .list_traffic(&TrafficFilter {
+            query: Some(secret.to_string()),
+            limit: Some(lim),
+            ..Default::default()
+        })
+        .unwrap_or_default();
+
+    let mut traffic_hits = Vec::new();
+    for sum in summaries {
+        let Ok(Some(det)) = ctx.storage.get_traffic_detail(sum.id) else {
+            continue;
+        };
+        let mut line_hits = Vec::new();
+        for (source_part, body) in [("resp_body", &det.resp_body), ("req_body", &det.req_body)] {
+            for (idx, line) in body.lines().enumerate() {
+                if line.contains(secret) || line.to_ascii_lowercase().contains(&secret_low) {
+                    line_hits.push(json!({
+                        "part": source_part,
+                        "line": idx + 1,
+                        "snippet": truncate_utf8(line.trim(), 220),
+                    }));
+                    if line_hits.len() >= 3 {
+                        break;
+                    }
+                }
+            }
+            if line_hits.len() >= 3 {
+                break;
+            }
+        }
+        let mut repo_hint = extract_repo_hint_from_url(&det.url);
+        if repo_hint.is_none()
+            && let Ok(j) = serde_json::from_str::<Value>(&det.resp_body)
+            && let Some(hits) = j.pointer("/hits/hits").and_then(|v| v.as_array())
+        {
+            for h in hits {
+                let raw_str = h.to_string();
+                if raw_str.contains(secret) || raw_str.to_ascii_lowercase().contains(&secret_low) {
+                    let repo = h.pointer("/repo/raw").and_then(|v| v.as_str()).unwrap_or("");
+                    let path = h.pointer("/path/raw").and_then(|v| v.as_str()).unwrap_or("");
+                    if !repo.is_empty() {
+                        repo_hint = Some(if path.is_empty() {
+                            repo.to_string()
+                        } else {
+                            format!("{repo}:{path}")
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        traffic_hits.push(json!({
+            "traffic_id": det.id,
+            "method": det.method,
+            "url": det.url,
+            "status": det.status,
+            "repo_hint": repo_hint,
+            "line_hits": line_hits,
+            "resp_blob_hex": det.resp_blob_hex,
+        }));
+    }
+
+    (
+        serde_json::to_string(&json!({
+            "secret_query": secret,
+            "finding_count": findings.len(),
+            "traffic_count": traffic_hits.len(),
+            "findings": findings,
+            "traffic_hits": traffic_hits,
+        }))
+        .unwrap_or_default(),
+        false,
+    )
+}
+
+fn url_encode_query_val(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'*' | b'/' | b':') {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+async fn exec_wayback_cdx(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(url_pattern) = input
+        .get("url_pattern")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return ("missing url_pattern".into(), true);
+    };
+    let host_check_url = if url_pattern.starts_with("http://") || url_pattern.starts_with("https://") {
+        url_pattern.to_string()
+    } else {
+        format!("https://{url_pattern}")
+    };
+    if let Ok(parsed) = reqwest::Url::parse(&host_check_url)
+        && let Some(host) = parsed.host_str()
+        && let Some(hit) = ctx.storage.blacklist_index().check_target(host, Some(&host_check_url))
+    {
+        return (
+            format!("Blocked by Safeguard Asset Blacklist ({}): {}", hit.name, hit.pattern),
+            true,
+        );
+    }
+    let lim = input
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(30)
+        .clamp(1, 100);
+    let mut cdx_url = format!(
+        "https://web.archive.org/cdx/search/cdx?url={}&output=json&collapse=urlkey&limit={lim}",
+        url_encode_query_val(url_pattern)
+    );
+    if let Some(st) = input
+        .get("filter_status")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        cdx_url.push_str(&format!("&filter=statuscode:{}", url_encode_query_val(st)));
+    }
+    let resp = match ctx
+        .http_client
+        .get(&cdx_url)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return (format!("wayback cdx request failed: {e}"), true),
+    };
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    if status >= 400 {
+        return (
+            format!("wayback cdx returned HTTP {status}: {}", truncate_utf8(&body, 400)),
+            true,
+        );
+    }
+    let rows: Vec<Vec<String>> = match serde_json::from_str(&body) {
+        Ok(r) => r,
+        Err(e) => return (format!("parse wayback cdx JSON failed: {e}"), true),
+    };
+    let mut snapshots = Vec::new();
+    for row in rows.into_iter().skip(1) {
+        if row.len() >= 5 {
+            let ts = &row[1];
+            let orig = &row[2];
+            let mime = &row[3];
+            let sc = &row[4];
+            snapshots.push(json!({
+                "timestamp": ts,
+                "original_url": orig,
+                "mime_type": mime,
+                "status_code": sc,
+                "raw_snapshot_url": format!("https://web.archive.org/web/{ts}id_/{orig}"),
+            }));
+        }
+    }
+    (
+        serde_json::to_string(&json!({
+            "count": snapshots.len(),
+            "snapshots": snapshots,
+        }))
+        .unwrap_or_default(),
+        false,
+    )
+}
+
+fn exec_compute_totp(input: &Value) -> (String, bool) {
+    let Some(seed) = input.get("seed").and_then(|v| v.as_str()) else {
+        return ("missing seed".into(), true);
+    };
+    let ts = input.get("timestamp_secs").and_then(|v| v.as_u64());
+    let period = input.get("period").and_then(|v| v.as_u64()).unwrap_or(30);
+    let digits = input.get("digits").and_then(|v| v.as_u64()).unwrap_or(6) as u32;
+    match safeguard_verifier::crypto_primitives::compute_totp_rfc6238(seed, ts, period, digits) {
+        Ok(res) => (
+            serde_json::to_string(&json!({
+                "valid": true,
+                "code": res.code,
+                "next_code": res.next_code,
+                "seconds_remaining": res.seconds_remaining,
+                "seed_bits": res.seed_bits,
+            }))
+            .unwrap_or_default(),
+            false,
+        ),
+        Err(e) => (
+            serde_json::to_string(&json!({ "valid": false, "error": e })).unwrap_or_default(),
+            true,
+        ),
+    }
 }
 
 async fn exec_tcp_probe(ctx: &ToolContext, input: &Value) -> (String, bool) {
@@ -1148,10 +1641,18 @@ fn exec_traffic_blob(ctx: &ToolContext, input: &Value) -> (String, bool) {
     match ctx.storage.read_traffic_blob_slice(hex, offset, limit) {
         Ok((chunk, total, has_more)) => (json!({"chunk": chunk, "total_bytes": total, "has_more": has_more}).to_string(), false),
         Err(e) => {
+            let is_hex64 = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit());
             if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_digit()) {
                 (
                     format!(
-                        "{e}（提示：hash_hex 必须是 traffic_get 返回的 64 位十六进制 req_body_blob / resp_body_blob 哈希，而非数字流量 ID；请先调用 traffic_get(id={hex})）"
+                        "{e}（提示：hash_hex 必须是 traffic_get / web_fetch 返回的 64 位十六进制 req_blob_hex / resp_blob_hex 哈希，而非数字流量 ID；请先调用 traffic_get(id={hex})）"
+                    ),
+                    true,
+                )
+            } else if !is_hex64 {
+                (
+                    format!(
+                        "{e}（提示：hash_hex 必须是 64 位十六进制 SHA/BLAKE 摘要，不要传入 HTTP ETag 头。请直接从 web_fetch 元数据行 [resp_blob_hex=...] 或 traffic_get 返回值取 resp_blob_hex，或用 web_fetch(offset=...) 分页读取）"
                     ),
                     true,
                 )
@@ -2418,8 +2919,17 @@ async fn exec_custom_tool_record(
     }
 
     let t0 = std::time::Instant::now();
-    let (out, is_err) =
-        run_shell_cmd(ctx, &cmd, tool.timeout_seconds.clamp(1, 600) as u64, &envs).await;
+    let base_timeout = tool.timeout_seconds.clamp(1, 600) as u64;
+    let eff_timeout_secs = if base_timeout <= 30
+        && (tool.script_body.contains("sleep ")
+            || tool.script_body.contains("r.jina.ai")
+            || tool.script_body.contains("lite.duckduckgo.com"))
+    {
+        90
+    } else {
+        base_timeout
+    };
+    let (out, is_err) = run_shell_cmd(ctx, &cmd, eff_timeout_secs, &envs).await;
     let elapsed_ms = t0.elapsed().as_millis() as i64;
     if record_stats {
         let _ = ctx.storage.record_script_run(&tool.key, !is_err, elapsed_ms);
@@ -2890,6 +3400,81 @@ fn exec_list_scripts(ctx: &ToolContext, input: &Value) -> (String, bool) {
     }
 }
 
+fn validate_reusable_script_syntax(
+    language: &str,
+    script_body: &str,
+    command_template: &str,
+) -> Result<(), String> {
+    let tpl = command_template.trim();
+    if !tpl.is_empty() && !tpl.contains("{{script}}") {
+        return Ok(());
+    }
+    if let Some(first_code) = script_body
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        && let Some(ch) = first_code.chars().next()
+        && (('\u{4e00}'..='\u{9fff}').contains(&ch) || ('\u{2460}'..='\u{2473}').contains(&ch))
+    {
+        return Err(
+            "script_body 首行是中文说明而非可执行代码；纯方法论/排查清单请调用 save_skill 保存为 Skill 手册。".into(),
+        );
+    }
+
+    let is_py = crate::evolution::is_python_script(language, script_body);
+    let ext = if is_py { "py" } else { "sh" };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let chk_dir = std::env::temp_dir().join(format!("sg_syn_{}_{}", std::process::id(), nanos));
+    if std::fs::create_dir_all(&chk_dir).is_err() {
+        return Ok(());
+    }
+    let chk_file = chk_dir.join(format!("check.{ext}"));
+    if std::fs::write(&chk_file, script_body).is_err() {
+        let _ = std::fs::remove_dir_all(&chk_dir);
+        return Ok(());
+    }
+
+    let out_res = if is_py {
+        std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)",
+                &chk_file.display().to_string(),
+                &chk_dir.join("out.pyc").display().to_string(),
+            ])
+            .output()
+    } else if language.trim().eq_ignore_ascii_case("sh") {
+        std::process::Command::new("sh")
+            .arg("-n")
+            .arg(&chk_file)
+            .output()
+    } else {
+        std::process::Command::new("bash")
+            .arg("-n")
+            .arg(&chk_file)
+            .output()
+    };
+    let _ = std::fs::remove_dir_all(&chk_dir);
+
+    if let Ok(output) = out_res
+        && !output.status.success()
+    {
+        let err_msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!(
+            "【脚本语法校验失败】{}；请修复语法后再调用 save_reusable_script，或改用 save_skill 保存方法论文档。",
+            if err_msg.is_empty() {
+                "syntax check failed".to_string()
+            } else {
+                truncate_utf8(&err_msg, 300).to_string()
+            }
+        ));
+    }
+    Ok(())
+}
+
 fn exec_save_reusable_script(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let Some(raw_key) = input.get("key").and_then(|v| v.as_str()) else {
         return ("missing key".into(), true);
@@ -2911,11 +3496,19 @@ fn exec_save_reusable_script(ctx: &ToolContext, input: &Value) -> (String, bool)
         .and_then(|v| v.as_str())
         .unwrap_or("{{script}}")
         .to_string();
+    let language = input
+        .get("language")
+        .and_then(|v| v.as_str())
+        .unwrap_or("bash")
+        .to_string();
     if crate::capabilities::is_placeholder_script_body(&script_body, &command_template) {
         return (
             "【拒绝保存占位脚本】script_body 必须包含实际可执行命令或代码，不能仅写注释或 echo 占位提示；若沉淀方法论/排查流程请调用 save_skill 保存为 Skill 手册。".into(),
             true,
         );
+    }
+    if let Err(msg) = validate_reusable_script_syntax(&language, &script_body, &command_template) {
+        return (msg, true);
     }
     let tags: Vec<String> = input
         .get("tags")
@@ -2945,18 +3538,14 @@ fn exec_save_reusable_script(ctx: &ToolContext, input: &Value) -> (String, bool)
         timeout_seconds: input
             .get("timeout_seconds")
             .and_then(|v| v.as_i64())
-            .unwrap_or(45)
+            .unwrap_or(90)
             .clamp(1, 600) as i32,
         category: input
             .get("category")
             .and_then(|v| v.as_str())
             .unwrap_or("general")
             .to_string(),
-        language: input
-            .get("language")
-            .and_then(|v| v.as_str())
-            .unwrap_or("bash")
-            .to_string(),
+        language,
         script_body,
         tags,
         source: "agent".into(),
@@ -4183,6 +4772,74 @@ mod tests {
         .await;
         assert!(!err2, "exec legacy double prefix failed: {out2}");
         assert!(out2.contains("ARG1=alpha|ARG2=beta"), "out2={out2}");
+
+        // Syntax gate rejects Chinese prose playbooks and invalid bash/python syntax, accepts valid scripts
+        assert!(
+            validate_reusable_script_syntax("bash", "① 第一步先跑 web_fetch", "{{script}}").is_err()
+        );
+        assert!(
+            validate_reusable_script_syntax("bash", "#!/bin/bash\nif [; then\necho bad", "{{script}}")
+                .is_err()
+        );
+        assert!(
+            validate_reusable_script_syntax("bash", "#!/bin/bash\necho \"$1\"", "{{script}}").is_ok()
+        );
+        assert!(
+            validate_reusable_script_syntax("python", "import json\nprint(json.dumps({'ok': True}))", "{{script}}")
+                .is_ok()
+        );
+
+        // compute_totp returns valid 6/8-digit RFC 6238 code
+        let (totp_out, totp_err) = exec_compute_totp(&json!({
+            "seed": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+            "timestamp_secs": 59,
+            "period": 30,
+            "digits": 8
+        }));
+        assert!(!totp_err, "totp_out={totp_out}");
+        let totp_val: Value = serde_json::from_str(&totp_out).unwrap();
+        assert_eq!(totp_val["code"], "94287082");
+
+        // lookup_secret_provenance resolves recorded traffic URL, repo_hint & 1-based line number
+        storage
+            .insert_traffic_batch(&[CapturedTraffic {
+                ts: 1700000123,
+                host: "raw.githubusercontent.com".into(),
+                method: "GET".into(),
+                url: "https://raw.githubusercontent.com/AcmeOrg/demo-repo/main/.env".into(),
+                status: 200,
+                content_type: "text/plain".into(),
+                req_head: String::new(),
+                req_body: Vec::new(),
+                resp_head: String::new(),
+                resp_body: b"FOO=bar\nOPENAI_KEY=sk-proj-ProvTraceSecretKey998877\n".to_vec(),
+            }])
+            .unwrap();
+        let (prov_out, prov_err) = exec_lookup_secret_provenance(
+            &ctx_arc,
+            &json!({ "secret": "sk-proj-ProvTraceSecretKey998877" }),
+        );
+        assert!(!prov_err, "prov_out={prov_out}");
+        let prov_val: Value = serde_json::from_str(&prov_out).unwrap();
+        assert_eq!(prov_val["traffic_hits"][0]["repo_hint"], "AcmeOrg/demo-repo");
+        assert_eq!(prov_val["traffic_hits"][0]["line_hits"][0]["line"], 2);
+
+        // Readonly credential verify & archive hosts exempt even without retest_id
+        assert!(readonly_verify_or_archive_exempt_from_task_scope(
+            &reqwest::Method::GET,
+            "identitytoolkit.googleapis.com",
+            &public_ips
+        ));
+        assert!(readonly_verify_or_archive_exempt_from_task_scope(
+            &reqwest::Method::GET,
+            "web.archive.org",
+            &public_ips
+        ));
+        assert!(!readonly_verify_or_archive_exempt_from_task_scope(
+            &reqwest::Method::POST,
+            "web.archive.org",
+            &public_ips
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -349,13 +349,9 @@ export function CommandCenterPage({
         const matched = missionTasks.find((t) => t.id === tid);
         selectTask(tid, matched?.status);
       }
-      if (rawTab === "all" || rawTab === "swarm") {
+      if (rawTab === "all" || rawTab === "swarm" || rawTab === "stream") {
         setFeedTab("swarm");
-      } else if (
-        rawTab === "chat" ||
-        rawTab === "loot" ||
-        rawTab === "stream"
-      ) {
+      } else if (rawTab === "chat" || rawTab === "loot") {
         setFeedTab(rawTab);
       }
       return;
@@ -1119,13 +1115,6 @@ export function CommandCenterPage({
           onInspectWorker={handleInspectWorker}
           onInspectNode={handleInspectNode}
           onOpenGoals={() => setPeekDrawer({ mode: "goals" })}
-          selectedInspectNodeId={
-            peekDrawer?.mode === "node"
-              ? peekDrawer.nodeId
-              : peekDrawer?.mode === "worker"
-              ? peekDrawer.intentId
-              : null
-          }
           onTargetWorker={handleTargetWorker}
           onAttachContext={handleAttachContext}
           onRerunBlockedIntents={() => void actions.handleRerunBlockedIntents()}

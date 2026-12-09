@@ -1591,16 +1591,20 @@ dependencies = [
 name = "safeguard-verifier"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "dashmap",
+ "hmac",
  "regex",
  "reqwest",
+ "ring",
  "safeguard-core",
  "safeguard-guard",
  "safeguard-storage",
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",

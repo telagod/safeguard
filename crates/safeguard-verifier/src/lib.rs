@@ -1,4 +1,5 @@
 pub mod builtins;
+pub mod crypto_primitives;
 pub mod dispatcher;
 pub mod gate1;
 pub mod yaml_engine;

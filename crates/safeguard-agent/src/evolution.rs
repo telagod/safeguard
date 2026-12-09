@@ -338,6 +338,7 @@ fn collect_deterministic_fallback_candidates(
     scripts: &[safeguard_storage::orchestration_ext::CustomTool],
     missing_skills: &[safeguard_storage::orchestration_ext::MissingSkillRow],
     existing_skill_names: &HashSet<String>,
+    already_improved_scripts: &HashSet<String>,
     task_id: Option<i64>,
 ) -> Vec<(NewEvolutionProposal, Option<i64>)> {
     let mut candidates = Vec::new();
@@ -347,6 +348,37 @@ fn collect_deterministic_fallback_candidates(
             && let Some(script_key) = st.tool.strip_prefix("custom__")
             && let Some(cur) = scripts.iter().find(|s| s.key == script_key)
         {
+            if already_improved_scripts.contains(script_key) {
+                if cur.use_count >= 8 && cur.success_count * 5 < cur.use_count {
+                    candidates.push((
+                        NewEvolutionProposal {
+                            kind: "script_prune".into(),
+                            target_key: script_key.to_string(),
+                            title: format!("清理持续高失败率脚本 `{script_key}`"),
+                            rationale: format!(
+                                "脚本 `{script_key}` 此前已做过加固仍持续高失败（{} 次调用仅 {} 次成功），继续保留只会消耗预算与工具检索槽位，建议剪除。",
+                                cur.use_count, cur.success_count
+                            ),
+                            evidence: json!({
+                                "use_count": cur.use_count,
+                                "success_count": cur.success_count,
+                                "total_recent": st.total_calls,
+                                "errors_recent": st.error_calls
+                            }),
+                            before_text: if cur.script_body.is_empty() {
+                                cur.command_template.clone()
+                            } else {
+                                cur.script_body.clone()
+                            },
+                            after_text: String::new(),
+                            payload: json!({ "key": script_key }),
+                            source_task_id: task_id,
+                        },
+                        None,
+                    ));
+                }
+                continue;
+            }
             let improved_body = if cur.script_body.trim().is_empty() {
                 format!("set -euo pipefail\n{}", cur.command_template)
             } else if let Some(hardened) = harden_shell_script(&cur.script_body, &cur.language) {
@@ -437,6 +469,13 @@ pub async fn analyze_and_propose_report(
         .into_iter()
         .map(|p| (p.kind, p.target_key))
         .collect();
+    let already_improved_scripts: HashSet<String> = storage
+        .list_evolution_proposals(Some("applied"), 200)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.kind == "script_improve")
+        .map(|p| p.target_key)
+        .collect();
 
     let mut candidates: Vec<(NewEvolutionProposal, Option<i64>)> = Vec::new();
     let mut llm_error: Option<String> = None;
@@ -484,6 +523,7 @@ pub async fn analyze_and_propose_report(
                     &scripts,
                     &missing_skills,
                     &existing_skill_names,
+                    &already_improved_scripts,
                     task_id,
                 ));
             }
@@ -494,6 +534,7 @@ pub async fn analyze_and_propose_report(
             &scripts,
             &missing_skills,
             &existing_skill_names,
+            &already_improved_scripts,
             task_id,
         ));
     }

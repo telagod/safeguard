@@ -1,21 +1,11 @@
 import { memo } from "react";
-import {
-  BarChart3,
-  GitFork,
-  LayoutGrid,
-  Pause,
-  Play,
-  Sparkles,
-} from "lucide-react";
+import { Pause, Play, Sparkles } from "lucide-react";
 import { MissionFeedTab } from "../../features/command/timelineModel";
-import { MissionAllViewMode } from "../../stores/commandStore";
 import { SegmentedControl } from "../ui/SegmentedControl";
 
 export const CommandSubBar = memo(function CommandSubBar({
   feedTab,
   onTabChange,
-  allViewMode,
-  onAllViewModeChange,
   messagesCount,
   interventionCount,
   totalFindingCount,
@@ -27,8 +17,6 @@ export const CommandSubBar = memo(function CommandSubBar({
 }: {
   feedTab: MissionFeedTab;
   onTabChange: (tab: MissionFeedTab) => void;
-  allViewMode: MissionAllViewMode;
-  onAllViewModeChange: (mode: MissionAllViewMode) => void;
   messagesCount: number;
   interventionCount: number;
   totalFindingCount: number;
@@ -48,7 +36,7 @@ export const CommandSubBar = memo(function CommandSubBar({
           onChange={onTabChange}
           ariaLabel="任务视图切换"
           options={[
-            { value: "swarm", label: "蜂群编排" },
+            { value: "swarm", label: "执行动态", count: activitiesCount },
             {
               value: "chat",
               label: "指挥对话",
@@ -57,42 +45,12 @@ export const CommandSubBar = memo(function CommandSubBar({
                   ? messagesCount + interventionCount
                   : messagesCount,
             },
-            { value: "loot", label: "战果漏斗", count: totalFindingCount },
-            { value: "stream", label: "原始流", count: activitiesCount },
+            { value: "loot", label: "战果简报", count: totalFindingCount },
           ]}
         />
 
         <div className="flex items-center gap-1.5 shrink-0">
           {feedTab === "swarm" && (
-            <SegmentedControl
-              size="xs"
-              value={allViewMode}
-              onChange={onAllViewModeChange}
-              ariaLabel="蜂群视图模式"
-              options={[
-                {
-                  value: "waterfall",
-                  label: "时序瀑布",
-                  icon: <BarChart3 className="w-3 h-3" />,
-                  title: "同时间轴多智能体并行甘特图，展示 Intent Epoch 与工具耗时",
-                },
-                {
-                  value: "graph",
-                  label: "因果图谱",
-                  icon: <GitFork className="w-3 h-3" />,
-                  title: "Goal → Intent → Fact → Finding 分层有向无环拓扑图",
-                },
-                {
-                  value: "lanes",
-                  label: "职责泳道",
-                  icon: <LayoutGrid className="w-3 h-3" />,
-                  title: "按物理槽位与意图周期聚合各 Agent 执行明细",
-                },
-              ]}
-            />
-          )}
-
-          {feedTab === "stream" && (
             <button
               type="button"
               onClick={onToggleStreamPaused}
@@ -110,7 +68,7 @@ export const CommandSubBar = memo(function CommandSubBar({
               ) : (
                 <>
                   <Pause className="w-3 h-3" />
-                  <span>暂停滚屏</span>
+                  <span>暂停实时</span>
                 </>
               )}
             </button>

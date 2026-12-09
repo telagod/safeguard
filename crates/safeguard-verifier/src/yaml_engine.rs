@@ -253,6 +253,46 @@ struct StepResult {
     status: u16,
     body: String,
     headers: HashMap<String, String>,
+    network_error: bool,
+}
+
+/// Detect CAPTCHA / anti-bot / WAF human-verification challenges without attempting any bypass.
+pub fn detect_captcha_or_waf_challenge(
+    status: u16,
+    body: &str,
+    headers: &HashMap<String, String>,
+) -> Option<&'static str> {
+    if !matches!(status, 202 | 403 | 405 | 429 | 503) {
+        return None;
+    }
+    if let Some(act) = headers.get("x-amzn-waf-action") {
+        let low = act.to_ascii_lowercase();
+        if low.contains("captcha") || low.contains("challenge") {
+            return Some("aws_waf_captcha");
+        }
+    }
+    if let Some(cf) = headers.get("cf-mitigated")
+        && cf.to_ascii_lowercase().contains("challenge")
+    {
+        return Some("cloudflare_turnstile_challenge");
+    }
+    let body_low = body.to_ascii_lowercase();
+    if body_low.contains("awswaf-captcha") || body_low.contains("captcha.awswaf.com") {
+        return Some("aws_waf_captcha");
+    }
+    if body_low.contains("challenges.cloudflare.com/turnstile")
+        || body_low.contains("just a moment")
+            && (body_low.contains("cf-chl") || body_low.contains("cloudflare"))
+    {
+        return Some("cloudflare_turnstile_challenge");
+    }
+    if body_low.contains("g-recaptcha") || body_low.contains("google.com/recaptcha") {
+        return Some("recaptcha_challenge");
+    }
+    if body_low.contains("hcaptcha.com/1/api.js") {
+        return Some("hcaptcha_challenge");
+    }
+    None
 }
 
 fn render_template(tpl: &str, vars: &HashMap<String, String>) -> String {
@@ -609,6 +649,7 @@ fn resolve_string_operand(
             return match parts.get(1).copied() {
                 Some("body") => sr.body.clone(),
                 Some("status") => sr.status.to_string(),
+                Some("network_error") => sr.network_error.to_string(),
                 Some("header") => parts
                     .get(2)
                     .and_then(|h| sr.headers.get(&h.to_ascii_lowercase()))
@@ -649,6 +690,7 @@ fn resolve_value_operand(
         return match parts.get(1).copied() {
             Some("status") => EvalVal::Num(sr.status as f64),
             Some("body") => EvalVal::Str(sr.body.clone()),
+            Some("network_error") => EvalVal::Str(sr.network_error.to_string()),
             Some("header") => parts
                 .get(2)
                 .and_then(|h| sr.headers.get(&h.to_ascii_lowercase()))
@@ -716,12 +758,24 @@ pub async fn run_yaml_verifier(
     if let Some(ref h) = ctx.target_host {
         vars.insert("host".into(), h.clone());
     }
+    if let Some(seed) = crate::crypto_primitives::extract_totp_seed_from_text(&ctx.raw_text)
+        .or_else(|| {
+            ctx.secret
+                .as_deref()
+                .filter(|s| s.to_ascii_lowercase().starts_with("otpauth://"))
+                .map(str::to_string)
+        })
+        && let Ok(totp) = crate::crypto_primitives::compute_totp_rfc6238(&seed, None, 30, 6)
+    {
+        vars.insert("totp_code".into(), totp.code);
+    }
 
     let mut step_results: HashMap<String, StepResult> = HashMap::new();
     let mut extracted: HashMap<String, serde_json::Value> = HashMap::new();
     let mut steps_log = Vec::new();
     let mut proof_traffic_id: Option<i64> = None;
     let mut any_http_ok = false;
+    let mut captcha_challenge: Option<&'static str> = None;
 
     for step in &spec.steps {
         let url = render_template(&step.url, &vars);
@@ -800,12 +854,16 @@ pub async fn run_yaml_verifier(
                     "status": status,
                     "traffic_id": tid,
                 }));
+                if captcha_challenge.is_none() {
+                    captcha_challenge = detect_captcha_or_waf_challenge(status, &body, &resp_headers);
+                }
                 step_results.insert(
                     step.id.clone(),
                     StepResult {
                         status,
                         body,
                         headers: resp_headers,
+                        network_error: false,
                     },
                 );
             }
@@ -816,6 +874,15 @@ pub async fn run_yaml_verifier(
                     "url": url,
                     "error": err,
                 }));
+                step_results.insert(
+                    step.id.clone(),
+                    StepResult {
+                        status: 0,
+                        body: err,
+                        headers: HashMap::new(),
+                        network_error: true,
+                    },
+                );
             }
         }
     }
@@ -852,6 +919,28 @@ pub async fn run_yaml_verifier(
                 steps_log,
             };
         }
+    }
+
+    if let Some(kind) = captcha_challenge {
+        if let Some(m) = valuation.as_object_mut() {
+            m.insert("gated_by_captcha".into(), serde_json::json!(true));
+            m.insert("challenge_kind".into(), serde_json::json!(kind));
+        }
+        return VerificationOutcome {
+            matched: true,
+            verifier_id: spec.id.clone(),
+            domain: spec.domain.clone(),
+            liveness: FindingLiveness::Unverified,
+            value_tier: ValueTier::P2,
+            summary: format!(
+                "{} gated by anti-bot/CAPTCHA challenge ({kind}); halted for human review",
+                spec.name
+            ),
+            valuation,
+            proof_traffic_id,
+            latency_ms,
+            steps_log,
+        };
     }
 
     VerificationOutcome {
@@ -904,5 +993,25 @@ mod tests {
         assert!(!masked.contains("FullPlainSecretKey"));
         assert!(masked.contains("X-Api-Key: 密钥测试-非ASCI...1234"));
         assert!(masked.contains("Api-Key: ***"));
+    }
+
+    #[test]
+    fn detects_captcha_and_waf_challenge_headers_and_bodies() {
+        let mut h_waf = HashMap::new();
+        h_waf.insert("x-amzn-waf-action".into(), "captcha".into());
+        assert_eq!(
+            detect_captcha_or_waf_challenge(405, "", &h_waf),
+            Some("aws_waf_captcha")
+        );
+        let mut h_cf = HashMap::new();
+        h_cf.insert("cf-mitigated".into(), "challenge".into());
+        assert_eq!(
+            detect_captcha_or_waf_challenge(403, "Just a moment...", &h_cf),
+            Some("cloudflare_turnstile_challenge")
+        );
+        assert_eq!(
+            detect_captcha_or_waf_challenge(200, "awswaf-captcha", &HashMap::new()),
+            None
+        );
     }
 }

@@ -17,7 +17,7 @@ import {
   WorkerTelemetrySummary,
 } from "../../types";
 
-export type MissionFeedTab = "swarm" | "chat" | "loot" | "stream";
+export type MissionFeedTab = "swarm" | "chat" | "loot";
 
 export interface LiveFindingMilestone {
   finding_id: number;
@@ -162,24 +162,33 @@ export interface WorkerLane {
   totalDurationMs: number;
 }
 
-export interface SwarmWaterfallModel {
-  minTs: number;
-  maxTs: number;
-  totalSpanSecs: number;
-  tracks: Array<{
-    slotId: string;
-    identity: ParsedWorkerIdentity;
-    lane: WorkerLane;
-    epochs: IntentEpochModel[];
-    plannerSpans: WaterfallSpanItem[];
-    steers: SteerReceiptModel[];
-    findingPins: Array<{
-      finding: Finding;
-      ts: number;
-      slotId: string;
-      nodeId: number | null;
-    }>;
-  }>;
+export type ExecutionFeedKindFilter =
+  | "all"
+  | "tools"
+  | "assistant"
+  | "verification"
+  | "steer"
+  | "error";
+
+export interface ExecutionFeedRow {
+  key: string;
+  slotId: string;
+  identity: ParsedWorkerIdentity;
+  nodeId: number | null;
+  intentSummary?: string;
+  badge: string;
+  headline: string;
+  subline: string;
+  category: Exclude<ExecutionFeedKindFilter, "all" | "error">;
+  isError: boolean;
+  inFlight: boolean;
+  ts: number;
+  durationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  callInput?: string;
+  primaryStep: TaskActivityItem;
 }
 
 export function isPlannerIdleAnomaly(act: TaskActivityItem): boolean {
@@ -948,137 +957,182 @@ export function buildWorkerLanes({
   return lanes;
 }
 
-export function buildSwarmWaterfallModel({
+function classifyFeedRowCategory(
+  primary: TaskActivityItem
+): Exclude<ExecutionFeedKindFilter, "all" | "error"> {
+  const kind = (primary.kind || "").trim();
+  const tool = (primary.tool || "").trim();
+  if (
+    kind === "verification" ||
+    tool === "run_verifier" ||
+    tool === "report_finding" ||
+    tool === "submit_retest_verdict" ||
+    tool === "update_finding_intel"
+  ) {
+    return "verification";
+  }
+  if (
+    kind === "steer_queued" ||
+    kind === "steer_applied" ||
+    kind === "operator_directive" ||
+    kind === "handoff_start" ||
+    kind === "handoff_done" ||
+    tool === "delegate_to_agent" ||
+    tool === "parallel_delegate"
+  ) {
+    return "steer";
+  }
+  if (kind === "assistant") {
+    return "assistant";
+  }
+  return "tools";
+}
+
+/** Build one clean, paired, newest-first execution stream grouped per worker slot so concurrent runs stay correlated. */
+export function buildUnifiedExecutionFeed({
   activities,
-  overview,
-  taskFindings = [],
-  agents,
+  intents = [],
+  agents = [],
   taskStatus,
   workerFilter = "all",
+  kindFilter = "all",
+  searchText = "",
 }: {
   activities: TaskActivityItem[];
-  overview?: TaskGraphOverview | null;
-  taskFindings?: Finding[];
+  intents?: ExplorationNodeItem[];
   agents?: AgentRecord[];
   taskStatus?: string;
   workerFilter?: string;
-}): SwarmWaterfallModel {
-  const intents = overview?.intents ?? [];
+  kindFilter?: ExecutionFeedKindFilter;
+  searchText?: string;
+}): ExecutionFeedRow[] {
   const intentById = new Map<number, ExplorationNodeItem>();
-  for (const it of intents) intentById.set(it.id, it);
-
   const runningWorkerSet = new Set<string>();
   for (const it of intents) {
+    intentById.set(it.id, it);
     if (it.state === "running" && it.owner) {
       runningWorkerSet.add(parseWorkerIdentity(it.owner, undefined, agents).slotId);
     }
   }
+  const isTaskRunning = taskStatus === "running" || taskStatus === "settling";
 
-  const lanes = buildWorkerLanes({
-    activities,
-    intents,
-    intentById,
-    runningWorkerSet,
-    taskStatus,
-    workerFilter,
-    overview,
-    taskFindings,
-    agents,
-  });
-
-  const chronoActs = [...activities].sort((a, b) => {
-    const ta = Number(a.created_at || 0);
-    const tb = Number(b.created_at || 0);
-    if (ta !== tb) return ta - tb;
-    return (a.id ?? 0) - (b.id ?? 0);
-  });
-  const steers = correlateSteerReceipts(chronoActs, agents);
-
-  let minTs = Infinity;
-  let maxTs = 0;
-  // Anchor the waterfall window to the actually loaded activity window + currently running intents
-  // so multi-day tasks do not stretch recent 200 events into an empty 48-hour canvas.
+  const bySlot = new Map<string, TaskActivityItem[]>();
   for (const act of activities) {
-    const t = Number(act.created_at || 0);
-    if (t > 0) {
-      if (t < minTs) minTs = t;
-      if (t > maxTs) maxTs = t;
-    }
+    const slotId = parseWorkerIdentity(act.worker || "agent", act.agent_key, agents).slotId;
+    const arr = bySlot.get(slotId);
+    if (arr) arr.push(act);
+    else bySlot.set(slotId, [act]);
   }
-  for (const it of intents) {
-    if (it.state === "running") {
-      const t = Number(it.updated_at || it.created_at || 0);
-      if (t > 0 && t < minTs) minTs = t;
-    }
-  }
-  for (const sr of steers) {
-    if (sr.ts > 0 && sr.ts >= minTs - 60) {
-      if (sr.ts < minTs) minTs = sr.ts;
-      if (sr.ts > maxTs) maxTs = sr.ts;
-    }
-  }
-  if (!Number.isFinite(minTs) || minTs === Infinity) {
-    for (const lane of lanes) {
-      if (lane.firstTs > 0 && lane.firstTs < minTs) minTs = lane.firstTs;
-      if (lane.lastTs > maxTs) maxTs = lane.lastTs;
-    }
-  }
-  for (const f of taskFindings) {
-    const t = Number(f.verified_at || f.created_at || 0);
-    if (t > 0 && Number.isFinite(minTs) && t >= minTs) {
-      if (t > maxTs) maxTs = t;
+
+  const allRows: ExecutionFeedRow[] = [];
+  for (const [slotId, slotActs] of bySlot.entries()) {
+    const chrono = [...slotActs].sort((a, b) => {
+      const ta = Number(a.created_at || 0);
+      const tb = Number(b.created_at || 0);
+      if (ta !== tb) return ta - tb;
+      return (a.id ?? 0) - (b.id ?? 0);
+    });
+    const condensed = condenseActivitySteps(chrono, slotId);
+
+    for (let idx = 0; idx < condensed.length; idx++) {
+      const step = condensed[idx];
+      if (
+        step.key.endsWith("-thinking") &&
+        !(isTaskRunning && runningWorkerSet.has(slotId))
+      ) {
+        continue;
+      }
+      const primary = step.primaryStep;
+      const key =
+        typeof primary.id === "number" ? String(primary.id) : step.key;
+      const identity = parseWorkerIdentity(
+        primary.worker || slotId,
+        step.agentKey || primary.agent_key,
+        agents
+      );
+      const nodeId = primary.node_id ?? null;
+      const intentSummary =
+        nodeId != null ? intentById.get(nodeId)?.summary : undefined;
+      const readable = formatReadableAction({
+        ...primary,
+        callInput: step.callInput,
+      });
+      const category = classifyFeedRowCategory(primary);
+      const isError = Boolean(
+        step.isError ||
+          primary.is_error ||
+          primary.kind === "error" ||
+          isPlannerIdleAnomaly(primary)
+      );
+      const inFlight = Boolean(
+        isTaskRunning &&
+          idx === condensed.length - 1 &&
+          (primary.kind === "tool_use" || primary.kind === "handoff_start")
+      );
+
+      allRows.push({
+        key,
+        slotId,
+        identity,
+        nodeId,
+        intentSummary,
+        badge: readable.badge,
+        headline: readable.headline,
+        subline: readable.subline || "",
+        category,
+        isError,
+        inFlight,
+        ts: step.ts,
+        durationMs: step.durationMs,
+        inputTokens: primary.input_tokens ?? 0,
+        outputTokens: primary.output_tokens ?? 0,
+        cacheReadTokens: primary.cache_read_tokens ?? 0,
+        callInput: step.callInput,
+        primaryStep: primary,
+      });
     }
   }
 
-  if (!Number.isFinite(minTs) || minTs === Infinity) {
-    const now = Math.floor(Date.now() / 1000);
-    minTs = now - 60;
-    maxTs = now;
-  }
-  if (maxTs <= minTs) maxTs = minTs + 5;
-
-  const tracks = lanes.map((lane) => {
-    const isPlanner = lane.worker === "planner";
-    const plannerSpans = isPlanner
-      ? lane.epochs.flatMap((ep) => ep.spans)
-      : [];
-    const trackSteers = steers.filter((sr) => sr.slotId === lane.worker);
-    const findingPins = taskFindings
-      .filter((f) => {
-        if (lane.worker === "verifier" && f.verifier_id && !f.verifier_id.startsWith("retester:")) {
-          return true;
-        }
-        if (lane.worker === "retester" && f.verifier_id?.startsWith("retester:")) {
-          return true;
-        }
-        return f.node_id != null && lane.epochs.some((ep) => ep.nodeId === f.node_id);
-      })
-      .map((f) => ({
-        finding: f,
-        ts: Number(
-          lane.worker === "verifier" || lane.worker === "retester"
-            ? f.verified_at || f.updated_at || f.created_at || maxTs
-            : f.created_at || maxTs
-        ),
-        slotId: lane.worker,
-        nodeId: f.node_id ?? null,
-      }));
-
-    return {
-      slotId: lane.worker,
-      identity: lane.identity,
-      lane,
-      epochs: lane.epochs,
-      plannerSpans,
-      steers: trackSteers,
-      findingPins,
-    };
+  allRows.sort((a, b) => {
+    if (b.ts !== a.ts) return b.ts - a.ts;
+    return (b.primaryStep.id ?? 0) - (a.primaryStep.id ?? 0);
   });
 
-  return {
-    minTs,
-    maxTs,
-    totalSpanSecs: Math.max(1, maxTs - minTs),
-    tracks,
-  };
+  const filterSlot =
+    workerFilter !== "all" && workerFilter !== "errors"
+      ? parseWorkerIdentity(workerFilter, undefined, agents).slotId
+      : "";
+  const q = searchText.trim().toLowerCase();
+
+  return allRows.filter((row) => {
+    if (workerFilter === "errors" && !row.isError) return false;
+    if (
+      filterSlot &&
+      row.slotId !== filterSlot &&
+      row.primaryStep.worker !== workerFilter
+    ) {
+      return false;
+    }
+    if (kindFilter === "error" && !row.isError) return false;
+    if (
+      kindFilter !== "all" &&
+      kindFilter !== "error" &&
+      row.category !== kindFilter
+    ) {
+      return false;
+    }
+    if (!q) return true;
+    return (
+      row.identity.displaySlot.toLowerCase().includes(q) ||
+      row.identity.personaName.toLowerCase().includes(q) ||
+      row.badge.toLowerCase().includes(q) ||
+      row.headline.toLowerCase().includes(q) ||
+      row.subline.toLowerCase().includes(q) ||
+      (row.callInput || "").toLowerCase().includes(q) ||
+      (row.primaryStep.detail || "").toLowerCase().includes(q) ||
+      (row.primaryStep.tool || "").toLowerCase().includes(q) ||
+      (row.intentSummary || "").toLowerCase().includes(q) ||
+      (row.nodeId != null && `#${row.nodeId}`.includes(q))
+    );
+  });
 }

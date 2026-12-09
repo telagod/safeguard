@@ -6,8 +6,6 @@ import { ActiveConversationRun, Conversation, LiveConvStep } from "../types";
 
 export type SidebarThreadFilter = "all" | "running" | "chat" | "task" | "archived";
 export type ComposerSendMode = "chat" | "continue";
-export type MissionAllViewMode = "waterfall" | "graph" | "lanes";
-export type SwarmViewMode = MissionAllViewMode;
 
 export interface ConvSendingMeta {
   startedAt: number;
@@ -44,7 +42,6 @@ interface CommandState {
   activeConvAgent: string;
 
   taskSendMode: ComposerSendMode;
-  allViewMode: MissionAllViewMode;
   steerTarget: SteerTargetInfo | null;
   contextRef: ComposerContextRef | null;
   workerFilter: string;
@@ -63,7 +60,6 @@ interface CommandState {
       | ((p: PeekDrawerState | null) => PeekDrawerState | null)
   ) => void;
   setFeedTab: (tab: MissionFeedTab) => void;
-  setAllViewMode: (mode: MissionAllViewMode) => void;
   setThreadSearch: (s: string) => void;
   setThreadFilter: (f: SidebarThreadFilter) => void;
   setActiveConvId: (id: number | null) => void;
@@ -102,7 +98,6 @@ export const useCommandStore = create<CommandState>((set) => ({
   activeConvAgent: "dispatcher",
 
   taskSendMode: "continue",
-  allViewMode: "waterfall",
   steerTarget: null,
   contextRef: null,
   workerFilter: "all",
@@ -131,7 +126,6 @@ export const useCommandStore = create<CommandState>((set) => ({
       peekDrawer: typeof v === "function" ? v(s.peekDrawer) : v,
     })),
   setFeedTab: (feedTab) => set({ feedTab }),
-  setAllViewMode: (allViewMode) => set({ allViewMode }),
   setThreadSearch: (threadSearch) => set({ threadSearch }),
   setThreadFilter: (threadFilter) => set({ threadFilter }),
   setActiveConvId: (activeConvId) => set({ activeConvId }),
@@ -339,7 +333,6 @@ export const useCommandStore = create<CommandState>((set) => ({
       mobileSidebarOpen: false,
       peekDrawer: null,
       feedTab: "swarm",
-      allViewMode: "waterfall",
       threadSearch: "",
       threadFilter: "all",
       selectedTaskId: null,

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { parseWorkerIdentity } from "../src/lib/format";
 import {
-  buildSwarmWaterfallModel,
   buildTimelineBlocks,
+  buildUnifiedExecutionFeed,
   buildWorkerLanes,
 } from "../src/features/command/timelineModel";
 import {
@@ -162,15 +162,6 @@ describe("timelineModel", () => {
     expect(w1.epochs.length).toBe(1);
     expect(w1.epochs[0].anchors[0].host).toBe("api.target.test");
     expect(w1.epochs[0].spans.some((s) => s.durationMs === 340)).toBe(true);
-
-    const wf = buildSwarmWaterfallModel({
-      activities: recentActivities,
-      overview,
-      agents: MOCK_AGENTS,
-      taskStatus: "running",
-    });
-    expect(wf.tracks.length).toBe(1);
-    expect(wf.tracks[0].slotId).toBe("worker-1");
   });
 
   it("correlates steer_queued and steer_applied deterministically via steer_id and applied_turn", () => {
@@ -259,111 +250,140 @@ describe("timelineModel", () => {
     expect(ms && ms.kind === "milestone" ? ms.valueTier : "").toBe("P0");
   });
 
-  it("anchors waterfall [minTs, maxTs] to loaded activities instead of 48h-old worker_summaries.first_ts", () => {
-    const oldStart = 1796650000;
-    const recentA = 1796827000;
-    const recentB = 1796827120;
-    const overview: TaskGraphOverview = {
-      task: { id: 10, max_workers: 2 },
-      round_no: 5,
-      coverage: { scoped_total: 10, tested_total: 10, coverage_pct: 100 },
-      constraints: [],
-      goals: [
-        {
-          id: 1,
-          kind: "goal",
-          state: "met",
-          priority: 100,
-          summary: "Audit",
-          owner: "planner",
-          created_at: oldStart,
-        },
-      ],
-      intents: [],
-      facts: [],
-      findings: [],
-      hints: [],
-      anchors: [],
-      worker_summaries: [
-        {
-          worker: "worker-1@api_auditor",
-          agent_key: "api_auditor",
-          step_count: 500,
-          error_count: 20,
-          input_tokens: 100_000,
-          output_tokens: 10_000,
-          cache_read_tokens: 50_000,
-          total_duration_ms: 90_000,
-          first_ts: oldStart,
-          last_ts: oldStart + 1000,
-          latest_node_id: null,
-          latest_tool: "web_fetch",
-          latest_kind: "tool_result",
-          latest_summary: "old historical step",
-          has_anomaly: false,
-        },
-        {
-          worker: "verifier",
-          agent_key: "verifier",
-          step_count: 12,
-          error_count: 0,
-          input_tokens: 4_000,
-          output_tokens: 600,
-          cache_read_tokens: 0,
-          total_duration_ms: 4_200,
-          first_ts: recentA,
-          last_ts: recentB,
-          latest_node_id: null,
-          latest_tool: "verify_secret",
-          latest_kind: "tool_result",
-          latest_summary: "verified key",
-          has_anomaly: false,
-        },
-      ],
-    };
+  it("builds a clean, paired, newest-first execution feed and filters accurately", () => {
+    const intents: ExplorationNodeItem[] = [
+      {
+        id: 201,
+        kind: "intent",
+        state: "running",
+        priority: 95,
+        summary: "Verify leaked Gemini key quota",
+        owner: "retester",
+        created_at: 2000,
+      },
+    ];
     const activities: TaskActivityItem[] = [
       {
-        id: 901,
+        id: 1,
         task_id: 10,
-        node_id: null,
-        worker: "verifier",
-        kind: "tool_use",
-        tool: "verify_secret",
-        summary: "verify key",
-        detail: "{}",
-        span_id: "v1",
-        created_at: recentA,
+        node_id: 200,
+        worker: "worker-1@api_auditor",
+        agent_key: "api_auditor",
+        kind: "assistant",
+        tool: "",
+        summary: "turn 1",
+        detail: "",
+        created_at: 2001,
       },
       {
-        id: 902,
+        id: 2,
         task_id: 10,
-        node_id: null,
+        node_id: 200,
+        worker: "worker-1@api_auditor",
+        agent_key: "api_auditor",
+        kind: "tool_use",
+        tool: "Bash",
+        summary: "run curl",
+        detail: '{"command":"curl -sS https://api.target.test/health"}',
+        span_id: "span-w1",
+        created_at: 2002,
+      },
+      {
+        id: 3,
+        task_id: 10,
+        node_id: 201,
         worker: "verifier",
+        kind: "verification",
+        tool: "run_verifier",
+        summary: "Stage 2 verified key live",
+        detail: '{"liveness":"live"}',
+        duration_ms: 180,
+        created_at: 2003,
+      },
+      {
+        id: 4,
+        task_id: 10,
+        node_id: 200,
+        worker: "worker-1@api_auditor",
+        agent_key: "api_auditor",
         kind: "tool_result",
-        tool: "verify_secret",
-        summary: "200 OK",
-        detail: "ok",
-        span_id: "v1",
-        duration_ms: 450,
-        created_at: recentB,
+        tool: "Bash",
+        summary: "HTTP 500 Internal Error",
+        detail: "500 Internal Server Error",
+        is_error: true,
+        span_id: "span-w1",
+        duration_ms: 620,
+        input_tokens: 220,
+        output_tokens: 45,
+        created_at: 2004,
+      },
+      {
+        id: 5,
+        task_id: 10,
+        node_id: 201,
+        worker: "retester",
+        kind: "tool_use",
+        tool: "web_fetch",
+        summary: "fetch quota endpoint",
+        detail: '{"url":"https://generativelanguage.googleapis.com/v1beta/models"}',
+        span_id: "span-rt",
+        created_at: 2005,
       },
     ];
 
-    const wf = buildSwarmWaterfallModel({
+    const runningFeed = buildUnifiedExecutionFeed({
       activities,
-      overview,
+      intents,
+      agents: MOCK_AGENTS,
+      taskStatus: "running",
+    });
+
+    // Empty "turn 1" stripped; w1 tool_use + tool_result paired into 1 row => 3 rows newest-first
+    expect(runningFeed.length).toBe(3);
+    expect(runningFeed.map((r) => r.key)).toEqual(["5", "4", "3"]);
+    expect(runningFeed[0].inFlight).toBe(true);
+    expect(runningFeed[1].callInput).toContain("api.target.test/health");
+    expect(runningFeed[1].durationMs).toBe(620);
+    expect(runningFeed[1].isError).toBe(true);
+    expect(runningFeed[2].category).toBe("verification");
+
+    const completedFeed = buildUnifiedExecutionFeed({
+      activities,
+      intents,
       agents: MOCK_AGENTS,
       taskStatus: "completed",
     });
+    expect(completedFeed[0].inFlight).toBe(false);
 
-    expect(wf.minTs).toBeGreaterThanOrEqual(recentA - 5);
-    expect(wf.minTs).not.toBe(oldStart);
-    expect(wf.maxTs).toBeGreaterThanOrEqual(recentB);
-    const verifierTrack = wf.tracks.find((t) => t.slotId === "verifier");
-    const worker1Track = wf.tracks.find((t) => t.slotId === "worker-1");
-    expect(verifierTrack).toBeDefined();
-    expect(verifierTrack?.epochs.length).toBeGreaterThan(0);
-    expect(worker1Track).toBeDefined();
-    expect(worker1Track?.epochs.length).toBe(0);
+    const errRows = buildUnifiedExecutionFeed({
+      activities,
+      intents,
+      agents: MOCK_AGENTS,
+      taskStatus: "running",
+      kindFilter: "error",
+    });
+    expect(errRows.length).toBe(1);
+    expect(errRows[0].slotId).toBe("worker-1");
+
+    const verifRows = buildUnifiedExecutionFeed({
+      activities,
+      intents,
+      agents: MOCK_AGENTS,
+      taskStatus: "running",
+      kindFilter: "verification",
+    });
+    expect(verifRows.length).toBe(1);
+    expect(verifRows[0].slotId).toBe("verifier");
+
+    const byWorkerAndNodeSearch = buildUnifiedExecutionFeed({
+      activities,
+      intents,
+      agents: MOCK_AGENTS,
+      taskStatus: "running",
+      workerFilter: "retester",
+      searchText: "#201",
+    });
+    expect(byWorkerAndNodeSearch.length).toBe(1);
+    expect(byWorkerAndNodeSearch[0].key).toBe("5");
   });
 });

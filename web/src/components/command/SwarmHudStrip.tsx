@@ -166,7 +166,7 @@ export const SwarmHudStrip = memo(function SwarmHudStrip({
               : "bg-surface border border-hairline text-ink-secondary hover:text-ink-primary"
           }`}
         >
-          全蜂群 ({workerLanes.length})
+          全选 ({workerLanes.length})
         </button>
       </div>
 
