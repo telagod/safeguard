@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use safeguard_core::skills::{SkillMeta, load_skills, normalize_domain, read_skill_body};
 use safeguard_llm::{DynProvider, LlmRequest, Message};
@@ -45,14 +46,14 @@ pub struct HygieneReport {
 }
 
 const YAML_VERIFIER_SCHEMA_HINT: &str = "\
-`after_text` 为 YAML 验证器时必须严格符合以下 Schema：\n\
+`after_text` 为 YAML 验证器时必须严格符合以下 Schema（【YAML 语法硬要求】所有正则表达式必须用单引号 '...' 包裹，严禁在双引号内写 \\d、\\w、\\b 等反斜杠导致 YAML 转义报错；`classify:` 为必填数组且至少包含 1 条规则）：\n\
 ```yaml\n\
 id: unique_snake_case_id\n\
 name: Human Readable Name\n\
 domain: ai-llm|cloud-iam|web-api|data-infra|net-iot|general\n\
 description: One-line summary\n\
 match:\n\
-  secret_regex: \"optional-regex\" # 或 target_regex / vuln_types / keywords\n\
+  secret_regex: 'optional-regex' # 或 target_regex / vuln_types / keywords\n\
   requires_secret: true\n\
   requires_base_url: false\n\
 steps:\n\
@@ -1014,7 +1015,7 @@ async fn try_llm_portfolio_proposals(
             .get("after_text")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let after_text = if matches!(kind, "verifier_create" | "verifier_improve") {
+        let mut after_text = if matches!(kind, "verifier_create" | "verifier_improve") {
             strip_code_fences(after_raw)
         } else {
             after_raw.trim().to_string()
@@ -1022,8 +1023,15 @@ async fn try_llm_portfolio_proposals(
         if matches!(kind, "verifier_create" | "verifier_improve")
             && let Err(e) = parse_and_validate_yaml_verifier(&after_text)
         {
-            tracing::warn!(target_key = %target_key, error = %e, "portfolio verifier YAML rejected");
-            continue;
+            if let Some(repaired) =
+                repair_portfolio_verifier_yaml(provider, &target_key, &after_text, &e).await
+            {
+                tracing::info!(target_key = %target_key, "portfolio verifier YAML auto-repaired");
+                after_text = repaired;
+            } else {
+                tracing::warn!(target_key = %target_key, error = %e, "portfolio verifier YAML rejected");
+                continue;
+            }
         }
         let source_sig_id = item.get("source_signal_id").and_then(|v| v.as_i64());
         let before_text = if matches!(kind, "skill_improve" | "skill_prune") {
@@ -1064,6 +1072,34 @@ async fn try_llm_portfolio_proposals(
         ));
     }
     Ok(out)
+}
+
+async fn repair_portfolio_verifier_yaml(
+    provider: &DynProvider,
+    target_key: &str,
+    bad_yaml: &str,
+    err_msg: &str,
+) -> Option<String> {
+    let prompt = format!(
+        "请修复下面校验失败的 Safeguard YAML 验证器定义（只输出修复后的完整纯 YAML 文本，不要输出解释或多余文本）：\n\n\
+         ## 校验报错\n{err_msg}\n\n\
+         ## 原始 YAML\n```yaml\n{bad_yaml}\n```\n\n\
+         ## 目标 Schema\n{YAML_VERIFIER_SCHEMA_HINT}"
+    );
+    let req = LlmRequest {
+        system: "你是 Safeguard YAML Verifier 语法与 Schema 修复器，仅输出严格合法的纯 YAML。".into(),
+        messages: vec![Message::user(prompt)],
+        tools: Vec::new(),
+        max_tokens: None,
+        session_id: Some(format!("evolution-yaml-repair-{target_key}")),
+    };
+    let resp = tokio::time::timeout(Duration::from_secs(45), provider.complete(&req))
+        .await
+        .ok()?
+        .ok()?;
+    let fixed = strip_code_fences(&resp.message.text());
+    parse_and_validate_yaml_verifier(&fixed).ok()?;
+    Some(fixed)
 }
 
 /// Apply multiple proposals (or all pending proposals when `ids` is empty & `all_pending == true`) in one click.
@@ -1370,7 +1406,7 @@ fn extract_json_array(raw: &str) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{harden_shell_script, is_python_script, repair_corrupted_pipefail_shebang};
+    use super::*;
 
     #[test]
     fn repairs_corrupted_pipefail_before_shebang_and_hardens_idempotently() {
@@ -1392,5 +1428,49 @@ mod tests {
 
         let sh_script = "#!/bin/sh\necho ok\n";
         assert!(harden_shell_script(sh_script, "sh").is_none());
+    }
+
+    #[tokio::test]
+    async fn repair_portfolio_verifier_yaml_recovers_invalid_escape_and_missing_classify() {
+        use futures_util::future::BoxFuture;
+        use safeguard_llm::{LlmError, LlmProvider, LlmResponse, Usage};
+
+        struct MockYamlRepairProvider {
+            fixed_yaml: String,
+            calls: std::sync::Arc<std::sync::Mutex<usize>>,
+        }
+        impl LlmProvider for MockYamlRepairProvider {
+            fn complete<'a>(
+                &'a self,
+                req: &'a LlmRequest,
+            ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    *self.calls.lock().unwrap() += 1;
+                    assert!(req.tools.is_empty());
+                    assert!(req.messages[0].text().contains("校验报错"));
+                    Ok(LlmResponse {
+                        message: Message::assistant_text(&self.fixed_yaml),
+                        usage: Usage::default(),
+                        stop_reason: "stop".into(),
+                    })
+                })
+            }
+        }
+
+        let bad_yaml = "id: demo_key\nname: Demo\ndomain: ai-llm\ndescription: d\nmatch:\n  secret_regex: \"sk-\\d+\"\nsteps:\n  - id: probe\n    method: GET\n    url: \"https://api.example.com/v1/models\"\n";
+        let err = parse_and_validate_yaml_verifier(bad_yaml).unwrap_err();
+        let valid_yaml = "```yaml\nid: demo_key\nname: Demo\ndomain: ai-llm\ndescription: d\nmatch:\n  secret_regex: 'sk-[0-9]+'\n  requires_secret: true\n  requires_base_url: false\nsteps:\n  - id: probe\n    method: GET\n    url: \"https://api.example.com/v1/models\"\n    headers:\n      Authorization: \"Bearer {{secret}}\"\n    timeout_secs: 8\nclassify:\n  - when: \"steps.probe.status == 200\"\n    liveness: live\n    value_tier: P1\n    summary: \"Live credential\"\n```".to_string();
+
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let prov: DynProvider = std::sync::Arc::new(MockYamlRepairProvider {
+            fixed_yaml: valid_yaml,
+            calls: calls.clone(),
+        });
+
+        let repaired = repair_portfolio_verifier_yaml(&prov, "demo_key", bad_yaml, &err)
+            .await
+            .expect("should repair invalid yaml");
+        assert_eq!(*calls.lock().unwrap(), 1);
+        assert!(parse_and_validate_yaml_verifier(&repaired).is_ok());
     }
 }

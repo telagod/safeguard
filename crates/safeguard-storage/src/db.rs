@@ -94,6 +94,7 @@ impl Storage {
         storage.seed_builtin_intercept_rules()?;
         storage.seed_builtin_agents()?;
         storage.seed_builtin_scripts()?;
+        storage.migrate_prefixed_custom_tools()?;
         storage.backfill_asset_categories()?;
         storage.clean_legacy_dispatcher_prompt()?;
         storage.backfill_completed_task_assets()?;

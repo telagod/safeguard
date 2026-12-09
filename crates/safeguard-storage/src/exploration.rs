@@ -2723,6 +2723,22 @@ impl Storage {
         })
     }
 
+    pub fn get_finding_by_retest_id(&self, retest_id: i64) -> Result<Option<Finding>> {
+        let fid: Option<i64> = self.with_reader(|conn| {
+            conn.query_row(
+                "SELECT finding_id FROM finding_retests WHERE id = ?1",
+                [retest_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+        })?;
+        match fid {
+            Some(id) => self.get_finding(id),
+            None => Ok(None),
+        }
+    }
+
     pub fn fail_stale_running_retests(
         &self,
         finding_ids: Option<&[i64]>,

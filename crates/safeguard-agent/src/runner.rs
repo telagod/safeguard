@@ -298,9 +298,9 @@ pub async fn run_agent_loop_with_messages(
             && allowed_tools.contains("submit_retest_verdict")
             && !pacing_warned
             && turn >= 2
-            && (opts.max_turns.saturating_sub(turn) <= 3
+            && (opts.max_turns.saturating_sub(turn) <= 4
                 || deadline.saturating_duration_since(tokio::time::Instant::now())
-                    <= Duration::from_secs(35))
+                    <= Duration::from_secs(60))
         {
             pacing_warned = true;
             messages.push(Message::user(

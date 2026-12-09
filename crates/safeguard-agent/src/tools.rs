@@ -24,7 +24,7 @@ use safeguard_storage::assets::BatchUpsertOptions;
 use safeguard_storage::funnel::{
     FindingVerificationUpdate, NewCandidateFinding, NewEvolutionSignal,
 };
-use safeguard_storage::orchestration_ext::SaveCustomTool;
+use safeguard_storage::orchestration_ext::{SaveCustomTool, normalize_custom_tool_key};
 use safeguard_storage::reports_evolution::{NewActionReport, NewEvolutionProposal};
 use safeguard_storage::traffic::TrafficFilter;
 use safeguard_verifier::{
@@ -171,8 +171,9 @@ fn append_custom_tools(storage: &Storage, defs: &mut Vec<ToolDef>) {
             }
             let schema = serde_json::from_str(&t.params_schema_json)
                 .unwrap_or_else(|_| json!({"type":"object","properties":{}}));
+            let clean_key = normalize_custom_tool_key(&t.key);
             defs.push(ToolDef {
-                name: format!("custom__{}", sanitize_mcp_part(&t.key)),
+                name: format!("custom__{}", sanitize_mcp_part(&clean_key)),
                 description: format!("[CustomTool:{}] {}", t.name, t.description),
                 parameters: schema,
             });
@@ -771,6 +772,103 @@ async fn exec_shell_close(ctx: &ToolContext, input: &Value) -> (String, bool) {
     }
 }
 
+pub(crate) fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || oct[0] == 0
+                || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_non_public_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || ((seg0 & 0xfe00) == 0xfc00)
+                || ((seg0 & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+pub(crate) fn is_known_credential_verify_host(host: &str) -> bool {
+    const KNOWN_VERIFY_DOMAINS: &[&str] = &[
+        "amazonaws.com",
+        "openai.azure.com",
+        "cognitiveservices.azure.com",
+        "googleapis.com",
+        "azure.com",
+        "microsoftonline.com",
+        "anthropic.com",
+        "openai.com",
+        "openrouter.ai",
+        "github.com",
+        "gitlab.com",
+        "huggingface.co",
+        "deepseek.com",
+        "groq.com",
+        "mistral.ai",
+        "cohere.ai",
+        "cohere.com",
+        "stripe.com",
+        "slack.com",
+        "twilio.com",
+        "sendgrid.com",
+        "cloudflare.com",
+        "firebaseio.com",
+        "firebasedatabase.app",
+    ];
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    KNOWN_VERIFY_DOMAINS.iter().any(|d| {
+        h == *d
+            || (h.len() > d.len()
+                && h.ends_with(d)
+                && h.as_bytes()[h.len() - d.len() - 1] == b'.')
+    })
+}
+
+fn retest_host_exempt_from_task_scope(
+    ctx: &ToolContext,
+    host: &str,
+    resolved_ips: &[std::net::IpAddr],
+) -> bool {
+    let Some(retest_id) = ctx.retest_id else {
+        return false;
+    };
+    if resolved_ips.is_empty() || resolved_ips.iter().any(|ip| is_non_public_ip(*ip)) {
+        return false;
+    }
+    if is_known_credential_verify_host(host) {
+        return true;
+    }
+    let host_lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host_lower.len() < 4 {
+        return false;
+    }
+    let Ok(Some(finding)) = ctx.storage.get_finding_by_retest_id(retest_id) else {
+        return false;
+    };
+    finding.title.to_ascii_lowercase().contains(&host_lower)
+        || finding.summary.to_ascii_lowercase().contains(&host_lower)
+        || finding
+            .evidence
+            .to_string()
+            .to_ascii_lowercase()
+            .contains(&host_lower)
+}
+
 async fn validate_web_target(ctx: &ToolContext, raw_url: &str) -> Result<reqwest::Url, String> {
     let parsed = reqwest::Url::parse(raw_url.trim()).map_err(|e| format!("invalid url: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -803,6 +901,7 @@ async fn validate_web_target(ctx: &ToolContext, raw_url: &str) -> Result<reqwest
     if ctx.task_id > 0
         && let Ok(scope_idx) = ctx.storage.build_task_scope_index(ctx.task_id)
         && !scope_idx.is_allowed(host, &resolved_ips)
+        && !retest_host_exempt_from_task_scope(ctx, host, &resolved_ips)
     {
         return Err(format!(
             "url host '{host}' is outside authorized task scope (task #{})",
@@ -2062,24 +2161,96 @@ pub async fn run_custom_tool_ephemeral(
 }
 
 async fn exec_custom_tool(ctx: &ToolContext, key: &str, input: &Value) -> (String, bool) {
-    let tool = match ctx.storage.get_custom_tool(key) {
-        Ok(Some(t)) => t,
-        _ => {
-            let found = ctx
-                .storage
-                .list_custom_tools()
-                .ok()
-                .and_then(|list| list.into_iter().find(|t| sanitize_mcp_part(&t.key) == key));
+    let norm_key = normalize_custom_tool_key(key);
+    let tool = match ctx
+        .storage
+        .get_custom_tool(&norm_key)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            (norm_key != key)
+                .then(|| ctx.storage.get_custom_tool(key).ok().flatten())
+                .flatten()
+        }) {
+        Some(t) => t,
+        None => {
+            let found = ctx.storage.list_custom_tools().ok().and_then(|list| {
+                list.into_iter()
+                    .find(|t| sanitize_mcp_part(&normalize_custom_tool_key(&t.key)) == norm_key)
+            });
             let Some(t) = found else {
-                return (format!("custom tool '{key}' not found"), true);
+                return (format!("custom tool '{norm_key}' not found"), true);
             };
             t
         }
     };
     if !tool.enabled {
-        return (format!("custom tool '{key}' is disabled"), true);
+        return (format!("custom tool '{}' is disabled", tool.key), true);
     }
     exec_custom_tool_record(ctx, &tool, input, true).await
+}
+
+fn push_scalar_positional_args(val: &Value, out: &mut Vec<String>) {
+    match val {
+        Value::String(s) if !s.is_empty() => out.push(s.clone()),
+        Value::Number(n) => out.push(n.to_string()),
+        Value::Bool(b) => out.push(b.to_string()),
+        Value::Array(arr) => {
+            for item in arr {
+                match item {
+                    Value::String(s) if !s.is_empty() => out.push(s.clone()),
+                    Value::Number(n) => out.push(n.to_string()),
+                    Value::Bool(b) => out.push(b.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn extract_positional_script_args(
+    params_schema_json: &str,
+    input: &Value,
+) -> Vec<String> {
+    let Some(obj) = input.as_object() else {
+        return Vec::new();
+    };
+    let schema: Value = serde_json::from_str(params_schema_json).unwrap_or(Value::Null);
+    let mut ordered: Vec<String> = Vec::new();
+    let mut push_key = |k: &str| {
+        if obj.contains_key(k) && !ordered.iter().any(|existing| existing == k) {
+            ordered.push(k.to_string());
+        }
+    };
+
+    if let Some(req) = schema.get("required").and_then(|v| v.as_array()) {
+        for item in req {
+            if let Some(k) = item.as_str() {
+                push_key(k);
+            }
+        }
+    }
+    push_key("target");
+    push_key("args");
+    if let Some(props) = schema.get("properties").and_then(|v| v.as_object()) {
+        for k in props.keys() {
+            push_key(k);
+        }
+    }
+    let mut extras: Vec<&str> = obj.keys().map(String::as_str).collect();
+    extras.sort_unstable();
+    for k in extras {
+        push_key(k);
+    }
+
+    let mut out = Vec::new();
+    for k in ordered {
+        if let Some(v) = obj.get(&k) {
+            push_scalar_positional_args(v, &mut out);
+        }
+    }
+    out
 }
 
 async fn exec_custom_tool_record(
@@ -2093,6 +2264,7 @@ async fn exec_custom_tool_record(
     } else {
         tool.command_template.clone()
     };
+    let mut any_placeholder_substituted = false;
     let mut envs = Vec::new();
     let bl = ctx.storage.blacklist_index();
     if let Some(obj) = input.as_object() {
@@ -2112,9 +2284,15 @@ async fn exec_custom_tool_record(
             }
             let quoted = shell_quote_single(&raw_val);
             // Safely replace pre-quoted placeholders (`'{{k}}'` / `"{{k}}"`) first so single-quoting never unquotes.
-            cmd = cmd.replace(&format!("'{{{{{k}}}}}'"), &quoted);
-            cmd = cmd.replace(&format!("\"{{{{{k}}}}}\""), &quoted);
-            cmd = cmd.replace(&format!("{{{{{k}}}}}"), &quoted);
+            let p1 = format!("'{{{{{k}}}}}'");
+            let p2 = format!("\"{{{{{k}}}}}\"");
+            let p3 = format!("{{{{{k}}}}}");
+            if cmd.contains(&p1) || cmd.contains(&p2) || cmd.contains(&p3) {
+                any_placeholder_substituted = true;
+            }
+            cmd = cmd.replace(&p1, &quoted);
+            cmd = cmd.replace(&p2, &quoted);
+            cmd = cmd.replace(&p3, &quoted);
             let env_k: String = k
                 .chars()
                 .map(|c| {
@@ -2158,7 +2336,7 @@ async fn exec_custom_tool_record(
         let staged_body = repaired_body.as_deref().unwrap_or(&tool.script_body);
         let is_py = crate::evolution::is_python_script(&tool.language, staged_body);
         let ext = if is_py { "py" } else { "sh" };
-        let safe_key = sanitize_mcp_part(&tool.key);
+        let safe_key = sanitize_mcp_part(&normalize_custom_tool_key(&tool.key));
         let rel = format!(".scripts/{safe_key}.{ext}");
         if let Err(e) = ws_write(&ws, &rel, staged_body) {
             return (format!("failed to stage script body: {e}"), true);
@@ -2187,11 +2365,17 @@ async fn exec_custom_tool_record(
         } else {
             "bash".to_string()
         };
-        let run_expr = format!(
+        let mut run_expr = format!(
             "{} {}",
             shell_quote_single(&runner),
             shell_quote_single(&abs.display().to_string())
         );
+        if !any_placeholder_substituted && !staged_body.contains("SG_ARG_") {
+            for arg in extract_positional_script_args(&tool.params_schema_json, input) {
+                run_expr.push(' ');
+                run_expr.push_str(&shell_quote_single(&arg));
+            }
+        }
         if cmd.contains("{{script}}") {
             cmd = cmd.replace("{{script}}", &run_expr);
         } else {
@@ -2607,9 +2791,13 @@ fn exec_list_scripts(ctx: &ToolContext, input: &Value) -> (String, bool) {
 }
 
 fn exec_save_reusable_script(ctx: &ToolContext, input: &Value) -> (String, bool) {
-    let Some(key) = input.get("key").and_then(|v| v.as_str()) else {
+    let Some(raw_key) = input.get("key").and_then(|v| v.as_str()) else {
         return ("missing key".into(), true);
     };
+    let key = normalize_custom_tool_key(raw_key);
+    if key.is_empty() {
+        return ("missing key".into(), true);
+    }
     let Some(name) = input.get("name").and_then(|v| v.as_str()) else {
         return ("missing name".into(), true);
     };
@@ -2640,7 +2828,7 @@ fn exec_save_reusable_script(ctx: &ToolContext, input: &Value) -> (String, bool)
         .unwrap_or_default();
 
     let req = SaveCustomTool {
-        key: key.to_string(),
+        key,
         name: name.to_string(),
         description: input
             .get("description")
@@ -3377,5 +3565,195 @@ async fn exec_mcp_tool(ctx: &ToolContext, full_name: &str, input: &Value) -> (St
     match client.call_tool(&srv, &real_tool, input).await {
         Ok(txt) => (txt, false),
         Err(e) => (e, true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn public_ip_and_known_credential_verify_host_rules() {
+        assert!(is_non_public_ip(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))));
+        assert!(is_non_public_ip(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))));
+        assert!(is_non_public_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1))));
+        assert!(is_non_public_ip(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))));
+        assert!(is_non_public_ip(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))));
+        assert!(!is_non_public_ip(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))));
+        assert!(!is_non_public_ip(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+        assert!(is_non_public_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(is_non_public_ip(IpAddr::V6(
+            "::ffff:127.0.0.1".parse().unwrap()
+        )));
+        assert!(is_non_public_ip(IpAddr::V6("fc00::1".parse().unwrap())));
+        assert!(!is_non_public_ip(IpAddr::V6(
+            "2606:4700:4700::1111".parse().unwrap()
+        )));
+
+        assert!(is_known_credential_verify_host(
+            "oidc.ap-northeast-2.amazonaws.com"
+        ));
+        assert!(is_known_credential_verify_host(
+            "generativelanguage.googleapis.com"
+        ));
+        assert!(is_known_credential_verify_host("openrouter.ai"));
+        assert!(!is_known_credential_verify_host("evilamazonaws.com"));
+        assert!(!is_known_credential_verify_host("evil.example.com"));
+    }
+
+    #[test]
+    fn extract_positional_script_args_orders_required_then_target_then_properties() {
+        let schema = r#"{"type":"object","required":["site"],"properties":{"site":{"type":"string"},"pattern":{"type":"string"}}}"#;
+        let args = extract_positional_script_args(
+            schema,
+            &json!({"pattern": "AIza", "site": "virustotal.com", "extra": 42}),
+        );
+        assert_eq!(args, vec!["virustotal.com", "AIza", "42"]);
+
+        let target_only = extract_positional_script_args(
+            r#"{"type":"object","properties":{"target":{"type":"string"}}}"#,
+            &json!({"target": "https://example.com"}),
+        );
+        assert_eq!(target_only, vec!["https://example.com"]);
+    }
+
+    #[tokio::test]
+    async fn retest_host_exemption_and_custom_script_positional_execution() {
+        let dir = std::env::temp_dir().join(format!(
+            "sg_tools_retest_scope_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(Storage::open(&dir, 4, 4).unwrap());
+        let guard = Arc::new(GuardEngine::new(storage.clone(), None).unwrap());
+        let task = storage
+            .create_task("Scope Test", "test", "worker", 1, &[])
+            .unwrap();
+        let (finding, _) = storage
+            .create_candidate_finding(&NewCandidateFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: None,
+                title: "Leaked EpicGames OAuth Token".into(),
+                severity: Severity::High,
+                vuln_type: "api_key_leak".into(),
+                summary: "Token targets account-public-service-prod03.ol.epicgames.com".into(),
+                evidence: json!({"url": "https://account-public-service-prod03.ol.epicgames.com/account/api/oauth/verify"}),
+                domain: "ai-llm".into(),
+                stage: FindingStage::NeedsReview,
+                liveness: FindingLiveness::Unverified,
+                value_tier: ValueTier::P1,
+                lineage: json!({}),
+            })
+            .unwrap();
+        let retest = storage.create_finding_retest(finding.id, "retest").unwrap();
+
+        let (_tx, c_rx) = watch::channel(false);
+        let mut ctx = ToolContext {
+            storage: storage.clone(),
+            guard: guard.clone(),
+            shells: Arc::new(ShellManager::new()),
+            processes: Arc::new(ProcessSupervisor::new_fallback()),
+            http_client: Client::new(),
+            task_id: task.id,
+            owner_node_id: None,
+            worker_name: "retester-1".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(Mutex::new(Vec::new())),
+            planner_wake: Arc::new(Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: Mutex::new(RunCounters::default()),
+            retest_id: Some(retest.id),
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
+            cancel_rx: c_rx.clone(),
+        };
+
+        let public_ips = vec![IpAddr::V4(Ipv4Addr::new(54, 1, 2, 3))];
+        let priv_ips = vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))];
+
+        // Known verify host & finding-referenced public host allowed during retest
+        assert!(retest_host_exempt_from_task_scope(
+            &ctx,
+            "oidc.ap-northeast-2.amazonaws.com",
+            &public_ips
+        ));
+        assert!(retest_host_exempt_from_task_scope(
+            &ctx,
+            "account-public-service-prod03.ol.epicgames.com",
+            &public_ips
+        ));
+        // Unrelated host, private/metadata IPs, empty IPs, and non-retest ctx must all stay blocked
+        assert!(!retest_host_exempt_from_task_scope(
+            &ctx,
+            "unrelated.example.com",
+            &public_ips
+        ));
+        assert!(!retest_host_exempt_from_task_scope(
+            &ctx,
+            "oidc.ap-northeast-2.amazonaws.com",
+            &priv_ips
+        ));
+        assert!(!retest_host_exempt_from_task_scope(
+            &ctx,
+            "oidc.ap-northeast-2.amazonaws.com",
+            &[]
+        ));
+        ctx.retest_id = None;
+        assert!(!retest_host_exempt_from_task_scope(
+            &ctx,
+            "oidc.ap-northeast-2.amazonaws.com",
+            &public_ips
+        ));
+
+        // Saving with custom__ prefix normalizes key & passes positional CLI args when $1 is used
+        let (save_out, save_err) = exec_save_reusable_script(
+            &ctx,
+            &json!({
+                "key": "custom__pos_echo",
+                "name": "Positional Echo",
+                "script_body": "#!/bin/bash\necho \"ARG1=$1|ARG2=$2\"",
+                "params_schema_json": r#"{"type":"object","required":["target","extra"],"properties":{"target":{"type":"string"},"extra":{"type":"string"}}}"#
+            }),
+        );
+        assert!(!save_err, "save failed: {save_out}");
+        assert!(storage.get_custom_tool("pos_echo").unwrap().is_some());
+        assert!(storage.get_custom_tool("custom__pos_echo").unwrap().is_none());
+
+        let ctx_arc = Arc::new(ctx);
+        let (out1, err1) = execute_tool(
+            &ctx_arc,
+            "custom__pos_echo",
+            &json!({"target": "hello", "extra": "world"}),
+        )
+        .await;
+        assert!(!err1, "exec custom__pos_echo failed: {out1}");
+        assert!(out1.contains("ARG1=hello|ARG2=world"), "out1={out1}");
+
+        // Legacy callers using custom__custom__pos_echo also resolve seamlessly
+        let (out2, err2) = execute_tool(
+            &ctx_arc,
+            "custom__custom__pos_echo",
+            &json!({"target": "alpha", "extra": "beta"}),
+        )
+        .await;
+        assert!(!err2, "exec legacy double prefix failed: {out2}");
+        assert!(out2.contains("ARG1=alpha|ARG2=beta"), "out2={out2}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

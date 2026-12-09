@@ -310,7 +310,7 @@ pub fn extra_platform_tool_defs() -> Vec<ToolDef> {
                 "type":"object",
                 "required":["key","name","script_body"],
                 "properties":{
-                    "key":{"type":"string"},
+                    "key":{"type":"string","description":"唯一英文 key（不要带 custom__ 前缀，系统会自动添加）"},
                     "name":{"type":"string"},
                     "description":{"type":"string"},
                     "category":{"type":"string"},
@@ -546,8 +546,9 @@ pub fn resolve_tools_for_agent(storage: &Storage, agent: &AgentRecord) -> Vec<To
             }
             let schema = serde_json::from_str(&t.params_schema_json)
                 .unwrap_or_else(|_| json!({"type":"object","properties":{}}));
+            let clean_key = safeguard_storage::orchestration_ext::normalize_custom_tool_key(&t.key);
             defs.push(ToolDef {
-                name: format!("custom__{}", sanitize_tool_part(&t.key)),
+                name: format!("custom__{}", sanitize_tool_part(&clean_key)),
                 description: format!("[复用脚本:{}] {}", t.name, t.description),
                 parameters: schema,
             });

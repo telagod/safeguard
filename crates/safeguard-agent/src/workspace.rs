@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
@@ -21,8 +22,26 @@ fn resolve_jailed(root: &Path, rel: &str, must_exist: bool) -> Result<PathBuf, S
     std::fs::create_dir_all(root).map_err(|e| format!("create workspace: {e}"))?;
     let canon_root = std::fs::canonicalize(root).map_err(|e| format!("canon root: {e}"))?;
 
+    let trimmed = rel.trim();
+    let rel_path: Cow<'_, Path> = if trimmed.is_empty() || trimmed == "/" {
+        Cow::Borrowed(Path::new(""))
+    } else {
+        let p = Path::new(trimmed);
+        if p.is_absolute() {
+            if let Ok(stripped) = p.strip_prefix(&canon_root) {
+                Cow::Borrowed(stripped)
+            } else if let Ok(stripped) = p.strip_prefix(root) {
+                Cow::Borrowed(stripped)
+            } else {
+                return Err("path traversal outside task workspace is forbidden".into());
+            }
+        } else {
+            Cow::Borrowed(p)
+        }
+    };
+
     let mut clean_rel = PathBuf::new();
-    for comp in Path::new(rel.trim()).components() {
+    for comp in rel_path.components() {
         match comp {
             Component::Normal(p) => clean_rel.push(p),
             Component::CurDir => {}
@@ -145,4 +164,50 @@ pub fn write_file(root: &Path, rel: &str, content: &str) -> Result<usize, String
         std::fs::write(&path, content.as_bytes()).map_err(|e| format!("write file: {e}"))?;
     }
     Ok(content.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_jailed_normalizes_root_and_workspace_prefix_while_blocking_traversal() {
+        let dir = std::env::temp_dir().join(format!(
+            "sg_ws_norm_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws = dir.join("workspaces").join("task-10");
+        std::fs::create_dir_all(ws.join("sub")).unwrap();
+        write_file(&ws, "sub/a.txt", "hello_ws").unwrap();
+
+        let entries_slash = list_dir(&ws, "/").unwrap();
+        assert!(entries_slash.iter().any(|e| e.name == "sub" && e.is_dir));
+
+        let entries_abs = list_dir(&ws, &ws.display().to_string()).unwrap();
+        assert!(entries_abs.iter().any(|e| e.name == "sub" && e.is_dir));
+
+        let (chunk, total, _) =
+            read_file(&ws, &ws.join("sub/a.txt").display().to_string(), 0, 1024).unwrap();
+        assert_eq!(chunk, "hello_ws");
+        assert_eq!(total, 8);
+
+        for bad in [
+            "/etc",
+            "../",
+            "/etc/passwd",
+            &format!("{}/../secret", ws.display()),
+        ] {
+            let err = list_dir(&ws, bad).unwrap_err();
+            assert_eq!(err, "path traversal outside task workspace is forbidden");
+        }
+        assert_eq!(
+            read_file(&ws, "/etc/passwd", 0, 64).unwrap_err(),
+            "path traversal outside task workspace is forbidden"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -744,7 +744,8 @@ impl Storage {
     }
 
     pub fn save_custom_tool(&self, req: &SaveCustomTool) -> Result<CustomTool> {
-        let key = req.key.trim();
+        let key_owned = normalize_custom_tool_key(&req.key);
+        let key = key_owned.as_str();
         if key.is_empty()
             || !key
                 .chars()
@@ -844,6 +845,61 @@ impl Storage {
                 params![key.trim(), inc_ok, dur, now],
             )?;
             Ok(())
+        })
+    }
+
+    pub fn migrate_prefixed_custom_tools(&self) -> Result<usize> {
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            let mut stmt = tx.prepare(
+                "SELECT key, use_count, success_count
+                 FROM custom_tools
+                 WHERE key LIKE 'custom\\_\\_%' ESCAPE '\\'
+                 ORDER BY key ASC",
+            )?;
+            let rows: Vec<(String, i64, i64)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(stmt);
+
+            let mut migrated = 0usize;
+            for (old_key, u_cnt, s_cnt) in rows {
+                let clean = normalize_custom_tool_key(&old_key);
+                if clean.is_empty()
+                    || clean == old_key
+                    || !clean
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                {
+                    continue;
+                }
+                let exists: bool = tx
+                    .query_row(
+                        "SELECT 1 FROM custom_tools WHERE key = ?1",
+                        [&clean],
+                        |_| Ok(true),
+                    )
+                    .optional()?
+                    .unwrap_or(false);
+                if exists {
+                    tx.execute(
+                        "UPDATE custom_tools
+                         SET use_count = use_count + ?1,
+                             success_count = success_count + ?2
+                         WHERE key = ?3",
+                        params![u_cnt, s_cnt, clean],
+                    )?;
+                    tx.execute("DELETE FROM custom_tools WHERE key = ?1", [&old_key])?;
+                } else {
+                    tx.execute(
+                        "UPDATE custom_tools SET key = ?1 WHERE key = ?2",
+                        params![clean, old_key],
+                    )?;
+                }
+                migrated += 1;
+            }
+            tx.commit()?;
+            Ok(migrated)
         })
     }
 
@@ -1299,6 +1355,14 @@ fn scan_conv_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         created_at: r.get(7)?,
         updated_at: r.get(8)?,
     })
+}
+
+pub fn normalize_custom_tool_key(raw: &str) -> String {
+    let mut s = raw.trim();
+    while s.len() > 8 && s[..8].eq_ignore_ascii_case("custom__") {
+        s = s[8..].trim_start();
+    }
+    s.trim().to_string()
 }
 
 fn scan_custom_tool_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CustomTool> {

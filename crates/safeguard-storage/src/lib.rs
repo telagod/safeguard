@@ -2026,4 +2026,84 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn normalize_and_migrate_prefixed_custom_tools() {
+        assert_eq!(
+            orchestration_ext::normalize_custom_tool_key("custom__foo"),
+            "foo"
+        );
+        assert_eq!(
+            orchestration_ext::normalize_custom_tool_key("custom__custom__bar_baz"),
+            "bar_baz"
+        );
+        assert_eq!(
+            orchestration_ext::normalize_custom_tool_key("CUSTOM__CamelProbe"),
+            "CamelProbe"
+        );
+
+        let dir = temp_dir("migrate_custom_tools");
+        let st = Storage::open(&dir, 8, 8).unwrap();
+
+        // Saving with redundant custom__ prefix normalizes key before inserting
+        let saved = st
+            .save_custom_tool(&orchestration_ext::SaveCustomTool {
+                key: "custom__custom__clean_key".into(),
+                name: "Clean".into(),
+                description: "desc".into(),
+                command_template: "{{script}}".into(),
+                params_schema_json: "{}".into(),
+                enabled: true,
+                timeout_seconds: 15,
+                language: "bash".into(),
+                script_body: "echo clean".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(saved.key, "clean_key");
+
+        // Simulate legacy raw DB rows with custom__ prefix (one standalone, one duplicate merge)
+        st.save_custom_tool(&orchestration_ext::SaveCustomTool {
+            key: "dup_probe".into(),
+            name: "Dup".into(),
+            description: "dup".into(),
+            command_template: "{{script}}".into(),
+            params_schema_json: "{}".into(),
+            enabled: true,
+            timeout_seconds: 15,
+            language: "bash".into(),
+            script_body: "echo dup".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        st.with_writer(|conn| {
+            conn.execute(
+                "INSERT INTO custom_tools(key, name, description, command_template, params_schema_json, enabled, timeout_seconds, category, language, script_body, tags_json, use_count, success_count, avg_duration_ms, last_used_at, source, updated_at)
+                 VALUES ('custom__legacy_probe', 'Legacy', 'd', '{{script}}', '{}', 1, 15, 'general', 'bash', 'echo leg', '[]', 11, 2, 0, 0, 'agent', 1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO custom_tools(key, name, description, command_template, params_schema_json, enabled, timeout_seconds, category, language, script_body, tags_json, use_count, success_count, avg_duration_ms, last_used_at, source, updated_at)
+                 VALUES ('custom__dup_probe', 'DupPref', 'd', '{{script}}', '{}', 1, 15, 'general', 'bash', 'echo dup', '[]', 7, 3, 0, 0, 'agent', 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let migrated = st.migrate_prefixed_custom_tools().unwrap();
+        assert_eq!(migrated, 2);
+        assert!(st.get_custom_tool("custom__legacy_probe").unwrap().is_none());
+        let leg = st.get_custom_tool("legacy_probe").unwrap().unwrap();
+        assert_eq!(leg.use_count, 11);
+        assert_eq!(leg.success_count, 2);
+
+        assert!(st.get_custom_tool("custom__dup_probe").unwrap().is_none());
+        let dup = st.get_custom_tool("dup_probe").unwrap().unwrap();
+        assert_eq!(dup.use_count, 7);
+        assert_eq!(dup.success_count, 3);
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
