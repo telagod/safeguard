@@ -35,6 +35,9 @@ jobs:
       - name: Typecheck console
         working-directory: web
         run: bun run typecheck
+      - name: Test console
+        working-directory: web
+        run: bun test
       - name: Build and embed console assets
         run: node web/build.mjs
       - uses: actions/upload-artifact@v4
@@ -57,14 +60,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: console-assets
-          path: .
+          path: crates/safeguard-server
       - name: Run cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run workspace tests
         env:
           NO_PROXY: 127.0.0.1,localhost
-          no_proxy: 127.0.0.1,localhost
-        run: cargo test --workspace
+        run: no_proxy=127.0.0.1,localhost cargo test --workspace
 
   # ③ Build native release binaries across platforms
   binaries:
@@ -87,7 +89,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: console-assets
-          path: .
+          path: crates/safeguard-server
       - name: Build release binary
         run: cargo build --release --bin safeguard --target ${{ matrix.target }}
       - name: Package release archive (Unix)
@@ -140,7 +142,7 @@ jobs:
   # ⑤ Build & publish multi-arch Docker image to GHCR (linux/amd64 + linux/arm64)
   docker:
     needs: [console, verify]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_docker)
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_docker != 'false')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -159,8 +161,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=latest
             type=sha,prefix=sha-
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v6
