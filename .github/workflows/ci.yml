@@ -53,7 +53,7 @@ jobs:
           name: ci-console-assets
           path: crates/safeguard-server
       - name: Clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
       - name: Workspace tests
         env:
           NO_PROXY: 127.0.0.1,localhost

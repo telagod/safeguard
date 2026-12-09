@@ -102,10 +102,7 @@ pub fn is_placeholder_secret(secret: &str) -> bool {
         .map(|(_, r)| r)
         .or_else(|| trimmed.split_once('_').map(|(_, r)| r))
         .unwrap_or(trimmed);
-    if payload.len() >= 10 && shannon_entropy(payload) < 2.2 {
-        return true;
-    }
-    false
+    payload.len() >= 10 && shannon_entropy(payload) < 2.2
 }
 
 struct SecretPattern {

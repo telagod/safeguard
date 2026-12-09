@@ -481,7 +481,7 @@ pub fn is_placeholder_script_body(body: &str, command_template: &str) -> bool {
     if non_comment.len() <= 2 && MARKERS.iter().any(|m| body.contains(m)) {
         return true;
     }
-    if non_comment.len() <= 2
+    non_comment.len() <= 2
         && non_comment.iter().all(|line| {
             let has_shell_exec = line.contains('|')
                 || line.contains("$(")
@@ -505,10 +505,6 @@ pub fn is_placeholder_script_body(body: &str, command_template: &str) -> bool {
                 || lower.starts_with("pass")
                 || lower.starts_with("return")
         })
-    {
-        return true;
-    }
-    false
 }
 
 pub fn resolve_tools_for_agent(storage: &Storage, agent: &AgentRecord) -> Vec<ToolDef> {

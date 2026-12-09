@@ -327,12 +327,8 @@ pub fn event_matches_channel(ev: &NotifyEvent, ch: &NotifyChannel) -> bool {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    if !includes.is_empty()
-        && !includes
+    includes.is_empty()
+        || includes
             .iter()
             .any(|kw| haystack.contains(&kw.to_ascii_lowercase()))
-    {
-        return false;
-    }
-    true
 }
