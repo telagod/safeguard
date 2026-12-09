@@ -561,7 +561,7 @@ impl Storage {
 
             let new_status = if let Some(s) = upd.status_override.as_deref() {
                 s.to_string()
-            } else if upd.liveness == FindingLiveness::Live
+            } else if upd.liveness.is_usable()
                 && matches!(upd.stage, FindingStage::Verified | FindingStage::Reported)
             {
                 "confirmed".to_string()
@@ -1264,7 +1264,16 @@ impl Storage {
                  WHERE stage = 'archived_dead' AND status = 'confirmed'",
                 params![now],
             )?;
-            stats.status_normalized = norm_fixed + norm_dead_confirmed;
+            let norm_verified_usable = tx.execute(
+                "UPDATE findings SET
+                    status = 'confirmed',
+                    updated_at = ?1
+                 WHERE stage = 'verified'
+                   AND liveness IN ('live', 'limited')
+                   AND status IN ('ignored', 'open')",
+                params![now],
+            )?;
+            stats.status_normalized = norm_fixed + norm_dead_confirmed + norm_verified_usable;
 
             tx.commit()?;
             Ok(stats)

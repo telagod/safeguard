@@ -1004,10 +1004,13 @@ async fn try_llm_portfolio_proposals(
         max_tokens: None,
         session_id: Some("evolution-portfolio-architect".into()),
     };
-    let resp = provider.complete(&req).await.map_err(|e| {
-        tracing::warn!(error = %e, "evolution portfolio architect LLM call failed");
-        format!("LLM 进化架构师调用失败: {e}")
-    })?;
+    let resp = tokio::time::timeout(Duration::from_secs(120), provider.complete(&req))
+        .await
+        .map_err(|_| "LLM 进化架构师调用超时（120s）".to_string())?
+        .map_err(|e| {
+            tracing::warn!(error = %e, "evolution portfolio architect LLM call failed");
+            format!("LLM 进化架构师调用失败: {e}")
+        })?;
     let raw = resp.message.text();
     let arr_val = extract_json_array(&raw).ok_or_else(|| {
         let preview: String = raw.chars().take(240).collect();
@@ -1324,6 +1327,12 @@ pub fn apply_evolution_proposal(
             let spec = parse_and_validate_yaml_verifier(&prop.after_text)
                 .map_err(|e| format!("YAML Verifier 校验失败: {e}"))?;
             let id = spec.id.clone();
+            if safeguard_verifier::BUILTIN_RUST_VERIFIERS
+                .iter()
+                .any(|b| b.id == id)
+            {
+                return Err(format!("拒绝用 YAML 覆盖内置纯 Rust 验证器 `{id}`"));
+            }
             storage
                 .upsert_verifier(&SaveVerifierInput {
                     id: id.clone(),

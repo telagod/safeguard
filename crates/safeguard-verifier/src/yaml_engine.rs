@@ -187,6 +187,18 @@ pub fn parse_and_validate_yaml_verifier(yaml: &str) -> Result<YamlVerifierSpec, 
             }
         }
     }
+    for rule in &spec.classify {
+        let lv = rule.liveness.trim().to_ascii_lowercase();
+        if !matches!(
+            lv.as_str(),
+            "live" | "limited" | "exhausted" | "revoked" | "unreachable" | "unverified"
+        ) {
+            return Err(format!(
+                "classify rule has invalid liveness '{}' (must be live|limited|exhausted|revoked|unreachable|unverified)",
+                rule.liveness
+            ));
+        }
+    }
     Ok(spec)
 }
 
