@@ -28,11 +28,29 @@ import { LivenessBucket, ReportsTab } from "../features/reports/reportsMeta";
 import {
   useFindingDetailQuery,
   useFindingRetestsQuery,
+  useFindingTasksQuery,
   useFindingsListQuery,
   useFunnelStatsQuery,
   usePlainReportsQuery,
 } from "../features/reports/useReportsQueries";
 import { api, downloadBlob } from "../lib/api";
+import {
+  FindingAdvancedFilters,
+  FindingGroupBy,
+  FindingQuickPreset,
+  FindingSortKey,
+  FindingTimeRange,
+  SortDir,
+  VALID_GROUP_BY,
+  VALID_SORT_KEYS,
+  VALID_TIME_RANGES,
+  computeFacetCounts,
+  encodeCsvList,
+  filterClassifiedFindings,
+  groupFindings,
+  parseCsvList,
+  sortFindings,
+} from "../lib/findingFilterSort";
 import {
   buildFindingSessionTitle,
   classifyFinding,
@@ -58,7 +76,26 @@ const VALID_LIVENESS = new Set<LivenessBucket>([
   "dead",
   "all",
 ]);
-const VALID_CATEGORIES = new Set<string>(FINDING_CATEGORIES.map((c) => c.id));
+const VALID_CATEGORIES = new Set<FindingCategoryId>(
+  FINDING_CATEGORIES.map((c) => c.id)
+);
+const VALID_SEVERITIES = new Set(["critical", "high", "medium", "low", "info"]);
+const VALID_TIERS = new Set(["P0", "P1", "P2", "P3"]);
+const VALID_STATUSES = new Set([
+  "open",
+  "confirmed",
+  "fixed",
+  "false_positive",
+  "ignored",
+]);
+const VALID_DOMAINS = new Set([
+  "ai-llm",
+  "web-api",
+  "cloud-iam",
+  "data-infra",
+  "net-iot",
+  "general",
+]);
 
 export function ReportsPage({
   agents = [],
@@ -84,14 +121,54 @@ export function ReportsPage({
   const findingLivenessFilter: LivenessBucket =
     rawLiveness && VALID_LIVENESS.has(rawLiveness) ? rawLiveness : "active";
 
-  const rawCat = params.get("category");
-  const findingCategoryFilter: "all" | FindingCategoryId =
-    rawCat && VALID_CATEGORIES.has(rawCat)
-      ? (rawCat as FindingCategoryId)
-      : "all";
+  const rawSort = params.get("sort") as FindingSortKey | null;
+  const sortKey: FindingSortKey =
+    rawSort && VALID_SORT_KEYS.has(rawSort) ? rawSort : "smart";
 
-  const findingFilter = params.get("severity") || "all";
-  const findingStatusFilter = params.get("status") || "all";
+  const sortDir: SortDir = params.get("dir") === "asc" ? "asc" : "desc";
+
+  const rawGroup = params.get("group") as FindingGroupBy | null;
+  const groupBy: FindingGroupBy =
+    rawGroup && VALID_GROUP_BY.has(rawGroup) ? rawGroup : "none";
+
+  const rawTime = params.get("time") as FindingTimeRange | null;
+  const timeRange: FindingTimeRange =
+    rawTime && VALID_TIME_RANGES.has(rawTime) ? rawTime : "all";
+
+  const severities = useMemo(
+    () => parseCsvList(params.get("severity"), VALID_SEVERITIES),
+    [params]
+  );
+  const tiers = useMemo(
+    () =>
+      parseCsvList(
+        params.get("tier")?.toUpperCase() ?? null,
+        VALID_TIERS
+      ),
+    [params]
+  );
+  const statuses = useMemo(
+    () => parseCsvList(params.get("status"), VALID_STATUSES),
+    [params]
+  );
+  const categories = useMemo(
+    () => parseCsvList<FindingCategoryId>(params.get("category"), VALID_CATEGORIES),
+    [params]
+  );
+  const domains = useMemo(
+    () => parseCsvList(params.get("domain"), VALID_DOMAINS),
+    [params]
+  );
+  const rawTask = params.get("task");
+  const parsedTask = rawTask ? Number.parseInt(rawTask, 10) : NaN;
+  const taskIdFilter =
+    Number.isInteger(parsedTask) && parsedTask > 0 ? parsedTask : null;
+
+  const hasProofOnly = params.get("proof") === "1";
+  const hasValuationOnly = params.get("valued") === "1";
+  const hideInfo = params.get("hide_info") === "1";
+  const hideClosed = params.get("hide_closed") === "1";
+
   const [findingSearch, setFindingSearch] = useState("");
   const [visibleFindingCap, setVisibleFindingCap] = useState(80);
   const [checkedFindingIds, setCheckedFindingIds] = useState<Set<number>>(
@@ -115,10 +192,12 @@ export function ReportsPage({
 
   // Queries
   const findingsQuery = useFindingsListQuery();
+  const findingTasksQuery = useFindingTasksQuery();
   const funnelQuery = useFunnelStatsQuery();
   const reportsQuery = usePlainReportsQuery(reportStatusFilter, reportRiskFilter);
 
   const findings = findingsQuery.data ?? [];
+  const findingTasks = findingTasksQuery.data ?? [];
   const funnelStats = funnelQuery.data ?? null;
   const reports = reportsQuery.data?.items ?? [];
   const counts = reportsQuery.data?.counts ?? {
@@ -127,6 +206,114 @@ export function ReportsPage({
     read: 0,
     archived: 0,
   };
+
+  const taskTitleMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const t of findingTasks) {
+      map.set(t.id, t.title);
+    }
+    return map;
+  }, [findingTasks]);
+
+  const advancedFilters: FindingAdvancedFilters = useMemo(
+    () => ({
+      liveness: findingLivenessFilter,
+      severities,
+      tiers,
+      statuses,
+      categories,
+      domains,
+      taskId: taskIdFilter,
+      timeRange,
+      hasProofOnly,
+      hasValuationOnly,
+      hideInfo,
+      hideClosed,
+      search: findingSearch,
+    }),
+    [
+      findingLivenessFilter,
+      severities,
+      tiers,
+      statuses,
+      categories,
+      domains,
+      taskIdFilter,
+      timeRange,
+      hasProofOnly,
+      hasValuationOnly,
+      hideInfo,
+      hideClosed,
+      findingSearch,
+    ]
+  );
+
+  // Stable reference timestamp updated whenever findings reload or filters change
+  const nowSec = useMemo(
+    () => Math.floor(Date.now() / 1000),
+    [findings, advancedFilters, sortKey, sortDir, groupBy]
+  );
+
+  const classifiedFindings = useMemo(
+    () =>
+      findings.map((f) => ({
+        finding: f,
+        category: classifyFinding(f),
+        bucket: findingFunnelBucket(f),
+      })),
+    [findings]
+  );
+
+  const funnelCounts = useMemo(() => {
+    let live = 0;
+    let review = 0;
+    let dead = 0;
+    for (const item of classifiedFindings) {
+      if (item.bucket === "live") live++;
+      else if (item.bucket === "dead") dead++;
+      else review++;
+    }
+    return {
+      all: classifiedFindings.length,
+      active: live + review,
+      live,
+      review,
+      dead,
+    };
+  }, [classifiedFindings]);
+
+  const bucketFiltered = useMemo(() => {
+    return classifiedFindings.filter((item) => {
+      if (findingLivenessFilter === "active") return item.bucket !== "dead";
+      if (findingLivenessFilter === "live") return item.bucket === "live";
+      if (findingLivenessFilter === "review") return item.bucket === "review";
+      if (findingLivenessFilter === "dead") return item.bucket === "dead";
+      return true;
+    });
+  }, [classifiedFindings, findingLivenessFilter]);
+
+  const facetCounts = useMemo(
+    () => computeFacetCounts(bucketFiltered),
+    [bucketFiltered]
+  );
+
+  const filteredFindings = useMemo(() => {
+    return filterClassifiedFindings(
+      classifiedFindings,
+      advancedFilters,
+      nowSec
+    ).map((item) => item.finding);
+  }, [classifiedFindings, advancedFilters, nowSec]);
+
+  const sortedFindings = useMemo(
+    () => sortFindings(filteredFindings, sortKey, sortDir, nowSec),
+    [filteredFindings, sortKey, sortDir, nowSec]
+  );
+
+  const groupedFindings = useMemo(
+    () => groupFindings(sortedFindings, groupBy, taskTitleMap, nowSec),
+    [sortedFindings, groupBy, taskTitleMap, nowSec]
+  );
 
   const selectedFindingId = useMemo(() => {
     if (
@@ -138,12 +325,12 @@ export function ReportsPage({
     }
     if (
       fallbackFindingId &&
-      findings.some((f) => f.id === fallbackFindingId)
+      sortedFindings.some((f) => f.id === fallbackFindingId)
     ) {
       return fallbackFindingId;
     }
-    return findings[0]?.id ?? null;
-  }, [tab, urlSelectedId, fallbackFindingId, findings]);
+    return sortedFindings[0]?.id ?? findings[0]?.id ?? null;
+  }, [tab, urlSelectedId, fallbackFindingId, sortedFindings, findings]);
 
   const selectedReportId = useMemo(() => {
     if (
@@ -205,106 +392,112 @@ export function ReportsPage({
 
   useEffect(() => {
     setVisibleFindingCap(80);
-  }, [
-    findingCategoryFilter,
-    findingLivenessFilter,
-    findingFilter,
-    findingStatusFilter,
-    findingSearch,
-  ]);
+  }, [advancedFilters, sortKey, sortDir, groupBy]);
+
+  const handleFiltersChange = useCallback(
+    (patch: Partial<FindingAdvancedFilters>) => {
+      if (patch.search !== undefined) {
+        setFindingSearch(patch.search);
+      }
+      const urlPatch: Record<string, string | number | null> = {};
+      if (patch.liveness !== undefined) {
+        urlPatch.liveness = patch.liveness === "active" ? null : patch.liveness;
+      }
+      if (patch.severities !== undefined) {
+        urlPatch.severity = encodeCsvList(patch.severities);
+      }
+      if (patch.tiers !== undefined) {
+        urlPatch.tier = encodeCsvList(patch.tiers);
+      }
+      if (patch.statuses !== undefined) {
+        urlPatch.status = encodeCsvList(patch.statuses);
+      }
+      if (patch.categories !== undefined) {
+        urlPatch.category = encodeCsvList(patch.categories);
+      }
+      if (patch.domains !== undefined) {
+        urlPatch.domain = encodeCsvList(patch.domains);
+      }
+      if (patch.taskId !== undefined) {
+        urlPatch.task = patch.taskId;
+      }
+      if (patch.timeRange !== undefined) {
+        urlPatch.time = patch.timeRange === "all" ? null : patch.timeRange;
+      }
+      if (patch.hasProofOnly !== undefined) {
+        urlPatch.proof = patch.hasProofOnly ? "1" : null;
+      }
+      if (patch.hasValuationOnly !== undefined) {
+        urlPatch.valued = patch.hasValuationOnly ? "1" : null;
+      }
+      if (patch.hideInfo !== undefined) {
+        urlPatch.hide_info = patch.hideInfo ? "1" : null;
+      }
+      if (patch.hideClosed !== undefined) {
+        urlPatch.hide_closed = patch.hideClosed ? "1" : null;
+      }
+      if (Object.keys(urlPatch).length > 0) {
+        setParams(urlPatch, { replace: true });
+      }
+    },
+    [setParams]
+  );
+
+  const handleApplyPreset = useCallback(
+    (preset: FindingQuickPreset) => {
+      setFindingSearch("");
+      setParams(
+        {
+          liveness: preset.liveness === "active" ? null : preset.liveness,
+          sort: preset.sort === "smart" ? null : preset.sort,
+          dir: preset.dir === "desc" ? null : preset.dir,
+          severity: preset.severities ? encodeCsvList(preset.severities) : null,
+          tier: preset.tiers ? encodeCsvList(preset.tiers) : null,
+          status: preset.statuses ? encodeCsvList(preset.statuses) : null,
+          category: null,
+          domain: null,
+          task: null,
+          time:
+            preset.timeRange && preset.timeRange !== "all"
+              ? preset.timeRange
+              : null,
+          proof: preset.hasProofOnly ? "1" : null,
+          valued: null,
+          hide_info: preset.hideInfo ? "1" : null,
+          hide_closed: preset.hideClosed ? "1" : null,
+        },
+        { replace: true }
+      );
+    },
+    [setParams]
+  );
+
+  const handleResetAllFilters = useCallback(() => {
+    setFindingSearch("");
+    setParams(
+      {
+        liveness: null,
+        severity: null,
+        tier: null,
+        status: null,
+        category: null,
+        domain: null,
+        task: null,
+        time: null,
+        proof: null,
+        valued: null,
+        hide_info: null,
+        hide_closed: null,
+        group: null,
+      },
+      { replace: true }
+    );
+  }, [setParams]);
 
   const enabledAgents = useMemo(
     () => agents.filter((a) => a.enabled),
     [agents]
   );
-
-  const classifiedFindings = useMemo(
-    () =>
-      findings.map((f) => ({
-        finding: f,
-        category: classifyFinding(f),
-        bucket: findingFunnelBucket(f),
-      })),
-    [findings]
-  );
-
-  const funnelCounts = useMemo(() => {
-    let live = 0;
-    let review = 0;
-    let dead = 0;
-    for (const item of classifiedFindings) {
-      if (item.bucket === "live") live++;
-      else if (item.bucket === "dead") dead++;
-      else review++;
-    }
-    return {
-      all: classifiedFindings.length,
-      active: live + review,
-      live,
-      review,
-      dead,
-    };
-  }, [classifiedFindings]);
-
-  const bucketFiltered = useMemo(() => {
-    return classifiedFindings.filter((item) => {
-      if (findingLivenessFilter === "active") return item.bucket !== "dead";
-      if (findingLivenessFilter === "live") return item.bucket === "live";
-      if (findingLivenessFilter === "review") return item.bucket === "review";
-      if (findingLivenessFilter === "dead") return item.bucket === "dead";
-      return true;
-    });
-  }, [classifiedFindings, findingLivenessFilter]);
-
-  const categoryCounts = useMemo(() => {
-    const map: Record<string, { total: number; live: number }> = {};
-    for (const c of FINDING_CATEGORIES) {
-      map[c.id] = { total: 0, live: 0 };
-    }
-    for (const item of bucketFiltered) {
-      const slot = map[item.category.id];
-      if (slot) {
-        slot.total++;
-        if (item.bucket === "live") slot.live++;
-      }
-    }
-    return map;
-  }, [bucketFiltered]);
-
-  const filteredFindings = useMemo(() => {
-    const kw = findingSearch.trim().toLowerCase();
-    return bucketFiltered
-      .filter((item) => {
-        const f = item.finding;
-        if (
-          findingCategoryFilter !== "all" &&
-          item.category.id !== findingCategoryFilter
-        ) {
-          return false;
-        }
-        if (findingFilter !== "all" && f.severity !== findingFilter)
-          return false;
-        if (findingStatusFilter !== "all" && f.status !== findingStatusFilter)
-          return false;
-        if (!kw) return true;
-        return (
-          `#${f.id}`.includes(kw) ||
-          (f.title || "").toLowerCase().includes(kw) ||
-          (f.vuln_type || "").toLowerCase().includes(kw) ||
-          (f.summary || "").toLowerCase().includes(kw) ||
-          (f.domain || "").toLowerCase().includes(kw) ||
-          (f.verifier_id || "").toLowerCase().includes(kw) ||
-          item.category.label.toLowerCase().includes(kw)
-        );
-      })
-      .map((item) => item.finding);
-  }, [
-    bucketFiltered,
-    findingCategoryFilter,
-    findingFilter,
-    findingStatusFilter,
-    findingSearch,
-  ]);
 
   const selectedFinding = useMemo(
     () => findings.find((f) => f.id === selectedFindingId) || null,
@@ -725,8 +918,8 @@ export function ReportsPage({
             <>
               <input
                 type="search"
-                className="sg-input h-8 text-xs py-0 px-2.5 w-36 sm:w-52"
-                placeholder="搜索 #ID / 标题 / 分类..."
+                className="sg-input h-8 text-xs py-0 px-2.5 w-40 sm:w-56"
+                placeholder="搜索 #ID / 多关键词(空格=且) / 域名..."
                 value={findingSearch}
                 onChange={(e) => setFindingSearch(e.target.value)}
               />
@@ -799,32 +992,34 @@ export function ReportsPage({
         </div>
       </header>
 
-      {/* Bar 2: Single-Row Facet Filter Bar (Findings Tab) */}
+      {/* Bar 2: Single-Row Sort + Facet Filter Bar (Findings Tab) */}
       {tab === "findings" && (
         <FindingsFilterBar
-          livenessFilter={findingLivenessFilter}
-          onLivenessChange={(v) => setParam("liveness", v, { replace: true })}
+          filters={advancedFilters}
+          sortKey={sortKey}
+          sortDir={sortDir}
+          groupBy={groupBy}
           funnelCounts={funnelCounts}
-          categoryFilter={findingCategoryFilter}
-          onCategoryChange={(v) =>
-            setParam("category", v === "all" ? null : v, { replace: true })
+          facetCounts={facetCounts}
+          taskTitleMap={taskTitleMap}
+          onFiltersChange={handleFiltersChange}
+          onSortChange={(nextSort) =>
+            setParam("sort", nextSort === "smart" ? null : nextSort, {
+              replace: true,
+            })
           }
-          categoryCounts={categoryCounts}
-          bucketTotalCount={bucketFiltered.length}
-          severityFilter={findingFilter}
-          onSeverityChange={(v) =>
-            setParam("severity", v === "all" ? null : v, { replace: true })
+          onSortDirToggle={() =>
+            setParam("dir", sortDir === "desc" ? "asc" : null, {
+              replace: true,
+            })
           }
-          statusFilter={findingStatusFilter}
-          onStatusChange={(v) =>
-            setParam("status", v === "all" ? null : v, { replace: true })
+          onGroupByChange={(nextGroup) =>
+            setParam("group", nextGroup === "none" ? null : nextGroup, {
+              replace: true,
+            })
           }
-          onResetFilters={() =>
-            setParams(
-              { category: null, severity: null, status: null },
-              { replace: true }
-            )
-          }
+          onApplyPreset={handleApplyPreset}
+          onResetAll={handleResetAllFilters}
         />
       )}
 
@@ -833,11 +1028,17 @@ export function ReportsPage({
         <>
           <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:divide-x lg:divide-hairline overflow-hidden">
             <FindingsInboxList
-              findings={filteredFindings}
+              groups={groupedFindings}
+              totalFilteredCount={sortedFindings.length}
+              totalAllCount={findings.length}
               loading={findingsQuery.isLoading}
               selectedFindingId={selectedFindingId}
               checkedFindingIds={checkedFindingIds}
               visibleCap={visibleFindingCap}
+              sortKey={sortKey}
+              sortDir={sortDir}
+              groupBy={groupBy}
+              taskTitleMap={taskTitleMap}
               onSelectFinding={selectFinding}
               onToggleChecked={(fid) =>
                 setCheckedFindingIds((prev) => {
@@ -848,7 +1049,7 @@ export function ReportsPage({
                 })
               }
               onToggleBatch20={() => {
-                const slice = filteredFindings.slice(0, 20);
+                const slice = sortedFindings.slice(0, 20);
                 const allIn = slice.every((f) => checkedFindingIds.has(f.id));
                 if (allIn || checkedFindingIds.size > 0) {
                   setCheckedFindingIds(new Set());

@@ -4,6 +4,7 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use safeguard_agent::report::export_findings_report;
 use safeguard_agent::retester::run_finding_retest;
+use safeguard_storage::exploration::FindingsBriefFilter;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -15,6 +16,26 @@ pub struct FindingsQuery {
     pub limit: Option<usize>,
     pub brief: Option<String>,
     pub ids: Option<String>,
+    pub sort: Option<String>,
+    pub dir: Option<String>,
+    pub severity: Option<String>,
+    pub status: Option<String>,
+    pub liveness: Option<String>,
+    pub tier: Option<String>,
+    pub domain: Option<String>,
+    pub since: Option<i64>,
+    pub has_proof: Option<String>,
+    pub q: Option<String>,
+}
+
+fn split_csv(opt: Option<&str>) -> Vec<String> {
+    opt.map(|raw| {
+        raw.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -91,9 +112,43 @@ pub async fn list(
         };
     }
     if is_brief {
+        let has_advanced = q.sort.is_some()
+            || q.dir.is_some()
+            || q.severity.is_some()
+            || q.status.is_some()
+            || q.liveness.is_some()
+            || q.tier.is_some()
+            || q.domain.is_some()
+            || q.since.is_some()
+            || q.has_proof.is_some()
+            || q.q.as_deref().is_some_and(|s| !s.trim().is_empty());
+
+        let brief_filter = has_advanced.then(|| FindingsBriefFilter {
+            task_id,
+            severities: split_csv(q.severity.as_deref()),
+            statuses: split_csv(q.status.as_deref()),
+            livenesses: split_csv(q.liveness.as_deref()),
+            tiers: split_csv(q.tier.as_deref()),
+            domains: split_csv(q.domain.as_deref()),
+            since_ts: q.since,
+            has_proof: q
+                .has_proof
+                .as_deref()
+                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
+            query: q.q.clone(),
+            sort: q.sort.clone().unwrap_or_else(|| "smart".into()),
+            dir: q.dir.clone().unwrap_or_else(|| "desc".into()),
+            limit: lim,
+        });
+
         match tokio::task::spawn_blocking(move || {
+            let items = if let Some(ref flt) = brief_filter {
+                storage.list_findings_brief_filtered(flt)?
+            } else {
+                storage.list_findings_brief(task_id, lim)?
+            };
             Ok::<_, safeguard_storage::StorageError>((
-                storage.list_findings_brief(task_id, lim)?,
+                items,
                 storage.findings_summary_counts(task_id)?,
             ))
         })

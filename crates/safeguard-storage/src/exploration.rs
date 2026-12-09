@@ -23,6 +23,24 @@ use crate::db::Storage;
 use crate::error::{Result, StorageError};
 use crate::traffic::TrafficSummary;
 
+pub(crate) const FINDING_BRIEF_COLS: &str = "id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at, stage, liveness, value_tier, domain, verifier_id, proof_traffic_id, valuation_json, lineage_json, verified_at";
+
+#[derive(Debug, Clone, Default)]
+pub struct FindingsBriefFilter {
+    pub task_id: Option<i64>,
+    pub severities: Vec<String>,
+    pub statuses: Vec<String>,
+    pub livenesses: Vec<String>,
+    pub tiers: Vec<String>,
+    pub domains: Vec<String>,
+    pub since_ts: Option<i64>,
+    pub has_proof: bool,
+    pub query: Option<String>,
+    pub sort: String,
+    pub dir: String,
+    pub limit: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PlannerDelta {
     pub payload: serde_json::Value,
@@ -2146,38 +2164,186 @@ impl Storage {
     }
 
     pub fn list_findings_brief(&self, task_id: Option<i64>, limit: usize) -> Result<Vec<Finding>> {
-        let lim = limit.clamp(1, 2000) as i64;
+        let lim = limit.clamp(1, 5000) as i64;
         self.with_reader(|conn| {
             let mut stmt = if task_id.is_some() {
-                conn.prepare_cached(
-                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at,
-                            stage, liveness, value_tier, domain, verifier_id, proof_traffic_id, valuation_json, lineage_json, verified_at
+                conn.prepare_cached(&format!(
+                    "SELECT {FINDING_BRIEF_COLS}
                      FROM findings WHERE task_id = ?1
                      ORDER BY
                        CASE liveness WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 WHEN 'unreachable' THEN 2 WHEN 'exhausted' THEN 3 WHEN 'revoked' THEN 4 ELSE 5 END ASC,
                        CASE value_tier WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END ASC,
                        CASE LOWER(severity) WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END ASC,
-                       id DESC
-                     LIMIT ?2",
-                )?
+                       created_at DESC, id DESC
+                     LIMIT ?2"
+                ))?
             } else {
-                conn.prepare_cached(
-                    "SELECT id, task_id, node_id, asset_id, title, severity, vuln_type, status, summary, created_at, updated_at,
-                            stage, liveness, value_tier, domain, verifier_id, proof_traffic_id, valuation_json, lineage_json, verified_at
+                conn.prepare_cached(&format!(
+                    "SELECT {FINDING_BRIEF_COLS}
                      FROM findings
                      ORDER BY
                        CASE liveness WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 WHEN 'unreachable' THEN 2 WHEN 'exhausted' THEN 3 WHEN 'revoked' THEN 4 ELSE 5 END ASC,
                        CASE value_tier WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END ASC,
                        CASE LOWER(severity) WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END ASC,
-                       id DESC
-                     LIMIT ?1",
-                )?
+                       created_at DESC, id DESC
+                     LIMIT ?1"
+                ))?
             };
             let rows = if let Some(tid) = task_id {
                 stmt.query_map(params![tid, lim], scan_finding_brief_row)?
             } else {
                 stmt.query_map(params![lim], scan_finding_brief_row)?
             };
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn list_findings_brief_filtered(&self, f: &FindingsBriefFilter) -> Result<Vec<Finding>> {
+        const LIVE_RANK: &str = "CASE liveness WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 WHEN 'unreachable' THEN 2 WHEN 'exhausted' THEN 3 WHEN 'revoked' THEN 4 ELSE 5 END";
+        const TIER_RANK: &str = "CASE value_tier WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END";
+        const SEV_RANK: &str = "CASE LOWER(severity) WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END";
+
+        fn push_in_clause(
+            clauses: &mut Vec<String>,
+            binds: &mut Vec<rusqlite::types::Value>,
+            expr: &str,
+            values: &[String],
+            upper: bool,
+        ) {
+            let clean: Vec<String> = values
+                .iter()
+                .map(|v| {
+                    let t = v.trim();
+                    if upper {
+                        t.to_ascii_uppercase()
+                    } else {
+                        t.to_ascii_lowercase()
+                    }
+                })
+                .filter(|v| !v.is_empty())
+                .collect();
+            if clean.is_empty() {
+                return;
+            }
+            let start = binds.len() + 1;
+            let placeholders: Vec<String> = (0..clean.len())
+                .map(|i| format!("?{}", start + i))
+                .collect();
+            for val in clean {
+                binds.push(rusqlite::types::Value::Text(val));
+            }
+            clauses.push(format!("{expr} IN ({})", placeholders.join(", ")));
+        }
+
+        let lim = f.limit.clamp(1, 5000) as i64;
+        self.with_reader(|conn| {
+            let mut clauses: Vec<String> = Vec::new();
+            let mut binds: Vec<rusqlite::types::Value> = Vec::new();
+
+            if let Some(tid) = f.task_id {
+                binds.push(rusqlite::types::Value::Integer(tid));
+                clauses.push(format!("task_id = ?{}", binds.len()));
+            }
+            push_in_clause(&mut clauses, &mut binds, "LOWER(severity)", &f.severities, false);
+            push_in_clause(&mut clauses, &mut binds, "LOWER(status)", &f.statuses, false);
+            push_in_clause(&mut clauses, &mut binds, "LOWER(liveness)", &f.livenesses, false);
+            push_in_clause(&mut clauses, &mut binds, "UPPER(value_tier)", &f.tiers, true);
+            push_in_clause(&mut clauses, &mut binds, "LOWER(domain)", &f.domains, false);
+
+            if let Some(since) = f.since_ts.filter(|&s| s > 0) {
+                binds.push(rusqlite::types::Value::Integer(since));
+                clauses.push(format!("created_at >= ?{}", binds.len()));
+            }
+            if f.has_proof {
+                clauses.push("proof_traffic_id IS NOT NULL".into());
+            }
+            if let Some(ref raw_q) = f.query {
+                for tok in raw_q.split_whitespace().take(6) {
+                    let clean = tok.trim().trim_start_matches('#').to_ascii_lowercase();
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    let like_pat = format!(
+                        "%{}%",
+                        clean
+                            .replace('\\', "\\\\")
+                            .replace('%', "\\%")
+                            .replace('_', "\\_")
+                    );
+                    binds.push(rusqlite::types::Value::Text(clean));
+                    let exact_idx = binds.len();
+                    binds.push(rusqlite::types::Value::Text(like_pat));
+                    let pat_idx = binds.len();
+                    clauses.push(format!(
+                        "(CAST(id AS TEXT) = ?{exact_idx} \
+                         OR LOWER(title) LIKE ?{pat_idx} ESCAPE '\\' \
+                         OR LOWER(summary) LIKE ?{pat_idx} ESCAPE '\\' \
+                         OR LOWER(vuln_type) LIKE ?{pat_idx} ESCAPE '\\' \
+                         OR LOWER(domain) LIKE ?{pat_idx} ESCAPE '\\' \
+                         OR LOWER(verifier_id) LIKE ?{pat_idx} ESCAPE '\\')"
+                    ));
+                }
+            }
+
+            let where_sql = if clauses.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {}", clauses.join(" AND "))
+            };
+            let asc = f.dir.trim().eq_ignore_ascii_case("asc");
+            let order_sql = match f.sort.trim().to_ascii_lowercase().as_str() {
+                "newest" => {
+                    if asc {
+                        format!("created_at ASC, {SEV_RANK} ASC, id ASC")
+                    } else {
+                        format!("created_at DESC, {SEV_RANK} ASC, id DESC")
+                    }
+                }
+                "updated" => {
+                    if asc {
+                        format!("MAX(COALESCE(verified_at, 0), updated_at, created_at) ASC, {SEV_RANK} ASC, id ASC")
+                    } else {
+                        format!("MAX(COALESCE(verified_at, 0), updated_at, created_at) DESC, {SEV_RANK} ASC, id DESC")
+                    }
+                }
+                "severity" | "severity_recent" => {
+                    if asc {
+                        format!("{SEV_RANK} DESC, {TIER_RANK} DESC, created_at DESC, id DESC")
+                    } else {
+                        format!("{SEV_RANK} ASC, {TIER_RANK} ASC, {LIVE_RANK} ASC, created_at DESC, id DESC")
+                    }
+                }
+                "tier" | "tier_live" => {
+                    if asc {
+                        format!("{TIER_RANK} DESC, {LIVE_RANK} DESC, created_at DESC, id DESC")
+                    } else {
+                        format!("{LIVE_RANK} ASC, {TIER_RANK} ASC, {SEV_RANK} ASC, created_at DESC, id DESC")
+                    }
+                }
+                "id" => {
+                    if asc {
+                        "id ASC".into()
+                    } else {
+                        "id DESC".into()
+                    }
+                }
+                _ => {
+                    if asc {
+                        format!("{LIVE_RANK} DESC, {TIER_RANK} DESC, {SEV_RANK} DESC, created_at ASC, id ASC")
+                    } else {
+                        format!("{LIVE_RANK} ASC, {TIER_RANK} ASC, {SEV_RANK} ASC, created_at DESC, id DESC")
+                    }
+                }
+            };
+
+            binds.push(rusqlite::types::Value::Integer(lim));
+            let lim_idx = binds.len();
+            let sql = format!(
+                "SELECT {FINDING_BRIEF_COLS} FROM findings {where_sql} ORDER BY {order_sql} LIMIT ?{lim_idx}"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), scan_finding_brief_row)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
         })

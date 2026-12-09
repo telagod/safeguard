@@ -255,7 +255,7 @@ export function useTaskLootQuery(tid: number | null, enabled: boolean) {
     queryFn: async ({ signal }): Promise<TaskLootPayload> => {
       const [findRes, rptRes] = await Promise.all([
         api.get<{ items: Finding[] }>(
-          `/findings?task_id=${tid}&brief=1&limit=150`,
+          `/findings?task_id=${tid}&brief=1&limit=500`,
           signal
         ),
         api.get<{ items: ActionReport[] }>(

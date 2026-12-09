@@ -1,10 +1,41 @@
 import { memo, useMemo, useState } from "react";
-import { Check, ClipboardCopy, MessageSquare, Play, Search } from "lucide-react";
+import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  Check,
+  ClipboardCopy,
+  MessageSquare,
+  Play,
+  RotateCcw,
+  Search,
+} from "lucide-react";
 import { CodeBlock } from "../../components/CodeBlock";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
-import { formatTimeAgo, RISK_BADGE } from "../../lib/format";
+import {
+  FindingSortKey,
+  SortDir,
+  sortFindings,
+  toggleCsvValue,
+} from "../../lib/findingFilterSort";
+import { findingFunnelBucket } from "../../lib/findingTaxonomy";
+import { formatDateTime, formatTimeAgo, RISK_BADGE } from "../../lib/format";
 import { ActionReport, Finding, PageId } from "../../types";
+import { LIVENESS_BADGE } from "../reports/reportsMeta";
 import { ComposerContextRef } from "./timelineModel";
+
+const LOOT_SORT_OPTIONS: Array<{ key: FindingSortKey; label: string }> = [
+  { key: "newest", label: "时间最近" },
+  { key: "severity_recent", label: "严重程度" },
+  { key: "tier_live", label: "活体价值" },
+  { key: "smart", label: "综合推荐" },
+];
+
+const LOOT_SEV_GROUPS: Array<{ key: string; label: string }> = [
+  { key: "critical", label: "严重" },
+  { key: "high", label: "高危" },
+  { key: "medium", label: "中危" },
+  { key: "low_info", label: "低/信息" },
+];
 
 export const TaskLootWorkbench = memo(function TaskLootWorkbench({
   taskFindings,
@@ -31,22 +62,63 @@ export const TaskLootWorkbench = memo(function TaskLootWorkbench({
   onStartFindingChat?: (findings: Finding[]) => void;
   onNavigate: (p: PageId) => void;
 }) {
-  const [lootSevFilter, setLootSevFilter] = useState<
-    "all" | "critical" | "high" | "other"
+  const [sortKey, setSortKey] = useState<FindingSortKey>("newest");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [livenessFilter, setLivenessFilter] = useState<
+    "all" | "live" | "review" | "dead"
   >("all");
+  const [sevFilter, setSevFilter] = useState<string[]>([]);
+  const [searchText, setSearchText] = useState("");
+  const [visibleCap, setVisibleCap] = useState(80);
 
-  const filteredLootFindings = useMemo(() => {
-    if (lootSevFilter === "all") return taskFindings;
-    if (lootSevFilter === "critical") {
-      return taskFindings.filter((f) => f.severity === "critical");
+  const nowSec = useMemo(
+    () => Math.floor(Date.now() / 1000),
+    [taskFindings, sortKey, sortDir, livenessFilter, sevFilter, searchText]
+  );
+
+  const livenessCounts = useMemo(() => {
+    let live = 0;
+    let review = 0;
+    let dead = 0;
+    for (const f of taskFindings) {
+      const b = findingFunnelBucket(f);
+      if (b === "live") live++;
+      else if (b === "dead") dead++;
+      else review++;
     }
-    if (lootSevFilter === "high") {
-      return taskFindings.filter((f) => f.severity === "high");
-    }
-    return taskFindings.filter(
-      (f) => f.severity !== "critical" && f.severity !== "high"
-    );
-  }, [taskFindings, lootSevFilter]);
+    return { all: taskFindings.length, live, review, dead };
+  }, [taskFindings]);
+
+  const sortedLootFindings = useMemo(() => {
+    const tokens = searchText.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const filtered = taskFindings.filter((f) => {
+      const bucket = findingFunnelBucket(f);
+      if (livenessFilter === "live" && bucket !== "live") return false;
+      if (livenessFilter === "review" && bucket !== "review") return false;
+      if (livenessFilter === "dead" && bucket !== "dead") return false;
+
+      if (sevFilter.length > 0) {
+        const sev = (f.severity || "info").toLowerCase();
+        const groupKey = sev === "low" || sev === "info" ? "low_info" : sev;
+        if (!sevFilter.includes(groupKey)) return false;
+      }
+
+      if (tokens.length > 0) {
+        const hay = `${f.id} #${f.id} ${f.title} ${f.summary} ${
+          f.domain || ""
+        } ${f.verifier_id || ""}`.toLowerCase();
+        for (const t of tokens) {
+          if (!hay.includes(t)) return false;
+        }
+      }
+      return true;
+    });
+
+    return sortFindings(filtered, sortKey, sortDir, nowSec);
+  }, [taskFindings, livenessFilter, sevFilter, searchText, sortKey, sortDir, nowSec]);
+
+  const hasFilter =
+    livenessFilter !== "all" || sevFilter.length > 0 || searchText.trim() !== "";
 
   return (
     <div className="space-y-4">
@@ -144,32 +216,114 @@ export const TaskLootWorkbench = memo(function TaskLootWorkbench({
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="text-xs font-semibold text-ink-primary">
-            候选发现（共 {totalFindingCount} 条 · 当前加载 {taskFindings.length}{" "}
-            条）
+            候选发现（命中 {sortedLootFindings.length} / 总计{" "}
+            {totalFindingCount} 条）
           </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <select
+              aria-label="候选发现排序方式"
+              value={sortKey}
+              onChange={(e) => setSortKey(e.target.value as FindingSortKey)}
+              className="sg-input h-7 py-0 px-2 text-xs w-auto"
+            >
+              {LOOT_SORT_OPTIONS.map((opt) => (
+                <option key={opt.key} value={opt.key}>
+                  排序: {opt.label}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() =>
+                setSortDir((prev) => (prev === "desc" ? "asc" : "desc"))
+              }
+              title={sortDir === "desc" ? "降序，点击切升序" : "升序，点击切降序"}
+              aria-label="切换升降序"
+              className="h-7 px-2 rounded-md border border-edge bg-surface text-ink-secondary hover:text-ink-primary hover:bg-subtle text-xs inline-flex items-center"
+            >
+              {sortDir === "desc" ? (
+                <ArrowDownWideNarrow className="w-3.5 h-3.5" />
+              ) : (
+                <ArrowUpNarrowWide className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            <input
+              type="search"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="搜标题 / #ID..."
+              className="sg-input h-7 py-0 px-2 text-xs w-32 sm:w-40"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <SegmentedControl
             size="xs"
             tone="inverse"
-            value={lootSevFilter}
-            onChange={setLootSevFilter}
-            ariaLabel="按严重度过滤战利品"
+            value={livenessFilter}
+            onChange={setLivenessFilter}
+            ariaLabel="按活体状态筛选"
             options={[
-              { value: "all", label: "全部" },
-              { value: "critical", label: "严重" },
-              { value: "high", label: "高危" },
-              { value: "other", label: "中低危" },
+              { value: "all", label: "全部", count: livenessCounts.all },
+              {
+                value: "live",
+                label: "LIVE",
+                count: livenessCounts.live,
+                accentClass: "text-emerald-700 dark:text-emerald-300",
+              },
+              { value: "review", label: "待复核", count: livenessCounts.review },
+              { value: "dead", label: "死链", count: livenessCounts.dead },
             ]}
           />
+
+          <div className="flex items-center gap-1 flex-wrap">
+            {LOOT_SEV_GROUPS.map((g) => {
+              const active = sevFilter.includes(g.key);
+              return (
+                <button
+                  key={g.key}
+                  type="button"
+                  onClick={() => setSevFilter((prev) => toggleCsvValue(prev, g.key))}
+                  className={`h-6 px-2 rounded border text-[11px] transition-colors ${
+                    active
+                      ? "bg-inverse text-ink-inverse border-transparent font-medium"
+                      : "border-edge bg-surface text-ink-secondary hover:bg-subtle"
+                  }`}
+                >
+                  {g.label}
+                </button>
+              );
+            })}
+            {hasFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLivenessFilter("all");
+                  setSevFilter([]);
+                  setSearchText("");
+                }}
+                className="sg-btn-ghost h-6 px-1.5 text-[11px]"
+                title="清空筛选"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
 
-        {filteredLootFindings.length === 0 && !loadingLoot ? (
+        {sortedLootFindings.length === 0 && !loadingLoot ? (
           <div className="py-10 text-center text-xs text-ink-muted rounded-xl border border-dashed border-hairline">
             暂无匹配的漏洞或战利品记录
           </div>
         ) : (
           <div className="space-y-2">
-            {filteredLootFindings.slice(0, 80).map((f) => {
+            {sortedLootFindings.slice(0, visibleCap).map((f) => {
               const sev = RISK_BADGE[f.severity] || RISK_BADGE.info;
+              const isLive = f.liveness === "live";
               return (
                 <div
                   key={f.id}
@@ -188,8 +342,23 @@ export const TaskLootWorkbench = memo(function TaskLootWorkbench({
                           {sev.label}
                         </span>
                         <span className="font-mono text-ink-muted">#{f.id}</span>
+                        {isLive ? (
+                          <span className="px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/12 text-[10px] font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                            {f.value_tier || "P1"} LIVE
+                          </span>
+                        ) : f.liveness ? (
+                          <span className="px-1.5 py-0.5 rounded border border-hairline bg-subtle text-[10px] text-ink-muted">
+                            {(LIVENESS_BADGE[f.liveness] || LIVENESS_BADGE.unverified).label}
+                          </span>
+                        ) : null}
                         <span className="px-1.5 py-0.5 rounded bg-subtle text-[10px] font-mono text-ink-secondary">
                           {f.status}
+                        </span>
+                        <span
+                          className="text-[11px] text-ink-muted tabular-nums ml-auto sm:ml-1"
+                          title={formatDateTime(f.created_at)}
+                        >
+                          {formatTimeAgo(f.created_at)}
                         </span>
                       </div>
                       <div className="font-semibold text-ink-primary mt-1 break-words">
@@ -241,6 +410,15 @@ export const TaskLootWorkbench = memo(function TaskLootWorkbench({
                 </div>
               );
             })}
+            {sortedLootFindings.length > visibleCap && (
+              <button
+                type="button"
+                onClick={() => setVisibleCap((n) => n + 80)}
+                className="w-full h-8 rounded-lg border border-dashed border-edge-strong text-xs text-ink-secondary hover:bg-subtle transition-colors"
+              >
+                加载更多（剩余 {sortedLootFindings.length - visibleCap} 条）
+              </button>
+            )}
           </div>
         )}
       </div>

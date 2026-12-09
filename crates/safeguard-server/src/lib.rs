@@ -2876,4 +2876,166 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn brief_findings_supports_advanced_sort_and_multi_filters() {
+        use safeguard_core::exploration::{FindingLiveness, FindingStage, Severity, ValueTier};
+
+        let dir = temp_dir("findings_adv_sort");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let app = build_router(state.clone());
+
+        let t_rep = state
+            .storage
+            .insert_traffic_batch(&[safeguard_storage::traffic::CapturedTraffic {
+                ts: 100,
+                host: "api.example.com".into(),
+                method: "GET".into(),
+                url: "https://api.example.com/v1/models".into(),
+                status: 200,
+                content_type: "application/json".into(),
+                req_head: String::new(),
+                req_body: vec![],
+                resp_head: String::new(),
+                resp_body: b"ok".to_vec(),
+            }])
+            .unwrap();
+
+        let (f_crit, _) = state
+            .storage
+            .create_candidate_finding(&safeguard_storage::funnel::NewCandidateFinding {
+                task_id: None,
+                node_id: None,
+                asset_id: None,
+                title: "Critical Admin RCE".into(),
+                severity: Severity::Critical,
+                vuln_type: "rce".into(),
+                summary: "Alpha gateway shell".into(),
+                evidence: json!({}),
+                domain: "web-api".into(),
+                stage: FindingStage::Verified,
+                liveness: FindingLiveness::Live,
+                value_tier: ValueTier::P0,
+                lineage: json!({}),
+            })
+            .unwrap();
+        state
+            .storage
+            .update_finding_verification(
+                f_crit.id,
+                &safeguard_storage::funnel::FindingVerificationUpdate {
+                    stage: FindingStage::Verified,
+                    liveness: FindingLiveness::Live,
+                    value_tier: ValueTier::P0,
+                    domain: Some("web-api".into()),
+                    verifier_id: "rce".into(),
+                    proof_traffic_id: Some(t_rep[0]),
+                    valuation: json!({}),
+                    lineage_patch: None,
+                    summary_note: None,
+                    status_override: None,
+                    emit_verified_notification: false,
+                },
+            )
+            .unwrap();
+
+        let (f_high, _) = state
+            .storage
+            .create_candidate_finding(&safeguard_storage::funnel::NewCandidateFinding {
+                task_id: None,
+                node_id: None,
+                asset_id: None,
+                title: "High OpenAI Key Alpha".into(),
+                severity: Severity::High,
+                vuln_type: "api_key_leak".into(),
+                summary: "Live OpenAI beta".into(),
+                evidence: json!({}),
+                domain: "ai-llm".into(),
+                stage: FindingStage::NeedsReview,
+                liveness: FindingLiveness::Unverified,
+                value_tier: ValueTier::P1,
+                lineage: json!({}),
+            })
+            .unwrap();
+
+        let (_st, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "AdvSortPassword1" })),
+        )
+        .await;
+        let token = init_res["token"].as_str().unwrap().to_string();
+
+        // sort=id asc puts critical first (created first)
+        let (st, by_id_asc) = json_req(
+            &app,
+            "GET",
+            "/api/v1/findings?brief=1&sort=id&dir=asc",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ids_asc: Vec<i64> = by_id_asc["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids_asc, vec![f_crit.id, f_high.id]);
+
+        // sort=id desc reverses order cleanly
+        let (st, by_id_desc) = json_req(
+            &app,
+            "GET",
+            "/api/v1/findings?brief=1&sort=id&dir=desc",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ids_desc: Vec<i64> = by_id_desc["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids_desc, vec![f_high.id, f_crit.id]);
+
+        // severity=critical,high + has_proof=1 filters strictly to f_crit
+        let (st, proof_res) = json_req(
+            &app,
+            "GET",
+            "/api/v1/findings?brief=1&severity=critical,high&tier=P0,P1&has_proof=1",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let proof_items = proof_res["items"].as_array().unwrap();
+        assert_eq!(proof_items.len(), 1);
+        assert_eq!(proof_items[0]["id"], f_crit.id);
+
+        // Multi-word AND search matches across title + summary
+        let (st, q_res) = json_req(
+            &app,
+            "GET",
+            "/api/v1/findings?brief=1&q=Alpha%20OpenAI",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let q_items = q_res["items"].as_array().unwrap();
+        assert_eq!(q_items.len(), 1);
+        assert_eq!(q_items[0]["id"], f_high.id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

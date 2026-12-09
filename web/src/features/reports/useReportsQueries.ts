@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { qk } from "../../lib/queryClient";
-import { Finding, FindingRetest, FunnelStats } from "../../types";
+import { Finding, FindingRetest, FunnelStats, Task } from "../../types";
 import { ReportsResp } from "./reportsMeta";
 
 /** Fetch all brief findings list for the inbox workbench. */
@@ -11,9 +11,21 @@ export function useFindingsListQuery() {
     staleTime: 15_000,
     queryFn: async ({ signal }) => {
       const res = await api.get<{ items: Finding[] }>(
-        "/findings?brief=1&limit=1500",
+        "/findings?brief=1&limit=5000",
         signal
       );
+      return res.items || [];
+    },
+  });
+}
+
+/** Fetch tasks catalog for finding source filtering & task group headers. */
+export function useFindingTasksQuery() {
+  return useQuery<Task[]>({
+    queryKey: qk.tasks,
+    staleTime: 30_000,
+    queryFn: async ({ signal }) => {
+      const res = await api.get<{ items: Task[] }>("/tasks?limit=100", signal);
       return res.items || [];
     },
   });
