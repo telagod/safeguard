@@ -258,11 +258,16 @@ async fn run_finding_retest_inner(
     let pinned = storage
         .list_finding_traffic(finding.id)
         .unwrap_or_default();
-    let pinned_desc: Vec<String> = pinned
+    let mut pinned_desc: Vec<String> = pinned
         .iter()
         .take(5)
         .map(|t| format!("#{} {} {} (HTTP {})", t.id, t.method, t.url, t.status))
         .collect();
+    if let Some(pt) = finding.proof_traffic_id
+        && pinned.iter().all(|t| t.id != pt)
+    {
+        pinned_desc.push(format!("#{pt} (proof_traffic_id)"));
+    }
 
     let redact_secrets = std::env::var("SAFEGUARD_REDACT_LLM_SECRETS").as_deref() == Ok("1")
         || storage
@@ -440,16 +445,19 @@ async fn run_finding_retest_inner(
             )
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "retest missing".into()),
-        (Ok(rep), _) => storage
-            .complete_finding_retest(
-                retest.id,
-                "completed",
-                "inconclusive",
-                &rep.final_text,
-                &Value::Null,
-            )
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "retest missing".into()),
+        (Ok(rep), _) => {
+            let fallback_summary = build_retest_fallback_summary(&rep.final_text, &rep.tool_traces);
+            storage
+                .complete_finding_retest(
+                    retest.id,
+                    "completed",
+                    "inconclusive",
+                    &fallback_summary,
+                    &Value::Null,
+                )
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "retest missing".into())
+        }
         (Err(e), _) => storage
             .complete_finding_retest(
                 retest.id,
@@ -605,5 +613,71 @@ pub async fn retest_top_candidates_for_report(
             let _ = storage.fail_stale_running_retests(Some(&selected_ids), 0, "自动复测超时未完成");
             Vec::new()
         }
+    }
+}
+
+pub(crate) fn build_retest_fallback_summary(
+    final_text: &str,
+    traces: &[crate::runner::ToolTraceEntry],
+) -> String {
+    let trimmed = final_text.trim();
+    if trimmed.chars().count() >= 40 {
+        return trimmed.to_string();
+    }
+    if !traces.is_empty() {
+        let mut lines = Vec::new();
+        if !trimmed.is_empty() {
+            lines.push(trimmed.to_string());
+        }
+        lines.push(format!(
+            "复测到达预算上限且未显式调用 submit_retest_verdict，以下为已执行实测摘要（共 {} 次工具调用）：",
+            traces.len()
+        ));
+        for tr in traces.iter().rev().take(6).rev() {
+            let body = if tr.output_preview.trim().is_empty() {
+                tr.input_preview.trim()
+            } else {
+                tr.output_preview.trim()
+            };
+            let snippet = safeguard_core::text::truncate_utf8(body, 180)
+                .replace(['\r', '\n'], " ");
+            let tag = if tr.is_error { "ERR" } else { "ok" };
+            lines.push(format!(
+                "- {} [{} · {}ms]: {}",
+                tr.tool, tag, tr.duration_ms, snippet
+            ));
+        }
+        return lines.join("\n");
+    }
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    "复测未产生有效探针输出，建议人工检查目标连通性或重试。".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner::ToolTraceEntry;
+
+    #[test]
+    fn retest_fallback_summary_is_never_empty_and_preserves_traces() {
+        let traces = vec![ToolTraceEntry {
+            tool: "Bash".into(),
+            input_preview: r#"{"command":"curl -s https://api.openai.com/v1/me"}"#.into(),
+            output_preview: "HTTP 200 user=api-demo".into(),
+            is_error: false,
+            duration_ms: 420,
+        }];
+        let s1 = build_retest_fallback_summary("", &traces);
+        assert!(s1.contains("共 1 次工具调用"));
+        assert!(s1.contains("HTTP 200 user=api-demo"));
+
+        let s2 = build_retest_fallback_summary("预算收尾", &traces);
+        assert!(s2.contains("预算收尾"));
+        assert!(s2.contains("Bash [ok · 420ms]"));
+
+        let s3 = build_retest_fallback_summary("   ", &[]);
+        assert!(!s3.trim().is_empty());
     }
 }

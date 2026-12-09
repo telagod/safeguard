@@ -343,6 +343,63 @@ pub(crate) fn is_target_url_allowed(
     Ok(host)
 }
 
+fn should_redact_captured_headers(storage: &Storage) -> bool {
+    std::env::var("SAFEGUARD_REDACT_LLM_SECRETS").as_deref() == Ok("1")
+        || storage
+            .get_setting("llm.redact_secrets")
+            .ok()
+            .flatten()
+            .is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+}
+
+fn mask_header_secret_utf8(v: &str) -> String {
+    let char_len = v.chars().count();
+    if char_len > 14 {
+        let prefix: String = v.chars().take(10).collect();
+        let suffix: String = v
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("{prefix}...{suffix}")
+    } else {
+        "***".into()
+    }
+}
+
+fn format_captured_req_headers(
+    headers: &HashMap<String, String>,
+    content_type: Option<&str>,
+    redact_secrets: bool,
+) -> String {
+    let mut keys: Vec<&String> = headers.keys().collect();
+    keys.sort();
+    let mut req_head_lines = Vec::with_capacity(keys.len() + 1);
+    for k in keys {
+        let v = &headers[k];
+        let is_auth_header = k.eq_ignore_ascii_case("authorization")
+            || k.eq_ignore_ascii_case("api-key")
+            || k.eq_ignore_ascii_case("x-api-key");
+        if redact_secrets && is_auth_header {
+            req_head_lines.push(format!("{k}: {}", mask_header_secret_utf8(v)));
+        } else {
+            req_head_lines.push(format!("{k}: {v}"));
+        }
+    }
+    if let Some(ct) = content_type {
+        req_head_lines.push(format!("Content-Type: {ct}"));
+    }
+    req_head_lines.join("\r\n")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_http_probe_and_capture(
     client: &Client,
@@ -361,25 +418,14 @@ pub(crate) async fn execute_http_probe_and_capture(
     let mut builder = client
         .request(req_method.clone(), url)
         .timeout(Duration::from_secs(timeout_secs.clamp(2, 20)));
-    let mut req_head_lines = Vec::new();
     for (k, v) in headers {
         builder = builder.header(k.as_str(), v.as_str());
-        // Mask Authorization secrets in stored req_head preview for safety while keeping host/path intact
-        if k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("api-key") || k.eq_ignore_ascii_case("x-api-key") {
-            let masked = if v.len() > 14 {
-                format!("{}...{}", &v[..10], &v[v.len() - 4..])
-            } else {
-                "***".into()
-            };
-            req_head_lines.push(format!("{k}: {masked}"));
-        } else {
-            req_head_lines.push(format!("{k}: {v}"));
-        }
     }
     if let Some(ct) = content_type {
         builder = builder.header("Content-Type", ct);
-        req_head_lines.push(format!("Content-Type: {ct}"));
     }
+    let redact_secrets = should_redact_captured_headers(storage);
+    let req_head = format_captured_req_headers(headers, content_type, redact_secrets);
     let req_body_for_capture = body_bytes.clone().unwrap_or_default();
     if let Some(bytes) = body_bytes {
         builder = builder.body(bytes);
@@ -422,7 +468,7 @@ pub(crate) async fn execute_http_probe_and_capture(
         url: url.to_string(),
         status,
         content_type: resp_ct,
-        req_head: req_head_lines.join("\r\n"),
+        req_head,
         req_body: req_body_for_capture,
         resp_head: resp_head_lines.join("\r\n"),
         resp_body: bounded.to_vec(),
@@ -827,5 +873,36 @@ pub async fn run_yaml_verifier(
         proof_traffic_id,
         latency_ms,
         steps_log,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captured_req_headers_preserve_plaintext_by_default_and_mask_safely_when_enabled() {
+        let mut headers = HashMap::new();
+        headers.insert(
+            "Authorization".to_string(),
+            "Bearer sk-proj-FullPlainSecretKey123456".to_string(),
+        );
+        headers.insert(
+            "X-Api-Key".to_string(),
+            "密钥测试-非ASCII-令牌值1234".to_string(),
+        );
+        headers.insert("Api-Key".to_string(), "short-key".to_string());
+
+        let plain = format_captured_req_headers(&headers, Some("application/json"), false);
+        assert!(plain.contains("Authorization: Bearer sk-proj-FullPlainSecretKey123456"));
+        assert!(plain.contains("X-Api-Key: 密钥测试-非ASCII-令牌值1234"));
+        assert!(plain.contains("Api-Key: short-key"));
+        assert!(plain.contains("Content-Type: application/json"));
+
+        let masked = format_captured_req_headers(&headers, None, true);
+        assert!(masked.contains("Authorization: Bearer sk-...3456"));
+        assert!(!masked.contains("FullPlainSecretKey"));
+        assert!(masked.contains("X-Api-Key: 密钥测试-非ASCI...1234"));
+        assert!(masked.contains("Api-Key: ***"));
     }
 }

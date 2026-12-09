@@ -234,6 +234,18 @@ pub async fn run_agent_loop_with_messages(
             messages.push(Message::user(
                 "【收敛提示】剩余交互步骤或时间预算已不多。请优先补齐最关键的 1-2 项未核实信息，不要再做发散式探测；完成后请直接面向用户输出完整、结构化、结果导向的实测结论。",
             ));
+        } else if opts.mode != RunMode::InteractiveChat
+            && allowed_tools.contains("submit_retest_verdict")
+            && !pacing_warned
+            && turn >= 2
+            && (opts.max_turns.saturating_sub(turn) <= 3
+                || deadline.saturating_duration_since(tokio::time::Instant::now())
+                    <= Duration::from_secs(35))
+        {
+            pacing_warned = true;
+            messages.push(Message::user(
+                "【复测收敛提示】剩余复测步数或时间预算已不多。请立即完成最关键的 1 项核实，并务必调用 submit_retest_verdict 提交包含完整明文凭据与实测证据的最终裁决。",
+            ));
         }
 
         compact_messages_with_hysteresis(
@@ -779,19 +791,27 @@ async fn run_settlement_turns(
     if *cancel_rx.borrow() {
         return;
     }
-    let has_writeback = all_tools.iter().any(|t| {
-        matches!(
-            t.name.as_str(),
-            "record_fact" | "insert_assets" | "report_finding" | "prove_goal" | "spawn_intent"
-        )
-    });
+    let has_retest_submit = all_tools.iter().any(|t| t.name == "submit_retest_verdict");
+    let has_writeback = has_retest_submit
+        || all_tools.iter().any(|t| {
+            matches!(
+                t.name.as_str(),
+                "record_fact" | "insert_assets" | "report_finding" | "prove_goal" | "spawn_intent"
+            )
+        });
     if !has_writeback {
         return;
     }
 
-    messages.push(Message::user(
-        "【预算收尾轮】你的轮次或时间预算即将结束。禁止再启动新探测命令，请立刻把已掌握的事实、资产或漏洞调用 record_fact / insert_assets / report_finding 写回探索图。",
-    ));
+    if has_retest_submit {
+        messages.push(Message::user(
+            "【复测收尾轮】你的复测轮次或时间预算已到上限。禁止再启动新探测命令，请立刻基于上方已获得的全部实测输出调用 submit_retest_verdict 提交最终裁决（verdict、liveness、value_tier、summary 与含完整明文凭据/复现命令的 evidence）；若确实存在无法验证项，在 summary 中写明已测事实与阻碍原因，严禁留空。",
+        ));
+    } else {
+        messages.push(Message::user(
+            "【预算收尾轮】你的轮次或时间预算即将结束。禁止再启动新探测命令，请立刻把已掌握的事实、资产或漏洞调用 record_fact / insert_assets / report_finding 写回探索图。",
+        ));
+    }
 
     for _ in 0..2 {
         if *cancel_rx.borrow() {
@@ -849,6 +869,7 @@ async fn run_settlement_turns(
             break;
         }
         let mut results = Vec::new();
+        let mut retest_submitted = false;
         for (cid, tname, inp) in calls {
             if *cancel_rx.borrow() {
                 return;
@@ -863,6 +884,7 @@ async fn run_settlement_turns(
                         | "spawn_intent"
                         | "add_hint"
                         | "todo_write"
+                        | "submit_retest_verdict"
                 );
             let (out, is_err) = if allowed {
                 execute_tool(ctx, &tname, &inp).await
@@ -872,6 +894,9 @@ async fn run_settlement_turns(
                     true,
                 )
             };
+            if tname == "submit_retest_verdict" && !is_err {
+                retest_submitted = true;
+            }
             results.push(ContentBlock::ToolResult {
                 tool_use_id: cid,
                 content: out,
@@ -882,6 +907,9 @@ async fn run_settlement_turns(
             role: Role::User,
             blocks: results,
         });
+        if retest_submitted {
+            break;
+        }
     }
 }
 
@@ -1904,6 +1932,178 @@ mod tests {
         assert!(flags.len() < 8);
         let prompts = seen_prompts.lock().unwrap();
         assert!(prompts.last().unwrap().contains("陷入重复循环"));
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct MockRetesterSettlementProvider {
+        seen_tools: Arc<Mutex<Vec<Vec<String>>>>,
+        seen_prompts: Arc<Mutex<Vec<String>>>,
+        turn: Arc<Mutex<usize>>,
+    }
+
+    impl LlmProvider for MockRetesterSettlementProvider {
+        fn complete<'a>(
+            &'a self,
+            req: &'a LlmRequest,
+        ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+            Box::pin(async move {
+                let names: Vec<String> = req.tools.iter().map(|t| t.name.clone()).collect();
+                self.seen_tools.lock().unwrap().push(names);
+                if let Some(last) = req.messages.last() {
+                    self.seen_prompts.lock().unwrap().push(last.text());
+                }
+                let mut t = self.turn.lock().unwrap();
+                *t += 1;
+                if *t == 1 {
+                    Ok(LlmResponse {
+                        message: Message {
+                            role: Role::Assistant,
+                            blocks: vec![ContentBlock::ToolUse {
+                                id: "r1".into(),
+                                name: "web_fetch".into(),
+                                input: serde_json::json!({"url": "http://127.0.0.1:9/never"}),
+                            }],
+                        },
+                        usage: Usage::default(),
+                        stop_reason: "tool_use".into(),
+                    })
+                } else if *t == 2 {
+                    Ok(LlmResponse {
+                        message: Message {
+                            role: Role::Assistant,
+                            blocks: vec![
+                                ContentBlock::ToolUse {
+                                    id: "r_blocked".into(),
+                                    name: "web_fetch".into(),
+                                    input: serde_json::json!({"url": "http://127.0.0.1:9/more"}),
+                                },
+                                ContentBlock::ToolUse {
+                                    id: "r_submit".into(),
+                                    name: "submit_retest_verdict".into(),
+                                    input: serde_json::json!({
+                                        "verdict": "reproducible",
+                                        "liveness": "live",
+                                        "value_tier": "P1",
+                                        "summary": "Live key verified with plaintext evidence",
+                                        "evidence": {
+                                            "secret_plain": "sk-proj-LivePlain99887766",
+                                            "target": "https://api.openai.com/v1/me"
+                                        }
+                                    }),
+                                },
+                            ],
+                        },
+                        usage: Usage::default(),
+                        stop_reason: "tool_use".into(),
+                    })
+                } else {
+                    Ok(LlmResponse {
+                        message: Message::assistant_text("retest settled"),
+                        usage: Usage::default(),
+                        stop_reason: "stop".into(),
+                    })
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn retester_settlement_turns_allow_and_execute_submit_retest_verdict() {
+        let dir = std::env::temp_dir().join(format!(
+            "sg_retester_settle_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(Storage::open(&dir, 4, 4).unwrap());
+        let finding = storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: None,
+                node_id: None,
+                asset_id: None,
+                title: "Retest Finding".into(),
+                severity: safeguard_core::exploration::Severity::Medium,
+                vuln_type: "api_key_leak".into(),
+                summary: "Summary".into(),
+                evidence: serde_json::json!({}),
+            })
+            .unwrap();
+        let rt = storage.create_finding_retest(finding.id, "verify").unwrap();
+        let guard = Arc::new(GuardEngine::new(storage.clone(), None).unwrap());
+        let procs = Arc::new(crate::process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(crate::shell::ShellManager::with_processes(procs.clone()));
+        let (_c_tx, c_rx) = watch::channel(false);
+        let ctx = Arc::new(ToolContext {
+            storage: storage.clone(),
+            guard,
+            shells,
+            processes: procs,
+            http_client: reqwest::Client::new(),
+            task_id: 0,
+            owner_node_id: None,
+            worker_name: "retester".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: Mutex::new(RunCounters::default()),
+            retest_id: Some(rt.id),
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 1,
+            cancel_rx: c_rx.clone(),
+        });
+        let seen_tools = Arc::new(Mutex::new(Vec::new()));
+        let seen_prompts = Arc::new(Mutex::new(Vec::new()));
+        let prov: DynProvider = Arc::new(MockRetesterSettlementProvider {
+            seen_tools: seen_tools.clone(),
+            seen_prompts: seen_prompts.clone(),
+            turn: Arc::new(Mutex::new(0)),
+        });
+
+        let _rep = run_agent_loop_with_messages(
+            prov,
+            "sys".into(),
+            vec![Message::user("verify")],
+            crate::retester::retest_tool_defs(),
+            ctx,
+            RunOptions {
+                max_turns: 1,
+                timeout: Duration::from_secs(30),
+                session_id: format!("retest-{}", rt.id),
+                mode: RunMode::AutonomousWorker,
+                ..Default::default()
+            },
+            None,
+            c_rx,
+        )
+        .await
+        .unwrap();
+
+        let prompts = seen_prompts.lock().unwrap();
+        assert!(prompts.iter().any(|p| p.contains("复测收尾轮")));
+        let completed = storage
+            .list_finding_retests(finding.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == rt.id)
+            .unwrap();
+        assert_eq!(completed.status, "completed");
+        assert_eq!(completed.verdict, "reproducible");
+        assert_eq!(completed.summary, "Live key verified with plaintext evidence");
 
         drop(storage);
         let _ = std::fs::remove_dir_all(&dir);

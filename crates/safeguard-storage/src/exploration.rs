@@ -1970,6 +1970,157 @@ impl Storage {
         })
     }
 
+    pub fn list_findings_by_traffic_id(&self, traffic_id: i64) -> Result<Vec<Finding>> {
+        self.with_reader(|conn| {
+            let sql = format!(
+                "SELECT {FINDING_SELECT_COLS} FROM findings
+                 WHERE proof_traffic_id = ?1
+                    OR id IN (SELECT finding_id FROM finding_traffic_links WHERE traffic_id = ?1)
+                 ORDER BY id DESC LIMIT 20"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map([traffic_id], scan_finding_row)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn search_findings(
+        &self,
+        task_id: Option<i64>,
+        severity: Option<&str>,
+        query: Option<&str>,
+        proof_traffic_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Finding>> {
+        let lim = limit.clamp(1, 200);
+        let sev_norm = severity
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let query_norm = query
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+
+        if query_norm.is_none() && proof_traffic_id.is_none() && sev_norm.is_none() {
+            return self.list_findings(task_id, lim.max(500));
+        }
+
+        self.with_reader(|conn| {
+            let mut base_clauses: Vec<String> = Vec::new();
+            let mut base_binds: Vec<rusqlite::types::Value> = Vec::new();
+
+            if let Some(tid) = task_id {
+                base_binds.push(rusqlite::types::Value::Integer(tid));
+                base_clauses.push(format!("task_id = ?{}", base_binds.len()));
+            }
+            if let Some(ref sf) = sev_norm {
+                base_binds.push(rusqlite::types::Value::Text(sf.clone()));
+                base_clauses.push(format!("LOWER(severity) = ?{}", base_binds.len()));
+            }
+            if let Some(pt) = proof_traffic_id {
+                base_binds.push(rusqlite::types::Value::Integer(pt));
+                let idx = base_binds.len();
+                base_clauses.push(format!(
+                    "(proof_traffic_id = ?{idx} OR id IN (SELECT finding_id FROM finding_traffic_links WHERE traffic_id = ?{idx}))"
+                ));
+            }
+
+            if let Some(ref needle) = query_norm {
+                let like_pat = format!(
+                    "%{}%",
+                    needle
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
+                );
+                let mut p1_clauses = base_clauses.clone();
+                let mut p1_binds = base_binds.clone();
+                p1_binds.push(rusqlite::types::Value::Text(like_pat));
+                let pat_idx = p1_binds.len();
+                p1_clauses.push(format!(
+                    "(LOWER(title) LIKE ?{pat_idx} ESCAPE '\\' \
+                     OR LOWER(summary) LIKE ?{pat_idx} ESCAPE '\\' \
+                     OR LOWER(report_md) LIKE ?{pat_idx} ESCAPE '\\' \
+                     OR LOWER(domain) LIKE ?{pat_idx} ESCAPE '\\' \
+                     OR LOWER(vuln_type) LIKE ?{pat_idx} ESCAPE '\\' \
+                     OR LOWER(valuation_json) LIKE ?{pat_idx} ESCAPE '\\' \
+                     OR LOWER(lineage_json) LIKE ?{pat_idx} ESCAPE '\\')"
+                ));
+                p1_binds.push(rusqlite::types::Value::Integer(lim as i64));
+                let lim_idx = p1_binds.len();
+                let where_sql = if p1_clauses.is_empty() {
+                    String::new()
+                } else {
+                    format!("WHERE {}", p1_clauses.join(" AND "))
+                };
+                let sql = format!(
+                    "SELECT {FINDING_SELECT_COLS} FROM findings {where_sql} ORDER BY id DESC LIMIT ?{lim_idx}"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mut out: Vec<Finding> = stmt
+                    .query_map(rusqlite::params_from_iter(p1_binds.iter()), scan_finding_row)?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+
+                if out.len() < lim {
+                    let seen_ids: std::collections::HashSet<i64> =
+                        out.iter().map(|f| f.id).collect();
+                    let mut p2_binds = base_binds;
+                    p2_binds.push(rusqlite::types::Value::Integer(1500));
+                    let p2_lim_idx = p2_binds.len();
+                    let p2_where = if base_clauses.is_empty() {
+                        String::new()
+                    } else {
+                        format!("WHERE {}", base_clauses.join(" AND "))
+                    };
+                    let p2_sql = format!(
+                        "SELECT {FINDING_SELECT_COLS} FROM findings {p2_where} ORDER BY id DESC LIMIT ?{p2_lim_idx}"
+                    );
+                    let mut p2_stmt = conn.prepare(&p2_sql)?;
+                    let mut rows = p2_stmt.query(rusqlite::params_from_iter(p2_binds.iter()))?;
+                    while let Some(row) = rows.next()? {
+                        let f = scan_finding_row(row)?;
+                        if seen_ids.contains(&f.id) {
+                            continue;
+                        }
+                        if f.evidence
+                            .to_string()
+                            .to_ascii_lowercase()
+                            .contains(needle)
+                        {
+                            out.push(f);
+                            if out.len() >= lim {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(out)
+            } else {
+                let mut binds = base_binds;
+                let row_cap = if proof_traffic_id.is_some() {
+                    lim
+                } else {
+                    lim.max(500)
+                };
+                binds.push(rusqlite::types::Value::Integer(row_cap as i64));
+                let lim_idx = binds.len();
+                let where_sql = if base_clauses.is_empty() {
+                    String::new()
+                } else {
+                    format!("WHERE {}", base_clauses.join(" AND "))
+                };
+                let sql = format!(
+                    "SELECT {FINDING_SELECT_COLS} FROM findings {where_sql} ORDER BY id DESC LIMIT ?{lim_idx}"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), scan_finding_row)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(Into::into)
+            }
+        })
+    }
+
     pub fn list_findings(&self, task_id: Option<i64>, limit: usize) -> Result<Vec<Finding>> {
         let lim = limit.clamp(1, 500) as i64;
         self.with_reader(|conn| {

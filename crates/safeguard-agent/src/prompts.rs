@@ -235,8 +235,16 @@ pub fn agent_system_prompt_for(
     }
 
     if !scripts.is_empty() {
-        let mut enabled_scripts: Vec<&CustomTool> =
-            scripts.iter().filter(|s| s.enabled).collect();
+        let mut enabled_scripts: Vec<&CustomTool> = scripts
+            .iter()
+            .filter(|s| {
+                s.enabled
+                    && !crate::capabilities::is_placeholder_script_body(
+                        &s.script_body,
+                        &s.command_template,
+                    )
+            })
+            .collect();
         enabled_scripts.sort_by(|a, b| a.key.cmp(&b.key));
         if !enabled_scripts.is_empty() {
             out.push_str("## 可复用脚本库 (优先调用 custom__*)\n");

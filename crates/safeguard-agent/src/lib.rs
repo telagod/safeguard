@@ -2037,4 +2037,165 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn traffic_get_links_finding_and_list_get_finding_search_and_placeholder_filter() {
+        let dir = temp_dir("traffic_finding_linkage_and_scripts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+        let procs = Arc::new(process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(shell::ShellManager::with_processes(procs.clone()));
+        let (_c_tx, c_rx) = tokio::sync::watch::channel(false);
+
+        let tids = st
+            .insert_traffic_batch(&[safeguard_storage::traffic::CapturedTraffic {
+                ts: 100,
+                host: "api.openai.com".into(),
+                method: "POST".into(),
+                url: "https://api.openai.com/v1/chat/completions".into(),
+                status: 200,
+                content_type: "application/json".into(),
+                req_head: "Authorization: Bearer sk-...xxgA".into(),
+                req_body: vec![],
+                resp_head: "HTTP/1.1 200 OK".into(),
+                resp_body: b"Hello".to_vec(),
+            }])
+            .unwrap();
+
+        let (finding, _) = st
+            .create_candidate_finding(&safeguard_storage::funnel::NewCandidateFinding {
+                task_id: None,
+                node_id: None,
+                asset_id: None,
+                title: "Hanwha org OpenAI key from Web App appsettings".into(),
+                severity: safeguard_core::exploration::Severity::Medium,
+                vuln_type: "api_key_leak".into(),
+                summary: "Org key confirmed via /v1/models".into(),
+                evidence: json!({
+                    "raw": "OPENAI_API_KEY=sk-proj-RealFullPlaintextSecret_xxgA_42"
+                }),
+                domain: "ai-llm".into(),
+                stage: safeguard_core::exploration::FindingStage::Verified,
+                liveness: safeguard_core::exploration::FindingLiveness::Live,
+                value_tier: safeguard_core::exploration::ValueTier::P1,
+                lineage: json!({}),
+            })
+            .unwrap();
+        st.update_finding_verification(
+            finding.id,
+            &safeguard_storage::funnel::FindingVerificationUpdate {
+                stage: safeguard_core::exploration::FindingStage::Verified,
+                liveness: safeguard_core::exploration::FindingLiveness::Live,
+                value_tier: safeguard_core::exploration::ValueTier::P1,
+                domain: Some("ai-llm".into()),
+                verifier_id: "openai_key".into(),
+                proof_traffic_id: Some(tids[0]),
+                valuation: json!({}),
+                lineage_patch: None,
+                summary_note: None,
+                status_override: None,
+                emit_verified_notification: false,
+            },
+        )
+        .unwrap();
+
+        let ctx = Arc::new(tools::ToolContext {
+            storage: st.clone(),
+            guard,
+            shells,
+            processes: procs,
+            http_client: reqwest::Client::new(),
+            task_id: 0,
+            owner_node_id: None,
+            worker_name: "dispatcher".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(std::sync::Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: std::sync::Mutex::new(tools::RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
+            cancel_rx: c_rx,
+        });
+
+        // 1. traffic_get attaches linked_findings
+        let (tg_out, tg_err) =
+            tools::execute_tool(&ctx, "traffic_get", &json!({"id": tids[0]})).await;
+        assert!(!tg_err, "traffic_get error: {tg_out}");
+        let tg_val: serde_json::Value = serde_json::from_str(&tg_out).unwrap();
+        assert_eq!(tg_val["linked_findings"][0]["id"], finding.id);
+        assert!(tg_val["linked_findings_hint"].as_str().unwrap().contains("get_finding"));
+
+        // 2. list_findings supports query inside compressed evidence and proof_traffic_id reverse lookup
+        let (lf_q_out, lf_q_err) =
+            tools::execute_tool(&ctx, "list_findings", &json!({"query": "xxgA"})).await;
+        assert!(!lf_q_err);
+        let lf_q_arr: Vec<serde_json::Value> = serde_json::from_str(&lf_q_out).unwrap();
+        assert_eq!(lf_q_arr.len(), 1);
+        assert_eq!(lf_q_arr[0]["id"], finding.id);
+
+        let (lf_pt_out, lf_pt_err) = tools::execute_tool(
+            &ctx,
+            "list_findings",
+            &json!({"proof_traffic_id": tids[0]}),
+        )
+        .await;
+        assert!(!lf_pt_err);
+        let lf_pt_arr: Vec<serde_json::Value> = serde_json::from_str(&lf_pt_out).unwrap();
+        assert_eq!(lf_pt_arr[0]["id"], finding.id);
+
+        // 3. get_finding returns full plaintext evidence
+        let (gf_out, gf_err) =
+            tools::execute_tool(&ctx, "get_finding", &json!({"finding_id": finding.id})).await;
+        assert!(!gf_err);
+        assert!(gf_out.contains("sk-proj-RealFullPlaintextSecret_xxgA_42"));
+
+        // 4. insert_assets schema declares AssetKind enum
+        let defs = tools::worker_tool_defs();
+        let ia = defs.iter().find(|d| d.name == "insert_assets").unwrap();
+        let kind_enum = ia.parameters["properties"]["assets"]["items"]["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(kind_enum.iter().any(|v| v == "service"));
+        assert!(kind_enum.iter().any(|v| v == "endpoint"));
+
+        // 5. placeholder detection & save_reusable_script guard
+        assert!(capabilities::is_placeholder_script_body(
+            "# only comment\necho \"管线说明见注释；本脚本仅作占位执行体\"",
+            "{{script}}"
+        ));
+        assert!(capabilities::is_placeholder_script_body("# only comments", "{{script}}"));
+        assert!(!capabilities::is_placeholder_script_body(
+            "curl -skIL --max-time 10 \"$SG_ARG_URL\" | head -n 40",
+            "{{script}}"
+        ));
+        assert!(!capabilities::is_placeholder_script_body("", "python3 -c 'print(1)'"));
+
+        let (save_err_out, save_is_err) = tools::execute_tool(
+            &ctx,
+            "save_reusable_script",
+            &json!({
+                "key": "bad_placeholder",
+                "name": "Bad Placeholder",
+                "script_body": "# playbook\necho \"本脚本仅作占位执行体\""
+            }),
+        )
+        .await;
+        assert!(save_is_err);
+        assert!(save_err_out.contains("拒绝保存占位脚本"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -166,7 +166,7 @@ pub fn worker_tool_defs_with_mcp(storage: &Storage) -> Vec<ToolDef> {
 fn append_custom_tools(storage: &Storage, defs: &mut Vec<ToolDef>) {
     if let Ok(tools) = storage.list_custom_tools() {
         for t in tools {
-            if !t.enabled {
+            if !t.enabled || crate::capabilities::is_placeholder_script_body(&t.script_body, &t.command_template) {
                 continue;
             }
             let schema = serde_json::from_str(&t.params_schema_json)
@@ -216,7 +216,7 @@ pub fn planner_tool_defs() -> Vec<ToolDef> {
         tool_def("list_goals", "列出本任务全部目标节点及其状态。", json!({"type":"object","properties":{}})),
         tool_def("node_detail", "查看探索图指定节点 ID 的完整详情与 Payload。", json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}})),
         tool_def("expand_digest", "展开冷折叠 Digest 节点所覆盖的成员节点详情。", json!({"type":"object","required":["digest_id"],"properties":{"digest_id":{"type":"integer"}}})),
-        tool_def("list_findings", "列出本任务已确认漏洞列表。", json!({"type":"object","properties":{"limit":{"type":"integer"}}})),
+        tool_def("list_findings", "检索已确认或候选漏洞与战利品列表（支持按 task_id、severity、query 关键字或 proof_traffic_id 反查）。", json!({"type":"object","properties":{"task_id":{"type":"integer"},"severity":{"type":"string"},"query":{"type":"string","description":"关键字过滤（匹配标题/摘要/域名/明文 evidence 等，如组织名或 key 片段）"},"proof_traffic_id":{"type":"integer","description":"按录制流量 ID 反查关联的战果"},"limit":{"type":"integer"}}})),
         tool_def("list_untested_assets", "按攻击面价值优先排序列出本任务范围内尚未测试的资产。", json!({"type":"object","properties":{"limit":{"type":"integer"}}})),
         tool_def("query_assets", "按类型或关键词检索全局或任务资产库。", json!({"type":"object","properties":{"kind":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer"}}})),
         tool_def("list_companies", "列出企业及其归属规则。", json!({"type":"object","properties":{}})),
@@ -241,7 +241,7 @@ pub fn planner_tool_defs() -> Vec<ToolDef> {
 
 pub fn worker_tool_defs() -> Vec<ToolDef> {
     vec![
-        tool_def("Bash", "在受 Guard 管控和流量代理环境中执行 shell 命令（输出截断 32KiB）。", json!({"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_secs":{"type":"integer"}}})),
+        tool_def("Bash", "在受 Guard 管控和流量代理环境中执行 shell 命令（输出截断 32KiB；代理单响应上限约 2MB，禁止直接整包 curl 下载百 MB/GB 级镜像层或大归档，大文件需先 HEAD 查体积或 Range 分段探测）。", json!({"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_secs":{"type":"integer"}}})),
         tool_def("shell_open", "开启受控长连接交互式进程会话（如 ssh/nc/python -i，受 Guard 拦截）。", json!({"type":"object","required":["command"],"properties":{"command":{"type":"string"}}})),
         tool_def("shell_send", "向指定交互式 shell 会话发送输入行（受 Guard 拦截）。", json!({"type":"object","required":["session_id","text"],"properties":{"session_id":{"type":"string"},"text":{"type":"string"}}})),
         tool_def("shell_read", "读取交互式 shell 会话缓冲输出并查询存活状态。", json!({"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"},"wait_ms":{"type":"integer"}}})),
@@ -261,7 +261,7 @@ pub fn worker_tool_defs() -> Vec<ToolDef> {
         tool_def("traffic_get", "读取单条录制流量的请求/响应详情及 Blob Hash。", json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}})),
         tool_def("traffic_blob", "按 hash_hex 分段读取超大流量请求/响应正文（每次最多 8KiB）。", json!({"type":"object","required":["hash_hex"],"properties":{"hash_hex":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}})),
         tool_def("bind_finding_traffic", "将关键流量 ID 钉选绑定到漏洞，使其免疫配额清理。", json!({"type":"object","required":["finding_id","traffic_id"],"properties":{"finding_id":{"type":"integer"},"traffic_id":{"type":"integer"}}})),
-        tool_def("insert_assets", "批量写入新资产并触发后台异步补全（DNS/HTTP/MMH3）。", json!({"type":"object","required":["assets"],"properties":{"assets":{"type":"array","items":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string"},"host":{"type":"string"},"ip":{"type":"string"},"port":{"type":"integer"},"proto_or_method":{"type":"string"},"path":{"type":"string"},"status_code":{"type":"integer"},"title":{"type":"string"}}}}}})),
+        tool_def("insert_assets", "批量写入新资产并触发后台异步补全（DNS/HTTP/MMH3）。", json!({"type":"object","required":["assets"],"properties":{"assets":{"type":"array","items":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["root_domain","subdomain","ip","service","endpoint","app"],"description":"资产类型枚举：root_domain / subdomain / ip / service / endpoint / app"},"host":{"type":"string"},"ip":{"type":"string"},"port":{"type":"integer"},"proto_or_method":{"type":"string"},"path":{"type":"string"},"status_code":{"type":"integer"},"title":{"type":"string"}}}}}})),
         tool_def("record_fact", "向探索图记录经工具验证的事实或观察。", json!({"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"detail":{"type":"string"},"asset_ids":{"type":"array","items":{"type":"integer"}}}})),
         tool_def("report_finding", "向探索图与漏洞库上报已确认漏洞（同任务同资产自动去重）。", json!({"type":"object","required":["title","severity","summary"],"properties":{"title":{"type":"string"},"severity":{"type":"string","enum":["critical","high","medium","low","info"]},"vuln_type":{"type":"string"},"summary":{"type":"string"},"asset_id":{"type":"integer"},"evidence":{"type":"object"}}})),
         tool_def("search_worker_traces", "检索同任务其他 Worker 执行轨迹关键字（自动排除当前意图）。", json!({"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"integer"}}})),
@@ -278,7 +278,7 @@ pub fn main_agent_tool_defs() -> Vec<ToolDef> {
         tool_def("graph_overview", "读取当前任务探索图态势与发现。", json!({"type":"object","properties":{}})),
         tool_def("node_detail", "查看探索图指定节点完整详情。", json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}})),
         tool_def("list_goals", "列出本任务目标节点。", json!({"type":"object","properties":{}})),
-        tool_def("list_findings", "列出本任务已发现漏洞。", json!({"type":"object","properties":{"limit":{"type":"integer"}}})),
+        tool_def("list_findings", "检索已确认或候选漏洞与战利品列表（支持按 task_id、severity、query 关键字或 proof_traffic_id 反查）。", json!({"type":"object","properties":{"task_id":{"type":"integer"},"severity":{"type":"string"},"query":{"type":"string","description":"关键字过滤（匹配标题/摘要/域名/明文 evidence 等，如组织名或 key 片段）"},"proof_traffic_id":{"type":"integer","description":"按录制流量 ID 反查关联的战果"},"limit":{"type":"integer"}}})),
         tool_def("query_assets", "查询任务关联或全局资产。", json!({"type":"object","properties":{"kind":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer"}}})),
         tool_def("set_goals", "向任务补充新的测试目标并唤醒 Planner/复活终态任务。", json!({"type":"object","required":["goals"],"properties":{"goals":{"type":"array","items":{"type":"string"}}}})),
         tool_def("set_constraints", "向任务新增运行约束（allow/deny）。", json!({"type":"object","required":["kind","text"],"properties":{"kind":{"type":"string","enum":["allow","deny"]},"text":{"type":"string"}}})),
@@ -305,6 +305,7 @@ fn is_read_cacheable_tool(name: &str, _input: &Value) -> bool {
         name,
         "query_assets"
             | "list_findings"
+            | "get_finding"
             | "list_untested_assets"
             | "traffic_search"
             | "list_scripts"
@@ -396,6 +397,7 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
         "node_detail" => exec_node_detail(ctx, input),
         "expand_digest" => exec_expand_digest(ctx, input),
         "list_findings" => exec_list_findings(ctx, input),
+        "get_finding" => exec_get_finding(ctx, input),
         "list_untested_assets" => exec_list_untested(ctx, input),
         "query_assets" => exec_query_assets(ctx, input),
         "list_companies" => exec_list_companies(ctx),
@@ -989,7 +991,37 @@ fn exec_traffic_get(ctx: &ToolContext, input: &Value) -> (String, bool) {
             if d.resp_body.len() > 8192 {
                 d.resp_body = format!("{}...[truncated, use traffic_blob]", truncate_utf8(&d.resp_body, 8192));
             }
-            (serde_json::to_string(&d).unwrap_or_default(), false)
+            let linked = ctx
+                .storage
+                .list_findings_by_traffic_id(id)
+                .unwrap_or_default();
+            let mut val = serde_json::to_value(&d).unwrap_or(Value::Null);
+            if !linked.is_empty()
+                && let Some(obj) = val.as_object_mut()
+            {
+                let linked_vals: Vec<Value> = linked
+                    .into_iter()
+                    .map(|f| {
+                        json!({
+                            "id": f.id,
+                            "task_id": f.task_id,
+                            "title": f.title,
+                            "severity": f.severity.as_str(),
+                            "status": f.status,
+                            "liveness": f.liveness,
+                            "value_tier": f.value_tier,
+                            "summary": truncate_utf8(&f.summary, 300),
+                            "evidence_preview": truncate_utf8(&f.evidence.to_string(), 600),
+                        })
+                    })
+                    .collect();
+                obj.insert("linked_findings".into(), Value::Array(linked_vals));
+                obj.insert(
+                    "linked_findings_hint".into(),
+                    json!("已发现该流量关联的战果记录，可调用 get_finding(finding_id) 读取完整明文 evidence 与复现命令，无需去外部猜测来源。"),
+                );
+            }
+            (val.to_string(), false)
         }
         Ok(None) => ("traffic exchange not found".into(), true),
         Err(e) => (e.to_string(), true),
@@ -1004,7 +1036,18 @@ fn exec_traffic_blob(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let limit = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(8192) as usize;
     match ctx.storage.read_traffic_blob_slice(hex, offset, limit) {
         Ok((chunk, total, has_more)) => (json!({"chunk": chunk, "total_bytes": total, "has_more": has_more}).to_string(), false),
-        Err(e) => (e.to_string(), true),
+        Err(e) => {
+            if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_digit()) {
+                (
+                    format!(
+                        "{e}（提示：hash_hex 必须是 traffic_get 返回的 64 位十六进制 req_body_blob / resp_body_blob 哈希，而非数字流量 ID；请先调用 traffic_get(id={hex})）"
+                    ),
+                    true,
+                )
+            } else {
+                (e.to_string(), true)
+            }
+        }
     }
 }
 
@@ -1068,27 +1111,108 @@ fn exec_expand_digest(ctx: &ToolContext, input: &Value) -> (String, bool) {
     }
 }
 
+fn exec_get_finding(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(fid) = input
+        .get("finding_id")
+        .or_else(|| input.get("id"))
+        .and_then(|v| v.as_i64())
+        .filter(|&id| id > 0)
+    else {
+        return ("missing finding_id".into(), true);
+    };
+    let finding = match ctx.storage.get_finding(fid) {
+        Ok(Some(f)) => f,
+        Ok(None) => return (format!("finding #{fid} not found"), true),
+        Err(e) => return (e.to_string(), true),
+    };
+    let pinned_traffic = ctx.storage.list_finding_traffic(fid).unwrap_or_default();
+    let latest_retest = ctx
+        .storage
+        .list_finding_retests(fid)
+        .ok()
+        .and_then(|v| v.into_iter().next());
+    (
+        json!({
+            "id": finding.id,
+            "task_id": finding.task_id,
+            "asset_id": finding.asset_id,
+            "title": finding.title,
+            "severity": finding.severity.as_str(),
+            "vuln_type": finding.vuln_type,
+            "status": finding.status,
+            "stage": finding.stage,
+            "liveness": finding.liveness,
+            "value_tier": finding.value_tier,
+            "domain": finding.domain,
+            "proof_traffic_id": finding.proof_traffic_id,
+            "summary": finding.summary,
+            "evidence": finding.evidence,
+            "report_md": finding.report_md,
+            "valuation": finding.valuation,
+            "lineage": finding.lineage,
+            "pinned_traffic": pinned_traffic,
+            "latest_retest": latest_retest,
+            "created_at": finding.created_at,
+        })
+        .to_string(),
+        false,
+    )
+}
+
 fn exec_list_findings(ctx: &ToolContext, input: &Value) -> (String, bool) {
     let lim = input
         .get("limit")
         .and_then(|v| v.as_u64())
         .unwrap_or(50)
         .clamp(1, 200) as usize;
-    let tid = input
+    let explicit_tid = input
         .get("task_id")
         .and_then(|v| v.as_i64())
-        .filter(|&id| id > 0)
-        .or_else(|| (ctx.task_id > 0).then_some(ctx.task_id));
+        .filter(|&id| id > 0);
     let sev_filter = input
         .get("severity")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
+    let query = input
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let proof_traffic_id = input
+        .get("proof_traffic_id")
+        .and_then(|v| v.as_i64())
+        .filter(|&id| id > 0);
 
-    match ctx.storage.list_findings(tid, 500) {
+    let list_res = if proof_traffic_id.is_some() || query.is_some() {
+        let eff_tid = explicit_tid.or_else(|| {
+            if proof_traffic_id.is_none() && ctx.task_id > 0 {
+                Some(ctx.task_id)
+            } else {
+                None
+            }
+        });
+        ctx.storage.search_findings(
+            eff_tid,
+            sev_filter.as_deref(),
+            query.as_deref(),
+            proof_traffic_id,
+            lim.max(50),
+        )
+    } else {
+        let tid = explicit_tid.or_else(|| (ctx.task_id > 0).then_some(ctx.task_id));
+        ctx.storage.list_findings(tid, 500)
+    };
+
+    match list_res {
         Ok(mut items) => {
-            let retests = ctx.storage.list_latest_retests_map(tid).unwrap_or_default();
-            if let Some(ref sf) = sev_filter {
+            let score_tid = explicit_tid.or_else(|| (ctx.task_id > 0).then_some(ctx.task_id));
+            let retests = ctx.storage.list_latest_retests_map(score_tid).unwrap_or_default();
+            if proof_traffic_id.is_none()
+                && query.is_none()
+                && let Some(ref sf) = sev_filter
+            {
                 items.retain(|f| f.severity.as_str() == sf);
             }
             items.sort_by(|a, b| {
@@ -1117,6 +1241,10 @@ fn exec_list_findings(ctx: &ToolContext, input: &Value) -> (String, bool) {
                         "severity": f.severity.as_str(),
                         "vuln_type": f.vuln_type,
                         "status": f.status,
+                        "liveness": f.liveness,
+                        "value_tier": f.value_tier,
+                        "domain": f.domain,
+                        "proof_traffic_id": f.proof_traffic_id,
                         "summary": f.summary,
                         "evidence": f.evidence,
                         "latest_retest": rt,
@@ -1490,7 +1618,14 @@ fn exec_insert_assets(ctx: &ToolContext, input: &Value) -> (String, bool) {
     };
     let inputs: Vec<AssetInput> = match serde_json::from_value(raw_arr.clone()) {
         Ok(v) => v,
-        Err(e) => return (format!("invalid assets payload: {e}"), true),
+        Err(e) => {
+            return (
+                format!(
+                    "invalid assets payload: {e}（合法 kind 枚举仅限: root_domain, subdomain, ip, service, endpoint, app）"
+                ),
+                true,
+            );
+        }
     };
     match ctx.storage.upsert_assets_batch(
         &inputs,
@@ -2488,6 +2623,12 @@ fn exec_save_reusable_script(ctx: &ToolContext, input: &Value) -> (String, bool)
         .and_then(|v| v.as_str())
         .unwrap_or("{{script}}")
         .to_string();
+    if crate::capabilities::is_placeholder_script_body(&script_body, &command_template) {
+        return (
+            "【拒绝保存占位脚本】script_body 必须包含实际可执行命令或代码，不能仅写注释或 echo 占位提示；若沉淀方法论/排查流程请调用 save_skill 保存为 Skill 手册。".into(),
+            true,
+        );
+    }
     let tags: Vec<String> = input
         .get("tags")
         .and_then(|v| v.as_array())

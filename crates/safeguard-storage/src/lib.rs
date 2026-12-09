@@ -1840,4 +1840,128 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn findings_reverse_lookup_by_traffic_and_compressed_evidence_query() {
+        use safeguard_core::exploration::{FindingLiveness, FindingStage, ValueTier};
+        let dir = temp_dir("finding_search_reverse");
+        let st = Storage::open(&dir, 8, 8).unwrap();
+        let tids = st
+            .insert_traffic_batch(&[
+                traffic::CapturedTraffic {
+                    ts: 100,
+                    host: "api.openai.com".into(),
+                    method: "POST".into(),
+                    url: "https://api.openai.com/v1/chat/completions".into(),
+                    status: 200,
+                    content_type: "application/json".into(),
+                    req_head: "Authorization: Bearer sk-...xxgA".into(),
+                    req_body: vec![],
+                    resp_head: "HTTP/1.1 200 OK".into(),
+                    resp_body: b"ok".to_vec(),
+                },
+                traffic::CapturedTraffic {
+                    ts: 101,
+                    host: "api.example.com".into(),
+                    method: "GET".into(),
+                    url: "https://api.example.com/v1/me".into(),
+                    status: 200,
+                    content_type: "application/json".into(),
+                    req_head: String::new(),
+                    req_body: vec![],
+                    resp_head: String::new(),
+                    resp_body: vec![],
+                },
+            ])
+            .unwrap();
+
+        let (f_proof, _) = st
+            .create_candidate_finding(&funnel::NewCandidateFinding {
+                task_id: None,
+                node_id: None,
+                asset_id: None,
+                title: "Web App appsettings plaintext OpenAI key".into(),
+                severity: Severity::Medium,
+                vuln_type: "api_key_leak".into(),
+                summary: "Appsettings exposes org OpenAI key".into(),
+                evidence: serde_json::json!({
+                    "raw": "OPENAI_API_KEY=sk-proj-ExactSuffixNeedle_xxgA_9988"
+                }),
+                domain: "ai-llm".into(),
+                stage: FindingStage::Verified,
+                liveness: FindingLiveness::Live,
+                value_tier: ValueTier::P1,
+                lineage: serde_json::json!({}),
+            })
+            .unwrap();
+        st.update_finding_verification(
+            f_proof.id,
+            &funnel::FindingVerificationUpdate {
+                stage: FindingStage::Verified,
+                liveness: FindingLiveness::Live,
+                value_tier: ValueTier::P1,
+                domain: Some("ai-llm".into()),
+                verifier_id: "openai_key".into(),
+                proof_traffic_id: Some(tids[0]),
+                valuation: serde_json::json!({}),
+                lineage_patch: None,
+                summary_note: None,
+                status_override: None,
+                emit_verified_notification: false,
+            },
+        )
+        .unwrap();
+
+        let (f_pinned, _) = st
+            .create_candidate_finding(&funnel::NewCandidateFinding {
+                task_id: None,
+                node_id: None,
+                asset_id: None,
+                title: "Secondary finding pinned to second traffic".into(),
+                severity: Severity::Low,
+                vuln_type: "config_leak".into(),
+                summary: "Summary without key fragment".into(),
+                evidence: serde_json::json!({"note": "unique_compressed_marker_zstd"}),
+                domain: "web-api".into(),
+                stage: FindingStage::Candidate,
+                liveness: FindingLiveness::Unverified,
+                value_tier: ValueTier::P2,
+                lineage: serde_json::json!({}),
+            })
+            .unwrap();
+        st.pin_finding_traffic(f_pinned.id, tids[1]).unwrap();
+
+        // Reverse lookup via proof_traffic_id
+        let via_proof = st.list_findings_by_traffic_id(tids[0]).unwrap();
+        assert_eq!(via_proof.len(), 1);
+        assert_eq!(via_proof[0].id, f_proof.id);
+
+        // Reverse lookup via finding_traffic_links
+        let via_link = st.list_findings_by_traffic_id(tids[1]).unwrap();
+        assert_eq!(via_link.len(), 1);
+        assert_eq!(via_link[0].id, f_pinned.id);
+
+        // Pass 2 search_findings matches text stored ONLY inside compressed evidence_zstd
+        let by_ev_xxga = st
+            .search_findings(None, None, Some("xxgA"), None, 20)
+            .unwrap();
+        assert_eq!(by_ev_xxga.len(), 1);
+        assert_eq!(by_ev_xxga[0].id, f_proof.id);
+
+        let by_ev_marker = st
+            .search_findings(None, None, Some("unique_compressed_marker_zstd"), None, 20)
+            .unwrap();
+        assert_eq!(by_ev_marker.len(), 1);
+        assert_eq!(by_ev_marker[0].id, f_pinned.id);
+
+        // Filter by proof_traffic_id inside search_findings
+        let by_tid = st
+            .search_findings(None, None, None, Some(tids[0]), 20)
+            .unwrap();
+        assert_eq!(by_tid.len(), 1);
+        assert_eq!(by_tid[0].id, f_proof.id);
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

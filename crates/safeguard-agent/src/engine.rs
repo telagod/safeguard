@@ -942,6 +942,7 @@ impl ExplorationEngine {
                 "graph_overview",
                 "list_goals",
                 "list_findings",
+                "get_finding",
                 "query_assets",
                 "add_hint",
                 "set_goals",
@@ -1083,6 +1084,7 @@ impl ExplorationEngine {
         {
             let required_names = [
                 "list_findings",
+                "get_finding",
                 "retest_finding",
                 "run_verifier",
                 "list_agents",
@@ -1137,11 +1139,22 @@ impl ExplorationEngine {
         } else {
             0
         };
-        let mut msgs: Vec<Message> = history[tail_start..]
+        let slice = &history[tail_start..];
+        let digest_indices: HashSet<usize> = slice
             .iter()
-            .map(|m| {
+            .enumerate()
+            .filter(|(_, m)| m.role == "assistant" && !m.tool_calls.is_empty())
+            .map(|(idx, _)| idx)
+            .rev()
+            .take(3)
+            .collect();
+        let mut msgs: Vec<Message> = slice
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| {
                 if m.role == "assistant" {
-                    Message::assistant_text(&m.content)
+                    let body = format_history_assistant_message(m, digest_indices.contains(&idx));
+                    Message::assistant_text(body)
                 } else {
                     Message::user(&m.content)
                 }
@@ -2610,4 +2623,94 @@ fn build_agent_http_client(proxy: Option<&str>, ca_pem: Option<&std::path::Path>
             .build()
             .expect("fallback http client")
     })
+}
+
+pub(crate) fn format_history_assistant_message(
+    msg: &ConversationMessage,
+    include_tool_digest: bool,
+) -> String {
+    if !include_tool_digest || msg.tool_calls.is_empty() {
+        return msg.content.clone();
+    }
+    let total = msg.tool_calls.len();
+    let format_entry = |tc: &serde_json::Value| -> String {
+        let tool = tc
+            .get("tool")
+            .or_else(|| tc.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let is_err = tc.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ms = tc.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+        let in_raw = tc
+            .get("input_preview")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let out_raw = tc
+            .get("output_preview")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let in_clean = truncate_utf8(in_raw, 100).replace(['\r', '\n'], " ");
+        let out_clean = truncate_utf8(out_raw, 140).replace(['\r', '\n'], " ");
+        let status = if is_err { "ERR" } else { "ok" };
+        format!("- {tool}({in_clean}) -> {status}({ms}ms): {out_clean}")
+    };
+
+    let mut lines: Vec<String> = Vec::new();
+    if total <= 16 {
+        for tc in &msg.tool_calls {
+            lines.push(format_entry(tc));
+        }
+    } else {
+        for tc in &msg.tool_calls[..4] {
+            lines.push(format_entry(tc));
+        }
+        lines.push(format!("- ...（中间省略 {} 次调用）...", total - 16));
+        for tc in &msg.tool_calls[total - 12..] {
+            lines.push(format_entry(tc));
+        }
+    }
+    let joined = lines.join("\n");
+    let digest = truncate_utf8(&joined, 2400);
+    format!(
+        "{}\n\n[上轮已执行工具轨迹摘要（共 {} 次；以下路径与结论已在本轮实测，追问时请直接承接，勿盲目重跑已证伪路径）]\n{}",
+        msg.content.trim_end(),
+        total,
+        digest
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn history_assistant_message_includes_compact_tool_digest_and_bounds_long_traces() {
+        let mut traces = Vec::new();
+        for i in 0..20 {
+            traces.push(json!({
+                "tool": if i % 2 == 0 { "traffic_get" } else { "Bash" },
+                "input_preview": format!(r#"{{"id":{i}}}"#),
+                "output_preview": format!("res-{i}-{}", "A".repeat(200)),
+                "is_error": i == 3,
+                "duration_ms": 10 + i,
+            }));
+        }
+        let msg = ConversationMessage {
+            id: 17,
+            conversation_id: 7,
+            role: "assistant".into(),
+            content: "初步排查结论如下".into(),
+            tool_calls: traces,
+            created_at: 100,
+        };
+
+        assert_eq!(format_history_assistant_message(&msg, false), "初步排查结论如下");
+
+        let with_digest = format_history_assistant_message(&msg, true);
+        assert!(with_digest.starts_with("初步排查结论如下\n\n[上轮已执行工具轨迹摘要（共 20 次"));
+        assert!(with_digest.contains("中间省略 4 次调用"));
+        assert!(with_digest.contains("ERR(13ms)"));
+        assert!(with_digest.chars().count() <= 2700);
+    }
 }

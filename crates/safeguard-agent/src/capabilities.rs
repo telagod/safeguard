@@ -91,6 +91,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
         tools: &[
             "record_fact",
             "report_finding",
+            "get_finding",
             "run_verifier",
             "report_capability_gap",
             "search_worker_traces",
@@ -101,12 +102,13 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
     CapabilityGroupMeta {
         key: "traffic",
         label: "代理流量检视与留痕",
-        description: "检索 MITM 代理录制流量、分段读取大正文并将关键请求钉选到漏洞。",
+        description: "检索 MITM 代理录制流量、分段读取大正文、反查关联战果并将关键请求钉选到漏洞。",
         tools: &[
             "traffic_search",
             "traffic_get",
             "traffic_blob",
             "bind_finding_traffic",
+            "get_finding",
         ],
     },
     CapabilityGroupMeta {
@@ -119,6 +121,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
             "continue_task",
             "control_task",
             "list_agents",
+            "get_finding",
             "retest_finding",
             "delegate_agent",
             "delegate_parallel",
@@ -144,6 +147,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
             "list_reports",
             "generate_action_report",
             "list_findings",
+            "get_finding",
             "retest_finding",
             "delegate_agent",
         ],
@@ -164,7 +168,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
         key: "retest",
         label: "漏洞复测裁决",
         description: "独立复现验证漏洞/战利品当前可用性并提交 reproducible / fixed / inconclusive 结论。",
-        tools: &["submit_retest_verdict", "retest_finding", "run_verifier", "list_skills", "read_skill", "report_capability_gap"],
+        tools: &["submit_retest_verdict", "get_finding", "retest_finding", "run_verifier", "list_skills", "read_skill", "report_capability_gap"],
     },
 ];
 
@@ -210,6 +214,17 @@ pub fn extra_platform_tool_defs() -> Vec<ToolDef> {
                     "task_id":{"type":"integer","description":"目标任务 ID，对话已绑定任务时可省略"},
                     "instruction":{"type":"string","description":"需要补充或纠偏的新指令、新目标或下一步验证方向"},
                     "max_workers":{"type":"integer","description":"可选调整该任务的并发 Worker 数 (1-64)"}
+                }
+            }),
+        ),
+        tool_def(
+            "get_finding",
+            "按 finding_id 读取单条漏洞/战利品的完整详情（含未打码 evidence、report_md、proof_traffic_id、关联流量列表与最新复测结论）。",
+            json!({
+                "type":"object",
+                "required":["finding_id"],
+                "properties":{
+                    "finding_id":{"type":"integer","description":"战果/漏洞 ID"}
                 }
             }),
         ),
@@ -442,6 +457,60 @@ pub fn sanitize_tool_part(s: &str) -> String {
         .collect()
 }
 
+/// Reject comment-only / echo-only placeholder scripts that do not perform real work.
+pub fn is_placeholder_script_body(body: &str, command_template: &str) -> bool {
+    let tpl = command_template.trim();
+    if !tpl.is_empty() && !tpl.contains("{{script}}") {
+        return false;
+    }
+    let non_comment: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    if non_comment.is_empty() {
+        return true;
+    }
+    const MARKERS: &[&str] = &[
+        "仅作占位",
+        "方法论脚本",
+        "非可执行",
+        "打法清单",
+        "用法见注释",
+    ];
+    if non_comment.len() <= 2 && MARKERS.iter().any(|m| body.contains(m)) {
+        return true;
+    }
+    if non_comment.len() <= 2
+        && non_comment.iter().all(|line| {
+            let has_shell_exec = line.contains('|')
+                || line.contains("$(")
+                || line.contains('`')
+                || line.contains('>')
+                || line.contains(';')
+                || line.contains("&&")
+                || line.contains("||");
+            if has_shell_exec {
+                return false;
+            }
+            let lower = line.to_ascii_lowercase();
+            lower == "echo"
+                || lower == "true"
+                || lower == ":"
+                || lower.starts_with("echo ")
+                || lower.starts_with("printf ")
+                || lower.starts_with(": ")
+                || lower.starts_with("true ")
+                || lower.starts_with("exit ")
+                || lower.starts_with("pass")
+                || lower.starts_with("return")
+        })
+    {
+        return true;
+    }
+    false
+}
+
 pub fn resolve_tools_for_agent(storage: &Storage, agent: &AgentRecord) -> Vec<ToolDef> {
     let mut allowed: HashSet<String> = HashSet::new();
     for gk in &agent.tool_groups {
@@ -469,7 +538,7 @@ pub fn resolve_tools_for_agent(storage: &Storage, agent: &AgentRecord) -> Vec<To
         && let Ok(tools) = storage.list_custom_tools()
     {
         for t in tools {
-            if !t.enabled {
+            if !t.enabled || is_placeholder_script_body(&t.script_body, &t.command_template) {
                 continue;
             }
             if !all_scripts && !script_set.contains(t.key.as_str()) {
