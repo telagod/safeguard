@@ -189,6 +189,44 @@ pub async fn run_finding_retest(
         None,
         None,
         None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_finding_retest_existing(
+    storage: Arc<Storage>,
+    guard: Arc<GuardEngine>,
+    processes: Arc<ProcessSupervisor>,
+    http_client: reqwest::Client,
+    provider: DynProvider,
+    finding: Finding,
+    retest: FindingRetest,
+    proxy_addr: Option<String>,
+    ca_pem_path: Option<PathBuf>,
+    skill_dir: PathBuf,
+    data_dir: PathBuf,
+) -> Result<FindingRetest, String> {
+    let note = retest.note.clone();
+    run_finding_retest_inner(
+        storage,
+        guard,
+        processes,
+        http_client,
+        provider,
+        finding,
+        note,
+        proxy_addr,
+        ca_pem_path,
+        skill_dir,
+        data_dir,
+        Duration::from_secs(120),
+        None,
+        None,
+        None,
+        None,
+        Some(retest),
     )
     .await
 }
@@ -228,6 +266,7 @@ pub async fn run_finding_retest_with_context(
         events,
         conversation_id,
         live_steps,
+        None,
     )
     .await
 }
@@ -250,10 +289,14 @@ async fn run_finding_retest_inner(
     events: Option<tokio::sync::broadcast::Sender<safeguard_core::exploration::ServerEvent>>,
     conversation_id: Option<i64>,
     live_steps: Option<Arc<std::sync::Mutex<Vec<LiveConvStep>>>>,
+    existing_retest: Option<FindingRetest>,
 ) -> Result<FindingRetest, String> {
-    let retest = storage
-        .create_finding_retest(finding.id, &note)
-        .map_err(|e| e.to_string())?;
+    let retest = match existing_retest {
+        Some(r) => r,
+        None => storage
+            .create_finding_retest(finding.id, &note)
+            .map_err(|e| e.to_string())?,
+    };
 
     let pinned = storage
         .list_finding_traffic(finding.id)
@@ -541,6 +584,9 @@ pub async fn retest_top_candidates_for_report(
                 return false;
             }
             if let Some(rt) = latest_map.get(&f.id) {
+                if rt.status == "running" && now - rt.created_at < 300 {
+                    return false;
+                }
                 let ts = rt.completed_at.unwrap_or(rt.created_at);
                 if rt.status == "completed" && now - ts < 600 {
                     return false;
@@ -593,6 +639,7 @@ pub async fn retest_top_candidates_for_report(
                 data_dir,
                 Duration::from_secs(150),
                 Some(cancel_rx),
+                None,
                 None,
                 None,
                 None,

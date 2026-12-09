@@ -57,8 +57,8 @@ pub async fn generate_finding_report(
             max_tokens: Some(1536),
             session_id: Some(format!("reporter-f{}", f.id)),
         };
-        match prov.complete(&req).await {
-            Ok(resp) if !resp.message.text().trim().is_empty() => resp.message.text(),
+        match tokio::time::timeout(std::time::Duration::from_secs(75), prov.complete(&req)).await {
+            Ok(Ok(resp)) if !resp.message.text().trim().is_empty() => resp.message.text(),
             _ => render_fallback_markdown(&lineage),
         }
     } else {

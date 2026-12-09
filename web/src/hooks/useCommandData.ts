@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { LiveFindingMilestone, MissionFeedTab } from "../components/MissionTimeline";
 import { CollectionItem } from "../components/TaskControlModals";
 import { api, subscribeEvents } from "../lib/api";
+import { sanitizeToastMessage } from "../lib/errorFormat";
 import { qk, queryClient } from "../lib/queryClient";
 import { LiveTaskTicker, useCommandStore } from "../stores/commandStore";
 import {
@@ -294,7 +295,9 @@ export function useArchiveTaskMutation(onRefresh: () => void) {
       if (ctx?.prev) {
         queryClient.setQueryData(qk.tasks, ctx.prev);
       }
-      toast.error(err instanceof Error ? err.message : "更新归档状态失败");
+      toast.error(
+        sanitizeToastMessage(err instanceof Error ? err.message : "更新归档状态失败")
+      );
     },
     onSuccess: (updated, { tid, archived }) => {
       if (updated && typeof updated.id === "number") {
@@ -333,7 +336,9 @@ export function useArchiveConvMutation(onRefresh: () => void) {
       if (ctx?.prev) {
         queryClient.setQueryData(qk.globalConversations, ctx.prev);
       }
-      toast.error(err instanceof Error ? err.message : "更新归档状态失败");
+      toast.error(
+        sanitizeToastMessage(err instanceof Error ? err.message : "更新归档状态失败")
+      );
     },
     onSuccess: (res, { convId, archived }) => {
       if (res?.conversation) {
@@ -368,7 +373,9 @@ export function useDeleteConvMutation(
       onRefresh();
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "删除会话失败");
+      toast.error(
+        sanitizeToastMessage(err instanceof Error ? err.message : "删除会话失败")
+      );
     },
   });
 }
@@ -391,7 +398,9 @@ export function useUpdateTaskWorkersMutation(onRefresh: () => void) {
       onRefresh();
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "更新并发数失败");
+      toast.error(
+        sanitizeToastMessage(err instanceof Error ? err.message : "更新并发数失败")
+      );
     },
   });
 }
@@ -583,7 +592,7 @@ export function useCommandSseSync({
         const cid = Number(ev.conversation_id || 0);
         if (cid > 0) {
           useCommandStore.getState().setConvSending(cid, null);
-          toast.error(String(ev.error || "对话执行失败"));
+          toast.error(sanitizeToastMessage(String(ev.error || "对话执行失败")));
           void queryClient.invalidateQueries({ queryKey: qk.convMessages(cid) });
         }
         return;

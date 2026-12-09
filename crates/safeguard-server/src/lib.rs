@@ -1,6 +1,7 @@
 pub mod auth;
 mod console_assets;
 pub mod fofa;
+pub mod jobs;
 pub mod logs;
 pub mod routes;
 pub mod scheduler;
@@ -183,6 +184,8 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(routes::finding_views::unpin_finding_traffic),
         )
         .route("/findings/{id}/retests", get(routes::findings::list_retests).post(routes::findings::start_retest))
+        .route("/findings/{id}/retests/start", post(routes::findings::start_retest_async))
+        .route("/findings/{id}/retests/{retest_id}", get(routes::findings::get_retest))
         .route("/findings/{id}/deepen", post(routes::findings::deepen))
         .route("/findings/{id}/report", post(routes::findings::report))
         // LLM Pool, Connectivity, Analytics & Error Policy
@@ -260,6 +263,8 @@ pub fn build_router(state: AppState) -> Router {
         // Action Reports & Self-Evolution
         .route("/reports", get(routes::agents_hub::list_reports))
         .route("/reports/generate", post(routes::agents_hub::generate_report))
+        .route("/reports/generate/start", post(routes::agents_hub::start_generate_report))
+        .route("/reports/generate/jobs/{job_id}", get(routes::agents_hub::get_generate_report_job))
         .route(
             "/reports/{id}",
             get(routes::agents_hub::get_report)
@@ -3378,6 +3383,196 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn async_report_job_and_retest_start_endpoints_complete_cleanly() {
+        let dir = temp_dir("async_jobs_api");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let app = build_router(state.clone());
+
+        let (_st, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "AsyncJobPass1" })),
+        )
+        .await;
+        let token = init_res["token"].as_str().unwrap().to_string();
+        let task = state
+            .storage
+            .create_task("Async Job Task", "verify async jobs", "worker", 1, &[])
+            .unwrap();
+        let f = state
+            .storage
+            .create_finding(&safeguard_storage::exploration::NewFinding {
+                task_id: Some(task.id),
+                node_id: None,
+                asset_id: None,
+                title: "Async Report Key".into(),
+                severity: safeguard_core::exploration::Severity::Critical,
+                vuln_type: "api_key".into(),
+                summary: "Live usable key sk-proj-AsyncJobTest112233".into(),
+                evidence: json!({
+                    "secret_plain": "sk-proj-AsyncJobTest112233",
+                    "target": "https://api.example.test/v1/models",
+                    "verify_cmd": "curl -sS https://api.example.test/v1/models -H 'Authorization: Bearer sk-proj-AsyncJobTest112233'"
+                }),
+            })
+            .unwrap();
+        let rt_seed = state.storage.create_finding_retest(f.id, "seed").unwrap();
+        state
+            .storage
+            .complete_finding_retest(
+                rt_seed.id,
+                "completed",
+                "reproducible",
+                "HTTP 200 ok",
+                &json!({
+                    "secret_plain": "sk-proj-AsyncJobTest112233",
+                    "target": "https://api.example.test/v1/models",
+                    "verify_cmd": "curl -sS https://api.example.test/v1/models -H 'Authorization: Bearer sk-proj-AsyncJobTest112233'"
+                }),
+            )
+            .unwrap();
+
+        // 1. Start async report job -> 202 immediately, deduplicated on duplicate start, polls to completed
+        let (st, start_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/reports/generate/start",
+            Some(&token),
+            Some(json!({ "task_id": task.id, "retest_candidates": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::ACCEPTED);
+        assert_eq!(start_res["started"], true);
+        let job_id = start_res["job"]["job_id"].as_str().unwrap().to_string();
+
+        let mut final_job = json!({});
+        for _ in 0..50 {
+            let (pst, jres) = json_req(
+                &app,
+                "GET",
+                &format!("/api/v1/reports/generate/jobs/{job_id}"),
+                Some(&token),
+                None,
+            )
+            .await;
+            assert_eq!(pst, StatusCode::OK);
+            final_job = jres;
+            if final_job["status"] != "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(final_job["status"], "completed");
+        assert!(final_job["report_id"].as_i64().is_some());
+        assert_eq!(
+            final_job["report"]["loot_items"][0]["secret_plain"],
+            "sk-proj-AsyncJobTest112233"
+        );
+
+        let (st_404, _) = json_req(
+            &app,
+            "GET",
+            "/api/v1/reports/generate/jobs/nonexistent-job-id",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st_404, StatusCode::NOT_FOUND);
+
+        // 2. Get existing retest & verify finding_id mismatch returns 404
+        let (st_rt, rt_res) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/findings/{}/retests/{}", f.id, rt_seed.id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st_rt, StatusCode::OK);
+        assert_eq!(rt_res["id"], rt_seed.id);
+
+        let (st_mismatch, _) = json_req(
+            &app,
+            "GET",
+            &format!("/api/v1/findings/{}/retests/{}", f.id + 999, rt_seed.id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st_mismatch, StatusCode::NOT_FOUND);
+
+        // 3. Configure a local mock LLM profile so start_retest_async returns 202 and runs without blocking HTTP
+        let (st_prof, _) = json_req(
+            &app,
+            "POST",
+            "/api/v1/llm/profiles",
+            Some(&token),
+            Some(json!({
+                "name": "async-retest-test",
+                "format": "openai",
+                "base_url": "http://127.0.0.1:1/v1",
+                "model": "gpt-4o",
+                "api_key": "sk-test",
+                "is_default": true,
+                "timeout_secs": 5,
+                "max_retries": 0
+            })),
+        )
+        .await;
+        assert!(st_prof.is_success(), "unexpected profile save status: {st_prof}");
+
+        let (st_start, rt_start) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/findings/{}/retests/start", f.id),
+            Some(&token),
+            Some(json!({ "note": "async test" })),
+        )
+        .await;
+        assert_eq!(st_start, StatusCode::ACCEPTED);
+        assert_eq!(rt_start["started"], true);
+        let new_rt_id = rt_start["retest"]["id"].as_i64().unwrap();
+
+        // Duplicate immediate call deduplicates onto the running retest
+        let (st_dup, rt_dup) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/findings/{}/retests/start", f.id),
+            Some(&token),
+            Some(json!({ "note": "dup" })),
+        )
+        .await;
+        assert_eq!(st_dup, StatusCode::OK);
+        assert_eq!(rt_dup["started"], false);
+        assert_eq!(rt_dup["retest"]["id"], new_rt_id);
+
+        // Clean up background retest wait
+        for _ in 0..80 {
+            let (pst, cur) = json_req(
+                &app,
+                "GET",
+                &format!("/api/v1/findings/{}/retests/{}", f.id, new_rt_id),
+                Some(&token),
+                None,
+            )
+            .await;
+            assert_eq!(pst, StatusCode::OK);
+            if cur["status"] != "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

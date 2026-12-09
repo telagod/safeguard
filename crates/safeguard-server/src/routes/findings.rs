@@ -3,7 +3,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use safeguard_agent::report::export_findings_report;
-use safeguard_agent::retester::run_finding_retest;
+use safeguard_agent::retester::{run_finding_retest, run_finding_retest_existing};
+use safeguard_storage::Storage;
 use safeguard_storage::exploration::FindingsBriefFilter;
 use serde::Deserialize;
 use serde_json::json;
@@ -329,6 +330,120 @@ pub async fn start_retest(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn start_retest_async(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<RetestReq>,
+) -> impl IntoResponse {
+    let finding = match state.storage.get_finding(id) {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "finding not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let Some(prov) = state.engine.provider() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "no LLM provider configured for retest" })),
+        )
+            .into_response();
+    };
+
+    let now = Storage::now_ts();
+    if let Ok(existing_list) = state.storage.list_finding_retests(id)
+        && let Some(existing) = existing_list
+            .into_iter()
+            .find(|rt| rt.status == "running" && now - rt.created_at < 300)
+    {
+        return (
+            StatusCode::OK,
+            Json(json!({ "started": false, "retest": existing })),
+        )
+            .into_response();
+    }
+
+    let created = match state.storage.create_finding_retest(finding.id, &req.note) {
+        Ok(rt) => rt,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let (proxy_addr, ca_pem) = state.engine.proxy_settings();
+    let state_clone = state.clone();
+    let retest_clone = created.clone();
+    let retest_id = created.id;
+    tokio::spawn(async move {
+        let res = run_finding_retest_existing(
+            state_clone.storage.clone(),
+            state_clone.guard.clone(),
+            state_clone.engine.processes(),
+            state_clone.http_client.clone(),
+            prov,
+            finding,
+            retest_clone,
+            proxy_addr,
+            ca_pem,
+            state_clone.engine.skill_dir().clone(),
+            state_clone.engine.data_dir().clone(),
+        )
+        .await;
+        if let Err(e) = res
+            && let Ok(Some(cur)) = state_clone.storage.get_finding_retest(retest_id)
+            && cur.status == "running"
+        {
+            let _ = state_clone.storage.complete_finding_retest(
+                retest_id,
+                "failed",
+                "inconclusive",
+                &e,
+                &serde_json::Value::Null,
+            );
+        }
+        state_clone.invalidate_summary_cache();
+    });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "started": true, "retest": created })),
+    )
+        .into_response()
+}
+
+pub async fn get_retest(
+    State(state): State<AppState>,
+    Path((id, retest_id)): Path<(i64, i64)>,
+) -> impl IntoResponse {
+    match state.storage.get_finding_retest(retest_id) {
+        Ok(Some(rt)) if rt.finding_id == id => Json(rt).into_response(),
+        Ok(_) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "retest not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
     }

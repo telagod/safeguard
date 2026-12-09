@@ -2711,6 +2711,19 @@ impl Storage {
         })
     }
 
+    pub fn get_finding_retest(&self, retest_id: i64) -> Result<Option<FindingRetest>> {
+        self.with_reader(|conn| {
+            conn.query_row(
+                "SELECT id, finding_id, status, verdict, note, summary, evidence_zstd, created_at, completed_at
+                 FROM finding_retests WHERE id = ?1",
+                [retest_id],
+                scan_retest_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
     pub fn list_finding_retests(&self, finding_id: i64) -> Result<Vec<FindingRetest>> {
         self.with_reader(|conn| {
             let mut stmt = conn.prepare_cached(

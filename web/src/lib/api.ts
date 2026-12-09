@@ -1,3 +1,5 @@
+import { formatHttpErrorMessage } from "./errorFormat";
+
 const TOKEN_KEY = "safeguard_jwt";
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -74,10 +76,12 @@ async function request<T>(
   }
 
   if (!resp.ok) {
-    const errMsg =
-      (parsed && typeof parsed.error === "string" && parsed.error) ||
-      text ||
-      `HTTP ${resp.status}`;
+    const errMsg = formatHttpErrorMessage(
+      resp.status,
+      text,
+      parsed,
+      resp.headers.get("content-type")
+    );
     throw new ApiError(resp.status, errMsg);
   }
 
@@ -97,13 +101,18 @@ export async function downloadBlob(path: string, filename: string): Promise<void
   }
   if (!resp.ok) {
     const text = await resp.text().catch(() => "");
-    let errMsg = text || `HTTP ${resp.status}`;
+    let parsed: Record<string, unknown> | null = null;
     try {
-      const parsed = JSON.parse(text) as { error?: string };
-      if (parsed && typeof parsed.error === "string") errMsg = parsed.error;
+      parsed = text ? (JSON.parse(text) as Record<string, unknown>) : null;
     } catch {
-      // ignore non-json error body
+      parsed = null;
     }
+    const errMsg = formatHttpErrorMessage(
+      resp.status,
+      text,
+      parsed,
+      resp.headers.get("content-type")
+    );
     throw new ApiError(resp.status, errMsg);
   }
   const blob = await resp.blob();

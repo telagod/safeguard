@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
+import { sanitizeToastMessage } from "../lib/errorFormat";
 import { qk, queryClient } from "../lib/queryClient";
 import { Task } from "../types";
 
@@ -31,7 +32,7 @@ export function useTaskControlActions() {
         );
         refreshTasks();
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "操作失败");
+        toast.error(sanitizeToastMessage(err instanceof Error ? err.message : "操作失败"));
       }
     },
     [refreshTasks]
@@ -47,7 +48,7 @@ export function useTaskControlActions() {
         toast.success(`任务 #${tid} 已由「${res.previous_status}」恢复运行`);
         refreshTasks();
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "续跑任务失败");
+        toast.error(sanitizeToastMessage(err instanceof Error ? err.message : "续跑任务失败"));
       }
     },
     [refreshTasks]
@@ -67,7 +68,7 @@ export function useTaskControlActions() {
         refreshTasks();
         return true;
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "更新并发数失败");
+        toast.error(sanitizeToastMessage(err instanceof Error ? err.message : "更新并发数失败"));
         return false;
       } finally {
         setSavingTaskId(null);
@@ -92,7 +93,7 @@ export function useTaskControlActions() {
         toast.success(`已暂停 ${res.ok_ids?.length ?? 0} 个运行中任务`);
         refreshTasks();
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "批量暂停失败");
+        toast.error(sanitizeToastMessage(err instanceof Error ? err.message : "批量暂停失败"));
       } finally {
         setBatchBusy(false);
       }

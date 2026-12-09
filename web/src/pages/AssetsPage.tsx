@@ -28,6 +28,7 @@ import {
 import { AttackSurfaceRail } from "../features/assets/AttackSurfaceRail";
 import { OrgCollectionsDrawer } from "../features/assets/OrgCollectionsDrawer";
 import { api } from "../lib/api";
+import { generateReportAsync } from "../lib/asyncJobs";
 import { CATEGORY_LABELS, formatNumber } from "../lib/format";
 import {
   assessAssetPriority,
@@ -38,7 +39,6 @@ import {
 import { qk, queryClient } from "../lib/queryClient";
 import { useRoute } from "../lib/router";
 import {
-  ActionReport,
   AgentRecord,
   Asset,
   AssetCategorySummary,
@@ -492,7 +492,7 @@ export function AssetsPage({
     if (selectedIds.length === 0) return;
     setReportBusy(true);
     try {
-      await api.post<ActionReport>("/reports/generate", {
+      await generateReportAsync({
         asset_ids: selectedIds,
         retest_candidates: true,
       });

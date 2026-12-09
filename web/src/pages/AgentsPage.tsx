@@ -24,6 +24,7 @@ import {
 } from "../features/agents/SkillsLibraryView";
 import { VerifiersManagerView } from "../features/agents/VerifiersManagerView";
 import { api } from "../lib/api";
+import { analyzeEvolutionAsync } from "../lib/asyncJobs";
 import { qk, queryClient } from "../lib/queryClient";
 import {
   AgentRecord,
@@ -416,11 +417,8 @@ export function AgentsPage({
   const handleAnalyzeEvolution = async () => {
     setAnalyzingEvo(true);
     try {
-      const res = await api.post<{ created: EvolutionProposal[] }>(
-        "/evolution/analyze",
-        {}
-      );
-      notify("success", `复盘完成，新生成 ${res.created.length} 条进化提案`);
+      const res = await analyzeEvolutionAsync();
+      notify("success", `复盘完成，新生成 ${res.created_count} 条进化提案`);
       refreshHub();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "分析失败");

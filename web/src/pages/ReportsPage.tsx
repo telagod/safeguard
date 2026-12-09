@@ -34,6 +34,7 @@ import {
   usePlainReportsQuery,
 } from "../features/reports/useReportsQueries";
 import { api, downloadBlob } from "../lib/api";
+import { generateReportAsync, retestFindingAsync } from "../lib/asyncJobs";
 import {
   FindingAdvancedFilters,
   FindingGroupBy,
@@ -631,13 +632,14 @@ export function ReportsPage({
   const handleRetestFinding = async (findingId: number) => {
     setRetestBusy(true);
     try {
-      await api.post(`/findings/${findingId}/retests`, {
-        note: retestNote.trim(),
-      });
+      await retestFindingAsync(findingId, retestNote.trim());
       setRetestNote("");
       notify("success", "已完成复测并记录结果");
       void queryClient.invalidateQueries({
         queryKey: qk.findingRetests(findingId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: qk.findingDetail(findingId),
       });
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "复测执行失败");
@@ -755,10 +757,7 @@ export function ReportsPage({
       if (retestCandidates) payload.max_retests = 3;
       if (genTaskId.trim()) payload.task_id = Number(genTaskId);
       if (genTitle.trim()) payload.title = genTitle.trim();
-      const created = await api.post<ActionReport>(
-        "/reports/generate",
-        payload
-      );
+      const created = await generateReportAsync(payload);
       notify("success", `已生成人话简报「${created.title}」`);
       setGenOpen(false);
       await queryClient.invalidateQueries({ queryKey: qk.reportsRoot });
@@ -784,10 +783,7 @@ export function ReportsPage({
       } = { retest_candidates: true, max_retests: 3 };
       if (report.task_id) payload.task_id = report.task_id;
       if (report.title) payload.title = report.title;
-      const created = await api.post<ActionReport>(
-        "/reports/generate",
-        payload
-      );
+      const created = await generateReportAsync(payload);
       await queryClient.invalidateQueries({ queryKey: qk.reportsRoot });
       selectReport(created.id);
       onRefreshGlobal();
@@ -812,10 +808,11 @@ export function ReportsPage({
     }
     setRetestingLootFid(item.finding_id);
     try {
-      await api.post(`/findings/${item.finding_id}/retests`, {
-        note: "从人话简报明文战利品区发起实测复验，确认当前是否可用并输出明文结果",
-      });
-      const updated = await api.post<ActionReport>("/reports/generate", {
+      await retestFindingAsync(
+        item.finding_id,
+        "从人话简报明文战利品区发起实测复验，确认当前是否可用并输出明文结果"
+      );
+      const updated = await generateReportAsync({
         task_id: report.task_id ?? undefined,
         title: report.title || undefined,
         retest_candidates: false,

@@ -3,10 +3,10 @@ import { UseMutationResult } from "@tanstack/react-query";
 import { ComposerContextRef, MissionFeedTab } from "../components/MissionTimeline";
 import { SteerTargetInfo } from "../components/SwarmPulseStrip";
 import { api, ApiError } from "../lib/api";
+import { generateReportAsync, retestFindingAsync } from "../lib/asyncJobs";
 import { qk, queryClient } from "../lib/queryClient";
 import { ComposerSendMode, useCommandStore } from "../stores/commandStore";
 import {
-  ActionReport,
   ActiveConversationRun,
   Conversation,
   ConversationMessage,
@@ -408,9 +408,9 @@ export function useCommandActions(args: CommandActionsArgs) {
     async (findingId: number) => {
       setRetestingFid(findingId);
       try {
-        const res = await api.post<{ verdict: string; summary: string }>(
-          `/findings/${findingId}/retests`,
-          { note: "控制台发起实时复测，完整明文验证可用性" }
+        const res = await retestFindingAsync(
+          findingId,
+          "控制台发起实时复测，完整明文验证可用性"
         );
         notify(
           "success",
@@ -434,8 +434,9 @@ export function useCommandActions(args: CommandActionsArgs) {
     const tid = selectedTaskIdRef.current;
     if (!tid) return;
     setGenReportBusy(true);
+    notify("info", "已启动后台复验并生成明文战利品简报，请稍候...");
     try {
-      const rpt = await api.post<ActionReport>("/reports/generate", {
+      const rpt = await generateReportAsync({
         task_id: tid,
         retest_candidates: true,
         max_retests: 5,

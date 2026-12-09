@@ -809,6 +809,34 @@ pub async fn generate_report(
     }
 }
 
+pub async fn start_generate_report(
+    State(state): State<AppState>,
+    Json(req): Json<GenerateReportReq>,
+) -> impl IntoResponse {
+    let spec = crate::jobs::ReportJobSpec {
+        task_id: req.task_id,
+        asset_ids: req.asset_ids,
+        title: req.title,
+        retest_candidates: req.retest_candidates,
+        max_retests: req.max_retests,
+    };
+    let (started, job) = state.report_jobs.start(state.clone(), spec);
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "started": started, "job": job })),
+    )
+}
+
+pub async fn get_generate_report_job(
+    State(state): State<AppState>,
+    Path(job_id): Path<String>,
+) -> impl IntoResponse {
+    match state.report_jobs.get(&job_id) {
+        Some(job) => Json(job).into_response(),
+        None => err_resp(StatusCode::NOT_FOUND, "report job not found"),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct PatchReportReq {
     pub status: String,

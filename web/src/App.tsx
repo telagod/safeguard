@@ -10,6 +10,7 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ShieldAlert } from "lucide-react";
 import { Toaster, toast } from "sonner";
+import { sanitizeToastMessage } from "./lib/errorFormat";
 import { AppShell, PageScrollBody } from "./components/AppShell";
 import { AuthGate } from "./components/AuthGate";
 import { Modal } from "./components/Modal";
@@ -108,9 +109,10 @@ function ConsoleApp() {
 
   const notify = useCallback(
     (kind: "success" | "error" | "info", message: string) => {
-      if (kind === "error") toast.error(message);
-      else if (kind === "success") toast.success(message);
-      else toast.info(message);
+      const safeMsg = sanitizeToastMessage(message);
+      if (kind === "error") toast.error(safeMsg);
+      else if (kind === "success") toast.success(safeMsg);
+      else toast.info(safeMsg);
     },
     []
   );
@@ -628,7 +630,13 @@ function ConsoleApp() {
           </Modal>
         </AppShell>
       )}
-      <Toaster position="bottom-right" theme={theme} richColors closeButton />
+      <Toaster
+        position="bottom-right"
+        theme={theme}
+        richColors
+        closeButton
+        toastOptions={{ className: "sg-toast" }}
+      />
     </>
   );
 }

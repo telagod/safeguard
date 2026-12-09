@@ -278,6 +278,7 @@ pub struct AppState {
     pub summary_cache: Arc<Mutex<Option<(Instant, serde_json::Value)>>>,
     pub sweeper: Arc<FunnelSweeper>,
     pub evo_job: Arc<EvolutionJobTracker>,
+    pub report_jobs: Arc<crate::jobs::ReportJobManager>,
     pub updater: Arc<UpdateManager>,
 }
 
@@ -376,6 +377,7 @@ impl AppState {
         let login_limiter = Arc::new(LoginRateLimiter::new());
         let sweeper = Arc::new(FunnelSweeper::new());
         let evo_job = Arc::new(EvolutionJobTracker::load_or_new(&storage));
+        let report_jobs = Arc::new(crate::jobs::ReportJobManager::new());
         let updater = Arc::new(UpdateManager::new(storage.clone()));
         logs.push("info", "safeguard::server", "AppState initialized");
         let state = Self {
@@ -400,6 +402,7 @@ impl AppState {
             summary_cache: Arc::new(Mutex::new(None)),
             sweeper,
             evo_job,
+            report_jobs,
             updater,
         };
         state.rebuild_llm_pool();
