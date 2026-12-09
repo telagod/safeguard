@@ -759,6 +759,172 @@ export function useCommandActions(args: CommandActionsArgs) {
     [notify]
   );
 
+  const handleRetryConversation = useCallback(
+    async (convId: number): Promise<boolean> => {
+      if (!convId || continuingTask || useCommandStore.getState().sendingByConv[convId]) {
+        return false;
+      }
+      setSending(true);
+      inFlightSendConvRef.current = convId;
+      msgFetchSeqRef.current += 1;
+      let handedOffToAsync = false;
+      const agentKey = selectedTaskId ? activeConvAgent : selectedAgentKey;
+      useCommandStore.getState().setConvSending(convId, {
+        startedAt: Date.now(),
+        userContent: "重试未完成轮次...",
+        agentKey,
+        phase: "thinking",
+        turn: 1,
+        steps: [],
+        pendingPost: true,
+      });
+      bumpScroll();
+      try {
+        const res = await api.post<{
+          accepted?: boolean;
+          active_run?: ActiveConversationRun | null;
+          user_message: ConversationMessage;
+          appended_user_message?: ConversationMessage | null;
+          assistant_message?: ConversationMessage;
+          tool_calls?: ToolTraceEntry[];
+        }>(`/conversations/${convId}/retry`, { async: true });
+
+        if (res.accepted) {
+          handedOffToAsync = true;
+          const appended = res.appended_user_message;
+          if (appended) {
+            queryClient.setQueryData<ConversationMessage[]>(
+              qk.convMessages(convId),
+              (prev = []) => [...prev.filter((m) => m.id !== appended.id), appended]
+            );
+            if (activeConvIdRef.current === convId) {
+              setMessages((prev) => [...prev.filter((m) => m.id !== appended.id), appended]);
+            }
+          }
+          useCommandStore.getState().hydrateConvRun(
+            convId,
+            res.active_run ?? {
+              conversation_id: convId,
+              agent_key: agentKey,
+              started_at: Date.now(),
+              user_content: res.user_message?.content || "重试未完成轮次...",
+              steps: [],
+            }
+          );
+          if (selectedTaskId) {
+            void queryClient.invalidateQueries({ queryKey: qk.tasks });
+          } else {
+            void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
+          }
+          bumpScroll();
+          return true;
+        }
+        return false;
+      } catch (err) {
+        useCommandStore.getState().setConvSending(convId, null);
+        if (err instanceof ApiError && err.status === 409) {
+          void queryClient.invalidateQueries({ queryKey: qk.convMessages(convId) });
+        }
+        notify("error", err instanceof Error ? err.message : "重试失败");
+        return false;
+      } finally {
+        if (!handedOffToAsync) {
+          useCommandStore.getState().setConvSending(convId, null);
+        }
+        if (inFlightSendConvRef.current === convId) {
+          inFlightSendConvRef.current = null;
+        }
+        setSending(false);
+      }
+    },
+    [
+      continuingTask,
+      selectedTaskId,
+      activeConvAgent,
+      selectedAgentKey,
+      setMessages,
+      bumpScroll,
+      activeConvIdRef,
+      inFlightSendConvRef,
+      msgFetchSeqRef,
+      notify,
+    ]
+  );
+
+  const handleRollbackConversation = useCallback(
+    async (
+      convId: number,
+      opts: { messageId: number; inclusive: boolean; restoreToComposer?: boolean }
+    ): Promise<boolean> => {
+      if (!convId || opts.messageId <= 0) return false;
+      try {
+        const res = await api.post<{
+          ok: boolean;
+          deleted_count: number;
+          cancelled_active_run: boolean;
+          withdrawn_message?: ConversationMessage | null;
+          messages: ConversationMessage[];
+        }>(`/conversations/${convId}/rollback`, {
+          message_id: opts.messageId,
+          inclusive: opts.inclusive,
+        });
+        if (inFlightSendConvRef.current === convId) {
+          inFlightSendConvRef.current = null;
+        }
+        msgFetchSeqRef.current += 1;
+        useCommandStore.getState().setConvSending(convId, null);
+        const nextMsgs = res.messages || [];
+        queryClient.setQueryData<ConversationMessage[]>(
+          qk.convMessages(convId),
+          nextMsgs
+        );
+        if (activeConvIdRef.current === convId) {
+          setMessages(nextMsgs);
+        }
+        if (opts.restoreToComposer && res.withdrawn_message?.content) {
+          setChatInput(res.withdrawn_message.content);
+        }
+        if (selectedTaskId) {
+          void queryClient.invalidateQueries({ queryKey: qk.tasks });
+        } else {
+          void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
+        }
+        onRefresh();
+        if (opts.restoreToComposer && res.withdrawn_message?.content) {
+          notify(
+            "success",
+            res.deleted_count > 1
+              ? `已撤回消息并清除 ${res.deleted_count - 1} 条后续记录，内容已还原到输入框`
+              : "已撤回消息并还原到输入框"
+          );
+        } else if (opts.inclusive) {
+          notify("success", `已撤回并清除 ${res.deleted_count} 条对话记录`);
+        } else {
+          notify(
+            "success",
+            res.deleted_count > 0
+              ? `已回溯至该节点，清除了 ${res.deleted_count} 条后续记录`
+              : "已回溯至该节点"
+          );
+        }
+        return true;
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "回溯/撤回失败");
+        return false;
+      }
+    },
+    [
+      selectedTaskId,
+      setMessages,
+      setChatInput,
+      activeConvIdRef,
+      inFlightSendConvRef,
+      msgFetchSeqRef,
+      onRefresh,
+      notify,
+    ]
+  );
+
   const handleComposerSubmit = async () => {
     const raw = chatInput.trim();
     if (!raw || sending || continuingTask) return;
@@ -804,6 +970,8 @@ export function useCommandActions(args: CommandActionsArgs) {
     handleExecuteSlashAction,
     sendMessage,
     handleStopConversation,
+    handleRetryConversation,
+    handleRollbackConversation,
     handleComposerSubmit,
   };
 }

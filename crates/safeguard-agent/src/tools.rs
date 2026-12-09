@@ -2423,7 +2423,7 @@ fn parse_delegate_req(ctx: &ToolContext, input: &Value) -> Result<DelegateAgentR
     let max_turns_override = input
         .get("max_turns")
         .and_then(|v| v.as_u64())
-        .map(|n| (n as usize).clamp(2, 24));
+        .map(|n| (n as usize).clamp(2, 20));
 
     Ok(DelegateAgentReq {
         target_agent_key: target_key.to_string(),

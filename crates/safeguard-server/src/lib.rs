@@ -241,6 +241,8 @@ pub fn build_router(state: AppState) -> Router {
                 .post(routes::conversations::send_conversation_message),
         )
         .route("/conversations/{id}/stop", post(routes::conversations::stop_conversation_run))
+        .route("/conversations/{id}/retry", post(routes::conversations::retry_conversation_run))
+        .route("/conversations/{id}/rollback", post(routes::conversations::rollback_conversation))
         .route("/chat/mentions", get(routes::conversations::chat_mentions))
         .route("/chat/upload", post(routes::conversations::chat_upload))
         .route("/agents", get(routes::agents_hub::list_agents_full).post(routes::agents_hub::create_agent))
@@ -3035,6 +3037,347 @@ mod tests {
         let q_items = q_res["items"].as_array().unwrap();
         assert_eq!(q_items.len(), 1);
         assert_eq!(q_items[0]["id"], f_high.id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shutdown_active_conversations_persists_interrupted_summary_once() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::{Notify, watch};
+
+        let dir = temp_dir("conv_shutdown_persist");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let conv = state
+            .storage
+            .create_conversation("Shutdown Recovery Test", None, None)
+            .unwrap();
+        let u1 = state
+            .storage
+            .append_conversation_message(conv.id, "user", "find exposed tokens")
+            .unwrap();
+
+        let (cancel_tx, _cancel_rx) = watch::channel(false);
+        let steps = Arc::new(Mutex::new(vec![
+            safeguard_agent::runner::LiveConvStep {
+                agent_key: "dispatcher".into(),
+                phase: "tool_result".into(),
+                turn: 1,
+                tool: "list_findings".into(),
+                input_preview: r#"{"limit":20}"#.into(),
+                output_preview: "found 5 candidates".into(),
+                summary: "检索战果列表：返回 5 条候选".into(),
+                is_error: false,
+                duration_ms: 120,
+                ts: 100,
+            },
+            safeguard_agent::runner::LiveConvStep {
+                agent_key: "worker".into(),
+                phase: "handoff_done".into(),
+                turn: 2,
+                tool: "delegate_agent".into(),
+                input_preview: r#"{"agent_key":"worker"}"#.into(),
+                output_preview: "checked 3 endpoints".into(),
+                summary: "委派 worker 排查了 3 个端点".into(),
+                is_error: false,
+                duration_ms: 450,
+                ts: 101,
+            },
+        ]));
+        let persisted = Arc::new(AtomicBool::new(false));
+        let shutdown_interrupted = Arc::new(AtomicBool::new(false));
+        let run_id = crate::state::next_conv_run_id();
+        state.conv_runs.insert(
+            conv.id,
+            crate::state::ActiveConversationRun {
+                run_id,
+                conversation_id: conv.id,
+                task_id: None,
+                agent_key: "dispatcher".into(),
+                started_at: 1_000,
+                user_content: u1.content.clone(),
+                steps,
+                cancel_tx,
+                shutdown_interrupted: shutdown_interrupted.clone(),
+                persisted: persisted.clone(),
+                done_notify: Arc::new(Notify::new()),
+            },
+        );
+
+        state
+            .shutdown_active_conversations_with_timeout(std::time::Duration::from_millis(50))
+            .await;
+
+        assert!(state.conv_runs.is_empty());
+        assert!(shutdown_interrupted.load(Ordering::Acquire));
+        assert!(persisted.load(Ordering::Acquire));
+
+        let msgs = state.storage.list_conversation_messages(conv.id).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].role, "assistant");
+        assert!(
+            msgs[1]
+                .content
+                .starts_with(crate::state::CONV_SHUTDOWN_INTERRUPTED_PREFIX)
+        );
+        assert!(msgs[1].content.contains("完成 2 项步骤"));
+        assert!(msgs[1].content.contains("委派 worker 排查了 3 个端点"));
+        assert_eq!(msgs[1].tool_calls.len(), 2);
+
+        // Second invocation is idempotent and writes nothing extra
+        state
+            .shutdown_active_conversations_with_timeout(std::time::Duration::from_millis(20))
+            .await;
+        assert_eq!(
+            state.storage.list_conversation_messages(conv.id).unwrap().len(),
+            2
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn retry_conversation_endpoint_validates_state() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::{Notify, watch};
+
+        let dir = temp_dir("conv_retry_states");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let app = build_router(state.clone());
+
+        let (_st, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "RetryPassWord1" })),
+        )
+        .await;
+        let token = init_res["token"].as_str().unwrap().to_string();
+
+        // Save and activate a dummy LLM profile so retry reaches state validation
+        let (st, prof) = json_req(
+            &app,
+            "POST",
+            "/api/v1/llm/profiles",
+            Some(&token),
+            Some(json!({
+                "name": "test-dummy",
+                "format": "openai",
+                "base_url": "https://127.0.0.1:9/v1",
+                "model": "gpt-4o-mini",
+                "api_key": "demo-token-placeholder"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let pid = prof["id"].as_i64().unwrap();
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/llm/profiles/{pid}/activate"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 1. Unknown conv -> 404
+        let (st, _) = json_req(&app, "POST", "/api/v1/conversations/99999/retry", Some(&token), None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // 2. Empty conv -> 400
+        let conv = state
+            .storage
+            .create_conversation("Retry Validation", Some(pid), None)
+            .unwrap();
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/conversations/{}/retry", conv.id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 3. Normal completed conv (user + assistant) -> 400
+        state
+            .storage
+            .append_conversation_message(conv.id, "user", "hello")
+            .unwrap();
+        state
+            .storage
+            .append_conversation_message(conv.id, "assistant", "all done")
+            .unwrap();
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/conversations/{}/retry", conv.id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 4. Interrupted conv with active run in conv_runs -> 409 Conflict
+        state
+            .storage
+            .append_conversation_message(
+                conv.id,
+                "assistant",
+                &format!("{}（已运行 10s）", crate::state::CONV_SHUTDOWN_INTERRUPTED_PREFIX),
+            )
+            .unwrap();
+        let (cancel_tx, _rx) = watch::channel(false);
+        state.conv_runs.insert(
+            conv.id,
+            crate::state::ActiveConversationRun {
+                run_id: crate::state::next_conv_run_id(),
+                conversation_id: conv.id,
+                task_id: None,
+                agent_key: "dispatcher".into(),
+                started_at: 1000,
+                user_content: "hello".into(),
+                steps: Arc::new(Mutex::new(vec![])),
+                cancel_tx,
+                shutdown_interrupted: Arc::new(AtomicBool::new(false)),
+                persisted: Arc::new(AtomicBool::new(false)),
+                done_notify: Arc::new(Notify::new()),
+            },
+        );
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/conversations/{}/retry", conv.id),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        state.conv_runs.remove(&conv.id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rollback_conversation_endpoint_withdraws_rewinds_and_cancels_active_run() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::{Notify, watch};
+
+        let dir = temp_dir("conv_rollback_api");
+        let cfg = AppConfig {
+            data_dir: dir.clone(),
+            ..Default::default()
+        };
+        let state = AppState::init(cfg).unwrap();
+        let app = build_router(state.clone());
+
+        let (_st, init_res) = json_req(
+            &app,
+            "POST",
+            "/api/v1/auth/init",
+            None,
+            Some(json!({ "password": "RollbackPass1" })),
+        )
+        .await;
+        let token = init_res["token"].as_str().unwrap().to_string();
+
+        let conv = state
+            .storage
+            .create_conversation("Rollback API Test", None, None)
+            .unwrap();
+        let u1 = state
+            .storage
+            .append_conversation_message(conv.id, "user", "turn 1 prompt")
+            .unwrap();
+        let a1 = state
+            .storage
+            .append_conversation_message(conv.id, "assistant", "turn 1 reply")
+            .unwrap();
+        let _u2 = state
+            .storage
+            .append_conversation_message(conv.id, "user", "turn 2 prompt")
+            .unwrap();
+        let _a2 = state
+            .storage
+            .append_conversation_message(conv.id, "assistant", "turn 2 reply")
+            .unwrap();
+
+        // Simulate an active run currently in-flight for conv
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let persisted = Arc::new(AtomicBool::new(false));
+        state.conv_runs.insert(
+            conv.id,
+            crate::state::ActiveConversationRun {
+                run_id: crate::state::next_conv_run_id(),
+                conversation_id: conv.id,
+                task_id: None,
+                agent_key: "dispatcher".into(),
+                started_at: 2000,
+                user_content: "turn 3 in flight".into(),
+                steps: Arc::new(Mutex::new(vec![])),
+                cancel_tx,
+                shutdown_interrupted: Arc::new(AtomicBool::new(false)),
+                persisted: persisted.clone(),
+                done_notify: Arc::new(Notify::new()),
+            },
+        );
+
+        // 1. Exclusive rewind to a1 cancels active run, suppresses stale persistence, deletes [u2, a2]
+        let (st, res1) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/conversations/{}/rollback", conv.id),
+            Some(&token),
+            Some(json!({ "message_id": a1.id, "inclusive": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(res1["ok"], true);
+        assert_eq!(res1["cancelled_active_run"], true);
+        assert_eq!(res1["deleted_count"], 2);
+        assert!(res1["withdrawn_message"].is_null());
+        assert_eq!(res1["messages"].as_array().unwrap().len(), 2);
+        assert!(persisted.load(Ordering::Acquire));
+        assert!(*cancel_rx.borrow());
+        assert!(state.conv_runs.get(&conv.id).is_none());
+
+        // 2. Inclusive withdraw on u1 returns withdrawn_message and clears all messages
+        let (st, res2) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/conversations/{}/rollback", conv.id),
+            Some(&token),
+            Some(json!({ "message_id": u1.id, "inclusive": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(res2["deleted_count"], 2);
+        assert_eq!(res2["withdrawn_message"]["content"], "turn 1 prompt");
+        assert!(res2["messages"].as_array().unwrap().is_empty());
+
+        // 3. Unknown message id -> 404
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/v1/conversations/{}/rollback", conv.id),
+            Some(&token),
+            Some(json!({ "message_id": u1.id, "inclusive": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

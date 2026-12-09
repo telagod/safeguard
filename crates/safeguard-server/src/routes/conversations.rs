@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,12 +12,17 @@ use safeguard_agent::workspace::{task_workspace_root, write_file as ws_write_fil
 use safeguard_core::asset::AssetFilter;
 use safeguard_core::exploration::ServerEvent;
 use safeguard_storage::Storage;
+use safeguard_storage::orchestration_ext::{Conversation, ConversationMessage};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{Notify, oneshot, watch};
 
 use crate::routes::ApiError;
-use crate::state::{ActiveConversationRun, AppState};
+use crate::state::{
+    ActiveConversationRun, ActiveConversationRunSnapshot, AppState,
+    CONV_SHUTDOWN_INTERRUPTED_PREFIX, build_shutdown_interrupted_reply, live_steps_to_tool_traces,
+    next_conv_run_id,
+};
 
 #[derive(Deserialize, Default)]
 pub struct CreateConversationReq {
@@ -64,15 +70,239 @@ pub struct SendMessageReq {
     pub async_run: bool,
 }
 
+#[derive(Deserialize, Default)]
+pub struct RetryConversationReq {
+    #[serde(default, rename = "async")]
+    pub async_run: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct RollbackConversationReq {
+    pub message_id: i64,
+    #[serde(default)]
+    pub inclusive: bool,
+}
+
 struct ConvRunGuard {
     runs: Arc<DashMap<i64, ActiveConversationRun>>,
     conv_id: i64,
+    run_id: u64,
+    done_notify: Arc<Notify>,
 }
 
 impl Drop for ConvRunGuard {
     fn drop(&mut self) {
-        self.runs.remove(&self.conv_id);
+        self.runs
+            .remove_if(&self.conv_id, |_, v| v.run_id == self.run_id);
+        self.done_notify.notify_waiters();
     }
+}
+
+struct ReservedConvRun {
+    guard: ConvRunGuard,
+    snapshot: ActiveConversationRunSnapshot,
+    cancel_rx: watch::Receiver<bool>,
+    steps: Arc<Mutex<Vec<LiveConvStep>>>,
+    shutdown_interrupted: Arc<AtomicBool>,
+    persisted: Arc<AtomicBool>,
+    started_at: i64,
+}
+
+fn reserve_conv_run(
+    state: &AppState,
+    conv: &Conversation,
+    agent_key: &str,
+    user_content: &str,
+) -> Result<ReservedConvRun, axum::response::Response> {
+    use dashmap::mapref::entry::Entry;
+
+    let run_id = next_conv_run_id();
+    let started_at = now_millis();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let steps = Arc::new(Mutex::new(Vec::<LiveConvStep>::new()));
+    let shutdown_interrupted = Arc::new(AtomicBool::new(false));
+    let persisted = Arc::new(AtomicBool::new(false));
+    let done_notify = Arc::new(Notify::new());
+
+    let run_entry = ActiveConversationRun {
+        run_id,
+        conversation_id: conv.id,
+        task_id: conv.task_id,
+        agent_key: agent_key.to_string(),
+        started_at,
+        user_content: user_content.to_string(),
+        steps: steps.clone(),
+        cancel_tx,
+        shutdown_interrupted: shutdown_interrupted.clone(),
+        persisted: persisted.clone(),
+        done_notify: done_notify.clone(),
+    };
+    let snapshot = run_entry.snapshot();
+
+    match state.conv_runs.entry(conv.id) {
+        Entry::Occupied(_) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "当前会话仍在执行中，请等待本轮完成或先点击停止",
+            )
+            .into_response());
+        }
+        Entry::Vacant(v) => {
+            v.insert(run_entry);
+        }
+    }
+
+    Ok(ReservedConvRun {
+        guard: ConvRunGuard {
+            runs: state.conv_runs.clone(),
+            conv_id: conv.id,
+            run_id,
+            done_notify,
+        },
+        snapshot,
+        cancel_rx,
+        steps,
+        shutdown_interrupted,
+        persisted,
+        started_at,
+    })
+}
+
+type ConvRunDoneTx = oneshot::Sender<Result<(ConversationMessage, Vec<Value>), ApiError>>;
+
+fn spawn_conversation_run(
+    state: AppState,
+    conv: Conversation,
+    agent_key: String,
+    history: Vec<ConversationMessage>,
+    reserved: ReservedConvRun,
+    done_tx: Option<ConvRunDoneTx>,
+) {
+    tokio::spawn(async move {
+        let ReservedConvRun {
+            guard,
+            cancel_rx,
+            steps,
+            shutdown_interrupted,
+            persisted,
+            started_at,
+            ..
+        } = reserved;
+        let id = conv.id;
+        let run_res = state
+            .engine
+            .chat_with_agent_with_control(
+                &agent_key,
+                id,
+                conv.profile_id,
+                conv.task_id,
+                &history,
+                cancel_rx,
+                Some(steps.clone()),
+            )
+            .await;
+
+        // If shutdown fallback or rollback/delete already claimed this run, avoid duplicate writes or stale events.
+        if persisted.swap(true, Ordering::AcqRel) {
+            drop(guard);
+            return;
+        }
+        let was_shutdown = shutdown_interrupted.load(Ordering::Acquire);
+
+        match run_res {
+            Ok((mut reply, traces)) => {
+                let mut tc_vals: Vec<Value> = traces
+                    .into_iter()
+                    .filter_map(|t| serde_json::to_value(t).ok())
+                    .collect();
+                if was_shutdown {
+                    let live = steps.lock().map(|g| g.clone()).unwrap_or_default();
+                    if tc_vals.is_empty() {
+                        tc_vals = live_steps_to_tool_traces(&live);
+                    }
+                    reply = build_shutdown_interrupted_reply(
+                        started_at,
+                        &live,
+                        tc_vals.len(),
+                        &reply,
+                    );
+                }
+                match state.storage.append_conversation_message_with_tools(
+                    id,
+                    "assistant",
+                    &reply,
+                    &tc_vals,
+                ) {
+                    Ok(assistant_msg) => {
+                        // Clear active run BEFORE broadcasting ConversationReply so any follow-up GET sees active_run = null.
+                        drop(guard);
+                        let _ = state.events.send(ServerEvent::ConversationReply {
+                            conversation_id: id,
+                            task_id: conv.task_id,
+                            message_id: assistant_msg.id,
+                            ts: assistant_msg.created_at,
+                        });
+                        if let Some(tx) = done_tx {
+                            let _ = tx.send(Ok((assistant_msg, tc_vals)));
+                        }
+                    }
+                    Err(e) => {
+                        drop(guard);
+                        let msg = e.to_string();
+                        let _ = state.events.send(ServerEvent::ConversationError {
+                            conversation_id: id,
+                            task_id: conv.task_id,
+                            error: msg,
+                            ts: Storage::now_ts(),
+                        });
+                        if let Some(tx) = done_tx {
+                            let _ = tx.send(Err(ApiError::from(e)));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if was_shutdown {
+                    let live = steps.lock().map(|g| g.clone()).unwrap_or_default();
+                    let tc_vals = live_steps_to_tool_traces(&live);
+                    let reply = build_shutdown_interrupted_reply(
+                        started_at,
+                        &live,
+                        tc_vals.len(),
+                        "",
+                    );
+                    if let Ok(assistant_msg) = state.storage.append_conversation_message_with_tools(
+                        id,
+                        "assistant",
+                        &reply,
+                        &tc_vals,
+                    ) {
+                        drop(guard);
+                        let _ = state.events.send(ServerEvent::ConversationReply {
+                            conversation_id: id,
+                            task_id: conv.task_id,
+                            message_id: assistant_msg.id,
+                            ts: assistant_msg.created_at,
+                        });
+                        if let Some(tx) = done_tx {
+                            let _ = tx.send(Ok((assistant_msg, tc_vals)));
+                        }
+                        return;
+                    }
+                }
+                drop(guard);
+                let _ = state.events.send(ServerEvent::ConversationError {
+                    conversation_id: id,
+                    task_id: conv.task_id,
+                    error: e.clone(),
+                    ts: Storage::now_ts(),
+                });
+                if let Some(tx) = done_tx {
+                    let _ = tx.send(Err(ApiError::new(StatusCode::BAD_GATEWAY, e)));
+                }
+            }
+        }
+    });
 }
 
 fn now_millis() -> i64 {
@@ -263,7 +493,9 @@ pub async fn delete_conversation(
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
     if let Some((_, run)) = state.conv_runs.remove(&id) {
+        run.persisted.store(true, Ordering::Release);
         let _ = run.cancel_tx.send(true);
+        run.done_notify.notify_waiters();
     }
     match state.storage.delete_conversation(id) {
         Ok(true) => Json(json!({ "ok": true })).into_response(),
@@ -319,36 +551,11 @@ pub async fn send_conversation_message(
         conv.agent_key.trim().to_string()
     };
 
-    let (cancel_tx, cancel_rx) = watch::channel(false);
-    let steps = Arc::new(Mutex::new(Vec::<LiveConvStep>::new()));
-    let run_entry = ActiveConversationRun {
-        conversation_id: id,
-        agent_key: agent_key.clone(),
-        started_at: now_millis(),
-        user_content: content.clone(),
-        steps: steps.clone(),
-        cancel_tx,
+    let reserved = match reserve_conv_run(&state, &conv, &agent_key, &content) {
+        Ok(r) => r,
+        Err(resp) => return resp,
     };
-    let snapshot = run_entry.snapshot();
-    {
-        use dashmap::mapref::entry::Entry;
-        match state.conv_runs.entry(id) {
-            Entry::Occupied(_) => {
-                return ApiError::new(
-                    StatusCode::CONFLICT,
-                    "当前会话仍在执行中，请等待本轮完成或先点击停止",
-                )
-                .into_response();
-            }
-            Entry::Vacant(v) => {
-                v.insert(run_entry);
-            }
-        }
-    }
-    let run_guard = ConvRunGuard {
-        runs: state.conv_runs.clone(),
-        conv_id: id,
-    };
+    let snapshot = reserved.snapshot.clone();
 
     let user_msg = match state.storage.append_conversation_message(id, "user", &content) {
         Ok(m) => m,
@@ -367,76 +574,7 @@ pub async fn send_conversation_message(
         (Some(tx), Some(rx))
     };
 
-    let state_bg = state.clone();
-    tokio::spawn(async move {
-        let guard = run_guard;
-        let run_res = state_bg
-            .engine
-            .chat_with_agent_with_control(
-                &agent_key,
-                id,
-                conv.profile_id,
-                conv.task_id,
-                &history,
-                cancel_rx,
-                Some(steps),
-            )
-            .await;
-
-        match run_res {
-            Ok((reply, traces)) => {
-                let tc_vals: Vec<Value> = traces
-                    .into_iter()
-                    .filter_map(|t| serde_json::to_value(t).ok())
-                    .collect();
-                match state_bg.storage.append_conversation_message_with_tools(
-                    id,
-                    "assistant",
-                    &reply,
-                    &tc_vals,
-                ) {
-                    Ok(assistant_msg) => {
-                        // Clear active run BEFORE broadcasting ConversationReply so any follow-up GET sees active_run = null.
-                        drop(guard);
-                        let _ = state_bg.events.send(ServerEvent::ConversationReply {
-                            conversation_id: id,
-                            task_id: conv.task_id,
-                            message_id: assistant_msg.id,
-                            ts: assistant_msg.created_at,
-                        });
-                        if let Some(tx) = done_tx {
-                            let _ = tx.send(Ok((assistant_msg, tc_vals)));
-                        }
-                    }
-                    Err(e) => {
-                        drop(guard);
-                        let msg = e.to_string();
-                        let _ = state_bg.events.send(ServerEvent::ConversationError {
-                            conversation_id: id,
-                            task_id: conv.task_id,
-                            error: msg.clone(),
-                            ts: Storage::now_ts(),
-                        });
-                        if let Some(tx) = done_tx {
-                            let _ = tx.send(Err(ApiError::from(e)));
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                drop(guard);
-                let _ = state_bg.events.send(ServerEvent::ConversationError {
-                    conversation_id: id,
-                    task_id: conv.task_id,
-                    error: e.clone(),
-                    ts: Storage::now_ts(),
-                });
-                if let Some(tx) = done_tx {
-                    let _ = tx.send(Err(ApiError::new(StatusCode::BAD_GATEWAY, e)));
-                }
-            }
-        }
-    });
+    spawn_conversation_run(state.clone(), conv, agent_key, history, reserved, done_tx);
 
     if let Some(rx) = done_rx {
         match rx.await {
@@ -459,6 +597,170 @@ pub async fn send_conversation_message(
             })),
         )
             .into_response()
+    }
+}
+
+pub async fn retry_conversation_run(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    body: Option<Json<RetryConversationReq>>,
+) -> impl IntoResponse {
+    let conv = match state.storage.get_conversation(id) {
+        Ok(Some(c)) => c,
+        Ok(None) => return ApiError::not_found("conversation not found").into_response(),
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    if state.engine.provider_for_profile(conv.profile_id).is_none() {
+        return ApiError::bad_request("未配置可用的 LLM 模型配置").into_response();
+    }
+
+    let mut history = match state.storage.list_conversation_messages(id) {
+        Ok(msgs) => msgs,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    let Some(last) = history.last().cloned() else {
+        return ApiError::bad_request("当前会话没有可重试的消息").into_response();
+    };
+
+    enum RetryMode {
+        OrphanUser(ConversationMessage),
+        ResumeInterrupted,
+    }
+    let (mode, user_content) = if last.role == "user" {
+        let content = last.content.clone();
+        (RetryMode::OrphanUser(last), content)
+    } else if last.role == "assistant"
+        && last
+            .content
+            .trim_start()
+            .starts_with(CONV_SHUTDOWN_INTERRUPTED_PREFIX)
+    {
+        (
+            RetryMode::ResumeInterrupted,
+            "继续完成上一轮因服务重启中断的任务，优先基于已记录进展直接收敛并给出完整结果。"
+                .to_string(),
+        )
+    } else {
+        return ApiError::bad_request("当前会话最后一条消息已完成回复，无需重试").into_response();
+    };
+
+    let agent_key = if conv.agent_key.trim().is_empty() {
+        "dispatcher".to_string()
+    } else {
+        conv.agent_key.trim().to_string()
+    };
+
+    let reserved = match reserve_conv_run(&state, &conv, &agent_key, &user_content) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let snapshot = reserved.snapshot.clone();
+
+    let (user_msg, appended_user_msg) = match mode {
+        RetryMode::OrphanUser(existing) => (existing, None),
+        RetryMode::ResumeInterrupted => {
+            match state
+                .storage
+                .append_conversation_message(id, "user", &user_content)
+            {
+                Ok(new_user) => {
+                    history.push(new_user.clone());
+                    (new_user.clone(), Some(new_user))
+                }
+                Err(e) => return ApiError::from(e).into_response(),
+            }
+        }
+    };
+
+    let async_run = body.as_ref().and_then(|b| b.async_run).unwrap_or(true);
+    let (done_tx, done_rx) = if async_run {
+        (None, None)
+    } else {
+        let (tx, rx) = oneshot::channel();
+        (Some(tx), Some(rx))
+    };
+
+    spawn_conversation_run(state.clone(), conv, agent_key, history, reserved, done_tx);
+
+    if let Some(rx) = done_rx {
+        match rx.await {
+            Ok(Ok((assistant_msg, tc_vals))) => Json(json!({
+                "user_message": user_msg,
+                "appended_user_message": appended_user_msg,
+                "assistant_message": assistant_msg,
+                "tool_calls": tc_vals,
+            }))
+            .into_response(),
+            Ok(Err(err)) => err.into_response(),
+            Err(_) => ApiError::internal("conversation task interrupted").into_response(),
+        }
+    } else {
+        (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "accepted": true,
+                "user_message": user_msg,
+                "appended_user_message": appended_user_msg,
+                "active_run": snapshot,
+            })),
+        )
+            .into_response()
+    }
+}
+
+pub async fn rollback_conversation(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<RollbackConversationReq>,
+) -> impl IntoResponse {
+    if req.message_id <= 0 {
+        return ApiError::bad_request("invalid message_id").into_response();
+    }
+    let conv = match state.storage.get_conversation(id) {
+        Ok(Some(c)) => c,
+        Ok(None) => return ApiError::not_found("conversation not found").into_response(),
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    let mut cancelled_active_run = false;
+    if let Some((_, run)) = state.conv_runs.remove(&id) {
+        run.persisted.store(true, Ordering::Release);
+        let _ = run.cancel_tx.send(true);
+        run.done_notify.notify_waiters();
+        cancelled_active_run = true;
+    }
+
+    let storage = state.storage.clone();
+    let msg_id = req.message_id;
+    let inclusive = req.inclusive;
+    match tokio::task::spawn_blocking(move || {
+        storage.rollback_conversation_messages(id, msg_id, inclusive)
+    })
+    .await
+    {
+        Ok(Ok(Some((deleted_count, target_msg, remaining)))) => {
+            let last_id = remaining.last().map(|m| m.id).unwrap_or(0);
+            let _ = state.events.send(ServerEvent::ConversationReply {
+                conversation_id: id,
+                task_id: conv.task_id,
+                message_id: last_id,
+                ts: Storage::now_ts(),
+            });
+            Json(json!({
+                "ok": true,
+                "deleted_count": deleted_count,
+                "cancelled_active_run": cancelled_active_run,
+                "withdrawn_message": if inclusive {
+                    Some(target_msg)
+                } else {
+                    None::<ConversationMessage>
+                },
+                "messages": remaining,
+            }))
+            .into_response()
+        }
+        Ok(Ok(None)) => ApiError::not_found("message not found in conversation").into_response(),
+        Ok(Err(e)) => ApiError::from(e).into_response(),
+        Err(e) => ApiError::internal(e.to_string()).into_response(),
     }
 }
 

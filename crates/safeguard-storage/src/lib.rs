@@ -1964,4 +1964,66 @@ mod tests {
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn rollback_conversation_messages_inclusive_and_exclusive() {
+        let dir = temp_dir("conv_rollback");
+        let st = Storage::open(&dir, 8, 8).unwrap();
+        let conv = st.create_conversation("Rollback Test", None, None).unwrap();
+        let other = st.create_conversation("Other Conv", None, None).unwrap();
+
+        let u1 = st.append_conversation_message(conv.id, "user", "first prompt").unwrap();
+        let a1 = st
+            .append_conversation_message(conv.id, "assistant", "first reply")
+            .unwrap();
+        let _u2 = st
+            .append_conversation_message(conv.id, "user", "second prompt")
+            .unwrap();
+        let _a2 = st
+            .append_conversation_message(conv.id, "assistant", "second reply")
+            .unwrap();
+        let other_msg = st
+            .append_conversation_message(other.id, "user", "untouched")
+            .unwrap();
+
+        // Wrong conv_id or nonexistent message_id returns None cleanly
+        assert!(st
+            .rollback_conversation_messages(other.id, a1.id, false)
+            .unwrap()
+            .is_none());
+        assert!(st
+            .rollback_conversation_messages(conv.id, 999_999, true)
+            .unwrap()
+            .is_none());
+
+        // Exclusive rewind to a1 keeps [u1, a1] and deletes [u2, a2]
+        let (del_excl, target_excl, rem_excl) = st
+            .rollback_conversation_messages(conv.id, a1.id, false)
+            .unwrap()
+            .expect("rollback exclusive");
+        assert_eq!(del_excl, 2);
+        assert_eq!(target_excl.id, a1.id);
+        assert_eq!(
+            rem_excl.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![u1.id, a1.id]
+        );
+
+        // Inclusive withdraw on u1 removes [u1, a1] and leaves empty
+        let (del_incl, target_incl, rem_incl) = st
+            .rollback_conversation_messages(conv.id, u1.id, true)
+            .unwrap()
+            .expect("rollback inclusive");
+        assert_eq!(del_incl, 2);
+        assert_eq!(target_incl.content, "first prompt");
+        assert!(rem_incl.is_empty());
+
+        // Other conversation remains intact
+        assert_eq!(
+            st.list_conversation_messages(other.id).unwrap()[0].id,
+            other_msg.id
+        );
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

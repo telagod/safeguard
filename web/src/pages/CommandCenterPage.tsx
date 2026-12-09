@@ -7,6 +7,7 @@ import {
   UnifiedThreadItem,
 } from "../components/command/ThreadSidebar";
 import { DetailPeekDrawer } from "../components/DetailPeekDrawer";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import {
   ComposerContextRef,
   LiveFindingMilestone,
@@ -127,6 +128,13 @@ export function CommandCenterPage({
   const [loadingActivityDetailId, setLoadingActivityDetailId] = useState<number | null>(null);
   const [copiedSecretKey, setCopiedSecretKey] = useState<string | null>(null);
   const [dispatchingAssetId, setDispatchingAssetId] = useState<number | null>(null);
+  const [pendingRollback, setPendingRollback] = useState<{
+    message: ConversationMessage;
+    inclusive: boolean;
+    restoreToComposer: boolean;
+    deleteCount: number;
+  } | null>(null);
+  const [rollbackBusy, setRollbackBusy] = useState(false);
 
   const highPriorityQuery = useHighPriorityAssetsQuery(selectedTaskId === null, true);
   const highPriorityAssets = highPriorityQuery.data ?? [];
@@ -836,6 +844,50 @@ export function CommandCenterPage({
 
   const activeSendingMeta = activeConvId ? sendingByConv[activeConvId] ?? null : null;
 
+  const executeRollback = useCallback(
+    async (req: {
+      message: ConversationMessage;
+      inclusive: boolean;
+      restoreToComposer: boolean;
+    }) => {
+      const cid = activeConvIdRef.current;
+      if (!cid) return;
+      setRollbackBusy(true);
+      try {
+        const ok = await actions.handleRollbackConversation(cid, {
+          messageId: req.message.id,
+          inclusive: req.inclusive,
+          restoreToComposer: req.restoreToComposer,
+        });
+        if (ok && req.restoreToComposer) {
+          setTimeout(() => textareaRef.current?.focus(), 30);
+        }
+      } finally {
+        setRollbackBusy(false);
+        setPendingRollback(null);
+      }
+    },
+    [actions]
+  );
+
+  const handleRequestRollbackMessage = useCallback(
+    (req: {
+      message: ConversationMessage;
+      inclusive: boolean;
+      restoreToComposer: boolean;
+    }) => {
+      const deleteCount = messages.filter((m) =>
+        req.inclusive ? m.id >= req.message.id : m.id > req.message.id
+      ).length;
+      if (!req.inclusive || deleteCount >= 3 || Boolean(activeSendingMeta)) {
+        setPendingRollback({ ...req, deleteCount });
+        return;
+      }
+      void executeRollback(req);
+    },
+    [messages, activeSendingMeta, executeRollback]
+  );
+
   useEffect(() => {
     if (!activeConvId || !activeSendingMeta) return;
     const targetConvId = activeConvId;
@@ -1024,9 +1076,14 @@ export function CommandCenterPage({
           onCopyPlain={(k, v) => void handleCopyPlain(k, v)}
           sendingOrContinuing={actions.sending || actions.continuingTask || Boolean(activeSendingMeta)}
           sendingMeta={activeSendingMeta}
+          activeConvId={activeConvId}
           onStopConversation={
             activeConvId ? () => void actions.handleStopConversation(activeConvId) : undefined
           }
+          onRetryConversation={
+            activeConvId ? () => void actions.handleRetryConversation(activeConvId) : undefined
+          }
+          onRollbackMessage={handleRequestRollbackMessage}
           boundFindings={boundFindings}
           onStartFindingChat={(picked) => void handleStartFindingChat(picked)}
           onRemoveBoundFinding={(fid) => void handleRemoveBoundFinding(fid)}
@@ -1117,6 +1174,34 @@ export function CommandCenterPage({
         </div>
       )}
 
+      <ConfirmDialog
+        open={pendingRollback !== null}
+        title={
+          pendingRollback?.inclusive
+            ? "确认撤回消息并回溯对话？"
+            : "确认回溯到此节点？"
+        }
+        description={
+          pendingRollback
+            ? `${activeSendingMeta ? "将先中止当前仍在执行的后台推理，" : ""}${
+                pendingRollback.inclusive
+                  ? `将删除该条消息及后续共 ${pendingRollback.deleteCount} 条对话记录${
+                      pendingRollback.restoreToComposer ? "（原消息内容会还原到输入框）" : ""
+                    }`
+                  : `将保留到此条回复，并删除其后的 ${pendingRollback.deleteCount} 条消息记录`
+              }。该操作仅清理对话历史，不会删除已写入的漏洞战果与流量记录。`
+            : ""
+        }
+        confirmLabel={pendingRollback?.inclusive ? "确认撤回" : "确认回溯"}
+        tone="danger"
+        busy={rollbackBusy}
+        onCancel={() => {
+          if (!rollbackBusy) setPendingRollback(null);
+        }}
+        onConfirm={() => {
+          if (pendingRollback) void executeRollback(pendingRollback);
+        }}
+      />
     </div>
   );
 }

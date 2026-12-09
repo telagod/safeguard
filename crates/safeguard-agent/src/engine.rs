@@ -2126,6 +2126,13 @@ impl ExplorationEngine {
         let skills = resolve_skills_for_agent(&self.skill_dir, &target);
         let scripts = self.storage.list_custom_tools().unwrap_or_default();
 
+        let (max_turns, timeout) = effective_delegate_budget(
+            req.conversation_id.is_some(),
+            target.max_turns,
+            target.timeout_seconds,
+            req.max_turns_override,
+        );
+
         let mut delegated_ctx = format!(
             "## 上级委派联动上下文\n\
              - 委派发起方：{}\n\
@@ -2140,6 +2147,12 @@ impl ExplorationEngine {
                 "全局对话".into()
             }
         );
+        if req.conversation_id.is_some() {
+            delegated_ctx.push_str(&format!(
+                "\n- 交互时效约束：当前为实时交互对话委派（最多 {max_turns} 轮 / {}s），如遇外部接口持续 429 限流或重复空结果，请尽快换路或直接基于已有实测证据收敛汇报，避免长耗时阻塞。",
+                timeout.as_secs()
+            ));
+        }
         if !req.extra_context.trim().is_empty() {
             delegated_ctx.push_str("\n- 补充背景与约束：\n");
             delegated_ctx.push_str(req.extra_context.trim());
@@ -2234,11 +2247,6 @@ impl ExplorationEngine {
             next_depth,
         );
 
-        let max_turns = req
-            .max_turns_override
-            .unwrap_or_else(|| target.max_turns.clamp(4, 16) as usize)
-            .clamp(2, 24);
-        let timeout = Duration::from_secs(target.timeout_seconds.clamp(30, 300) as u64);
         let t0 = std::time::Instant::now();
         let res = Box::pin(run_agent_loop_with_messages(
             prov,
@@ -2679,10 +2687,50 @@ pub(crate) fn format_history_assistant_message(
     )
 }
 
+pub(crate) fn effective_delegate_budget(
+    is_interactive: bool,
+    target_max_turns: i32,
+    target_timeout_seconds: i32,
+    max_turns_override: Option<usize>,
+) -> (usize, Duration) {
+    let (max_default, max_cap, timeout_cap) = if is_interactive {
+        (12, 14, 150)
+    } else {
+        (16, 20, 240)
+    };
+    let max_turns = max_turns_override
+        .unwrap_or_else(|| target_max_turns.clamp(4, max_default) as usize)
+        .clamp(2, max_cap);
+    let timeout = Duration::from_secs(target_timeout_seconds.clamp(30, timeout_cap) as u64);
+    (max_turns, timeout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn effective_delegate_budget_caps_interactive_turns_and_timeout() {
+        let (turns, dur) = effective_delegate_budget(true, 24, 300, None);
+        assert_eq!(turns, 12);
+        assert_eq!(dur, Duration::from_secs(150));
+
+        let (turns_over, dur_over) = effective_delegate_budget(true, 24, 300, Some(24));
+        assert_eq!(turns_over, 14);
+        assert_eq!(dur_over, Duration::from_secs(150));
+
+        let (turns_low, dur_low) = effective_delegate_budget(true, 2, 10, Some(1));
+        assert_eq!(turns_low, 2);
+        assert_eq!(dur_low, Duration::from_secs(30));
+
+        let (auto_turns, auto_dur) = effective_delegate_budget(false, 24, 300, None);
+        assert_eq!(auto_turns, 16);
+        assert_eq!(auto_dur, Duration::from_secs(240));
+
+        let (auto_over, _) = effective_delegate_budget(false, 24, 300, Some(24));
+        assert_eq!(auto_over, 20);
+    }
 
     #[test]
     fn history_assistant_message_includes_compact_tool_digest_and_bounds_long_traces() {

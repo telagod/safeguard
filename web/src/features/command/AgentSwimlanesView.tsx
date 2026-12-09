@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -20,6 +20,7 @@ import {
 } from "../../lib/format";
 import {
   AgentRecord,
+  ConversationMessage,
   Finding,
   Task,
   TaskActivityItem,
@@ -53,6 +54,10 @@ export const AgentSwimlanesView = memo(function AgentSwimlanesView({
   onRetestFinding,
   onStartFindingChat,
   onCopyPlain,
+  messages = [],
+  convRunning = false,
+  onWithdrawMessage,
+  onRewindToMessage,
 }: {
   selectedTask: Task;
   currentChatAgent?: AgentRecord;
@@ -74,10 +79,20 @@ export const AgentSwimlanesView = memo(function AgentSwimlanesView({
   onRetestFinding: (fid: number) => void;
   onStartFindingChat?: (findings: Finding[]) => void;
   onCopyPlain: (key: string, text: string) => void;
+  messages?: ConversationMessage[];
+  convRunning?: boolean;
+  onWithdrawMessage?: (msg: ConversationMessage) => void;
+  onRewindToMessage?: (msg: ConversationMessage) => void;
 }) {
   const [expandedLaneKeys, setExpandedLaneKeys] = useState<
     Record<string, boolean>
   >({});
+
+  const messageOrderById = useMemo(() => {
+    const map = new Map<number, number>();
+    messages.forEach((m, idx) => map.set(m.id, idx));
+    return map;
+  }, [messages]);
 
   return (
     <div className="space-y-4">
@@ -88,6 +103,12 @@ export const AgentSwimlanesView = memo(function AgentSwimlanesView({
           </div>
           {narrativeBlocks.map((block) => {
             if (block.kind === "message") {
+              const idx = messageOrderById.get(block.message.id);
+              const total = messages.length;
+              const isLastMessage =
+                idx !== undefined ? idx === total - 1 : false;
+              const laterMessageCount =
+                idx !== undefined ? Math.max(0, total - 1 - idx) : 0;
               return (
                 <ChatMessageItem
                   key={block.key}
@@ -98,6 +119,11 @@ export const AgentSwimlanesView = memo(function AgentSwimlanesView({
                     onCopyPlain(`msg-${block.message.id}`, txt)
                   }
                   copied={copiedSecretKey === `msg-${block.message.id}`}
+                  isLastMessage={isLastMessage}
+                  laterMessageCount={laterMessageCount}
+                  convRunning={convRunning}
+                  onWithdraw={onWithdrawMessage}
+                  onRewindTo={onRewindToMessage}
                 />
               );
             }

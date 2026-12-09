@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,7 +22,7 @@ use safeguard_agent::ExplorationEngine;
 use safeguard_agent::runner::LiveConvStep;
 use safeguard_notify::NotifyDispatcher;
 use safeguard_traffic::TrafficProxyHandle;
-use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::sync::{Notify, Semaphore, broadcast, watch};
 
 use crate::auth::{AUTH_EPOCH_KEY, AUTH_PASS_KEY, generate_random_token, load_or_create_jwt_key};
 use crate::logs::LogHub;
@@ -30,6 +30,13 @@ use crate::sweeper::{EvolutionJobTracker, FunnelSweeper};
 use crate::updater::UpdateManager;
 
 pub const SETTING_GLOBAL_RETRY_RULES: &str = "llm.global_error_rules";
+pub const CONV_SHUTDOWN_INTERRUPTED_PREFIX: &str = "⚠️ 服务重启导致本轮执行中断";
+
+static NEXT_CONV_RUN_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_conv_run_id() -> u64 {
+    NEXT_CONV_RUN_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 const LOGIN_WINDOW_SECS: i64 = 300;
 const LOGIN_MAX_FAILURES: usize = 10;
@@ -125,12 +132,101 @@ fn is_loopback_listen_addr(addr: &str) -> bool {
 
 #[derive(Clone)]
 pub struct ActiveConversationRun {
+    pub run_id: u64,
     pub conversation_id: i64,
+    pub task_id: Option<i64>,
     pub agent_key: String,
     pub started_at: i64,
     pub user_content: String,
     pub steps: Arc<Mutex<Vec<LiveConvStep>>>,
     pub cancel_tx: watch::Sender<bool>,
+    pub shutdown_interrupted: Arc<AtomicBool>,
+    pub persisted: Arc<AtomicBool>,
+    pub done_notify: Arc<Notify>,
+}
+
+pub fn live_steps_to_tool_traces(steps: &[LiveConvStep]) -> Vec<serde_json::Value> {
+    let mut selected: Vec<&LiveConvStep> = steps
+        .iter()
+        .filter(|s| matches!(s.phase.as_str(), "tool_result" | "handoff_done"))
+        .collect();
+    if selected.is_empty() {
+        selected = steps
+            .iter()
+            .filter(|s| !s.tool.is_empty() && s.phase != "thinking")
+            .collect();
+    }
+    selected
+        .into_iter()
+        .map(|s| {
+            serde_json::json!({
+                "tool": s.tool,
+                "input_preview": s.input_preview,
+                "output_preview": if s.output_preview.is_empty() {
+                    s.summary.clone()
+                } else {
+                    s.output_preview.clone()
+                },
+                "is_error": s.is_error,
+                "duration_ms": s.duration_ms,
+            })
+        })
+        .collect()
+}
+
+pub fn build_shutdown_interrupted_reply(
+    started_at_ms: i64,
+    steps: &[LiveConvStep],
+    tool_traces_count: usize,
+    partial_text: &str,
+) -> String {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(started_at_ms);
+    let elapsed_secs = (now_ms - started_at_ms).max(0) / 1000;
+    let step_done_count = steps
+        .iter()
+        .filter(|s| matches!(s.phase.as_str(), "tool_result" | "handoff_done"))
+        .count();
+    let completed_steps = tool_traces_count.max(step_done_count);
+
+    let mut out = format!(
+        "{CONV_SHUTDOWN_INTERRUPTED_PREFIX}（已运行 {elapsed_secs}s，完成 {completed_steps} 项步骤，可点击下方「继续未完成任务」接着执行）。"
+    );
+
+    let clean_partial = partial_text.trim();
+    if !clean_partial.is_empty() && !clean_partial.starts_with("已按指令停止本轮执行") {
+        out.push_str("\n\n**中断前已有输出：**\n");
+        out.push_str(clean_partial);
+    } else {
+        let mut recent: Vec<String> = steps
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s.phase.as_str(),
+                    "tool_result" | "handoff_start" | "handoff_done"
+                )
+            })
+            .map(|s| s.summary.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if recent.len() > 6 {
+            recent.drain(..recent.len() - 6);
+        }
+        if !recent.is_empty() {
+            out.push_str("\n\n**中断前最近进展：**\n");
+            for item in recent {
+                out.push_str("- ");
+                out.push_str(&item);
+                out.push('\n');
+            }
+            if out.ends_with('\n') {
+                out.pop();
+            }
+        }
+    }
+    out
 }
 
 impl ActiveConversationRun {
@@ -354,6 +450,59 @@ impl AppState {
 
     pub fn active_conv_run_snapshot(&self, conv_id: i64) -> Option<ActiveConversationRunSnapshot> {
         self.conv_runs.get(&conv_id).map(|e| e.value().snapshot())
+    }
+
+    pub async fn shutdown_active_conversations(&self) {
+        self.shutdown_active_conversations_with_timeout(Duration::from_millis(2000))
+            .await;
+    }
+
+    pub async fn shutdown_active_conversations_with_timeout(&self, drain_timeout: Duration) {
+        let active: Vec<(i64, ActiveConversationRun)> = self
+            .conv_runs
+            .iter()
+            .map(|e| (*e.key(), e.value().clone()))
+            .collect();
+        if active.is_empty() {
+            return;
+        }
+        for (_, run) in &active {
+            run.shutdown_interrupted.store(true, Ordering::Release);
+            let _ = run.cancel_tx.send(true);
+        }
+        let deadline = Instant::now() + drain_timeout;
+        while !self.conv_runs.is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        for (conv_id, run) in active {
+            if !run.persisted.swap(true, Ordering::AcqRel) {
+                self.conv_runs
+                    .remove_if(&conv_id, |_, v| v.run_id == run.run_id);
+                let steps = run.steps.lock().map(|g| g.clone()).unwrap_or_default();
+                let tc_vals = live_steps_to_tool_traces(&steps);
+                let reply =
+                    build_shutdown_interrupted_reply(run.started_at, &steps, tc_vals.len(), "");
+                let storage = self.storage.clone();
+                let task_id = run.task_id;
+                let saved = tokio::task::spawn_blocking(move || {
+                    storage.append_conversation_message_with_tools(
+                        conv_id,
+                        "assistant",
+                        &reply,
+                        &tc_vals,
+                    )
+                })
+                .await;
+                if let Ok(Ok(msg)) = saved {
+                    let _ = self.events.send(ServerEvent::ConversationReply {
+                        conversation_id: conv_id,
+                        task_id,
+                        message_id: msg.id,
+                        ts: msg.created_at,
+                    });
+                }
+            }
+        }
     }
 
     pub fn attach_proxy_handle(&self, handle: Arc<TrafficProxyHandle>) {

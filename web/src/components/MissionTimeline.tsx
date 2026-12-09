@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, Gem, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, Gem, RotateCcw, Undo2, X } from "lucide-react";
 import {
   classifyFinding,
   extractValuationChips,
@@ -68,7 +68,10 @@ export const MissionTimeline = memo(function MissionTimeline({
   onCopyPlain,
   sendingOrContinuing,
   sendingMeta = null,
+  activeConvId = null,
   onStopConversation,
+  onRetryConversation,
+  onRollbackMessage,
   boundFindings = [],
   onStartFindingChat,
   onRemoveBoundFinding,
@@ -110,7 +113,14 @@ export const MissionTimeline = memo(function MissionTimeline({
   onCopyPlain: (key: string, text: string) => void;
   sendingOrContinuing: boolean;
   sendingMeta?: ConvSendingMeta | null;
+  activeConvId?: number | null;
   onStopConversation?: () => void;
+  onRetryConversation?: () => void;
+  onRollbackMessage?: (req: {
+    message: ConversationMessage;
+    inclusive: boolean;
+    restoreToComposer: boolean;
+  }) => void;
   boundFindings?: Finding[];
   onStartFindingChat?: (findings: Finding[]) => void;
   onRemoveBoundFinding?: (findingId: number) => void;
@@ -325,6 +335,49 @@ export const MissionTimeline = memo(function MissionTimeline({
     [timelineBlocks]
   );
 
+  const lastMessage =
+    messages.length > 0 ? messages[messages.length - 1] : null;
+  const interruptedKind = useMemo<
+    "orphan_user" | "shutdown_interrupted" | null
+  >(() => {
+    if (
+      (selectedTask && feedTab !== "all" && feedTab !== "chat") ||
+      sendingOrContinuing ||
+      Boolean(sendingMeta) ||
+      !onRetryConversation ||
+      !lastMessage ||
+      lastMessage.id <= 0
+    ) {
+      return null;
+    }
+    if (
+      activeConvId != null &&
+      lastMessage.conversation_id !== activeConvId
+    ) {
+      return null;
+    }
+    if (lastMessage.role === "user") {
+      return "orphan_user";
+    }
+    if (
+      lastMessage.role === "assistant" &&
+      lastMessage.content
+        .trimStart()
+        .startsWith("⚠️ 服务重启导致本轮执行中断")
+    ) {
+      return "shutdown_interrupted";
+    }
+    return null;
+  }, [
+    selectedTask,
+    feedTab,
+    sendingOrContinuing,
+    sendingMeta,
+    onRetryConversation,
+    lastMessage,
+    activeConvId,
+  ]);
+
   return (
     <div className="flex-1 min-h-0 flex flex-col relative">
       {selectedTask && (
@@ -481,6 +534,28 @@ export const MissionTimeline = memo(function MissionTimeline({
                   onRetestFinding={onRetestFinding}
                   onStartFindingChat={onStartFindingChat}
                   onCopyPlain={onCopyPlain}
+                  messages={messages}
+                  convRunning={Boolean(sendingMeta)}
+                  onWithdrawMessage={
+                    onRollbackMessage
+                      ? (msg) =>
+                          onRollbackMessage({
+                            message: msg,
+                            inclusive: true,
+                            restoreToComposer: msg.role === "user",
+                          })
+                      : undefined
+                  }
+                  onRewindToMessage={
+                    onRollbackMessage
+                      ? (msg) =>
+                          onRollbackMessage({
+                            message: msg,
+                            inclusive: false,
+                            restoreToComposer: false,
+                          })
+                      : undefined
+                  }
                 />
               ) : displayedBlocks.length === 0 ? (
                 <CommandHomeEmpty
@@ -516,9 +591,85 @@ export const MissionTimeline = memo(function MissionTimeline({
                   onRerunBlockedIntents={onRerunBlockedIntents}
                   onRetestFinding={onRetestFinding}
                   onCopyPlain={onCopyPlain}
+                  messages={messages}
+                  convRunning={Boolean(sendingMeta)}
+                  onWithdrawMessage={
+                    onRollbackMessage
+                      ? (msg) =>
+                          onRollbackMessage({
+                            message: msg,
+                            inclusive: true,
+                            restoreToComposer: msg.role === "user",
+                          })
+                      : undefined
+                  }
+                  onRewindToMessage={
+                    onRollbackMessage
+                      ? (msg) =>
+                          onRollbackMessage({
+                            message: msg,
+                            inclusive: false,
+                            restoreToComposer: false,
+                          })
+                      : undefined
+                  }
                 />
               )}
             </>
+          )}
+
+          {interruptedKind !== null && lastMessage && onRetryConversation && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.06] dark:bg-amber-500/[0.1] p-3.5 flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-semibold text-ink-primary">
+                    {interruptedKind === "orphan_user"
+                      ? "上一条消息尚未收到回复"
+                      : "本轮执行因服务重启中断"}
+                  </div>
+                  <div className="text-[11.5px] text-ink-secondary">
+                    {interruptedKind === "orphan_user"
+                      ? "可能因服务重启、网络断开或模型调用异常中断，当前服务正常，可直接重跑本轮。"
+                      : "中断前已执行的步骤已保存在上方记录中，点击可基于已有进展继续执行。"}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onRetryConversation}
+                  className="sg-btn-primary text-xs py-1.5 px-3"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>
+                    {interruptedKind === "orphan_user"
+                      ? "重试本轮"
+                      : "继续未完成任务"}
+                  </span>
+                </button>
+                {onRollbackMessage && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRollbackMessage({
+                        message: lastMessage,
+                        inclusive: true,
+                        restoreToComposer: interruptedKind === "orphan_user",
+                      })
+                    }
+                    className="sg-btn-secondary text-xs py-1.5 px-2.5"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                    <span>
+                      {interruptedKind === "orphan_user"
+                        ? "撤回消息"
+                        : "撤回中断记录"}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
           )}
 
           {(sendingOrContinuing || sendingMeta) && (

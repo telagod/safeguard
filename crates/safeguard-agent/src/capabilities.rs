@@ -268,7 +268,7 @@ pub fn extra_platform_tool_defs() -> Vec<ToolDef> {
                     "task":{"type":"string","description":"交给目标 Agent 执行的具体子任务说明"},
                     "context":{"type":"string","description":"可选补充上下文、约束或已有关键线索"},
                     "finding_ids":{"type":"array","items":{"type":"integer"},"description":"可选需重点聚焦的战果 ID 列表"},
-                    "max_turns":{"type":"integer","description":"可选限制该委派子任务最大轮次 (2-24)"}
+                    "max_turns":{"type":"integer","description":"可选限制该委派子任务最大轮次 (2-20，交互对话内默认≤12轮、上限14轮)"}
                 }
             }),
         ),
@@ -291,7 +291,7 @@ pub fn extra_platform_tool_defs() -> Vec<ToolDef> {
                                 "task":{"type":"string"},
                                 "context":{"type":"string"},
                                 "finding_ids":{"type":"array","items":{"type":"integer"}},
-                                "max_turns":{"type":"integer"}
+                                "max_turns":{"type":"integer","description":"可选限制该委派子任务最大轮次 (2-20，交互对话内默认≤12轮、上限14轮)"}
                             }
                         }
                     }

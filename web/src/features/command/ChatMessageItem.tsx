@@ -6,9 +6,11 @@ import {
   ChevronRight,
   Copy,
   GitBranch,
+  History,
   Loader2,
   Square,
   Terminal,
+  Undo2,
 } from "lucide-react";
 import { AgentAvatar } from "../../components/AgentAvatar";
 import { MarkdownContent } from "../../components/MarkdownContent";
@@ -93,12 +95,22 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   agentFallbackName,
   onCopy,
   copied,
+  isLastMessage = false,
+  laterMessageCount = 0,
+  convRunning = false,
+  onWithdraw,
+  onRewindTo,
 }: {
   message: ConversationMessage;
   agent?: AgentRecord;
   agentFallbackName: string;
   onCopy: (content: string) => void;
   copied: boolean;
+  isLastMessage?: boolean;
+  laterMessageCount?: number;
+  convRunning?: boolean;
+  onWithdraw?: (msg: ConversationMessage) => void;
+  onRewindTo?: (msg: ConversationMessage) => void;
 }) {
   const [traceOpen, setTraceOpen] = useState(false);
   const [errorsOnly, setErrorsOnly] = useState(false);
@@ -124,14 +136,57 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   );
 
   if (isUser) {
+    const canRollback = message.id > 0 && Boolean(onWithdraw);
     return (
-      <div className="flex flex-col items-end min-w-0">
+      <div className="flex flex-col items-end min-w-0 group">
         <div className="max-w-[85%] sm:max-w-[78%] rounded-2xl rounded-br-md px-4 py-2.5 bg-subtle text-ink-primary text-[14px] leading-relaxed whitespace-pre-wrap break-words">
           {message.content}
         </div>
-        <span className="text-[10.5px] text-ink-muted mt-1 px-1">
-          {formatDateTime(message.created_at)}
-        </span>
+        <div className="flex items-center gap-2 mt-1 px-1">
+          <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 inline-flex items-center gap-1 transition-opacity">
+            <button
+              type="button"
+              onClick={() => onCopy(message.content)}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink-primary hover:bg-subtle transition-colors"
+              title="复制消息"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-500" />
+                  <span>已复制</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>复制</span>
+                </>
+              )}
+            </button>
+            {canRollback && onWithdraw && (
+              <button
+                type="button"
+                onClick={() => onWithdraw(message)}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-ink-muted hover:text-amber-700 dark:hover:text-amber-300 hover:bg-amber-500/10 transition-colors"
+                title="撤回该消息及后续对话并还原到输入框"
+              >
+                {laterMessageCount > 1 ? (
+                  <>
+                    <History className="w-3 h-3" />
+                    <span>回溯并撤回</span>
+                  </>
+                ) : (
+                  <>
+                    <Undo2 className="w-3 h-3" />
+                    <span>撤回</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+          <span className="text-[10.5px] text-ink-muted">
+            {formatDateTime(message.created_at)}
+          </span>
+        </div>
       </div>
     );
   }
@@ -159,24 +214,48 @@ export const ChatMessageItem = memo(function ChatMessageItem({
             {formatDateTime(message.created_at)}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => onCopy(message.content)}
-          className="opacity-0 group-hover:opacity-100 focus:opacity-100 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink-primary hover:bg-subtle transition-opacity"
-          title="复制回复"
-        >
-          {copied ? (
-            <>
-              <Check className="w-3 h-3 text-emerald-500" />
-              <span>已复制</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-3 h-3" />
-              <span>复制</span>
-            </>
+        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+          {message.id > 0 && onRewindTo && (!isLastMessage || convRunning) && (
+            <button
+              type="button"
+              onClick={() => onRewindTo(message)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] text-ink-muted hover:text-amber-700 dark:hover:text-amber-300 hover:bg-amber-500/10 transition-colors"
+              title="保留到此条回复，清除其后所有消息"
+            >
+              <History className="w-3 h-3" />
+              <span>回溯到此</span>
+            </button>
           )}
-        </button>
+          {message.id > 0 && onWithdraw && (
+            <button
+              type="button"
+              onClick={() => onWithdraw(message)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+              title="撤回此条回复及其后续消息"
+            >
+              <Undo2 className="w-3 h-3" />
+              <span>撤回回复</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onCopy(message.content)}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink-primary hover:bg-subtle transition-colors"
+            title="复制回复"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-500" />
+                <span>已复制</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" />
+                <span>复制</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {traces.length > 0 && (

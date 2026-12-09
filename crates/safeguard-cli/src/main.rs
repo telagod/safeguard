@@ -499,6 +499,7 @@ async fn serve(cfg: AppConfig) -> Result<()> {
     let _ = sched_stop.send(true);
     let _ = notify_stop.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(2), sched_handle).await;
+    state.shutdown_active_conversations().await;
     state.engine.shutdown_all().await;
     if let Some(h) = proxy_handle {
         h.shutdown_and_flush().await;

@@ -459,25 +459,27 @@ impl Storage {
         })
     }
 
+    fn row_to_conversation_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationMessage> {
+        let tc_raw: String = r.get(4)?;
+        let tool_calls: Vec<serde_json::Value> =
+            serde_json::from_str(&tc_raw).unwrap_or_default();
+        Ok(ConversationMessage {
+            id: r.get(0)?,
+            conversation_id: r.get(1)?,
+            role: r.get(2)?,
+            content: r.get(3)?,
+            tool_calls,
+            created_at: r.get(5)?,
+        })
+    }
+
     pub fn list_conversation_messages(&self, conv_id: i64) -> Result<Vec<ConversationMessage>> {
         self.with_reader(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, conversation_id, role, content, tool_calls_json, created_at
                  FROM conversation_messages WHERE conversation_id = ?1 ORDER BY id ASC",
             )?;
-            let rows = stmt.query_map([conv_id], |r| {
-                let tc_raw: String = r.get(4)?;
-                let tool_calls: Vec<serde_json::Value> =
-                    serde_json::from_str(&tc_raw).unwrap_or_default();
-                Ok(ConversationMessage {
-                    id: r.get(0)?,
-                    conversation_id: r.get(1)?,
-                    role: r.get(2)?,
-                    content: r.get(3)?,
-                    tool_calls,
-                    created_at: r.get(5)?,
-                })
-            })?;
+            let rows = stmt.query_map([conv_id], Self::row_to_conversation_message)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
         })
@@ -536,6 +538,56 @@ impl Storage {
                 tool_calls: tool_calls.to_vec(),
                 created_at: now,
             })
+        })
+    }
+
+    /// Roll back a conversation relative to `message_id`.
+    /// - `inclusive == true`: delete `message_id` and all later messages (`id >= message_id`).
+    /// - `inclusive == false`: keep `message_id` and delete all strictly later messages (`id > message_id`).
+    ///
+    /// Returns `Ok(None)` if `message_id` does not exist in `conv_id`;
+    /// otherwise `Ok(Some((deleted_count, target_message, remaining_messages)))`.
+    pub fn rollback_conversation_messages(
+        &self,
+        conv_id: i64,
+        message_id: i64,
+        inclusive: bool,
+    ) -> Result<Option<(usize, ConversationMessage, Vec<ConversationMessage>)>> {
+        let now = Self::now_ts();
+        self.with_writer(|conn| {
+            let tx = conn.transaction()?;
+            let target = tx
+                .query_row(
+                    "SELECT id, conversation_id, role, content, tool_calls_json, created_at
+                     FROM conversation_messages
+                     WHERE id = ?1 AND conversation_id = ?2",
+                    params![message_id, conv_id],
+                    Self::row_to_conversation_message,
+                )
+                .optional()?;
+            let Some(target_msg) = target else {
+                return Ok(None);
+            };
+            let sql = if inclusive {
+                "DELETE FROM conversation_messages WHERE conversation_id = ?1 AND id >= ?2"
+            } else {
+                "DELETE FROM conversation_messages WHERE conversation_id = ?1 AND id > ?2"
+            };
+            let deleted_count = tx.execute(sql, params![conv_id, message_id])?;
+            tx.execute(
+                "UPDATE conversations SET updated_at = ?2 WHERE id = ?1",
+                params![conv_id, now],
+            )?;
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, conversation_id, role, content, tool_calls_json, created_at
+                 FROM conversation_messages WHERE conversation_id = ?1 ORDER BY id ASC",
+            )?;
+            let remaining = stmt
+                .query_map([conv_id], Self::row_to_conversation_message)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(stmt);
+            tx.commit()?;
+            Ok(Some((deleted_count, target_msg, remaining)))
         })
     }
 

@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -22,6 +22,7 @@ import {
 } from "../../lib/format";
 import {
   AgentRecord,
+  ConversationMessage,
   ExplorationNodeItem,
   TaskActivityItem,
 } from "../../types";
@@ -49,6 +50,10 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
   onRerunBlockedIntents,
   onRetestFinding,
   onCopyPlain,
+  messages = [],
+  convRunning = false,
+  onWithdrawMessage,
+  onRewindToMessage,
 }: {
   blocks: TimelineBlock[];
   intentById: Map<number, ExplorationNodeItem>;
@@ -66,15 +71,31 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
   onRerunBlockedIntents: () => void;
   onRetestFinding: (fid: number) => void;
   onCopyPlain: (key: string, text: string) => void;
+  messages?: ConversationMessage[];
+  convRunning?: boolean;
+  onWithdrawMessage?: (msg: ConversationMessage) => void;
+  onRewindToMessage?: (msg: ConversationMessage) => void;
 }) {
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<
     Record<string, boolean>
   >({});
 
+  const messageOrderById = useMemo(() => {
+    const map = new Map<number, number>();
+    messages.forEach((m, idx) => map.set(m.id, idx));
+    return map;
+  }, [messages]);
+
   return (
     <>
       {blocks.map((block) => {
         if (block.kind === "message") {
+          const idx = messageOrderById.get(block.message.id);
+          const total = messages.length;
+          const isLastMessage =
+            idx !== undefined ? idx === total - 1 : false;
+          const laterMessageCount =
+            idx !== undefined ? Math.max(0, total - 1 - idx) : 0;
           return (
             <ChatMessageItem
               key={block.key}
@@ -83,6 +104,11 @@ export const UnifiedTimelineView = memo(function UnifiedTimelineView({
               agentFallbackName={currentChatAgentKey}
               onCopy={(txt) => onCopyPlain(`msg-${block.message.id}`, txt)}
               copied={copiedSecretKey === `msg-${block.message.id}`}
+              isLastMessage={isLastMessage}
+              laterMessageCount={laterMessageCount}
+              convRunning={convRunning}
+              onWithdraw={onWithdrawMessage}
+              onRewindTo={onRewindToMessage}
             />
           );
         }
