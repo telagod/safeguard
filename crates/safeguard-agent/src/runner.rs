@@ -50,6 +50,7 @@ pub struct RunOptions {
     pub mode: RunMode,
     pub conversation_id: Option<i64>,
     pub live_steps: Option<Arc<std::sync::Mutex<Vec<LiveConvStep>>>>,
+    pub synthesis_timeout: Option<Duration>,
 }
 
 impl Default for RunOptions {
@@ -65,8 +66,61 @@ impl Default for RunOptions {
             mode: RunMode::AutonomousWorker,
             conversation_id: None,
             live_steps: None,
+            synthesis_timeout: None,
         }
     }
+}
+
+pub(crate) fn compute_interactive_deadline_credit(
+    tool_name: &str,
+    is_err: bool,
+    elapsed: Duration,
+) -> Duration {
+    if is_err {
+        return Duration::ZERO;
+    }
+    if matches!(
+        tool_name,
+        "delegate_agent" | "delegate_parallel" | "retest_finding"
+    ) {
+        return elapsed.min(Duration::from_secs(300));
+    }
+    if (tool_name == "Bash" || tool_name.starts_with("custom__"))
+        && elapsed >= Duration::from_secs(30)
+    {
+        return elapsed.min(Duration::from_secs(180));
+    }
+    Duration::ZERO
+}
+
+pub(crate) fn is_premature_transition_reply(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > 160 {
+        return false;
+    }
+    if t.contains("|---")
+        || t.contains("\n## ")
+        || t.starts_with("## ")
+        || t.starts_with("# ")
+    {
+        return false;
+    }
+    if t.ends_with('：') || t.ends_with(':') {
+        return true;
+    }
+    const TRANSITION_MARKERS: &[&str] = &[
+        "现在把",
+        "接下来我",
+        "下面开始",
+        "下面继续",
+        "立即开始",
+        "准备执行",
+        "先去查",
+        "转换后跑",
+        "预算收尾",
+        "现在开始收口",
+    ];
+    TRANSITION_MARKERS.iter().any(|m| t.contains(m))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,8 +183,13 @@ pub async fn run_agent_loop_with_messages(
     };
     let mut total_usage = Usage::default();
     let mut final_text = String::new();
+    let mut last_tool_narration = String::new();
+    let mut auto_nudges = 0usize;
     let mut tool_traces: Vec<ToolTraceEntry> = Vec::new();
-    let deadline = tokio::time::Instant::now() + opts.timeout;
+    let run_start = tokio::time::Instant::now();
+    let mut deadline = run_start + opts.timeout;
+    let hard_max_deadline =
+        run_start + opts.timeout.saturating_mul(2).min(Duration::from_secs(2400));
     let allowed_tools: std::collections::HashSet<&str> =
         tools.iter().map(|t| t.name.as_str()).collect();
     let mut recent_calls: VecDeque<u64> = VecDeque::with_capacity(4);
@@ -167,6 +226,7 @@ pub async fn run_agent_loop_with_messages(
                         &ctx,
                         &opts,
                         &tool_traces,
+                        &last_tool_narration,
                         effective_fold_chars,
                         hard_ceiling,
                         turn,
@@ -226,9 +286,9 @@ pub async fn run_agent_loop_with_messages(
         if opts.mode == RunMode::InteractiveChat
             && !pacing_warned
             && turn >= 2
-            && (opts.max_turns.saturating_sub(turn) <= 3
+            && (opts.max_turns.saturating_sub(turn) <= 4
                 || deadline.saturating_duration_since(tokio::time::Instant::now())
-                    <= Duration::from_secs(45))
+                    <= Duration::from_secs(90))
         {
             pacing_warned = true;
             messages.push(Message::user(
@@ -399,9 +459,13 @@ pub async fn run_agent_loop_with_messages(
         total_usage.cache_read_tokens += resp.usage.cache_read_tokens;
 
         let text = resp.message.text();
-        if !text.is_empty() {
-            final_text = text.clone();
-        }
+        let calls: Vec<(String, String, serde_json::Value)> = resp
+            .message
+            .tool_uses()
+            .into_iter()
+            .map(|(id, name, input)| (id.to_string(), name.to_string(), input.clone()))
+            .collect();
+
         emit_activity(
             &ctx,
             "assistant",
@@ -414,35 +478,55 @@ pub async fn run_agent_loop_with_messages(
             resp.usage.cache_read_tokens,
         );
 
-        let calls: Vec<(String, String, serde_json::Value)> = resp
-            .message
-            .tool_uses()
-            .into_iter()
-            .map(|(id, name, input)| (id.to_string(), name.to_string(), input.clone()))
-            .collect();
-
-        if !text.is_empty() && !calls.is_empty() {
-            emit_conv_step(
-                &ctx,
-                &opts,
-                LiveConvStep {
-                    agent_key: ctx.worker_name.clone(),
-                    phase: "thought".into(),
-                    turn: turn + 1,
-                    tool: String::new(),
-                    input_preview: String::new(),
-                    output_preview: String::new(),
-                    summary: truncate(&text, 240),
-                    is_error: false,
-                    duration_ms: 0,
-                    ts: Storage::now_ts(),
-                },
-            );
-        }
-
-        messages.push(resp.message);
-
-        if calls.is_empty() {
+        if !calls.is_empty() {
+            if !text.is_empty() {
+                last_tool_narration = text.clone();
+                if opts.mode != RunMode::InteractiveChat {
+                    final_text = text.clone();
+                }
+                emit_conv_step(
+                    &ctx,
+                    &opts,
+                    LiveConvStep {
+                        agent_key: ctx.worker_name.clone(),
+                        phase: "thought".into(),
+                        turn: turn + 1,
+                        tool: String::new(),
+                        input_preview: String::new(),
+                        output_preview: String::new(),
+                        summary: truncate(&text, 240),
+                        is_error: false,
+                        duration_ms: 0,
+                        ts: Storage::now_ts(),
+                    },
+                );
+            }
+            if opts.mode == RunMode::InteractiveChat {
+                final_text.clear();
+            }
+            messages.push(resp.message);
+        } else {
+            let should_auto_nudge = opts.mode == RunMode::InteractiveChat
+                && !text.trim().is_empty()
+                && is_premature_transition_reply(&text)
+                && auto_nudges < 2
+                && turn + 2 < opts.max_turns
+                && deadline.saturating_duration_since(tokio::time::Instant::now())
+                    > Duration::from_secs(45);
+            if should_auto_nudge {
+                auto_nudges += 1;
+                last_tool_narration = text;
+                final_text.clear();
+                messages.push(resp.message);
+                messages.push(Message::user(
+                    "【自动续执行】你刚才只输出了计划/过渡语而未调用工具或未给出完整结果。请不要停下来等待用户回复「继续」——请立刻直接调用工具完成该步骤，或若已全部完成则直接输出完整的结构化最终结论。",
+                ));
+                continue;
+            }
+            if !text.is_empty() {
+                final_text = text.clone();
+            }
+            messages.push(resp.message);
             if opts.mode == RunMode::InteractiveChat
                 && text.trim().is_empty()
                 && !tool_traces.is_empty()
@@ -454,6 +538,7 @@ pub async fn run_agent_loop_with_messages(
                     &ctx,
                     &opts,
                     &tool_traces,
+                    &last_tool_narration,
                     effective_fold_chars,
                     hard_ceiling,
                     turn,
@@ -591,7 +676,14 @@ pub async fn run_agent_loop_with_messages(
                     messages,
                 });
             };
-            let tool_ms = tool_t0.elapsed().as_millis() as u64;
+            let tool_elapsed = tool_t0.elapsed();
+            let tool_ms = tool_elapsed.as_millis() as u64;
+            if opts.mode == RunMode::InteractiveChat {
+                let credit = compute_interactive_deadline_credit(&tool_name, is_err, tool_elapsed);
+                if !credit.is_zero() {
+                    deadline = (deadline + credit).min(hard_max_deadline);
+                }
+            }
             let trace_in = truncate(&input.to_string(), 320);
             let trace_out = truncate(&out, 512);
             tool_traces.push(ToolTraceEntry {
@@ -689,6 +781,7 @@ pub async fn run_agent_loop_with_messages(
                         &ctx,
                         &opts,
                         &tool_traces,
+                        &last_tool_narration,
                         effective_fold_chars,
                         hard_ceiling,
                         turn,
@@ -711,6 +804,7 @@ pub async fn run_agent_loop_with_messages(
                         &ctx,
                         &opts,
                         &tool_traces,
+                        &last_tool_narration,
                         effective_fold_chars,
                         hard_ceiling,
                         turn,
@@ -921,6 +1015,7 @@ async fn run_interactive_synthesis(
     ctx: &Arc<ToolContext>,
     opts: &RunOptions,
     tool_traces: &[ToolTraceEntry],
+    last_tool_narration: &str,
     effective_fold_chars: usize,
     hard_ceiling: usize,
     turn: usize,
@@ -976,17 +1071,29 @@ async fn run_interactive_synthesis(
         session_id: (!opts.session_id.is_empty()).then(|| opts.session_id.clone()),
     };
 
+    let synth_timeout = opts.synthesis_timeout.unwrap_or(Duration::from_secs(180));
     let t0 = std::time::Instant::now();
-    let llm_res = tokio::select! {
-        r = tokio::time::timeout(Duration::from_secs(90), provider.complete_traced(&req)) => {
-            r.ok()
+    enum SynthAttemptOutcome {
+        Ok(safeguard_llm::LlmResponse, safeguard_llm::ProviderCallMeta),
+        Err(String),
+        TimedOut,
+        Cancelled,
+    }
+    let attempt1 = tokio::select! {
+        r = tokio::time::timeout(synth_timeout, provider.complete_traced(&req)) => {
+            match r {
+                Ok(Ok((resp, meta))) => SynthAttemptOutcome::Ok(resp, meta),
+                Ok(Err(e)) => SynthAttemptOutcome::Err(e.to_string()),
+                Err(_) => SynthAttemptOutcome::TimedOut,
+            }
         }
-        _ = wait_cancelled(&mut cancel_rx) => return,
+        _ = wait_cancelled(&mut cancel_rx) => SynthAttemptOutcome::Cancelled,
     };
 
     let mut synthesized = false;
-    match llm_res {
-        Some(Ok((resp, meta))) => {
+    match attempt1 {
+        SynthAttemptOutcome::Cancelled => return,
+        SynthAttemptOutcome::Ok(resp, meta) => {
             let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
                 task_id: (ctx.task_id > 0).then_some(ctx.task_id),
                 session_id: opts.session_id.clone(),
@@ -1012,7 +1119,7 @@ async fn run_interactive_synthesis(
                 synthesized = true;
             }
         }
-        Some(Err(e)) => {
+        SynthAttemptOutcome::Err(err_msg) => {
             let meta = provider.call_meta();
             let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
                 task_id: (ctx.task_id > 0).then_some(ctx.task_id),
@@ -1025,36 +1132,189 @@ async fn run_interactive_synthesis(
                 cache_read_tokens: 0,
                 latency_ms: t0.elapsed().as_millis() as i64,
                 status: "error".into(),
-                error: e.to_string(),
+                error: err_msg,
                 req_json: String::new(),
                 resp_json: String::new(),
             });
         }
-        None => {}
+        SynthAttemptOutcome::TimedOut => {
+            let meta = provider.call_meta();
+            let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
+                task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+                session_id: opts.session_id.clone(),
+                profile_id: meta.profile_id,
+                profile_name: meta.profile_name,
+                model: meta.model,
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                latency_ms: t0.elapsed().as_millis() as i64,
+                status: "error".into(),
+                error: format!("interactive synthesis timed out after {}s", synth_timeout.as_secs()),
+                req_json: String::new(),
+                resp_json: String::new(),
+            });
+        }
     }
 
-    if !synthesized
-        && (final_text.trim().is_empty()
-            || final_text.contains("预算收尾")
-            || final_text.chars().count() < 24)
-    {
+    // Attempt 2: Fast-path compact digest synthesis if full-history synthesis failed or timed out
+    if !synthesized && !*cancel_rx.borrow() && !tool_traces.is_empty() {
+        let latest_user_query = messages
+            .iter()
+            .rev()
+            .filter(|m| m.role == Role::User)
+            .filter_map(|m| {
+                if !m.blocks.iter().any(|b| matches!(b, ContentBlock::Text { .. })) {
+                    return None;
+                }
+                let txt = m.text();
+                let trimmed = txt.trim();
+                if trimmed.is_empty()
+                    || trimmed.starts_with("【最终结论收口】")
+                    || trimmed.starts_with("【收敛提示】")
+                    || trimmed.starts_with("【自动续执行】")
+                {
+                    return None;
+                }
+                Some(truncate(trimmed, 800))
+            })
+            .next()
+            .unwrap_or_else(|| "(延续当前会话任务)".to_string());
+
+        let mut trace_digest = String::new();
+        for (idx, tr) in tool_traces.iter().rev().take(16).rev().enumerate() {
+            let status_tag = if tr.is_error { "ERR" } else { "ok" };
+            let in_p = truncate(tr.input_preview.trim(), 160);
+            let out_p = truncate(tr.output_preview.trim(), 500);
+            trace_digest.push_str(&format!(
+                "{}. {} [{} · {}ms]\n   in: {}\n   out: {}\n",
+                idx + 1,
+                tr.tool,
+                status_tag,
+                tr.duration_ms,
+                in_p,
+                out_p
+            ));
+        }
+
+        let compact_prompt = format!(
+            "【精简汇总兜底（{reason}）】完整对话历史汇总超时或失败，现仅提供用户原始问题与最近实测工具输出摘要，不再调用任何工具，请直接输出结构化、完整明文、结果导向的最终回答：\n\n\
+             ## 用户问题\n{latest_user_query}\n\n\
+             ## 已完成工具实测结果（共 {} 项，以下为最近结果）\n{trace_digest}\n\
+             请严格基于上述已实测输出作答：首段先给核心结论，再分条列出可用性/限额/等级/完整明文凭据/可复现命令；若存在未覆盖项请末尾简述，严禁编造或打码。",
+            tool_traces.len()
+        );
+        let compact_req = LlmRequest {
+            system: "你是 Safeguard 平台的汇总专家。请直接面向用户，严格基于工具实测结果输出完整明文、结果导向的结构化结论。".into(),
+            messages: vec![Message::user(compact_prompt)],
+            tools: Vec::new(),
+            max_tokens: None,
+            session_id: (!opts.session_id.is_empty()).then(|| opts.session_id.clone()),
+        };
+
+        let compact_timeout = synth_timeout.min(Duration::from_secs(90));
+        let t1 = std::time::Instant::now();
+        let attempt2 = tokio::select! {
+            r = tokio::time::timeout(compact_timeout, provider.complete_traced(&compact_req)) => {
+                match r {
+                    Ok(Ok((resp, meta))) => SynthAttemptOutcome::Ok(resp, meta),
+                    Ok(Err(e)) => SynthAttemptOutcome::Err(e.to_string()),
+                    Err(_) => SynthAttemptOutcome::TimedOut,
+                }
+            }
+            _ = wait_cancelled(&mut cancel_rx) => SynthAttemptOutcome::Cancelled,
+        };
+        match attempt2 {
+            SynthAttemptOutcome::Cancelled => return,
+            SynthAttemptOutcome::Ok(resp, meta) => {
+                let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
+                    task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+                    session_id: opts.session_id.clone(),
+                    profile_id: meta.profile_id,
+                    profile_name: meta.profile_name,
+                    model: meta.model,
+                    input_tokens: resp.usage.input_tokens,
+                    output_tokens: resp.usage.output_tokens,
+                    cache_read_tokens: resp.usage.cache_read_tokens,
+                    latency_ms: t1.elapsed().as_millis() as i64,
+                    status: "ok".into(),
+                    error: String::new(),
+                    req_json: String::new(),
+                    resp_json: String::new(),
+                });
+                total_usage.input_tokens += resp.usage.input_tokens;
+                total_usage.output_tokens += resp.usage.output_tokens;
+                total_usage.cache_read_tokens += resp.usage.cache_read_tokens;
+                let t = resp.message.text();
+                if !t.trim().is_empty() {
+                    *final_text = t;
+                    synthesized = true;
+                }
+            }
+            SynthAttemptOutcome::Err(err_msg) => {
+                let meta = provider.call_meta();
+                let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
+                    task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+                    session_id: opts.session_id.clone(),
+                    profile_id: meta.profile_id,
+                    profile_name: meta.profile_name,
+                    model: meta.model,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_read_tokens: 0,
+                    latency_ms: t1.elapsed().as_millis() as i64,
+                    status: "error".into(),
+                    error: format!("compact synthesis error: {err_msg}"),
+                    req_json: String::new(),
+                    resp_json: String::new(),
+                });
+            }
+            SynthAttemptOutcome::TimedOut => {
+                let meta = provider.call_meta();
+                let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
+                    task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+                    session_id: opts.session_id.clone(),
+                    profile_id: meta.profile_id,
+                    profile_name: meta.profile_name,
+                    model: meta.model,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_read_tokens: 0,
+                    latency_ms: t1.elapsed().as_millis() as i64,
+                    status: "error".into(),
+                    error: format!("compact synthesis timed out after {}s", compact_timeout.as_secs()),
+                    req_json: String::new(),
+                    resp_json: String::new(),
+                });
+            }
+        }
+    }
+
+    if !synthesized {
         let err_cnt = tool_traces.iter().filter(|t| t.is_error).count();
         let mut lines = vec![format!(
             "## 执行阶段汇总（{reason}）\n\n本次已完成 **{}** 项工具调用（{} 项异常），但最终汇总生成超时或返回为空。以下为最近实测结果摘要（完整入参与返回可展开上方执行过程查看）：",
             tool_traces.len(),
             err_cnt
         )];
-        for tr in tool_traces.iter().rev().take(8).rev() {
+        for tr in tool_traces.iter().rev().take(12).rev() {
             let preview_src = if tr.output_preview.trim().is_empty() {
                 tr.input_preview.trim()
             } else {
                 tr.output_preview.trim()
             };
-            let snippet = truncate(preview_src, 220);
+            let snippet = truncate(preview_src, 320);
             let status_tag = if tr.is_error { "异常" } else { "完成" };
             lines.push(format!(
                 "- **{}** [{} · {}ms]: {}",
                 tr.tool, status_tag, tr.duration_ms, snippet
+            ));
+        }
+        let clean_narration = last_tool_narration.trim();
+        if !clean_narration.is_empty() {
+            lines.push(format!(
+                "\n> 中断前正在推进：{}",
+                truncate(clean_narration, 180)
             ));
         }
         lines.push(
@@ -2107,5 +2367,383 @@ mod tests {
 
         drop(storage);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_runner_test_ctx(
+        tag: &str,
+        conv_id: Option<i64>,
+    ) -> (std::path::PathBuf, Arc<Storage>, Arc<ToolContext>, watch::Receiver<bool>) {
+        let dir = std::env::temp_dir().join(format!(
+            "sg_runner_{tag}_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(Storage::open(&dir, 4, 4).unwrap());
+        let guard = Arc::new(GuardEngine::new(storage.clone(), None).unwrap());
+        let procs = Arc::new(crate::process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(crate::shell::ShellManager::with_processes(procs.clone()));
+        let (_c_tx, c_rx) = watch::channel(false);
+        let ctx = Arc::new(ToolContext {
+            storage: storage.clone(),
+            guard,
+            shells,
+            processes: procs,
+            http_client: reqwest::Client::new(),
+            task_id: 0,
+            owner_node_id: None,
+            worker_name: "dispatcher".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: Mutex::new(RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            verifier: None,
+            conversation_id: conv_id,
+            live_steps: None,
+            delegation_depth: 0,
+            cancel_rx: c_rx.clone(),
+        });
+        (dir, storage, ctx, c_rx)
+    }
+
+    #[test]
+    fn deadline_credit_and_transition_detection_rules() {
+        assert_eq!(
+            compute_interactive_deadline_credit("delegate_parallel", true, Duration::from_secs(200)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            compute_interactive_deadline_credit("delegate_parallel", false, Duration::from_secs(400)),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            compute_interactive_deadline_credit("retest_finding", false, Duration::from_secs(164)),
+            Duration::from_secs(164)
+        );
+        assert_eq!(
+            compute_interactive_deadline_credit("Bash", false, Duration::from_secs(20)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            compute_interactive_deadline_credit("Bash", false, Duration::from_secs(45)),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            compute_interactive_deadline_credit("custom__matrix", false, Duration::from_secs(250)),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            compute_interactive_deadline_credit("web_fetch", false, Duration::from_secs(50)),
+            Duration::ZERO
+        );
+
+        assert!(is_premature_transition_reply(
+            "权限边界已收敛。现在把战果收口：更新 #1153 终判、沉淀新发现、补一条可复用脚本。"
+        ));
+        assert!(is_premature_transition_reply(
+            "池文件是单 key/行 格式，转换后跑矩阵（约 2.5 分钟）："
+        ));
+        assert!(!is_premature_transition_reply("无权限，实测 403。"));
+        assert!(!is_premature_transition_reply(
+            "## 结论：已全部实测\n\n| Key | 结果 |\n|---|---|\n| test | 403 |"
+        ));
+    }
+
+    #[tokio::test]
+    async fn interactive_synthesis_failure_never_leaks_stale_pre_tool_narration() {
+        struct FailSynthMock {
+            calls: Arc<Mutex<usize>>,
+        }
+        impl LlmProvider for FailSynthMock {
+            fn complete<'a>(
+                &'a self,
+                req: &'a LlmRequest,
+            ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    let mut c = self.calls.lock().unwrap();
+                    *c += 1;
+                    if !req.tools.is_empty() {
+                        Ok(LlmResponse {
+                            message: Message {
+                                role: Role::Assistant,
+                                blocks: vec![
+                                    ContentBlock::Text {
+                                        text: "权限边界已收敛。现在把战果收口：更新 #1153 终判、沉淀新发现、补一条可复用脚本。".into(),
+                                    },
+                                    ContentBlock::ToolUse {
+                                        id: "c1".into(),
+                                        name: "todo_read".into(),
+                                        input: serde_json::json!({}),
+                                    },
+                                ],
+                            },
+                            usage: Usage {
+                                input_tokens: 20,
+                                output_tokens: 15,
+                                cache_read_tokens: 0,
+                            },
+                            stop_reason: "tool_use".into(),
+                        })
+                    } else {
+                        Err(LlmError::transport("synthetic synthesis failure"))
+                    }
+                })
+            }
+        }
+
+        let (dir, storage, ctx, c_rx) = make_runner_test_ctx("fail_synth_leak", Some(9));
+        let calls = Arc::new(Mutex::new(0));
+        let prov: DynProvider = Arc::new(FailSynthMock {
+            calls: calls.clone(),
+        });
+        let tools = vec![ToolDef {
+            name: "todo_read".into(),
+            description: "read".into(),
+            parameters: serde_json::json!({"type":"object"}),
+        }];
+
+        let rep = run_agent_loop_with_messages(
+            prov,
+            "sys".into(),
+            vec![Message::user("继续深挖")],
+            tools,
+            ctx,
+            RunOptions {
+                max_turns: 1,
+                timeout: Duration::from_secs(30),
+                session_id: "conv-9-dispatcher".into(),
+                mode: RunMode::InteractiveChat,
+                conversation_id: Some(9),
+                ..Default::default()
+            },
+            None,
+            c_rx,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*calls.lock().unwrap(), 3);
+        assert!(rep.final_text.starts_with("## 执行阶段汇总"));
+        assert!(rep.final_text.contains("todo_read"));
+        assert!(rep.final_text.contains("中断前正在推进："));
+        assert!(!rep.final_text.starts_with("权限边界已收敛"));
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn interactive_synthesis_compact_retry_recovers_after_primary_failure() {
+        struct CompactRetryMock {
+            calls: Arc<Mutex<usize>>,
+        }
+        impl LlmProvider for CompactRetryMock {
+            fn complete<'a>(
+                &'a self,
+                req: &'a LlmRequest,
+            ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    let mut c = self.calls.lock().unwrap();
+                    *c += 1;
+                    if !req.tools.is_empty() {
+                        Ok(LlmResponse {
+                            message: Message {
+                                role: Role::Assistant,
+                                blocks: vec![
+                                    ContentBlock::Text {
+                                        text: "正在核验".into(),
+                                    },
+                                    ContentBlock::ToolUse {
+                                        id: "c1".into(),
+                                        name: "todo_read".into(),
+                                        input: serde_json::json!({}),
+                                    },
+                                ],
+                            },
+                            usage: Usage {
+                                input_tokens: 20,
+                                output_tokens: 10,
+                                cache_read_tokens: 0,
+                            },
+                            stop_reason: "tool_use".into(),
+                        })
+                    } else if *c == 2 {
+                        Err(LlmError::transport("primary synthesis failed"))
+                    } else {
+                        assert_eq!(req.messages.len(), 1);
+                        let p = req.messages[0].text();
+                        assert!(p.contains("精简汇总兜底"));
+                        assert!(p.contains("todo_read"));
+                        assert!(p.contains("核查 #1153 终判"));
+                        Ok(LlmResponse {
+                            message: Message::assistant_text(
+                                "最终汇总（紧凑恢复）：已完成核验，无可用活 key。",
+                            ),
+                            usage: Usage {
+                                input_tokens: 30,
+                                output_tokens: 20,
+                                cache_read_tokens: 0,
+                            },
+                            stop_reason: "stop".into(),
+                        })
+                    }
+                })
+            }
+        }
+
+        let (dir, storage, ctx, c_rx) = make_runner_test_ctx("compact_retry", Some(10));
+        let calls = Arc::new(Mutex::new(0));
+        let prov: DynProvider = Arc::new(CompactRetryMock {
+            calls: calls.clone(),
+        });
+        let tools = vec![ToolDef {
+            name: "todo_read".into(),
+            description: "read".into(),
+            parameters: serde_json::json!({"type":"object"}),
+        }];
+
+        let rep = run_agent_loop_with_messages(
+            prov,
+            "sys".into(),
+            vec![Message::user("核查 #1153 终判")],
+            tools,
+            ctx,
+            RunOptions {
+                max_turns: 1,
+                timeout: Duration::from_secs(30),
+                session_id: "conv-10-dispatcher".into(),
+                mode: RunMode::InteractiveChat,
+                conversation_id: Some(10),
+                ..Default::default()
+            },
+            None,
+            c_rx,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*calls.lock().unwrap(), 3);
+        assert_eq!(
+            rep.final_text,
+            "最终汇总（紧凑恢复）：已完成核验，无可用活 key。"
+        );
+        let recs = storage.list_llm_call_records(None, 20).unwrap();
+        assert!(recs.iter().any(|r| r.status == "error" && r.error.contains("primary synthesis failed")));
+        assert!(recs.iter().filter(|r| r.status == "ok").count() >= 2);
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn interactive_chat_auto_nudges_premature_transition_reply() {
+        struct NudgeMock {
+            first_reply: &'static str,
+            second_reply: &'static str,
+            seen_prompts: Arc<Mutex<Vec<String>>>,
+        }
+        impl LlmProvider for NudgeMock {
+            fn complete<'a>(
+                &'a self,
+                req: &'a LlmRequest,
+            ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    let last = req.messages.last().map(|m| m.text()).unwrap_or_default();
+                    let mut seen = self.seen_prompts.lock().unwrap();
+                    seen.push(last.clone());
+                    let text = if seen.len() == 1 {
+                        self.first_reply
+                    } else {
+                        assert!(last.contains("自动续执行"));
+                        self.second_reply
+                    };
+                    Ok(LlmResponse {
+                        message: Message::assistant_text(text),
+                        usage: Usage {
+                            input_tokens: 15,
+                            output_tokens: 15,
+                            cache_read_tokens: 0,
+                        },
+                        stop_reason: "stop".into(),
+                    })
+                })
+            }
+        }
+
+        // Case 1: premature transition reply gets auto-nudged and completed in same run
+        let (dir1, storage1, ctx1, c_rx1) = make_runner_test_ctx("auto_nudge_yes", Some(11));
+        let seen1 = Arc::new(Mutex::new(Vec::new()));
+        let prov1: DynProvider = Arc::new(NudgeMock {
+            first_reply: "权限边界已收敛。现在把战果收口：",
+            second_reply: "## 终判结论：已完成全部核验并落库。",
+            seen_prompts: seen1.clone(),
+        });
+        let rep1 = run_agent_loop_with_messages(
+            prov1,
+            "sys".into(),
+            vec![Message::user("继续")],
+            vec![],
+            ctx1,
+            RunOptions {
+                max_turns: 6,
+                timeout: Duration::from_secs(120),
+                session_id: "conv-11-dispatcher".into(),
+                mode: RunMode::InteractiveChat,
+                conversation_id: Some(11),
+                ..Default::default()
+            },
+            None,
+            c_rx1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen1.lock().unwrap().len(), 2);
+        assert_eq!(rep1.final_text, "## 终判结论：已完成全部核验并落库。");
+        drop(storage1);
+        let _ = std::fs::remove_dir_all(&dir1);
+
+        // Case 2: short concrete final reply completes cleanly in 1 turn without nudging
+        let (dir2, storage2, ctx2, c_rx2) = make_runner_test_ctx("auto_nudge_no", Some(12));
+        let seen2 = Arc::new(Mutex::new(Vec::new()));
+        let prov2: DynProvider = Arc::new(NudgeMock {
+            first_reply: "无权限，实测 403。",
+            second_reply: "should not run",
+            seen_prompts: seen2.clone(),
+        });
+        let rep2 = run_agent_loop_with_messages(
+            prov2,
+            "sys".into(),
+            vec![Message::user("能不能开新部署")],
+            vec![],
+            ctx2,
+            RunOptions {
+                max_turns: 6,
+                timeout: Duration::from_secs(120),
+                session_id: "conv-12-dispatcher".into(),
+                mode: RunMode::InteractiveChat,
+                conversation_id: Some(12),
+                ..Default::default()
+            },
+            None,
+            c_rx2,
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen2.lock().unwrap().len(), 1);
+        assert_eq!(rep2.final_text, "无权限，实测 403。");
+        drop(storage2);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }

@@ -148,7 +148,7 @@ pub struct ActiveConversationRun {
 pub fn live_steps_to_tool_traces(steps: &[LiveConvStep]) -> Vec<serde_json::Value> {
     let mut selected: Vec<&LiveConvStep> = steps
         .iter()
-        .filter(|s| matches!(s.phase.as_str(), "tool_result" | "handoff_done"))
+        .filter(|s| matches!(s.phase.as_str(), "tool_done" | "tool_result" | "handoff_done"))
         .collect();
     if selected.is_empty() {
         selected = steps
@@ -187,7 +187,7 @@ pub fn build_shutdown_interrupted_reply(
     let elapsed_secs = (now_ms - started_at_ms).max(0) / 1000;
     let step_done_count = steps
         .iter()
-        .filter(|s| matches!(s.phase.as_str(), "tool_result" | "handoff_done"))
+        .filter(|s| matches!(s.phase.as_str(), "tool_done" | "tool_result" | "handoff_done"))
         .count();
     let completed_steps = tool_traces_count.max(step_done_count);
 
@@ -205,7 +205,7 @@ pub fn build_shutdown_interrupted_reply(
             .filter(|s| {
                 matches!(
                     s.phase.as_str(),
-                    "tool_result" | "handoff_start" | "handoff_done"
+                    "tool_done" | "tool_result" | "handoff_start" | "handoff_done"
                 )
             })
             .map(|s| s.summary.trim().to_string())
