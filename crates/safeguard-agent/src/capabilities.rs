@@ -87,7 +87,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
     CapabilityGroupMeta {
         key: "explore_work",
         label: "发现上报与轨迹协作",
-        description: "沉淀经工具验证的事实、上报高可信漏洞并检索同类 Worker 执行轨迹。",
+        description: "沉淀经工具验证的事实、上报高可信漏洞、委派专家复验并检索同类 Worker 执行轨迹。",
         tools: &[
             "record_fact",
             "report_finding",
@@ -95,6 +95,7 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
             "report_capability_gap",
             "search_worker_traces",
             "get_worker_trace",
+            "delegate_agent",
         ],
     },
     CapabilityGroupMeta {
@@ -111,8 +112,17 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
     CapabilityGroupMeta {
         key: "dispatch",
         label: "任务调度与协同",
-        description: "查看任务列表、指派指定 Agent 处理资产/目标，并支持继续/唤醒、暂停/恢复/停止任务及触发复测。",
-        tools: &["list_tasks", "dispatch_task", "continue_task", "control_task", "list_agents", "retest_finding"],
+        description: "查看任务列表、指派指定 Agent 处理资产/目标、联动协作专家，并支持继续/唤醒、暂停/恢复/停止任务及触发复测。",
+        tools: &[
+            "list_tasks",
+            "dispatch_task",
+            "continue_task",
+            "control_task",
+            "list_agents",
+            "retest_finding",
+            "delegate_agent",
+            "delegate_parallel",
+        ],
     },
     CapabilityGroupMeta {
         key: "scripts",
@@ -129,8 +139,20 @@ pub const CAPABILITY_GROUPS: &[CapabilityGroupMeta] = &[
     CapabilityGroupMeta {
         key: "report",
         label: "人话简报与漏洞汇总",
-        description: "查看已确认漏洞与资产，触发单漏洞实测复验，并生成含完整明文战利品的大白话行动简报。",
-        tools: &["list_reports", "generate_action_report", "list_findings", "retest_finding"],
+        description: "查看已确认漏洞与资产，触发单漏洞实测复验，委派专家核验并生成含完整明文战利品的大白话行动简报。",
+        tools: &[
+            "list_reports",
+            "generate_action_report",
+            "list_findings",
+            "retest_finding",
+            "delegate_agent",
+        ],
+    },
+    CapabilityGroupMeta {
+        key: "collaboration",
+        label: "多 Agent 协同联动",
+        description: "查询团队专家名录，按需串行或并行委派子任务给其他专业 Agent 并回收结构化结论。",
+        tools: &["list_agents", "delegate_agent", "delegate_parallel"],
     },
     CapabilityGroupMeta {
         key: "evolution",
@@ -219,6 +241,47 @@ pub fn extra_platform_tool_defs() -> Vec<ToolDef> {
             "list_agents",
             "列出系统内所有已注册 Agent 及其角色、启用状态与能力组合。",
             json!({"type":"object","properties":{}}),
+        ),
+        tool_def(
+            "delegate_agent",
+            "在当前会话/任务中同步委派子任务给另一个专业 Agent（如 retester / worker / reporter / 自定义专家）执行，并等待其返回完整实测结果；支持附带上下文与特定战果 finding_ids。",
+            json!({
+                "type":"object",
+                "required":["agent_key","task"],
+                "properties":{
+                    "agent_key":{"type":"string","description":"目标协作 Agent 的 key（不可与当前自身相同）"},
+                    "task":{"type":"string","description":"交给目标 Agent 执行的具体子任务说明"},
+                    "context":{"type":"string","description":"可选补充上下文、约束或已有关键线索"},
+                    "finding_ids":{"type":"array","items":{"type":"integer"},"description":"可选需重点聚焦的战果 ID 列表"},
+                    "max_turns":{"type":"integer","description":"可选限制该委派子任务最大轮次 (2-24)"}
+                }
+            }),
+        ),
+        tool_def(
+            "delegate_parallel",
+            "并行委派 1~6 个互相独立的子任务给多位专家 Agent 同时执行，并汇总全部返回结论（部分失败不影响其他分支结果）。",
+            json!({
+                "type":"object",
+                "required":["tasks"],
+                "properties":{
+                    "tasks":{
+                        "type":"array",
+                        "minItems":1,
+                        "maxItems":6,
+                        "items":{
+                            "type":"object",
+                            "required":["agent_key","task"],
+                            "properties":{
+                                "agent_key":{"type":"string"},
+                                "task":{"type":"string"},
+                                "context":{"type":"string"},
+                                "finding_ids":{"type":"array","items":{"type":"integer"}},
+                                "max_turns":{"type":"integer"}
+                            }
+                        }
+                    }
+                }
+            }),
         ),
         tool_def(
             "list_scripts",

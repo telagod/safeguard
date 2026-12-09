@@ -39,6 +39,7 @@ import { navigateTo, useRoute } from "../lib/router";
 import { useCommandStore } from "../stores/commandStore";
 import { useUiStore } from "../stores/uiStore";
 import {
+  ActiveConversationRun,
   AgentRecord,
   Asset,
   Conversation,
@@ -398,6 +399,7 @@ export function CommandCenterPage({
         const res = await api.post<{
           conversation: Conversation;
           messages: ConversationMessage[];
+          active_run?: ActiveConversationRun | null;
         }>(`/tasks/${tid}/conversation`, {}, { signal: ac.signal });
         if (
           ac.signal.aborted ||
@@ -408,9 +410,10 @@ export function CommandCenterPage({
         }
         setActiveConvId(res.conversation.id);
         setActiveConvAgent(res.conversation.agent_key || "dispatcher");
-        const isInFlight =
-          inFlightSendConvRef.current === res.conversation.id ||
-          Boolean(useCommandStore.getState().sendingByConv[res.conversation.id]);
+        useCommandStore
+          .getState()
+          .hydrateConvRun(res.conversation.id, res.active_run ?? null);
+        const isInFlight = inFlightSendConvRef.current === res.conversation.id;
         if (!isInFlight) {
           const nextMsgs = res.messages || [];
           queryClient.setQueryData(qk.convMessages(res.conversation.id), nextMsgs);
@@ -444,10 +447,7 @@ export function CommandCenterPage({
       skipNextConvMsgFetchRef.current = null;
       return;
     }
-    if (
-      inFlightSendConvRef.current === activeConvId ||
-      Boolean(useCommandStore.getState().sendingByConv[activeConvId])
-    ) {
+    if (inFlightSendConvRef.current === activeConvId) {
       return;
     }
 
@@ -456,20 +456,22 @@ export function CommandCenterPage({
     convMsgAbortRef.current = ac;
     const seq = ++msgFetchSeqRef.current;
     api
-      .get<{ items: ConversationMessage[] }>(
-        `/conversations/${activeConvId}/messages`,
-        ac.signal
-      )
+      .get<{
+        items: ConversationMessage[];
+        active_run?: ActiveConversationRun | null;
+      }>(`/conversations/${activeConvId}/messages`, ac.signal)
       .then((res) => {
         if (
           ac.signal.aborted ||
           seq !== msgFetchSeqRef.current ||
           selectedTaskIdRef.current !== null ||
-          inFlightSendConvRef.current === activeConvId ||
-          Boolean(useCommandStore.getState().sendingByConv[activeConvId])
+          inFlightSendConvRef.current === activeConvId
         ) {
           return;
         }
+        useCommandStore
+          .getState()
+          .hydrateConvRun(activeConvId, res.active_run ?? null);
         const nextMsgs = res.items || [];
         queryClient.setQueryData(qk.convMessages(activeConvId), nextMsgs);
         setMessages(nextMsgs);
@@ -834,6 +836,47 @@ export function CommandCenterPage({
 
   const activeSendingMeta = activeConvId ? sendingByConv[activeConvId] ?? null : null;
 
+  useEffect(() => {
+    if (!activeConvId || !activeSendingMeta) return;
+    const targetConvId = activeConvId;
+    const timer = window.setInterval(() => {
+      if (
+        document.visibilityState !== "visible" ||
+        inFlightSendConvRef.current === targetConvId
+      ) {
+        return;
+      }
+      void api
+        .get<{
+          items: ConversationMessage[];
+          active_run?: ActiveConversationRun | null;
+        }>(`/conversations/${targetConvId}/messages`)
+        .then((res) => {
+          if (activeConvIdRef.current !== targetConvId) return;
+          useCommandStore
+            .getState()
+            .hydrateConvRun(targetConvId, res.active_run ?? null);
+          if (!res.active_run) {
+            const nextMsgs = res.items || [];
+            queryClient.setQueryData(qk.convMessages(targetConvId), nextMsgs);
+            setMessages(nextMsgs);
+            bumpScroll();
+            if (selectedTaskIdRef.current) {
+              void queryClient.invalidateQueries({ queryKey: qk.tasks });
+              void refreshTaskActivityIncremental(selectedTaskIdRef.current);
+            } else {
+              void queryClient.invalidateQueries({
+                queryKey: qk.globalConversations,
+              });
+            }
+            onRefresh();
+          }
+        })
+        .catch(() => {});
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [activeConvId, activeSendingMeta, bumpScroll, onRefresh]);
+
   const sidebarNode = (
     <ThreadSidebar
       threads={filteredThreads}
@@ -981,6 +1024,9 @@ export function CommandCenterPage({
           onCopyPlain={(k, v) => void handleCopyPlain(k, v)}
           sendingOrContinuing={actions.sending || actions.continuingTask || Boolean(activeSendingMeta)}
           sendingMeta={activeSendingMeta}
+          onStopConversation={
+            activeConvId ? () => void actions.handleStopConversation(activeConvId) : undefined
+          }
           boundFindings={boundFindings}
           onStartFindingChat={(picked) => void handleStartFindingChat(picked)}
           onRemoveBoundFinding={(fid) => void handleRemoveBoundFinding(fid)}

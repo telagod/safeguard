@@ -461,14 +461,20 @@ export const OmniComposer = memo(function OmniComposer({
                   }`}
                 >
                   <span
-                    className={`font-mono font-semibold truncate ${
+                    className={`inline-flex items-center gap-1.5 font-mono font-semibold truncate ${
                       mt.kind === "worker"
                         ? "text-emerald-700 dark:text-emerald-300"
+                        : mt.kind === "agent"
+                        ? "text-cyan-700 dark:text-cyan-300"
                         : "text-ink-primary"
                     }`}
                   >
-                    {mt.kind === "worker" ? "🎯 " : ""}
-                    {mt.label}
+                    {mt.kind === "worker" ? (
+                      <span>🎯</span>
+                    ) : mt.kind === "agent" ? (
+                      <Bot className="w-3.5 h-3.5 shrink-0" />
+                    ) : null}
+                    <span className="truncate">{mt.label}</span>
                   </span>
                   <span className="text-ink-muted truncate max-w-[55%]">
                     {mt.detail}

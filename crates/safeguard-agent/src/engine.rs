@@ -25,22 +25,24 @@ use crate::capabilities::{resolve_skills_for_agent, resolve_tools_for_agent};
 use crate::goals::decompose_task_goals;
 use crate::process::{ProcessSupervisor, SandboxStats};
 use crate::prompts::{
-    agent_system_prompt_for, main_agent_system_prompt_for, planner_system_prompt_static,
-    worker_system_prompt_for,
+    agent_system_prompt_for, format_collaborator_roster, main_agent_system_prompt_for,
+    planner_system_prompt_static, worker_system_prompt_for,
 };
 use crate::runner::{
-    RunOptions, ToolTraceEntry, estimate_messages_chars, run_agent_loop,
-    run_agent_loop_with_messages,
+    LiveConvStep, RunMode, RunOptions, ToolTraceEntry, estimate_messages_chars, record_conv_step,
+    run_agent_loop, run_agent_loop_with_messages,
 };
 use crate::shell::ShellManager;
 use crate::token_opt::{
     ReadToolCache, TokenEfficiencySnapshot, TokenEfficiencyStats, TokenOptConfig,
 };
 use crate::tools::{
-    EngineControl, RunCounters, TodoItem, ToolContext, main_agent_tool_defs,
-    planner_tool_defs_with_mcp, worker_tool_defs_with_mcp,
+    DelegateAgentOutcome, DelegateAgentReq, EngineControl, RunCounters, TodoItem, ToolContext,
+    main_agent_tool_defs, planner_tool_defs_with_mcp, worker_tool_defs_with_mcp,
 };
 use crate::workspace::task_workspace_root;
+
+const MAX_DELEGATION_DEPTH: u8 = 2;
 
 struct TaskRuntime {
     cancel_tx: watch::Sender<bool>,
@@ -885,6 +887,30 @@ impl ExplorationEngine {
         task_id: Option<i64>,
         history: &[ConversationMessage],
     ) -> Result<(String, Vec<ToolTraceEntry>), String> {
+        let (_c_tx, c_rx) = watch::channel(false);
+        self.chat_with_agent_with_control(
+            agent_key,
+            conv_id,
+            profile_id,
+            task_id,
+            history,
+            c_rx,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn chat_with_agent_with_control(
+        self: &Arc<Self>,
+        agent_key: &str,
+        conv_id: i64,
+        profile_id: Option<i64>,
+        task_id: Option<i64>,
+        history: &[ConversationMessage],
+        cancel_rx: watch::Receiver<bool>,
+        live_steps: Option<Arc<Mutex<Vec<LiveConvStep>>>>,
+    ) -> Result<(String, Vec<ToolTraceEntry>), String> {
         self.bind_weak();
         let agent = self
             .storage
@@ -1046,13 +1072,22 @@ impl ExplorationEngine {
             .map(|c| c.context_finding_ids)
             .unwrap_or_default();
         if !locked_finding_ids.is_empty()
-            && let Ok(locked_findings) = self.storage.list_findings_by_ids(&locked_finding_ids, false)
-            && !locked_findings.is_empty()
+            && let Some(findings_ctx) = self.format_findings_context_blocks(
+                &locked_finding_ids,
+                "[当前会话锁定的专项战果上下文",
+                "用户专门选定了以下战果开启本会话，请始终围绕这些战果进行精准验证、深度利用评估、横向关联或报告输出；\
+                 需要实测核验时优先调用 `run_verifier` / `retest_finding` / `delegate_agent` / `web_fetch` / `Bash`；\
+                 涉及多枚 Key 或多个端点核验时，优先在同一轮并行发起调用或用一条短脚本批量实测，避免逐条串行消耗交互轮次；\
+                 需要完整明文输出凭据或 PoC 时直接给出可执行命令与实测结果。",
+            )
         {
             let required_names = [
                 "list_findings",
                 "retest_finding",
                 "run_verifier",
+                "list_agents",
+                "delegate_agent",
+                "delegate_parallel",
                 "query_assets",
                 "traffic_get",
                 "traffic_search",
@@ -1069,61 +1104,31 @@ impl ExplorationEngine {
                     tools.push(def.clone());
                 }
             }
+            ctx_summary.push_str("\n\n");
+            ctx_summary.push_str(&findings_ctx);
+        }
 
-            let mut blocks: Vec<String> = Vec::new();
-            for f in locked_findings.iter().take(12) {
-                let asset_line = f
-                    .asset_id
-                    .and_then(|aid| self.storage.get_asset(aid).ok().flatten())
-                    .map(|a| format!("{} (asset#{}, port {}, HTTP {})", a.host, a.id, a.port, a.status_code))
-                    .unwrap_or_else(|| "未绑定资产".into());
-                let retest_line = self
-                    .storage
-                    .list_finding_retests(f.id)
-                    .ok()
-                    .and_then(|mut rts| rts.pop())
-                    .map(|r| format!("{} · {}", r.verdict, truncate_utf8(&r.summary, 160)))
-                    .unwrap_or_else(|| "暂无人工/LLM 复测".into());
-                let val_str = serde_json::to_string(&f.valuation).unwrap_or_else(|_| "{}".into());
-                let ev_str = serde_json::to_string(&f.evidence).unwrap_or_else(|_| "{}".into());
-                blocks.push(format!(
-                    "### 战果 #{} — {}\n\
-                     - 严重度/状态：{}/{} | 漏斗阶段：{} | 活体：{} | 价值层级：{} | 领域：{}\n\
-                     - 验证器：{} | 流量锚点：{} | 关联任务：{}\n\
-                     - 源资产：{}\n\
-                     - 估值画像：{}\n\
-                     - 摘要：{}\n\
-                     - 最近复测：{}\n\
-                     - 关键证据：{}",
-                    f.id,
-                    f.title,
-                    f.severity.as_str(),
-                    f.status,
-                    f.stage,
-                    f.liveness,
-                    f.value_tier,
-                    f.domain,
-                    if f.verifier_id.is_empty() { "未匹配" } else { &f.verifier_id },
-                    f.proof_traffic_id
-                        .map(|t| format!("traffic#{t}"))
-                        .unwrap_or_else(|| "无".into()),
-                    f.task_id
-                        .map(|t| format!("task#{t}"))
-                        .unwrap_or_else(|| "无".into()),
-                    asset_line,
-                    truncate_utf8(&val_str, 400),
-                    truncate_utf8(&f.summary, 400),
-                    retest_line,
-                    truncate_utf8(&ev_str, 1600),
+        let roster = format_collaborator_roster(&self.storage, &agent.key);
+        if !roster.is_empty() {
+            ctx_summary.push_str(
+                "\n\n## [可联动协作的团队 Agent 名录]\n\
+                 遇到跨领域探测、独立复测或专项汇报时，可使用 `delegate_agent` 或 `delegate_parallel` 协同以下专家：\n",
+            );
+            ctx_summary.push_str(&roster);
+        }
+
+        if let Some(last_user) = history.iter().rev().find(|m| m.role == "user") {
+            let mentioned = self.detect_mentioned_agents(&last_user.content, &agent.key);
+            if !mentioned.is_empty() {
+                let tag_list = mentioned
+                    .iter()
+                    .map(|(k, name)| format!("`@{k}` ({name})"))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                ctx_summary.push_str(&format!(
+                    "\n\n【用户点名协作指令】用户在本条消息中点名了协作专家：{tag_list}。请优先调用 `delegate_agent` / `delegate_parallel` 委派其处理相关部分并整合结果。"
                 ));
             }
-            ctx_summary.push_str(&format!(
-                "\n\n## [当前会话锁定的专项战果上下文 (共 {} 条)]\n\
-                 用户专门选定了以下战果开启本会话，请始终围绕这些战果进行精准验证、深度利用评估、横向关联或报告输出；\
-                 需要实测核验时优先调用 `run_verifier` / `retest_finding` / `web_fetch` / `Bash`；需要完整明文输出凭据或 PoC 时直接给出可执行命令与实测结果。\n\n{}",
-                locked_findings.len(),
-                blocks.join("\n\n")
-            ));
         }
 
         let system = agent_system_prompt_for(&agent, "", &skills, &scripts);
@@ -1161,14 +1166,16 @@ impl ExplorationEngine {
         let wake = task_id
             .and_then(|tid| self.runtimes.get(&tid).map(|r| r.planner_wake.clone()))
             .unwrap_or_else(|| Arc::new(Notify::new()));
-        let (_c_tx, c_rx) = watch::channel(false);
-        let ctx = self.build_tool_ctx(
+        let ctx = self.build_tool_ctx_with_conv(
             eff_tid,
             None,
             &agent.key,
             wake,
             Arc::new(Mutex::new(Vec::new())),
-            c_rx.clone(),
+            cancel_rx.clone(),
+            Some(conv_id),
+            live_steps.clone(),
+            0,
         );
 
         let report = run_agent_loop_with_messages(
@@ -1178,21 +1185,37 @@ impl ExplorationEngine {
             tools,
             ctx,
             RunOptions {
-                max_turns: agent.max_turns.clamp(2, 32) as usize,
-                timeout: Duration::from_secs(agent.timeout_seconds.clamp(30, 600) as u64),
+                max_turns: agent.max_turns.clamp(8, 48) as usize,
+                timeout: Duration::from_secs(agent.timeout_seconds.clamp(60, 900) as u64),
                 context_window_chars: self.token_opt.context_fold_chars(),
                 max_tokens: None,
                 distill_outputs: self.token_opt.tool_output_distill(),
                 stats: Some(self.token_stats.clone()),
                 session_id: format!("conv-{conv_id}-{}", agent.key),
+                mode: RunMode::InteractiveChat,
+                conversation_id: Some(conv_id),
+                live_steps,
             },
             None,
-            c_rx,
+            cancel_rx,
         )
         .await
         .map_err(|e| e.to_string())?;
 
-        Ok((report.final_text, report.tool_traces))
+        let final_text = if report.aborted && report.final_text.trim().is_empty() {
+            if report.tool_traces.is_empty() {
+                "已按指令停止本轮执行。".to_string()
+            } else {
+                format!(
+                    "已按指令停止本轮执行（已完成 {} 项工具调用，可展开过程查看）。",
+                    report.tool_traces.len()
+                )
+            }
+        } else {
+            report.final_text
+        };
+
+        Ok((final_text, report.tool_traces))
     }
 
     pub async fn chat_main_agent(
@@ -1237,9 +1260,10 @@ impl ExplorationEngine {
             main_agent_tool_defs(),
             ctx,
             RunOptions {
-                max_turns: 8,
-                timeout: Duration::from_secs(120),
+                max_turns: 16,
+                timeout: Duration::from_secs(240),
                 session_id: format!("task-{task_id}-main"),
+                mode: RunMode::InteractiveChat,
                 ..Default::default()
             },
             None,
@@ -1430,6 +1454,7 @@ impl ExplorationEngine {
                             distill_outputs: self.token_opt.tool_output_distill(),
                             stats: Some(self.token_stats.clone()),
                             session_id: format!("task-{task_id}-planner"),
+                            ..Default::default()
                         },
                         None,
                         round_c_rx,
@@ -1626,12 +1651,37 @@ impl ExplorationEngine {
                     _ = tokio::time::sleep(Duration::from_millis(250)) => continue,
                 }
             };
+            let intent_agent_key = intent
+                .payload
+                .get("agent_key")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let routed_agent = intent_agent_key
+                .as_deref()
+                .and_then(|ak| self.storage.get_agent(ak).ok().flatten())
+                .filter(|ag| ag.enabled);
+            let agent_opt = routed_agent
+                .or_else(|| self.storage.get_agent(&task.agent_key).ok().flatten());
+            let effective_worker_name = match agent_opt.as_ref() {
+                Some(ag) if intent_agent_key.is_some() && ag.key != "worker" => {
+                    format!("{worker_name}@{}", ag.key)
+                }
+                _ => worker_name.clone(),
+            };
+            let eff_prov = agent_opt
+                .as_ref()
+                .and_then(|a| a.llm_profile_id)
+                .and_then(|pid| self.provider_for_profile(Some(pid)))
+                .unwrap_or_else(|| prov.clone());
+
             if let Some(bus) = &self.events {
                 let _ = bus.send(ServerEvent::IntentUpdate {
                     task_id,
                     intent_id: intent.id,
                     state: "running".into(),
-                    owner: worker_name.clone(),
+                    owner: effective_worker_name.clone(),
                     summary: intent.summary.clone(),
                     ts: Storage::now_ts(),
                 });
@@ -1651,7 +1701,6 @@ impl ExplorationEngine {
                 doms
             };
             let constraints = self.storage.list_task_constraints(task_id).unwrap_or_default();
-            let agent_opt = self.storage.get_agent(&task.agent_key).ok().flatten();
             let (sys, tools, agent_max_turns, agent_timeout_secs) = if let Some(ref ag) = agent_opt
                 && ag.key != "worker"
             {
@@ -1804,13 +1853,13 @@ impl ExplorationEngine {
                 let ctx = self.build_tool_ctx(
                     task_id,
                     Some(intent.id),
-                    &worker_name,
+                    &effective_worker_name,
                     wake.clone(),
                     todolist.clone(),
                     ic_rx.clone(),
                 );
                 let res = run_agent_loop(
-                    prov.clone(),
+                    eff_prov.clone(),
                     sys.clone(),
                     prompt.clone(),
                     tools.clone(),
@@ -1823,6 +1872,7 @@ impl ExplorationEngine {
                         distill_outputs: self.token_opt.tool_output_distill(),
                         stats: Some(self.token_stats.clone()),
                         session_id: format!("task-{task_id}-intent-{}", intent.id),
+                        ..Default::default()
                     },
                     steer_opt.take(),
                     ic_rx.clone(),
@@ -1890,13 +1940,408 @@ impl ExplorationEngine {
                     task_id,
                     intent_id: intent.id,
                     state: final_state.to_string(),
-                    owner: worker_name.clone(),
+                    owner: effective_worker_name,
                     summary: intent.summary.clone(),
                     ts: Storage::now_ts(),
                 });
             }
             wake.notify_one();
         }
+    }
+
+    fn format_findings_context_blocks(
+        &self,
+        finding_ids: &[i64],
+        heading: &str,
+        intro: &str,
+    ) -> Option<String> {
+        let locked_findings = self
+            .storage
+            .list_findings_by_ids(finding_ids, false)
+            .ok()?;
+        if locked_findings.is_empty() {
+            return None;
+        }
+        let mut blocks: Vec<String> = Vec::new();
+        for f in locked_findings.iter().take(12) {
+            let asset_line = f
+                .asset_id
+                .and_then(|aid| self.storage.get_asset(aid).ok().flatten())
+                .map(|a| format!("{} (asset#{}, port {}, HTTP {})", a.host, a.id, a.port, a.status_code))
+                .unwrap_or_else(|| "未绑定资产".into());
+            let retest_line = self
+                .storage
+                .list_finding_retests(f.id)
+                .ok()
+                .and_then(|mut rts| rts.pop())
+                .map(|r| format!("{} · {}", r.verdict, truncate_utf8(&r.summary, 160)))
+                .unwrap_or_else(|| "暂无人工/LLM 复测".into());
+            let val_str = serde_json::to_string(&f.valuation).unwrap_or_else(|_| "{}".into());
+            let ev_str = serde_json::to_string(&f.evidence).unwrap_or_else(|_| "{}".into());
+            blocks.push(format!(
+                "### 战果 #{} — {}\n\
+                 - 严重度/状态：{}/{} | 漏斗阶段：{} | 活体：{} | 价值层级：{} | 领域：{}\n\
+                 - 验证器：{} | 流量锚点：{} | 关联任务：{}\n\
+                 - 源资产：{}\n\
+                 - 估值画像：{}\n\
+                 - 摘要：{}\n\
+                 - 最近复测：{}\n\
+                 - 关键证据：{}",
+                f.id,
+                f.title,
+                f.severity.as_str(),
+                f.status,
+                f.stage,
+                f.liveness,
+                f.value_tier,
+                f.domain,
+                if f.verifier_id.is_empty() { "未匹配" } else { &f.verifier_id },
+                f.proof_traffic_id
+                    .map(|t| format!("traffic#{t}"))
+                    .unwrap_or_else(|| "无".into()),
+                f.task_id
+                    .map(|t| format!("task#{t}"))
+                    .unwrap_or_else(|| "无".into()),
+                asset_line,
+                truncate_utf8(&val_str, 400),
+                truncate_utf8(&f.summary, 400),
+                retest_line,
+                truncate_utf8(&ev_str, 1600),
+            ));
+        }
+        Some(format!(
+            "## {} (共 {} 条)]\n{}\n\n{}",
+            heading,
+            locked_findings.len(),
+            intro,
+            blocks.join("\n\n")
+        ))
+    }
+
+    fn detect_mentioned_agents(&self, text: &str, self_key: &str) -> Vec<(String, String)> {
+        let mut agents = self.storage.list_agents().unwrap_or_default();
+        agents.retain(|a| a.enabled && a.key != self_key);
+        agents.sort_by(|a, b| a.key.cmp(&b.key));
+        let is_boundary = |ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-' && ch != '.';
+
+        let mut matched = Vec::new();
+        for ag in agents {
+            let key_lower = ag.key.to_ascii_lowercase();
+            let hay_lower = text.to_ascii_lowercase();
+            let mut search_from = 0usize;
+            let mut found = false;
+            while let Some(pos) = hay_lower[search_from..].find('@') {
+                let at_idx = search_from + pos;
+                let before_ok = text[..at_idx].chars().next_back().is_none_or(is_boundary);
+                let rest = &hay_lower[at_idx + 1..];
+                if before_ok
+                    && rest.starts_with(&key_lower)
+                    && rest[key_lower.len()..].chars().next().is_none_or(is_boundary)
+                {
+                    found = true;
+                    break;
+                }
+                search_from = at_idx + 1;
+            }
+            if found {
+                matched.push((ag.key, ag.name));
+            }
+        }
+        matched
+    }
+
+    pub async fn delegate_to_agent(
+        self: &Arc<Self>,
+        req: DelegateAgentReq,
+    ) -> Result<DelegateAgentOutcome, String> {
+        if req.delegation_depth >= MAX_DELEGATION_DEPTH {
+            return Err("已达最大 Agent 联动嵌套深度 (2)，请直接执行或基于已有结果作答".into());
+        }
+
+        let target_key = req.target_agent_key.trim();
+        let caller_base = req
+            .caller_worker
+            .rsplit('@')
+            .next()
+            .unwrap_or(req.caller_worker.as_str())
+            .trim();
+        let caller_is_worker = caller_base.starts_with("worker-") || caller_base == "worker";
+        if target_key.is_empty()
+            || target_key == caller_base
+            || (target_key == "worker" && caller_is_worker)
+        {
+            return Err("不能委派给自己，请直接执行或选择其他专家 Agent".into());
+        }
+
+        let target = self
+            .storage
+            .get_agent(target_key)
+            .map_err(|e| e.to_string())?;
+        let Some(target) = target.filter(|a| a.enabled) else {
+            let mut available: Vec<String> = self
+                .storage
+                .list_agents()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|a| a.enabled && a.key != caller_base)
+                .map(|a| format!("`{}`({})", a.key, a.name))
+                .collect();
+            available.sort();
+            return Err(format!(
+                "目标 Agent `{target_key}` 不存在或未启用；当前可用协作专家：{}",
+                if available.is_empty() {
+                    "无".into()
+                } else {
+                    available.join("、")
+                }
+            ));
+        };
+
+        let Some(prov) = self
+            .provider_for_profile(target.llm_profile_id)
+            .or_else(|| (req.task_id > 0).then(|| self.provider_for_task(req.task_id)).flatten())
+            .or_else(|| self.provider())
+        else {
+            return Err(format!("目标 Agent `{}` 未配置可用的 LLM 模型配置", target.key));
+        };
+
+        let next_depth = req.delegation_depth.saturating_add(1);
+        let mut tools = resolve_tools_for_agent(&self.storage, &target);
+        if next_depth >= MAX_DELEGATION_DEPTH {
+            tools.retain(|t| t.name != "delegate_agent" && t.name != "delegate_parallel");
+        }
+        let skills = resolve_skills_for_agent(&self.skill_dir, &target);
+        let scripts = self.storage.list_custom_tools().unwrap_or_default();
+
+        let mut delegated_ctx = format!(
+            "## 上级委派联动上下文\n\
+             - 委派发起方：{}\n\
+             - 协作层级：第 {} 层（最大 {} 层）\n\
+             - 绑定任务 ID：{}",
+            req.caller_worker,
+            next_depth,
+            MAX_DELEGATION_DEPTH,
+            if req.task_id > 0 {
+                format!("#{}", req.task_id)
+            } else {
+                "全局对话".into()
+            }
+        );
+        if !req.extra_context.trim().is_empty() {
+            delegated_ctx.push_str("\n- 补充背景与约束：\n");
+            delegated_ctx.push_str(req.extra_context.trim());
+        }
+        if !req.finding_ids.is_empty()
+            && let Some(findings_ctx) = self.format_findings_context_blocks(
+                &req.finding_ids,
+                "[本次委派关联战果",
+                "请重点围绕以下关联战果完成实测或分析，并返回真实、可复现的明文结论：",
+            )
+        {
+            delegated_ctx.push_str("\n\n");
+            delegated_ctx.push_str(&findings_ctx);
+        }
+
+        let system = agent_system_prompt_for(&target, &delegated_ctx, &skills, &scripts);
+        let user_prompt = format!(
+            "【Agent 协作委派子任务】\n请严格完成以下委托并直接交付清晰、真实、结构化的最终结论（不得捏造未测事实）：\n\n{}",
+            req.task_prompt.trim()
+        );
+
+        record_conv_step(
+            self.events.as_ref(),
+            req.live_steps.as_ref(),
+            req.conversation_id,
+            LiveConvStep {
+                agent_key: target.key.clone(),
+                phase: "handoff_start".into(),
+                turn: 1,
+                tool: "delegate_agent".into(),
+                input_preview: truncate_utf8(req.task_prompt.trim(), 240).to_string(),
+                output_preview: String::new(),
+                summary: format!(
+                    "委派 {}：{}",
+                    target.name,
+                    truncate_utf8(req.task_prompt.trim(), 120)
+                ),
+                is_error: false,
+                duration_ms: 0,
+                ts: Storage::now_ts(),
+            },
+        );
+        if req.task_id > 0 {
+            let sum = format!(
+                "{} → 委派 `{}`：{}",
+                req.caller_worker,
+                target.key,
+                truncate_utf8(req.task_prompt.trim(), 100)
+            );
+            let _ = self.storage.record_activity(&NewActivity {
+                task_id: req.task_id,
+                node_id: None,
+                worker: req.caller_worker.clone(),
+                kind: "handoff_start".into(),
+                tool: "delegate_agent".into(),
+                is_error: false,
+                summary: sum.clone(),
+                detail: req.task_prompt.clone(),
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+            });
+            if let Some(bus) = &self.events {
+                let _ = bus.send(ServerEvent::Activity {
+                    id: None,
+                    task_id: req.task_id,
+                    node_id: None,
+                    worker: req.caller_worker.clone(),
+                    kind: "handoff_start".into(),
+                    tool: "delegate_agent".into(),
+                    is_error: false,
+                    summary: sum,
+                    detail_preview: truncate_utf8(req.task_prompt.trim(), 200).to_string(),
+                    ts: Storage::now_ts(),
+                });
+            }
+        }
+
+        let wake = (req.task_id > 0)
+            .then(|| self.runtimes.get(&req.task_id).map(|r| r.planner_wake.clone()))
+            .flatten()
+            .unwrap_or_else(|| Arc::new(Notify::new()));
+        let ctx = self.build_tool_ctx_with_conv(
+            req.task_id.max(0),
+            None,
+            &target.key,
+            wake,
+            Arc::new(Mutex::new(Vec::new())),
+            req.cancel_rx.clone(),
+            req.conversation_id,
+            req.live_steps.clone(),
+            next_depth,
+        );
+
+        let max_turns = req
+            .max_turns_override
+            .unwrap_or_else(|| target.max_turns.clamp(4, 16) as usize)
+            .clamp(2, 24);
+        let timeout = Duration::from_secs(target.timeout_seconds.clamp(30, 300) as u64);
+        let t0 = std::time::Instant::now();
+        let res = Box::pin(run_agent_loop_with_messages(
+            prov,
+            system,
+            vec![Message::user(user_prompt)],
+            tools,
+            ctx,
+            RunOptions {
+                max_turns,
+                timeout,
+                context_window_chars: self.token_opt.context_fold_chars(),
+                max_tokens: None,
+                distill_outputs: self.token_opt.tool_output_distill(),
+                stats: Some(self.token_stats.clone()),
+                session_id: format!("delegate-{}-to-{}", caller_base, target.key),
+                mode: RunMode::InteractiveChat,
+                conversation_id: req.conversation_id,
+                live_steps: req.live_steps.clone(),
+            },
+            None,
+            req.cancel_rx,
+        ))
+        .await;
+        let duration_ms = t0.elapsed().as_millis() as u64;
+
+        let outcome = match res {
+            Ok(rep) => {
+                let status = if rep.aborted { "aborted" } else { "completed" }.to_string();
+                let summary = if rep.final_text.trim().is_empty() {
+                    format!(
+                        "{} 完成 {} 项工具调用（状态：{status}）。",
+                        target.name,
+                        rep.tool_traces.len()
+                    )
+                } else {
+                    rep.final_text
+                };
+                Ok(DelegateAgentOutcome {
+                    agent_key: target.key.clone(),
+                    agent_name: target.name.clone(),
+                    status,
+                    duration_ms,
+                    tool_calls_count: rep.tool_traces.len(),
+                    summary,
+                    tool_traces: rep.tool_traces,
+                })
+            }
+            Err(e) => Err(format!("{} 执行失败：{}", target.name, e)),
+        };
+
+        let (is_err, step_sum) = match &outcome {
+            Ok(o) => (
+                o.status != "completed",
+                format!(
+                    "{} 已返回（{} 步）· {}",
+                    o.agent_name,
+                    o.tool_calls_count,
+                    truncate_utf8(o.summary.trim(), 140)
+                ),
+            ),
+            Err(e) => (true, e.clone()),
+        };
+        record_conv_step(
+            self.events.as_ref(),
+            req.live_steps.as_ref(),
+            req.conversation_id,
+            LiveConvStep {
+                agent_key: target.key.clone(),
+                phase: "handoff_done".into(),
+                turn: 1,
+                tool: "delegate_agent".into(),
+                input_preview: String::new(),
+                output_preview: outcome
+                    .as_ref()
+                    .map(|o| truncate_utf8(&o.summary, 400).to_string())
+                    .unwrap_or_default(),
+                summary: step_sum.clone(),
+                is_error: is_err,
+                duration_ms,
+                ts: Storage::now_ts(),
+            },
+        );
+        if req.task_id > 0 {
+            let _ = self.storage.record_activity(&NewActivity {
+                task_id: req.task_id,
+                node_id: None,
+                worker: req.caller_worker.clone(),
+                kind: "handoff_done".into(),
+                tool: "delegate_agent".into(),
+                is_error: is_err,
+                summary: step_sum.clone(),
+                detail: outcome
+                    .as_ref()
+                    .map(|o| o.summary.clone())
+                    .unwrap_or_else(|e| e.clone()),
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+            });
+            if let Some(bus) = &self.events {
+                let _ = bus.send(ServerEvent::Activity {
+                    id: None,
+                    task_id: req.task_id,
+                    node_id: None,
+                    worker: req.caller_worker,
+                    kind: "handoff_done".into(),
+                    tool: "delegate_agent".into(),
+                    is_error: is_err,
+                    summary: step_sum,
+                    detail_preview: String::new(),
+                    ts: Storage::now_ts(),
+                });
+            }
+        }
+
+        outcome
     }
 
     fn build_tool_ctx(
@@ -1907,6 +2352,32 @@ impl ExplorationEngine {
         planner_wake: Arc<Notify>,
         todolist: Arc<Mutex<Vec<TodoItem>>>,
         cancel_rx: watch::Receiver<bool>,
+    ) -> Arc<ToolContext> {
+        self.build_tool_ctx_with_conv(
+            task_id,
+            owner_node_id,
+            worker_name,
+            planner_wake,
+            todolist,
+            cancel_rx,
+            None,
+            None,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_tool_ctx_with_conv(
+        self: &Arc<Self>,
+        task_id: i64,
+        owner_node_id: Option<i64>,
+        worker_name: &str,
+        planner_wake: Arc<Notify>,
+        todolist: Arc<Mutex<Vec<TodoItem>>>,
+        cancel_rx: watch::Receiver<bool>,
+        conversation_id: Option<i64>,
+        live_steps: Option<Arc<Mutex<Vec<LiveConvStep>>>>,
+        delegation_depth: u8,
     ) -> Arc<ToolContext> {
         let (proxy_addr, ca_pem_path) = self.proxy_settings();
         Arc::new(ToolContext {
@@ -1933,6 +2404,9 @@ impl ExplorationEngine {
             token_opt: Some(self.token_opt.clone()),
             token_stats: Some(self.token_stats.clone()),
             verifier: Some(self.verifier.clone()),
+            conversation_id,
+            live_steps,
+            delegation_depth,
             cancel_rx,
         })
     }
@@ -2064,6 +2538,29 @@ impl EngineControl for ExplorationEngine {
             .filter(|&id| id > 0)
             .and_then(|id| self.provider_for_task(id))
             .or_else(|| self.provider())
+    }
+
+    fn delegate_agent_ctrl(
+        &self,
+        req: DelegateAgentReq,
+    ) -> BoxFuture<'_, Result<DelegateAgentOutcome, String>> {
+        let weak = self.self_weak.lock().expect("weak lock").clone();
+        Box::pin(async move {
+            let Some(eng) = weak.and_then(|w| w.upgrade()) else {
+                return Err("engine runtime unavailable".into());
+            };
+            eng.delegate_to_agent(req).await
+        })
+    }
+
+    fn provider_for_agent_ctrl(&self, agent_key: &str, task_id: Option<i64>) -> Option<DynProvider> {
+        self.storage
+            .get_agent(agent_key)
+            .ok()
+            .flatten()
+            .and_then(|a| a.llm_profile_id)
+            .and_then(|pid| self.provider_for_profile(Some(pid)))
+            .or_else(|| self.provider_for_task_ctrl(task_id))
     }
 }
 

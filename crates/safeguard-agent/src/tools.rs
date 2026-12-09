@@ -65,6 +65,32 @@ pub struct RunCounters {
     pub goal_met_reason: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct DelegateAgentReq {
+    pub target_agent_key: String,
+    pub caller_worker: String,
+    pub task_prompt: String,
+    pub extra_context: String,
+    pub finding_ids: Vec<i64>,
+    pub task_id: i64,
+    pub conversation_id: Option<i64>,
+    pub live_steps: Option<Arc<Mutex<Vec<crate::runner::LiveConvStep>>>>,
+    pub delegation_depth: u8,
+    pub max_turns_override: Option<usize>,
+    pub cancel_rx: watch::Receiver<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DelegateAgentOutcome {
+    pub agent_key: String,
+    pub agent_name: String,
+    pub status: String,
+    pub duration_ms: u64,
+    pub tool_calls_count: usize,
+    pub summary: String,
+    pub tool_traces: Vec<crate::runner::ToolTraceEntry>,
+}
+
 pub trait EngineControl: Send + Sync {
     fn list_running_workers(&self, task_id: i64) -> Vec<(i64, String)>;
     fn steer_worker(&self, intent_id: i64, msg: String) -> bool;
@@ -87,6 +113,11 @@ pub trait EngineControl: Send + Sync {
         max_workers: Option<usize>,
     ) -> BoxFuture<'_, Result<Value, String>>;
     fn provider_for_task_ctrl(&self, task_id: Option<i64>) -> Option<DynProvider>;
+    fn delegate_agent_ctrl(
+        &self,
+        req: DelegateAgentReq,
+    ) -> BoxFuture<'_, Result<DelegateAgentOutcome, String>>;
+    fn provider_for_agent_ctrl(&self, agent_key: &str, task_id: Option<i64>) -> Option<DynProvider>;
 }
 
 pub struct ToolContext {
@@ -113,6 +144,9 @@ pub struct ToolContext {
     pub token_opt: Option<Arc<TokenOptConfig>>,
     pub token_stats: Option<Arc<TokenEfficiencyStats>>,
     pub verifier: Option<Arc<VerificationDispatcher>>,
+    pub conversation_id: Option<i64>,
+    pub live_steps: Option<Arc<Mutex<Vec<crate::runner::LiveConvStep>>>>,
+    pub delegation_depth: u8,
     pub cancel_rx: watch::Receiver<bool>,
 }
 
@@ -188,7 +222,7 @@ pub fn planner_tool_defs() -> Vec<ToolDef> {
         tool_def("list_companies", "列出企业及其归属规则。", json!({"type":"object","properties":{}})),
         tool_def("add_company_scope", "为企业新增资产归属范围（自动重算归属）。", json!({"type":"object","required":["company_id","kind","value"],"properties":{"company_id":{"type":"integer"},"kind":{"type":"string"},"value":{"type":"string"}}})),
         tool_def("add_task_scope", "向本任务授权范围添加域名/IP/CIDR（自动关联已有匹配资产）。", json!({"type":"object","required":["kind","value"],"properties":{"kind":{"type":"string"},"value":{"type":"string"}}})),
-        tool_def("spawn_intent", "派发一条探索意图到 frontier 队列（自动防重复派发同名开放意图）。", json!({"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"priority":{"type":"integer"},"asset_ids":{"type":"array","items":{"type":"integer"}},"parent_ids":{"type":"array","items":{"type":"integer"}}}})),
+        tool_def("spawn_intent", "派发一条探索意图到 frontier 队列（自动防重复派发同名开放意图；可选指派擅长该方向的专家 agent_key）。", json!({"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"priority":{"type":"integer"},"agent_key":{"type":"string","description":"可选：指派最擅长该子任务的执行 Agent key（如 worker / retester / 自定义专家），默认沿用任务绑定 Agent"},"asset_ids":{"type":"array","items":{"type":"integer"}},"parent_ids":{"type":"array","items":{"type":"integer"}}}})),
         tool_def("prove_goal", "标记指定目标（或全部开放目标）已达成并关联证据节点。", json!({"type":"object","required":["reason"],"properties":{"goal_id":{"type":"integer"},"evidence_node_ids":{"type":"array","items":{"type":"integer"}},"reason":{"type":"string"}}})),
         tool_def("list_running_workers", "查看当前正在运行的 Worker 与其意图 ID。", json!({"type":"object","properties":{}})),
         tool_def("steer_worker", "向运行中的指定意图 Worker 注入纠偏指令。", json!({"type":"object","required":["intent_id","message"],"properties":{"intent_id":{"type":"integer"},"message":{"type":"string"}}})),
@@ -292,6 +326,8 @@ fn is_mutating_tool(name: &str) -> bool {
             | "add_company_scope"
             | "set_goals"
             | "retest_finding"
+            | "delegate_agent"
+            | "delegate_parallel"
     )
 }
 
@@ -391,6 +427,8 @@ pub async fn execute_tool(ctx: &ToolContext, name: &str, input: &Value) -> (Stri
         "control_task" => exec_control_task(ctx, input),
         "retest_finding" => exec_retest_finding(ctx, input).await,
         "list_agents" => exec_list_agents(ctx),
+        "delegate_agent" => exec_delegate_agent(ctx, input).await,
+        "delegate_parallel" => exec_delegate_parallel(ctx, input).await,
         "list_scripts" => exec_list_scripts(ctx, input),
         "save_reusable_script" => exec_save_reusable_script(ctx, input),
         "save_skill" => exec_save_skill(ctx, input),
@@ -1246,13 +1284,40 @@ fn exec_spawn_intent(ctx: &ToolContext, input: &Value) -> (String, bool) {
         parent_ids.push(bid);
     }
 
+    let mut stored_payload = input.clone();
+    let mut assigned_agent: Option<String> = None;
+    let mut agent_note: Option<String> = None;
+    if let Some(raw_ak) = input
+        .get("agent_key")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match ctx.storage.get_agent(raw_ak) {
+            Ok(Some(ag)) if ag.enabled => {
+                if let Some(obj) = stored_payload.as_object_mut() {
+                    obj.insert("agent_key".into(), json!(ag.key));
+                }
+                assigned_agent = Some(ag.key);
+            }
+            _ => {
+                if let Some(obj) = stored_payload.as_object_mut() {
+                    obj.remove("agent_key");
+                }
+                agent_note = Some(format!(
+                    "指定的 agent_key `{raw_ak}` 不存在或未启用，已回退由任务默认执行 Agent 认领"
+                ));
+            }
+        }
+    }
+
     match ctx.storage.add_exploration_node(
         ctx.task_id,
         NodeKind::Intent,
         "open",
         priority,
         summary,
-        input,
+        &stored_payload,
         &ctx.worker_name,
         &parent_ids,
         EdgeRel::Spawns,
@@ -1263,17 +1328,27 @@ fn exec_spawn_intent(ctx: &ToolContext, input: &Value) -> (String, bool) {
                 c.intents_spawned += 1;
             }
             let mut out = json!({"intent_id": node.id, "summary": node.summary, "status": "open"});
-            if !ignored_parent_ids.is_empty()
-                && let Some(obj) = out.as_object_mut()
-            {
-                obj.insert(
-                    "ignored_invalid_parent_ids".into(),
-                    json!(ignored_parent_ids),
-                );
-                obj.insert(
-                    "note".into(),
-                    json!("部分 parent_ids 不属于当前任务 exploration_nodes（例如误传了 finding_id），已自动跳过"),
-                );
+            if let Some(obj) = out.as_object_mut() {
+                if let Some(ref ak) = assigned_agent {
+                    obj.insert("assigned_agent".into(), json!(ak));
+                }
+                let mut notes: Vec<String> = Vec::new();
+                if !ignored_parent_ids.is_empty() {
+                    obj.insert(
+                        "ignored_invalid_parent_ids".into(),
+                        json!(ignored_parent_ids),
+                    );
+                    notes.push(
+                        "部分 parent_ids 不属于当前任务 exploration_nodes（例如误传了 finding_id），已自动跳过"
+                            .into(),
+                    );
+                }
+                if let Some(n) = agent_note {
+                    notes.push(n);
+                }
+                if !notes.is_empty() {
+                    obj.insert("note".into(), json!(notes.join("；")));
+                }
             }
             (out.to_string(), false)
         }
@@ -2149,14 +2224,15 @@ async fn exec_retest_finding(ctx: &ToolContext, input: &Value) -> (String, bool)
         Ok(None) => return (format!("finding #{fid} not found"), true),
         Err(e) => return (e.to_string(), true),
     };
+    let eff_tid = finding.task_id.or((ctx.task_id > 0).then_some(ctx.task_id));
     let prov = ctx
         .engine_ctrl
         .as_ref()
-        .and_then(|c| c.provider_for_task_ctrl(finding.task_id.or((ctx.task_id > 0).then_some(ctx.task_id))));
+        .and_then(|c| c.provider_for_agent_ctrl("retester", eff_tid));
     let Some(prov) = prov else {
         return ("未配置可用的 LLM 模型配置，无法执行复测".into(), true);
     };
-    match crate::retester::run_finding_retest(
+    match crate::retester::run_finding_retest_with_context(
         ctx.storage.clone(),
         ctx.guard.clone(),
         ctx.processes.clone(),
@@ -2168,12 +2244,148 @@ async fn exec_retest_finding(ctx: &ToolContext, input: &Value) -> (String, bool)
         ctx.ca_pem_path.clone(),
         ctx.skill_dir.clone(),
         ctx.data_dir.clone(),
+        ctx.events.clone(),
+        ctx.conversation_id,
+        ctx.live_steps.clone(),
+        Some(ctx.cancel_rx.clone()),
     )
     .await
     {
         Ok(rt) => (serde_json::to_string(&rt).unwrap_or_default(), false),
         Err(e) => (e, true),
     }
+}
+
+fn parse_delegate_req(ctx: &ToolContext, input: &Value) -> Result<DelegateAgentReq, String> {
+    let target_key = input
+        .get("agent_key")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing agent_key".to_string())?;
+    let task_prompt = input
+        .get("task")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing task".to_string())?;
+    let extra_context = input
+        .get("context")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let finding_ids: Vec<i64> = input
+        .get("finding_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_i64())
+                .filter(|&id| id > 0)
+                .collect()
+        })
+        .unwrap_or_default();
+    let max_turns_override = input
+        .get("max_turns")
+        .and_then(|v| v.as_u64())
+        .map(|n| (n as usize).clamp(2, 24));
+
+    Ok(DelegateAgentReq {
+        target_agent_key: target_key.to_string(),
+        caller_worker: ctx.worker_name.clone(),
+        task_prompt: task_prompt.to_string(),
+        extra_context,
+        finding_ids,
+        task_id: ctx.task_id,
+        conversation_id: ctx.conversation_id,
+        live_steps: ctx.live_steps.clone(),
+        delegation_depth: ctx.delegation_depth,
+        max_turns_override,
+        cancel_rx: ctx.cancel_rx.clone(),
+    })
+}
+
+async fn exec_delegate_agent(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(ctrl) = &ctx.engine_ctrl else {
+        return ("engine control unavailable".into(), true);
+    };
+    let req = match parse_delegate_req(ctx, input) {
+        Ok(r) => r,
+        Err(e) => return (e, true),
+    };
+    match ctrl.delegate_agent_ctrl(req).await {
+        Ok(mut out) => {
+            if out.tool_traces.len() > 10 {
+                let drain_n = out.tool_traces.len() - 10;
+                out.tool_traces.drain(..drain_n);
+            }
+            (serde_json::to_string(&out).unwrap_or_default(), false)
+        }
+        Err(e) => (e, true),
+    }
+}
+
+async fn exec_delegate_parallel(ctx: &ToolContext, input: &Value) -> (String, bool) {
+    let Some(ctrl) = ctx.engine_ctrl.clone() else {
+        return ("engine control unavailable".into(), true);
+    };
+    let Some(arr) = input.get("tasks").and_then(|v| v.as_array()) else {
+        return ("missing tasks array".into(), true);
+    };
+    if arr.is_empty() || arr.len() > 6 {
+        return ("tasks array must contain 1..=6 items".into(), true);
+    }
+    let mut reqs = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        match parse_delegate_req(ctx, item) {
+            Ok(r) => reqs.push(r),
+            Err(e) => return (format!("tasks[{idx}]: {e}"), true),
+        }
+    }
+    let futs = reqs.into_iter().map(|req| {
+        let ctrl = ctrl.clone();
+        let ak = req.target_agent_key.clone();
+        async move {
+            match ctrl.delegate_agent_ctrl(req).await {
+                Ok(mut out) => {
+                    if out.tool_traces.len() > 10 {
+                        let drain_n = out.tool_traces.len() - 10;
+                        out.tool_traces.drain(..drain_n);
+                    }
+                    json!({
+                        "ok": true,
+                        "agent_key": out.agent_key,
+                        "agent_name": out.agent_name,
+                        "status": out.status,
+                        "duration_ms": out.duration_ms,
+                        "tool_calls_count": out.tool_calls_count,
+                        "summary": out.summary,
+                        "tool_traces": out.tool_traces,
+                    })
+                }
+                Err(e) => json!({
+                    "ok": false,
+                    "agent_key": ak,
+                    "error": e,
+                }),
+            }
+        }
+    });
+    let results: Vec<Value> = futures_util::future::join_all(futs).await;
+    let total = results.len();
+    let succeeded = results
+        .iter()
+        .filter(|r| r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false))
+        .count();
+    (
+        json!({
+            "total": total,
+            "succeeded": succeeded,
+            "results": results,
+        })
+        .to_string(),
+        succeeded == 0,
+    )
 }
 
 fn exec_control_task(ctx: &ToolContext, input: &Value) -> (String, bool) {
@@ -2485,14 +2697,20 @@ async fn exec_generate_action_report(ctx: &ToolContext, input: &Value) -> (Strin
         let prov = ctx
             .engine_ctrl
             .as_ref()
-            .and_then(|c| c.provider_for_task_ctrl(task_id));
-        if retest_candidates && let Some(ref p) = prov {
+            .and_then(|c| c.provider_for_agent_ctrl("reporter", task_id));
+        if retest_candidates
+            && let Some(rt_prov) = ctx
+                .engine_ctrl
+                .as_ref()
+                .and_then(|c| c.provider_for_agent_ctrl("retester", task_id))
+                .or_else(|| prov.clone())
+        {
             let _ = crate::retester::retest_top_candidates_for_report(
                 ctx.storage.clone(),
                 ctx.guard.clone(),
                 ctx.processes.clone(),
                 ctx.http_client.clone(),
-                p.clone(),
+                rt_prov,
                 task_id,
                 5,
                 ctx.proxy_addr.clone(),

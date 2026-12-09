@@ -901,8 +901,8 @@ impl Storage {
                 tools: &[],
                 scripts: &["*"],
                 skills: &["*"],
-                max_turns: 16,
-                timeout_s: 180,
+                max_turns: 32,
+                timeout_s: 420,
             },
             BuiltinAgentSeed {
                 key: "planner",
@@ -943,8 +943,8 @@ impl Storage {
                 tools: &[],
                 scripts: &["*"],
                 skills: &["*"],
-                max_turns: 16,
-                timeout_s: 240,
+                max_turns: 24,
+                timeout_s: 360,
             },
             BuiltinAgentSeed {
                 key: "reporter",
@@ -987,6 +987,16 @@ impl Storage {
                     ],
                 )?;
             }
+            tx.execute(
+                "UPDATE agents SET max_turns = 32, timeout_seconds = 420, updated_at = ?1
+                 WHERE key = 'dispatcher' AND is_builtin = 1 AND max_turns = 16 AND timeout_seconds = 180",
+                params![now],
+            )?;
+            tx.execute(
+                "UPDATE agents SET max_turns = 24, timeout_seconds = 360, updated_at = ?1
+                 WHERE key = 'retester' AND is_builtin = 1 AND max_turns = 16 AND timeout_seconds = 240",
+                params![now],
+            )?;
             tx.commit()?;
             Ok(())
         })

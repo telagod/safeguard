@@ -93,6 +93,16 @@ export function AgentRosterView({
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-subtle text-ink-secondary font-mono">
                         {ag.role}
                       </span>
+                      {((ag.tool_groups || []).some((g) =>
+                        ["dispatch", "collaboration", "explore_work", "report"].includes(g)
+                      ) ||
+                        (ag.tools || []).some((t) =>
+                          ["delegate_agent", "delegate_parallel"].includes(t)
+                        )) && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 font-medium">
+                          可联动
+                        </span>
+                      )}
                       {!ag.enabled && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-600 dark:text-rose-300">
                           已停用

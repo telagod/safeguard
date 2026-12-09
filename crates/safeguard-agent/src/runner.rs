@@ -17,6 +17,28 @@ use crate::process::wait_cancelled;
 use crate::token_opt::{TokenEfficiencyStats, distill_tool_output};
 use crate::tools::{RunCounters, ToolContext, execute_tool};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RunMode {
+    #[default]
+    AutonomousWorker,
+    InteractiveChat,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveConvStep {
+    #[serde(default)]
+    pub agent_key: String,
+    pub phase: String,
+    pub turn: usize,
+    pub tool: String,
+    pub input_preview: String,
+    pub output_preview: String,
+    pub summary: String,
+    pub is_error: bool,
+    pub duration_ms: u64,
+    pub ts: i64,
+}
+
 pub struct RunOptions {
     pub max_turns: usize,
     pub timeout: Duration,
@@ -25,6 +47,9 @@ pub struct RunOptions {
     pub distill_outputs: bool,
     pub stats: Option<Arc<TokenEfficiencyStats>>,
     pub session_id: String,
+    pub mode: RunMode,
+    pub conversation_id: Option<i64>,
+    pub live_steps: Option<Arc<std::sync::Mutex<Vec<LiveConvStep>>>>,
 }
 
 impl Default for RunOptions {
@@ -37,6 +62,9 @@ impl Default for RunOptions {
             distill_outputs: true,
             stats: None,
             session_id: String::new(),
+            mode: RunMode::AutonomousWorker,
+            conversation_id: None,
+            live_steps: None,
         }
     }
 }
@@ -108,6 +136,7 @@ pub async fn run_agent_loop_with_messages(
     let mut recent_calls: VecDeque<u64> = VecDeque::with_capacity(4);
     let mut consecutive_waf_blocks = 0usize;
     let mut loop_breaker_trips = 0usize;
+    let mut pacing_warned = false;
 
     let model_char_cap = (provider.context_window_k().max(4) as usize).saturating_mul(2200);
     let effective_fold_chars = opts.context_window_chars.min(model_char_cap).max(8_000);
@@ -130,19 +159,39 @@ pub async fn run_agent_loop_with_messages(
     for turn in 0..opts.max_turns {
         if *cancel_rx.borrow() || tokio::time::Instant::now() >= deadline {
             if !*cancel_rx.borrow() {
-                run_settlement_turns(
-                    &provider,
-                    &system,
-                    &mut messages,
-                    &tools,
-                    &allowed_tools,
-                    &ctx,
-                    &opts,
-                    &mut total_usage,
-                    &mut final_text,
-                    cancel_rx.clone(),
-                )
-                .await;
+                if opts.mode == RunMode::InteractiveChat {
+                    run_interactive_synthesis(
+                        &provider,
+                        &system,
+                        &mut messages,
+                        &ctx,
+                        &opts,
+                        &tool_traces,
+                        effective_fold_chars,
+                        hard_ceiling,
+                        turn,
+                        &mut compaction_state,
+                        &mut total_usage,
+                        &mut final_text,
+                        cancel_rx.clone(),
+                        "已达到本轮交互时间上限",
+                    )
+                    .await;
+                } else {
+                    run_settlement_turns(
+                        &provider,
+                        &system,
+                        &mut messages,
+                        &tools,
+                        &allowed_tools,
+                        &ctx,
+                        &opts,
+                        &mut total_usage,
+                        &mut final_text,
+                        cancel_rx.clone(),
+                    )
+                    .await;
+                }
             }
             return Ok(RunReport {
                 final_text,
@@ -172,6 +221,19 @@ pub async fn run_agent_loop_with_messages(
                     );
                 }
             }
+        }
+
+        if opts.mode == RunMode::InteractiveChat
+            && !pacing_warned
+            && turn >= 2
+            && (opts.max_turns.saturating_sub(turn) <= 3
+                || deadline.saturating_duration_since(tokio::time::Instant::now())
+                    <= Duration::from_secs(45))
+        {
+            pacing_warned = true;
+            messages.push(Message::user(
+                "【收敛提示】剩余交互步骤或时间预算已不多。请优先补齐最关键的 1-2 项未核实信息，不要再做发散式探测；完成后请直接面向用户输出完整、结构化、结果导向的实测结论。",
+            ));
         }
 
         compact_messages_with_hysteresis(
@@ -224,6 +286,23 @@ pub async fn run_agent_loop_with_messages(
             max_tokens: opts.max_tokens,
             session_id: (!opts.session_id.is_empty()).then(|| opts.session_id.clone()),
         };
+
+        emit_conv_step(
+            &ctx,
+            &opts,
+            LiveConvStep {
+                agent_key: ctx.worker_name.clone(),
+                phase: "thinking".into(),
+                turn: turn + 1,
+                tool: String::new(),
+                input_preview: String::new(),
+                output_preview: String::new(),
+                summary: format!("第 {} 轮推理中...", turn + 1),
+                is_error: false,
+                duration_ms: 0,
+                ts: Storage::now_ts(),
+            },
+        );
 
         let call_t0 = std::time::Instant::now();
         let req_preview = if record_full {
@@ -330,9 +409,50 @@ pub async fn run_agent_loop_with_messages(
             .map(|(id, name, input)| (id.to_string(), name.to_string(), input.clone()))
             .collect();
 
+        if !text.is_empty() && !calls.is_empty() {
+            emit_conv_step(
+                &ctx,
+                &opts,
+                LiveConvStep {
+                    agent_key: ctx.worker_name.clone(),
+                    phase: "thought".into(),
+                    turn: turn + 1,
+                    tool: String::new(),
+                    input_preview: String::new(),
+                    output_preview: String::new(),
+                    summary: truncate(&text, 240),
+                    is_error: false,
+                    duration_ms: 0,
+                    ts: Storage::now_ts(),
+                },
+            );
+        }
+
         messages.push(resp.message);
 
         if calls.is_empty() {
+            if opts.mode == RunMode::InteractiveChat
+                && text.trim().is_empty()
+                && !tool_traces.is_empty()
+            {
+                run_interactive_synthesis(
+                    &provider,
+                    &system,
+                    &mut messages,
+                    &ctx,
+                    &opts,
+                    &tool_traces,
+                    effective_fold_chars,
+                    hard_ceiling,
+                    turn,
+                    &mut compaction_state,
+                    &mut total_usage,
+                    &mut final_text,
+                    cancel_rx.clone(),
+                    "工具探测已完成但尚未生成面向用户的总结",
+                )
+                .await;
+            }
             break;
         }
 
@@ -353,10 +473,17 @@ pub async fn run_agent_loop_with_messages(
                         == recent_calls[recent_calls.len() - 3]);
             if is_repeat_loop {
                 loop_breaker_trips += 1;
-                let loop_msg = format!(
-                    "【死循环熔断】检测到你反复循环调用 {tool_name}（重复或双步交替循环），系统拒绝继续执行。\
-                     请更换思路、切换端点/参数或直接将当前发现写回探索图。"
-                );
+                let loop_msg = if opts.mode == RunMode::InteractiveChat {
+                    format!(
+                        "【死循环熔断】检测到你反复循环调用 {tool_name}（重复或双步交替循环），系统拒绝继续执行。\
+                         请更换思路、切换端点/参数，或停止继续探测并直接基于已有实测结果向用户汇报完整结论。"
+                    )
+                } else {
+                    format!(
+                        "【死循环熔断】检测到你反复循环调用 {tool_name}（重复或双步交替循环），系统拒绝继续执行。\
+                         请更换思路、切换端点/参数或直接将当前发现写回探索图。"
+                    )
+                };
                 emit_activity(
                     &ctx,
                     "tool_result",
@@ -419,6 +546,22 @@ pub async fn run_agent_loop_with_messages(
                 0,
                 0,
             );
+            emit_conv_step(
+                &ctx,
+                &opts,
+                LiveConvStep {
+                    agent_key: ctx.worker_name.clone(),
+                    phase: "tool_start".into(),
+                    turn: turn + 1,
+                    tool: tool_name.clone(),
+                    input_preview: truncate(&input.to_string(), 320),
+                    output_preview: String::new(),
+                    summary: format!("正在执行 {tool_name}"),
+                    is_error: false,
+                    duration_ms: 0,
+                    ts: Storage::now_ts(),
+                },
+            );
 
             let mut tool_c_rx = cancel_rx.clone();
             let tool_t0 = std::time::Instant::now();
@@ -437,13 +580,31 @@ pub async fn run_agent_loop_with_messages(
                 });
             };
             let tool_ms = tool_t0.elapsed().as_millis() as u64;
+            let trace_in = truncate(&input.to_string(), 320);
+            let trace_out = truncate(&out, 512);
             tool_traces.push(ToolTraceEntry {
                 tool: tool_name.clone(),
-                input_preview: truncate(&input.to_string(), 320),
-                output_preview: truncate(&out, 512),
+                input_preview: trace_in.clone(),
+                output_preview: trace_out.clone(),
                 is_error: is_err,
                 duration_ms: tool_ms,
             });
+            emit_conv_step(
+                &ctx,
+                &opts,
+                LiveConvStep {
+                    agent_key: ctx.worker_name.clone(),
+                    phase: "tool_done".into(),
+                    turn: turn + 1,
+                    tool: tool_name.clone(),
+                    input_preview: trace_in,
+                    output_preview: trace_out,
+                    summary: format!("{tool_name}: {}", truncate(&out, 140)),
+                    is_error: is_err,
+                    duration_ms: tool_ms,
+                    ts: Storage::now_ts(),
+                },
+            );
 
             // Adaptive WAF / rate-limit pivot hint after consecutive target blocks
             let lower = out.to_ascii_lowercase();
@@ -508,22 +669,61 @@ pub async fn run_agent_loop_with_messages(
                 blocks: result_blocks,
             });
             if hard_loop_abort {
+                if opts.mode == RunMode::InteractiveChat {
+                    run_interactive_synthesis(
+                        &provider,
+                        &system,
+                        &mut messages,
+                        &ctx,
+                        &opts,
+                        &tool_traces,
+                        effective_fold_chars,
+                        hard_ceiling,
+                        turn,
+                        &mut compaction_state,
+                        &mut total_usage,
+                        &mut final_text,
+                        cancel_rx.clone(),
+                        "检测到工具调用陷入重复循环，已停止继续探测",
+                    )
+                    .await;
+                }
                 break;
             }
             if turn + 1 == opts.max_turns {
-                run_settlement_turns(
-                    &provider,
-                    &system,
-                    &mut messages,
-                    &tools,
-                    &allowed_tools,
-                    &ctx,
-                    &opts,
-                    &mut total_usage,
-                    &mut final_text,
-                    cancel_rx.clone(),
-                )
-                .await;
+                if opts.mode == RunMode::InteractiveChat {
+                    run_interactive_synthesis(
+                        &provider,
+                        &system,
+                        &mut messages,
+                        &ctx,
+                        &opts,
+                        &tool_traces,
+                        effective_fold_chars,
+                        hard_ceiling,
+                        turn,
+                        &mut compaction_state,
+                        &mut total_usage,
+                        &mut final_text,
+                        cancel_rx.clone(),
+                        "已达到本轮最大工具交互步数上限",
+                    )
+                    .await;
+                } else {
+                    run_settlement_turns(
+                        &provider,
+                        &system,
+                        &mut messages,
+                        &tools,
+                        &allowed_tools,
+                        &ctx,
+                        &opts,
+                        &mut total_usage,
+                        &mut final_text,
+                        cancel_rx.clone(),
+                    )
+                    .await;
+                }
             }
         }
     }
@@ -606,7 +806,7 @@ async fn run_settlement_turns(
         };
         let t0 = std::time::Instant::now();
         let resp = tokio::select! {
-            r = tokio::time::timeout(Duration::from_secs(30), provider.complete_traced(&req)) => {
+            r = tokio::time::timeout(Duration::from_secs(60), provider.complete_traced(&req)) => {
                 match r {
                     Ok(Ok((resp, meta))) => {
                         let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
@@ -683,6 +883,217 @@ async fn run_settlement_turns(
             blocks: results,
         });
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_interactive_synthesis(
+    provider: &DynProvider,
+    system: &str,
+    messages: &mut Vec<Message>,
+    ctx: &Arc<ToolContext>,
+    opts: &RunOptions,
+    tool_traces: &[ToolTraceEntry],
+    effective_fold_chars: usize,
+    hard_ceiling: usize,
+    turn: usize,
+    compaction_state: &mut CompactionState,
+    total_usage: &mut Usage,
+    final_text: &mut String,
+    mut cancel_rx: watch::Receiver<bool>,
+    reason: &str,
+) {
+    if *cancel_rx.borrow() {
+        return;
+    }
+
+    emit_conv_step(
+        ctx,
+        opts,
+        LiveConvStep {
+            agent_key: ctx.worker_name.clone(),
+            phase: "synthesizing".into(),
+            turn: turn + 1,
+            tool: String::new(),
+            input_preview: String::new(),
+            output_preview: String::new(),
+            summary: "正在汇总实测结果并生成最终结论...".into(),
+            is_error: false,
+            duration_ms: 0,
+            ts: Storage::now_ts(),
+        },
+    );
+
+    compact_messages_with_hysteresis(
+        messages,
+        effective_fold_chars,
+        hard_ceiling,
+        turn.saturating_add(5),
+        compaction_state,
+        opts.stats.as_deref(),
+    );
+
+    messages.push(Message::user(format!(
+        "【最终结论收口】{reason}，当前不再调用任何工具。请直接面向用户，严格基于上方全部已实测的工具输出，给出完整、清晰、结果导向的最终回答：\n\
+         1. 首段先给出一句话核心结论（直接回答用户问题）；\n\
+         2. 用结构化列表/表格逐项列出已实测确认的关键结论、状态、限额/等级、完整明文凭据或可直接复现的验证命令（严禁编造未测数据，严禁打码/脱敏）；\n\
+         3. 若因步骤或时间上限仍有少量未测项，末尾简明列出未覆盖项与下一步建议。\n\
+         严禁输出内部流程过渡语或过程性口水话。"
+    )));
+
+    let req = LlmRequest {
+        system: system.to_string(),
+        messages: messages.clone(),
+        tools: Vec::new(),
+        max_tokens: None,
+        session_id: (!opts.session_id.is_empty()).then(|| opts.session_id.clone()),
+    };
+
+    let t0 = std::time::Instant::now();
+    let llm_res = tokio::select! {
+        r = tokio::time::timeout(Duration::from_secs(90), provider.complete_traced(&req)) => {
+            r.ok()
+        }
+        _ = wait_cancelled(&mut cancel_rx) => return,
+    };
+
+    let mut synthesized = false;
+    match llm_res {
+        Some(Ok((resp, meta))) => {
+            let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
+                task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+                session_id: opts.session_id.clone(),
+                profile_id: meta.profile_id,
+                profile_name: meta.profile_name,
+                model: meta.model,
+                input_tokens: resp.usage.input_tokens,
+                output_tokens: resp.usage.output_tokens,
+                cache_read_tokens: resp.usage.cache_read_tokens,
+                latency_ms: t0.elapsed().as_millis() as i64,
+                status: "ok".into(),
+                error: String::new(),
+                req_json: String::new(),
+                resp_json: String::new(),
+            });
+            total_usage.input_tokens += resp.usage.input_tokens;
+            total_usage.output_tokens += resp.usage.output_tokens;
+            total_usage.cache_read_tokens += resp.usage.cache_read_tokens;
+            let t = resp.message.text();
+            messages.push(resp.message);
+            if !t.trim().is_empty() {
+                *final_text = t;
+                synthesized = true;
+            }
+        }
+        Some(Err(e)) => {
+            let meta = provider.call_meta();
+            let _ = ctx.storage.insert_llm_call_record(&NewLlmCallRecord {
+                task_id: (ctx.task_id > 0).then_some(ctx.task_id),
+                session_id: opts.session_id.clone(),
+                profile_id: meta.profile_id,
+                profile_name: meta.profile_name,
+                model: meta.model,
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                latency_ms: t0.elapsed().as_millis() as i64,
+                status: "error".into(),
+                error: e.to_string(),
+                req_json: String::new(),
+                resp_json: String::new(),
+            });
+        }
+        None => {}
+    }
+
+    if !synthesized
+        && (final_text.trim().is_empty()
+            || final_text.contains("预算收尾")
+            || final_text.chars().count() < 24)
+    {
+        let err_cnt = tool_traces.iter().filter(|t| t.is_error).count();
+        let mut lines = vec![format!(
+            "## 执行阶段汇总（{reason}）\n\n本次已完成 **{}** 项工具调用（{} 项异常），但最终汇总生成超时或返回为空。以下为最近实测结果摘要（完整入参与返回可展开上方执行过程查看）：",
+            tool_traces.len(),
+            err_cnt
+        )];
+        for tr in tool_traces.iter().rev().take(8).rev() {
+            let preview_src = if tr.output_preview.trim().is_empty() {
+                tr.input_preview.trim()
+            } else {
+                tr.output_preview.trim()
+            };
+            let snippet = truncate(preview_src, 220);
+            let status_tag = if tr.is_error { "异常" } else { "完成" };
+            lines.push(format!(
+                "- **{}** [{} · {}ms]: {}",
+                tr.tool, status_tag, tr.duration_ms, snippet
+            ));
+        }
+        lines.push(
+            "\n如需针对其中某一项继续深挖或重新汇总，可直接发送追问，无需重复已有步骤。"
+                .to_string(),
+        );
+        *final_text = lines.join("\n");
+    }
+}
+
+pub fn record_conv_step(
+    events: Option<&tokio::sync::broadcast::Sender<ServerEvent>>,
+    live_steps: Option<&Arc<std::sync::Mutex<Vec<LiveConvStep>>>>,
+    conversation_id: Option<i64>,
+    step: LiveConvStep,
+) {
+    let Some(conversation_id) = conversation_id else {
+        return;
+    };
+    if step.phase != "thinking"
+        && let Some(buf) = live_steps
+        && let Ok(mut guard) = buf.lock()
+    {
+        if step.phase == "tool_done"
+            && let Some(pos) = guard.iter().rposition(|s| {
+                s.phase == "tool_start"
+                    && s.tool == step.tool
+                    && s.turn == step.turn
+                    && s.agent_key == step.agent_key
+            })
+        {
+            guard[pos] = step.clone();
+        } else {
+            guard.push(step.clone());
+        }
+        if guard.len() > 120 {
+            let drain_n = guard.len() - 120;
+            guard.drain(..drain_n);
+        }
+    }
+    if let Some(bus) = events {
+        let _ = bus.send(ServerEvent::ConversationStep {
+            conversation_id,
+            agent_key: step.agent_key,
+            phase: step.phase,
+            turn: step.turn,
+            tool: step.tool,
+            input_preview: step.input_preview,
+            output_preview: step.output_preview,
+            summary: step.summary,
+            is_error: step.is_error,
+            duration_ms: step.duration_ms,
+            ts: step.ts,
+        });
+    }
+}
+
+fn emit_conv_step(ctx: &ToolContext, opts: &RunOptions, mut step: LiveConvStep) {
+    if step.agent_key.is_empty() {
+        step.agent_key = ctx.worker_name.clone();
+    }
+    record_conv_step(
+        ctx.events.as_ref(),
+        opts.live_steps.as_ref(),
+        opts.conversation_id,
+        step,
+    );
 }
 
 #[derive(Debug, Default)]
@@ -1004,6 +1415,9 @@ mod tests {
             token_opt: None,
             token_stats: None,
             verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
             cancel_rx: c_rx,
         });
 
@@ -1151,6 +1565,9 @@ mod tests {
             token_opt: None,
             token_stats: None,
             verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
             cancel_rx: c_rx.clone(),
         });
 
@@ -1202,6 +1619,291 @@ mod tests {
             }
         }
         assert!(saw_sse, "expected ServerEvent::Activity(steer_applied)");
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct InteractiveMockProvider {
+        seen_tools_empty: Arc<Mutex<Vec<bool>>>,
+        seen_prompts: Arc<Mutex<Vec<String>>>,
+        turn: Arc<Mutex<usize>>,
+        fixed_reply: &'static str,
+    }
+
+    impl LlmProvider for InteractiveMockProvider {
+        fn complete<'a>(
+            &'a self,
+            req: &'a LlmRequest,
+        ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+            Box::pin(async move {
+                self.seen_tools_empty.lock().unwrap().push(req.tools.is_empty());
+                let prompt_dump = req
+                    .messages
+                    .iter()
+                    .map(|m| m.text())
+                    .collect::<Vec<_>>()
+                    .join("\n---\n");
+                self.seen_prompts.lock().unwrap().push(prompt_dump);
+
+                let mut t = self.turn.lock().unwrap();
+                *t += 1;
+                if req.tools.is_empty() {
+                    Ok(LlmResponse {
+                        message: Message::assistant_text(self.fixed_reply),
+                        usage: Usage {
+                            input_tokens: 50,
+                            output_tokens: 30,
+                            cache_read_tokens: 0,
+                        },
+                        stop_reason: "stop".into(),
+                    })
+                } else {
+                    Ok(LlmResponse {
+                        message: Message {
+                            role: Role::Assistant,
+                            blocks: vec![
+                                ContentBlock::Text {
+                                    text: format!("正在执行第 {} 步核验", *t),
+                                },
+                                ContentBlock::ToolUse {
+                                    id: format!("call_{}", *t),
+                                    name: "todo_read".into(),
+                                    input: serde_json::json!({}),
+                                },
+                            ],
+                        },
+                        usage: Usage {
+                            input_tokens: 40,
+                            output_tokens: 20,
+                            cache_read_tokens: 0,
+                        },
+                        stop_reason: "tool_use".into(),
+                    })
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn interactive_chat_synthesizes_result_without_tools_on_max_turns() {
+        let dir = std::env::temp_dir().join(format!(
+            "sg_interactive_max_turns_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(Storage::open(&dir, 4, 4).unwrap());
+        let guard = Arc::new(GuardEngine::new(storage.clone(), None).unwrap());
+        let procs = Arc::new(crate::process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(crate::shell::ShellManager::with_processes(procs.clone()));
+        let (_c_tx, c_rx) = watch::channel(false);
+        let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel(64);
+        let ctx = Arc::new(ToolContext {
+            storage: storage.clone(),
+            guard,
+            shells,
+            processes: procs,
+            http_client: reqwest::Client::new(),
+            task_id: 0,
+            owner_node_id: None,
+            worker_name: "dispatcher".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: Some(ev_tx),
+            counters: Mutex::new(RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
+            cancel_rx: c_rx.clone(),
+        });
+
+        let seen_tools_empty = Arc::new(Mutex::new(Vec::new()));
+        let seen_prompts = Arc::new(Mutex::new(Vec::new()));
+        let prov: DynProvider = Arc::new(InteractiveMockProvider {
+            seen_tools_empty: seen_tools_empty.clone(),
+            seen_prompts: seen_prompts.clone(),
+            turn: Arc::new(Mutex::new(0)),
+            fixed_reply: "实测结论：4 枚 Key 中 2 枚有效（Tier 2），限额分别为 $120/月。",
+        });
+        let tools = vec![
+            ToolDef {
+                name: "insert_assets".into(),
+                description: "write assets".into(),
+                parameters: serde_json::json!({"type":"object"}),
+            },
+            ToolDef {
+                name: "todo_read".into(),
+                description: "read todo".into(),
+                parameters: serde_json::json!({"type":"object"}),
+            },
+        ];
+        let live_steps = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rep = run_agent_loop_with_messages(
+            prov,
+            "sys".into(),
+            vec![Message::user("核实 key 可用性与限额")],
+            tools,
+            ctx,
+            RunOptions {
+                max_turns: 2,
+                timeout: Duration::from_secs(30),
+                session_id: "conv-77-dispatcher".into(),
+                mode: RunMode::InteractiveChat,
+                conversation_id: Some(77),
+                live_steps: Some(live_steps.clone()),
+                ..Default::default()
+            },
+            None,
+            c_rx,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            rep.final_text,
+            "实测结论：4 枚 Key 中 2 枚有效（Tier 2），限额分别为 $120/月。"
+        );
+        assert_eq!(rep.tool_traces.len(), 2);
+
+        let flags = seen_tools_empty.lock().unwrap();
+        assert_eq!(*flags, vec![false, false, true]);
+
+        let prompts = seen_prompts.lock().unwrap();
+        assert!(prompts.iter().all(|p| !p.contains("写回探索图") && !p.contains("预算收尾轮")));
+        assert!(prompts.last().unwrap().contains("最终结论收口"));
+
+        let mut phases = Vec::new();
+        while let Ok(ev) = ev_rx.try_recv() {
+            if let ServerEvent::ConversationStep {
+                conversation_id,
+                phase,
+                ..
+            } = ev
+            {
+                assert_eq!(conversation_id, 77);
+                phases.push(phase);
+            }
+        }
+        assert!(phases.contains(&"tool_start".to_string()));
+        assert!(phases.contains(&"tool_done".to_string()));
+        assert!(phases.contains(&"synthesizing".to_string()));
+
+        let snap_phases: Vec<String> = live_steps
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.phase.clone())
+            .collect();
+        assert!(snap_phases.contains(&"tool_done".to_string()));
+        assert!(snap_phases.contains(&"synthesizing".to_string()));
+        assert!(!snap_phases.contains(&"tool_start".to_string()));
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn interactive_chat_synthesizes_result_on_hard_loop_abort() {
+        let dir = std::env::temp_dir().join(format!(
+            "sg_interactive_loop_abort_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(Storage::open(&dir, 4, 4).unwrap());
+        let guard = Arc::new(GuardEngine::new(storage.clone(), None).unwrap());
+        let procs = Arc::new(crate::process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(crate::shell::ShellManager::with_processes(procs.clone()));
+        let (_c_tx, c_rx) = watch::channel(false);
+        let ctx = Arc::new(ToolContext {
+            storage: storage.clone(),
+            guard,
+            shells,
+            processes: procs,
+            http_client: reqwest::Client::new(),
+            task_id: 0,
+            owner_node_id: None,
+            worker_name: "dispatcher".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: Mutex::new(RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
+            cancel_rx: c_rx.clone(),
+        });
+
+        let seen_tools_empty = Arc::new(Mutex::new(Vec::new()));
+        let seen_prompts = Arc::new(Mutex::new(Vec::new()));
+        let prov: DynProvider = Arc::new(InteractiveMockProvider {
+            seen_tools_empty: seen_tools_empty.clone(),
+            seen_prompts: seen_prompts.clone(),
+            turn: Arc::new(Mutex::new(0)),
+            fixed_reply: "已停止重复探测，结论：仅首次查询结果为有效凭证。",
+        });
+        let tools = vec![ToolDef {
+            name: "todo_read".into(),
+            description: "read todo".into(),
+            parameters: serde_json::json!({"type":"object"}),
+        }];
+
+        let rep = run_agent_loop_with_messages(
+            prov,
+            "sys".into(),
+            vec![Message::user("检查目标")],
+            tools,
+            ctx,
+            RunOptions {
+                max_turns: 8,
+                timeout: Duration::from_secs(30),
+                session_id: "conv-88-dispatcher".into(),
+                mode: RunMode::InteractiveChat,
+                conversation_id: Some(88),
+                ..Default::default()
+            },
+            None,
+            c_rx,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            rep.final_text,
+            "已停止重复探测，结论：仅首次查询结果为有效凭证。"
+        );
+        let flags = seen_tools_empty.lock().unwrap();
+        assert!(flags.last().copied().unwrap_or(false));
+        assert!(flags.len() < 8);
+        let prompts = seen_prompts.lock().unwrap();
+        assert!(prompts.last().unwrap().contains("陷入重复循环"));
 
         drop(storage);
         let _ = std::fs::remove_dir_all(&dir);

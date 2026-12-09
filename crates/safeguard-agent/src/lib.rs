@@ -513,6 +513,9 @@ mod tests {
             token_opt: None,
             token_stats: None,
             verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
             cancel_rx: c_rx,
         });
         let (msg, is_err) = tools::execute_tool(
@@ -737,6 +740,9 @@ mod tests {
             token_opt: None,
             token_stats: None,
             verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
             cancel_rx: c_rx.clone(),
         });
 
@@ -838,6 +844,9 @@ mod tests {
             token_opt: None,
             token_stats: None,
             verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
             cancel_rx,
         })
     }
@@ -1244,6 +1253,9 @@ mod tests {
             token_opt: None,
             token_stats: None,
             verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
             cancel_rx: c_rx,
         });
         let (out, err) =
@@ -1633,6 +1645,9 @@ mod tests {
             token_opt: None,
             token_stats: None,
             verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
             cancel_rx: cancel_rx.clone(),
         });
         let prov: DynProvider = Arc::new(SneakyToolLlm {
@@ -1699,6 +1714,9 @@ mod tests {
             token_opt: None,
             token_stats: None,
             verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
             cancel_rx,
         });
         let (out, is_err) = tools::execute_tool(
@@ -1731,6 +1749,291 @@ mod tests {
         assert!(ctx.shells.read(task2.id, &sid, 10).await.is_err());
         assert!(ctx.shells.close(task2.id, &sid).await.is_err());
         assert!(ctx.shells.close(task1.id, &sid).await.is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn multi_agent_delegate_and_parallel_respect_depth_and_stream_handoff_steps() {
+        let dir = temp_dir("multi_agent_delegate");
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+        let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel(128);
+        let engine = Arc::new(ExplorationEngine::new(
+            st.clone(),
+            guard.clone(),
+            dir.clone(),
+            dir.join("skills"),
+            Some(ev_tx.clone()),
+        ));
+        engine.bind_weak();
+
+        struct MockMultiAgentLlm {
+            seen_user_snaps: std::sync::Mutex<Vec<String>>,
+            seen_systems: std::sync::Mutex<Vec<String>>,
+        }
+        impl LlmProvider for MockMultiAgentLlm {
+            fn complete<'a>(&'a self, req: &'a LlmRequest) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    self.seen_systems.lock().unwrap().push(req.system.clone());
+                    let last_txt = req.messages.last().map(|m| m.text()).unwrap_or_default();
+                    self.seen_user_snaps.lock().unwrap().push(last_txt);
+
+                    if req.system.contains("漏洞复测专家") {
+                        return Ok(LlmResponse {
+                            message: Message::assistant_text("retester 实测完成：Key 有效 (Tier 2)。"),
+                            usage: Usage::default(),
+                            stop_reason: "stop".into(),
+                        });
+                    }
+                    if req.system.contains("人话简报官") {
+                        return Ok(LlmResponse {
+                            message: Message::assistant_text("reporter 简报：高危凭据可直接使用。"),
+                            usage: Usage::default(),
+                            stop_reason: "stop".into(),
+                        });
+                    }
+                    Ok(LlmResponse {
+                        message: Message::assistant_text("dispatcher 已整合协作专家结果。"),
+                        usage: Usage::default(),
+                        stop_reason: "stop".into(),
+                    })
+                })
+            }
+        }
+
+        let llm_impl = Arc::new(MockMultiAgentLlm {
+            seen_user_snaps: std::sync::Mutex::new(Vec::new()),
+            seen_systems: std::sync::Mutex::new(Vec::new()),
+        });
+        let prov: DynProvider = llm_impl.clone();
+        engine.set_provider(Some(prov));
+
+        // 1. Self-delegation and max-depth guards
+        let (_c_tx, c_rx) = tokio::sync::watch::channel(false);
+        let self_err = engine
+            .delegate_to_agent(tools::DelegateAgentReq {
+                target_agent_key: "dispatcher".into(),
+                caller_worker: "dispatcher".into(),
+                task_prompt: "self".into(),
+                extra_context: String::new(),
+                finding_ids: Vec::new(),
+                task_id: 0,
+                conversation_id: None,
+                live_steps: None,
+                delegation_depth: 0,
+                max_turns_override: None,
+                cancel_rx: c_rx.clone(),
+            })
+            .await
+            .unwrap_err();
+        assert!(self_err.contains("不能委派给自己"));
+
+        let depth_err = engine
+            .delegate_to_agent(tools::DelegateAgentReq {
+                target_agent_key: "retester".into(),
+                caller_worker: "worker".into(),
+                task_prompt: "too deep".into(),
+                extra_context: String::new(),
+                finding_ids: Vec::new(),
+                task_id: 0,
+                conversation_id: None,
+                live_steps: None,
+                delegation_depth: 2,
+                max_turns_override: None,
+                cancel_rx: c_rx.clone(),
+            })
+            .await
+            .unwrap_err();
+        assert!(depth_err.contains("嵌套深度"));
+
+        // 2. Sequential delegate_agent and parallel delegate_parallel via ToolContext
+        let live_steps = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let procs = Arc::new(process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(shell::ShellManager::with_processes(procs.clone()));
+        let parent_ctx = Arc::new(tools::ToolContext {
+            storage: st.clone(),
+            guard: guard.clone(),
+            shells,
+            processes: procs,
+            http_client: reqwest::Client::new(),
+            task_id: 0,
+            owner_node_id: None,
+            worker_name: "dispatcher".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(std::sync::Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: Some(ev_tx),
+            counters: std::sync::Mutex::new(tools::RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: Some(engine.clone()),
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            verifier: None,
+            conversation_id: Some(901),
+            live_steps: Some(live_steps.clone()),
+            delegation_depth: 0,
+            cancel_rx: c_rx.clone(),
+        });
+
+        let (del_out, del_err) = tools::execute_tool(
+            &parent_ctx,
+            "delegate_agent",
+            &json!({
+                "agent_key": "retester",
+                "task": "核实 API Key 实际可用性与限额"
+            }),
+        )
+        .await;
+        assert!(!del_err, "delegate_agent failed: {del_out}");
+        assert!(del_out.contains("retester"));
+        assert!(del_out.contains("Tier 2"));
+
+        let (par_out, par_err) = tools::execute_tool(
+            &parent_ctx,
+            "delegate_parallel",
+            &json!({
+                "tasks": [
+                    { "agent_key": "retester", "task": "分支1" },
+                    { "agent_key": "reporter", "task": "分支2" },
+                    { "agent_key": "unknown_specialist", "task": "分支3" }
+                ]
+            }),
+        )
+        .await;
+        assert!(!par_err, "delegate_parallel failed: {par_out}");
+        let par_json: serde_json::Value = serde_json::from_str(&par_out).unwrap();
+        assert_eq!(par_json["total"], 3);
+        assert_eq!(par_json["succeeded"], 2);
+
+        let mut handoff_starts = 0usize;
+        let mut handoff_dones = 0usize;
+        while let Ok(ev) = ev_rx.try_recv() {
+            if let safeguard_core::exploration::ServerEvent::ConversationStep {
+                conversation_id,
+                phase,
+                ..
+            } = ev
+                && conversation_id == 901
+            {
+                if phase == "handoff_start" {
+                    handoff_starts += 1;
+                } else if phase == "handoff_done" {
+                    handoff_dones += 1;
+                }
+            }
+        }
+        assert!(handoff_starts >= 3, "expected handoff_start events, got {handoff_starts}");
+        assert!(handoff_dones >= 2, "expected handoff_done events, got {handoff_dones}");
+        assert!(live_steps.lock().unwrap().iter().any(|s| s.phase == "handoff_done"));
+
+        // 3. @agent mention detection ignores emails (foo@worker.com) while detecting @retester
+        let conv = st
+            .create_conversation_with_findings("联动测试", None, None, "dispatcher", &[])
+            .unwrap();
+        let msg = st
+            .append_conversation_message(
+                conv.id,
+                "user",
+                "邮箱 foo@worker.com 不要识别，让 @retester 验证一下。",
+            )
+            .unwrap();
+        let (reply, _) = engine
+            .chat_with_agent_with_control("dispatcher", conv.id, None, None, &[msg], c_rx, None)
+            .await
+            .unwrap();
+        assert!(reply.contains("整合协作专家结果"));
+        let snaps = llm_impl.seen_user_snaps.lock().unwrap();
+        let last_snap = snaps.last().unwrap();
+        assert!(last_snap.contains("【用户点名协作指令】"));
+        assert!(last_snap.contains("`@retester`"));
+        assert!(!last_snap.contains("`@worker`"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn spawn_intent_validates_and_attaches_specialist_agent_key() {
+        let dir = temp_dir("spawn_intent_agent_routing");
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let guard = Arc::new(GuardEngine::new(st.clone(), None).unwrap());
+        let task = st
+            .create_task("RouteTest", "Test specialist intent assignment", "", 1, &[])
+            .unwrap();
+        let procs = Arc::new(process::ProcessSupervisor::new_fallback());
+        let shells = Arc::new(shell::ShellManager::with_processes(procs.clone()));
+        let (_c_tx, c_rx) = tokio::sync::watch::channel(false);
+        let planner_ctx = Arc::new(tools::ToolContext {
+            storage: st.clone(),
+            guard,
+            shells,
+            processes: procs,
+            http_client: reqwest::Client::new(),
+            task_id: task.id,
+            owner_node_id: None,
+            worker_name: "planner".into(),
+            data_dir: dir.clone(),
+            proxy_addr: None,
+            ca_pem_path: None,
+            skill_dir: dir.join("skills"),
+            todolist: Arc::new(std::sync::Mutex::new(Vec::new())),
+            planner_wake: Arc::new(tokio::sync::Notify::new()),
+            enrich_tx: None,
+            events: None,
+            counters: std::sync::Mutex::new(tools::RunCounters::default()),
+            retest_id: None,
+            engine_ctrl: None,
+            read_cache: None,
+            token_opt: None,
+            token_stats: None,
+            verifier: None,
+            conversation_id: None,
+            live_steps: None,
+            delegation_depth: 0,
+            cancel_rx: c_rx,
+        });
+
+        let (ok_out, ok_err) = tools::execute_tool(
+            &planner_ctx,
+            "spawn_intent",
+            &json!({ "summary": "独立复测 API Key", "agent_key": "retester" }),
+        )
+        .await;
+        assert!(!ok_err, "spawn_intent failed: {ok_out}");
+        let ok_json: serde_json::Value = serde_json::from_str(&ok_out).unwrap();
+        assert_eq!(ok_json["assigned_agent"], "retester");
+        let ov = st.graph_overview(task.id).unwrap();
+        let node1 = ov
+            .intents
+            .iter()
+            .find(|n| n.id == ok_json["intent_id"].as_i64().unwrap())
+            .unwrap();
+        assert_eq!(node1.payload["agent_key"], "retester");
+
+        let (fb_out, fb_err) = tools::execute_tool(
+            &planner_ctx,
+            "spawn_intent",
+            &json!({ "summary": "未知专家探测", "agent_key": "no_such_agent" }),
+        )
+        .await;
+        assert!(!fb_err, "spawn_intent fallback failed: {fb_out}");
+        let fb_json: serde_json::Value = serde_json::from_str(&fb_out).unwrap();
+        assert!(fb_json.get("assigned_agent").is_none());
+        assert!(fb_json["note"].as_str().unwrap().contains("no_such_agent"));
+        let ov2 = st.graph_overview(task.id).unwrap();
+        let node2 = ov2
+            .intents
+            .iter()
+            .find(|n| n.id == fb_json["intent_id"].as_i64().unwrap())
+            .unwrap();
+        assert!(node2.payload.get("agent_key").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

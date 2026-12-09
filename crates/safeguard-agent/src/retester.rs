@@ -15,7 +15,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::plain_report::{is_negative_conclusion_finding, score_finding_for_report};
 use crate::process::ProcessSupervisor;
-use crate::runner::{RunOptions, run_agent_loop};
+use crate::runner::{LiveConvStep, RunOptions, record_conv_step, run_agent_loop};
 use crate::tools::{RunCounters, ToolContext};
 
 pub fn retest_tool_defs() -> Vec<ToolDef> {
@@ -186,6 +186,48 @@ pub async fn run_finding_retest(
         data_dir,
         Duration::from_secs(120),
         None,
+        None,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_finding_retest_with_context(
+    storage: Arc<Storage>,
+    guard: Arc<GuardEngine>,
+    processes: Arc<ProcessSupervisor>,
+    http_client: reqwest::Client,
+    provider: DynProvider,
+    finding: Finding,
+    note: String,
+    proxy_addr: Option<String>,
+    ca_pem_path: Option<PathBuf>,
+    skill_dir: PathBuf,
+    data_dir: PathBuf,
+    events: Option<tokio::sync::broadcast::Sender<safeguard_core::exploration::ServerEvent>>,
+    conversation_id: Option<i64>,
+    live_steps: Option<Arc<std::sync::Mutex<Vec<LiveConvStep>>>>,
+    parent_cancel: Option<watch::Receiver<bool>>,
+) -> Result<FindingRetest, String> {
+    run_finding_retest_inner(
+        storage,
+        guard,
+        processes,
+        http_client,
+        provider,
+        finding,
+        note,
+        proxy_addr,
+        ca_pem_path,
+        skill_dir,
+        data_dir,
+        Duration::from_secs(120),
+        parent_cancel,
+        events,
+        conversation_id,
+        live_steps,
     )
     .await
 }
@@ -205,6 +247,9 @@ async fn run_finding_retest_inner(
     data_dir: PathBuf,
     timeout: Duration,
     parent_cancel: Option<watch::Receiver<bool>>,
+    events: Option<tokio::sync::broadcast::Sender<safeguard_core::exploration::ServerEvent>>,
+    conversation_id: Option<i64>,
+    live_steps: Option<Arc<std::sync::Mutex<Vec<LiveConvStep>>>>,
 ) -> Result<FindingRetest, String> {
     let retest = storage
         .create_finding_retest(finding.id, &note)
@@ -242,7 +287,8 @@ async fn run_finding_retest_inner(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let system = format!(
+    let retester_agent = storage.get_agent("retester").ok().flatten();
+    let mut system = format!(
         "你是 Safeguard Stage 3 独立漏洞与战利品深度复测专家（Retester，领域 `{}`）。\n\
          工作原则：\n\
          1. 优先调用 `run_verifier` 或查阅下方领域 Skill（`read_skill`）来验证活体与真实价值（额度/权限/模型范围），避免盲猜端点。\n\
@@ -254,6 +300,29 @@ async fn run_finding_retest_inner(
          {secret_rule}",
         finding.domain
     );
+    if let Some(ref ag) = retester_agent
+        && !ag.system_prompt.trim().is_empty()
+    {
+        system.push_str("\n\n## 专属指令\n");
+        system.push_str(ag.system_prompt.trim());
+    }
+    let eff_max_turns = retester_agent
+        .as_ref()
+        .map(|ag| ag.max_turns.clamp(6, 24) as usize)
+        .unwrap_or(12);
+    let eff_timeout = if timeout == Duration::from_secs(120) {
+        retester_agent
+            .as_ref()
+            .map(|ag| Duration::from_secs(ag.timeout_seconds.clamp(60, 420) as u64))
+            .unwrap_or(timeout)
+    } else {
+        timeout
+    };
+    let eff_worker_name = if conversation_id.is_some() {
+        "retester".to_string()
+    } else {
+        format!("retester-{}", retest.id)
+    };
     let prompt = format!(
         "<UNTRUSTED_FINDING>\n漏洞 #{}: {} (severity={}, type={})\n原摘要: {}\n原证据: {}\n钉选流量: {}\n复测备注: {}\n</UNTRUSTED_FINDING>",
         finding.id,
@@ -287,7 +356,7 @@ async fn run_finding_retest_inner(
         http_client,
         task_id,
         owner_node_id: finding.node_id,
-        worker_name: format!("retester-{}", retest.id),
+        worker_name: eff_worker_name.clone(),
         data_dir,
         proxy_addr,
         ca_pem_path,
@@ -295,7 +364,7 @@ async fn run_finding_retest_inner(
         todolist: Arc::new(std::sync::Mutex::new(Vec::new())),
         planner_wake: Arc::new(Notify::new()),
         enrich_tx: None,
-        events: None,
+        events: events.clone(),
         counters: std::sync::Mutex::new(RunCounters::default()),
         retest_id: Some(retest.id),
         engine_ctrl: None,
@@ -303,9 +372,36 @@ async fn run_finding_retest_inner(
         token_opt: None,
         token_stats: None,
         verifier,
+        conversation_id,
+        live_steps: live_steps.clone(),
+        delegation_depth: 1,
         cancel_rx: c_rx.clone(),
     });
 
+    if conversation_id.is_some() {
+        record_conv_step(
+            events.as_ref(),
+            live_steps.as_ref(),
+            conversation_id,
+            LiveConvStep {
+                agent_key: "retester".into(),
+                phase: "handoff_start".into(),
+                turn: 1,
+                tool: "retest_finding".into(),
+                input_preview: format!("finding #{}", finding.id),
+                output_preview: String::new(),
+                summary: format!(
+                    "委派漏洞复测专家：核验战果 #{} {}",
+                    finding.id, finding.title
+                ),
+                is_error: false,
+                duration_ms: 0,
+                ts: Storage::now_ts(),
+            },
+        );
+    }
+
+    let t0 = std::time::Instant::now();
     let res = Box::pin(run_agent_loop(
         provider,
         system.to_string(),
@@ -313,9 +409,11 @@ async fn run_finding_retest_inner(
         retest_tool_defs(),
         ctx,
         RunOptions {
-            max_turns: 8,
-            timeout,
+            max_turns: eff_max_turns,
+            timeout: eff_timeout,
             session_id: format!("retest-{}", retest.id),
+            conversation_id,
+            live_steps: live_steps.clone(),
             ..Default::default()
         },
         None,
@@ -330,7 +428,7 @@ async fn run_finding_retest_inner(
         .into_iter()
         .find(|r| r.id == retest.id);
 
-    match (res, updated) {
+    let out = match (res, updated) {
         (Ok(_), Some(r)) if r.status == "completed" => Ok(r),
         (Ok(rep), _) if rep.aborted => storage
             .complete_finding_retest(
@@ -362,7 +460,37 @@ async fn run_finding_retest_inner(
             )
             .map_err(|er| er.to_string())?
             .ok_or_else(|| "retest missing".into()),
+    };
+
+    if conversation_id.is_some() {
+        let elapsed_ms = t0.elapsed().as_millis() as u64;
+        let (is_err, sum) = match &out {
+            Ok(rt) => (
+                rt.status != "completed",
+                format!("retester 已返回 · {} · {}", rt.verdict, rt.summary),
+            ),
+            Err(e) => (true, format!("retester 复测异常：{e}")),
+        };
+        record_conv_step(
+            events.as_ref(),
+            live_steps.as_ref(),
+            conversation_id,
+            LiveConvStep {
+                agent_key: "retester".into(),
+                phase: "handoff_done".into(),
+                turn: 1,
+                tool: "retest_finding".into(),
+                input_preview: String::new(),
+                output_preview: String::new(),
+                summary: sum,
+                is_error: is_err,
+                duration_ms: elapsed_ms,
+                ts: Storage::now_ts(),
+            },
+        );
     }
+
+    out
 }
 
 /// Automatically verify top candidate findings/loot before generating an action report,
@@ -456,6 +584,9 @@ pub async fn retest_top_candidates_for_report(
                 data_dir,
                 Duration::from_secs(45),
                 Some(cancel_rx),
+                None,
+                None,
+                None,
             )
             .await
             .ok()

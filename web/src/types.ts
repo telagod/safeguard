@@ -328,6 +328,35 @@ export interface ToolTraceEntry {
   duration_ms: number;
 }
 
+export interface LiveConvStep {
+  agent_key?: string;
+  phase:
+    | "thinking"
+    | "thought"
+    | "tool_start"
+    | "tool_done"
+    | "synthesizing"
+    | "handoff_start"
+    | "handoff_done"
+    | string;
+  turn: number;
+  tool: string;
+  input_preview: string;
+  output_preview: string;
+  summary: string;
+  is_error: boolean;
+  duration_ms: number;
+  ts: number;
+}
+
+export interface ActiveConversationRun {
+  conversation_id: number;
+  agent_key: string;
+  started_at: number;
+  user_content: string;
+  steps: LiveConvStep[];
+}
+
 export interface Conversation {
   id: number;
   title: string;

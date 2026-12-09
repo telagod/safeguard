@@ -5,7 +5,7 @@ import {
   extractValuationChips,
 } from "../lib/findingTaxonomy";
 import { ScoredAsset } from "../lib/priority";
-import { useCommandStore } from "../stores/commandStore";
+import { ConvSendingMeta, useCommandStore } from "../stores/commandStore";
 import {
   ActionReport,
   AgentRecord,
@@ -68,6 +68,7 @@ export const MissionTimeline = memo(function MissionTimeline({
   onCopyPlain,
   sendingOrContinuing,
   sendingMeta = null,
+  onStopConversation,
   boundFindings = [],
   onStartFindingChat,
   onRemoveBoundFinding,
@@ -108,7 +109,8 @@ export const MissionTimeline = memo(function MissionTimeline({
   copiedSecretKey: string | null;
   onCopyPlain: (key: string, text: string) => void;
   sendingOrContinuing: boolean;
-  sendingMeta?: { startedAt: number; userContent: string } | null;
+  sendingMeta?: ConvSendingMeta | null;
+  onStopConversation?: () => void;
   boundFindings?: Finding[];
   onStartFindingChat?: (findings: Finding[]) => void;
   onRemoveBoundFinding?: (findingId: number) => void;
@@ -265,6 +267,9 @@ export const MissionTimeline = memo(function MissionTimeline({
       ? filteredStreamActivities.length
       : timelineBlocks.length;
 
+  const prevStepCountRef = useRef(0);
+  const liveStepCount = sendingMeta?.steps?.length ?? 0;
+
   useEffect(() => {
     const prev = prevSignalCountRef.current;
     prevSignalCountRef.current = signalCount;
@@ -276,6 +281,18 @@ export const MissionTimeline = memo(function MissionTimeline({
       }
     }
   }, [signalCount, feedTab]);
+
+  useEffect(() => {
+    const prev = prevStepCountRef.current;
+    prevStepCountRef.current = liveStepCount;
+    if (
+      liveStepCount > prev &&
+      isNearBottomRef.current &&
+      (feedTab === "all" || feedTab === "chat")
+    ) {
+      bottomSentinelRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [liveStepCount, feedTab]);
 
   const displayedBlocks = useMemo(() => {
     if (feedTab === "chat") {
@@ -509,6 +526,8 @@ export const MissionTimeline = memo(function MissionTimeline({
               agent={currentChatAgent}
               agentFallbackName={currentChatAgentKey}
               startedAt={sendingMeta?.startedAt ?? null}
+              sendingMeta={sendingMeta}
+              onStop={sendingMeta ? onStopConversation : undefined}
             />
           )}
 

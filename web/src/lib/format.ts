@@ -24,6 +24,25 @@ export function formatNumber(n: number): string {
   return String(n);
 }
 
+export function formatDurationMs(ms: number): string {
+  const safe = Math.max(0, Math.round(ms || 0));
+  if (safe < 1000) return `${safe}ms`;
+  const totalSec = safe / 1000;
+  if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = Math.round(totalSec % 60);
+  if (secs === 60) return `${mins + 1}m 0s`;
+  return `${mins}m ${secs}s`;
+}
+
+export function formatElapsedSec(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec || 0));
+  if (safe < 60) return `${safe}s`;
+  const mins = Math.floor(safe / 60);
+  const rem = safe % 60;
+  return `${mins}m ${String(rem).padStart(2, "0")}s`;
+}
+
 export function formatBytes(bytes: number): string {
   if (!bytes) return "0 B";
   const units = ["B", "KiB", "MiB", "GiB"];
@@ -242,6 +261,22 @@ const TOOL_LABEL_ZH: Record<string, string> = {
   submit_retest_verdict: "提交复测结论",
   dispatch_task: "派发任务",
   list_tasks: "查看任务",
+  continue_task: "唤醒续跑任务",
+  control_task: "任务启停控制",
+  list_agents: "查看 Agent 列表",
+  save_skill: "更新 Skill 手册",
+  list_reports: "查看简报列表",
+  generate_action_report: "生成行动简报",
+  analyze_evolution: "进化诊断分析",
+  propose_evolution: "提交进化提案",
+  list_companies: "查看企业范围",
+  add_company_scope: "添加企业范围",
+  add_task_scope: "追加任务范围",
+  list_running_workers: "查看活跃 Worker",
+  steer_worker: "纠偏 Worker",
+  kill_worker: "终止 Worker",
+  delegate_agent: "联动专家",
+  delegate_parallel: "并行联动专家",
 };
 
 export function toolDisplayLabel(tool?: string, kind?: string): string {
@@ -389,7 +424,7 @@ function summarizeStructuredPayload(
     }
   }
 
-  // 5. Stage 2 Verifier
+  // 5. Stage 2 Verifier & Agent Collaboration
   if (tool === "run_verifier") {
     const obj = parsed as Record<string, unknown> | null;
     if (obj) {
@@ -398,6 +433,55 @@ function summarizeStructuredPayload(
       const tier = String(obj.value_tier || "");
       const sum = String(obj.summary || "");
       return `${vid} → ${lv}${tier ? ` ${tier}` : ""}${sum ? ` · ${sum.slice(0, 80)}` : ""}`;
+    }
+  }
+  if (tool === "delegate_agent") {
+    const outObj = parsed as Record<string, unknown> | null;
+    const inObj = callParsed as Record<string, unknown> | null;
+    if (outObj && (outObj.agent_name || outObj.agent_key)) {
+      const who = String(outObj.agent_name || outObj.agent_key);
+      const callsN = Number(outObj.tool_calls_count || 0);
+      const sum = String(outObj.summary || "").replace(/\s+/g, " ").trim();
+      return `${who}${callsN > 0 ? ` · ${callsN} 步` : ""}${sum ? ` · ${sum.slice(0, 90)}` : ""}`;
+    }
+    if (inObj && (inObj.agent_key || inObj.task)) {
+      const ak = String(inObj.agent_key || "专家");
+      const taskTxt = String(inObj.task || "").replace(/\s+/g, " ").trim();
+      return `@${ak}${taskTxt ? ` · ${taskTxt.slice(0, 95)}` : ""}`;
+    }
+  }
+  if (tool === "delegate_parallel") {
+    const outObj = parsed as Record<string, unknown> | null;
+    const inObj = callParsed as Record<string, unknown> | null;
+    if (outObj && Array.isArray(outObj.results)) {
+      const total = Number(outObj.total || outObj.results.length);
+      const okN = Number(outObj.succeeded || 0);
+      const names = Array.from(
+        new Set(
+          outObj.results
+            .map((r) =>
+              r && typeof r === "object"
+                ? String((r as Record<string, unknown>).agent_key || "")
+                : ""
+            )
+            .filter(Boolean)
+        )
+      ).join("、");
+      return `并行联动 ${total} 位专家${names ? `（${names}）` : ""} · ${okN}/${total} 成功`;
+    }
+    if (inObj && Array.isArray(inObj.tasks)) {
+      const names = Array.from(
+        new Set(
+          inObj.tasks
+            .map((t) =>
+              t && typeof t === "object"
+                ? String((t as Record<string, unknown>).agent_key || "")
+                : ""
+            )
+            .filter(Boolean)
+        )
+      ).join("、");
+      return `并行委派 ${inObj.tasks.length} 项子任务${names ? `（${names}）` : ""}`;
     }
   }
 

@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { PeekDrawerState } from "../components/DetailPeekDrawer";
 import { ComposerContextRef, MissionFeedTab } from "../components/MissionTimeline";
 import { SteerTargetInfo } from "../components/SwarmPulseStrip";
-import { Conversation } from "../types";
+import { ActiveConversationRun, Conversation, LiveConvStep } from "../types";
 
 export type SidebarThreadFilter = "all" | "running" | "chat" | "task" | "archived";
 export type ComposerSendMode = "chat" | "continue";
@@ -11,6 +11,12 @@ export type MissionAllViewMode = "lanes" | "timeline";
 export interface ConvSendingMeta {
   startedAt: number;
   userContent: string;
+  agentKey?: string;
+  phase?: string;
+  turn?: number;
+  steps: LiveConvStep[];
+  stopping?: boolean;
+  pendingPost?: boolean;
 }
 
 export interface LiveTaskTicker {
@@ -68,6 +74,9 @@ interface CommandState {
   setWorkerFilter: (w: string) => void;
   setLiveStreamPaused: (v: boolean | ((p: boolean) => boolean)) => void;
   setConvSending: (convId: number, meta: ConvSendingMeta | null) => void;
+  appendConvStep: (convId: number, step: LiveConvStep, agentKey?: string) => void;
+  hydrateConvRun: (convId: number, run: ActiveConversationRun | null) => void;
+  setConvStopping: (convId: number, stopping: boolean) => void;
   mergeLiveTickers: (incoming: Record<number, LiveTaskTicker>) => void;
   pruneLiveTicker: (tid: number) => void;
   bumpScroll: () => void;
@@ -139,11 +148,120 @@ export const useCommandStore = create<CommandState>((set) => ({
     set((s) => {
       const next = { ...s.sendingByConv };
       if (meta === null) {
+        if (!(convId in next)) return s;
         delete next[convId];
       } else {
-        next[convId] = meta;
+        next[convId] = {
+          ...meta,
+          steps: meta.steps ?? [],
+        };
       }
       return { sendingByConv: next };
+    }),
+  appendConvStep: (convId, step, agentKey) =>
+    set((s) => {
+      const cur: ConvSendingMeta = s.sendingByConv[convId] ?? {
+        startedAt: Date.now(),
+        userContent: "",
+        agentKey,
+        steps: [],
+      };
+      let nextSteps = cur.steps;
+      if (step.phase && step.phase !== "thinking") {
+        nextSteps = [...cur.steps];
+        if (step.phase === "tool_done") {
+          let matchIdx = -1;
+          for (let i = nextSteps.length - 1; i >= 0; i--) {
+            if (
+              nextSteps[i].phase === "tool_start" &&
+              nextSteps[i].tool === step.tool &&
+              nextSteps[i].turn === step.turn &&
+              (nextSteps[i].agent_key || "") === (step.agent_key || "")
+            ) {
+              matchIdx = i;
+              break;
+            }
+          }
+          if (matchIdx >= 0) {
+            nextSteps[matchIdx] = step;
+          } else {
+            nextSteps.push(step);
+          }
+        } else {
+          const prevLast = nextSteps[nextSteps.length - 1];
+          const isDup =
+            prevLast &&
+            (prevLast.agent_key || "") === (step.agent_key || "") &&
+            prevLast.phase === step.phase &&
+            prevLast.turn === step.turn &&
+            prevLast.tool === step.tool &&
+            prevLast.summary === step.summary &&
+            prevLast.input_preview === step.input_preview;
+          if (!isDup) {
+            nextSteps.push(step);
+          }
+        }
+        if (nextSteps.length > 120) {
+          nextSteps = nextSteps.slice(-120);
+        }
+      }
+      return {
+        sendingByConv: {
+          ...s.sendingByConv,
+          [convId]: {
+            ...cur,
+            agentKey: agentKey || cur.agentKey,
+            phase: step.phase || cur.phase,
+            turn: step.turn || cur.turn,
+            steps: nextSteps,
+          },
+        },
+      };
+    }),
+  hydrateConvRun: (convId, run) =>
+    set((s) => {
+      const existing = s.sendingByConv[convId];
+      if (!run) {
+        if (!existing || existing.pendingPost) return s;
+        const next = { ...s.sendingByConv };
+        delete next[convId];
+        return { sendingByConv: next };
+      }
+      const startedAt =
+        run.started_at < 1e12 ? run.started_at * 1000 : run.started_at;
+      const runSteps = Array.isArray(run.steps) ? run.steps : [];
+      const keepExistingSteps =
+        existing &&
+        existing.steps.length > runSteps.length &&
+        Math.abs(existing.startedAt - startedAt) < 10_000;
+      const mergedSteps = keepExistingSteps ? existing.steps : runSteps;
+      const lastStep = mergedSteps[mergedSteps.length - 1];
+      return {
+        sendingByConv: {
+          ...s.sendingByConv,
+          [convId]: {
+            startedAt,
+            userContent: run.user_content || existing?.userContent || "",
+            agentKey: run.agent_key || existing?.agentKey,
+            phase: lastStep?.phase || existing?.phase || "thinking",
+            turn: lastStep?.turn || existing?.turn || 1,
+            steps: mergedSteps,
+            stopping: existing?.stopping,
+            pendingPost: false,
+          },
+        },
+      };
+    }),
+  setConvStopping: (convId, stopping) =>
+    set((s) => {
+      const cur = s.sendingByConv[convId];
+      if (!cur) return s;
+      return {
+        sendingByConv: {
+          ...s.sendingByConv,
+          [convId]: { ...cur, stopping },
+        },
+      };
     }),
   mergeLiveTickers: (incoming) =>
     set((s) => ({

@@ -8,10 +8,12 @@ import { qk, queryClient } from "../lib/queryClient";
 import { LiveTaskTicker, useCommandStore } from "../stores/commandStore";
 import {
   ActionReport,
+  ActiveConversationRun,
   Conversation,
   ConversationMessage,
   ExplorationNodeItem,
   Finding,
+  LiveConvStep,
   Task,
   TaskActivityItem,
   TaskGraphOverview,
@@ -111,10 +113,21 @@ export function useConvMessagesQuery(convId: number | null) {
     enabled: convId !== null,
     staleTime: 15_000,
     queryFn: async ({ signal }) => {
-      const res = await api.get<{ items: ConversationMessage[] }>(
-        `/conversations/${convId}/messages`,
-        signal
-      );
+      const res = await api.get<{
+        items: ConversationMessage[];
+        active_run?: ActiveConversationRun | null;
+      }>(`/conversations/${convId}/messages`, signal);
+      if (convId !== null) {
+        useCommandStore.getState().hydrateConvRun(convId, res.active_run ?? null);
+        if (useCommandStore.getState().sendingByConv[convId]?.pendingPost) {
+          const cached = queryClient.getQueryData<ConversationMessage[]>(
+            qk.convMessages(convId)
+          );
+          if (cached && cached.length > (res.items?.length ?? 0)) {
+            return cached;
+          }
+        }
+      }
       return res.items || [];
     },
   });
@@ -440,6 +453,13 @@ export function useCommandSseSync({
 
       if (evType === "resync") {
         void queryClient.invalidateQueries({ queryKey: qk.tasks });
+        const activeRunIds = Object.keys(useCommandStore.getState().sendingByConv);
+        for (const rawId of activeRunIds) {
+          const cid = Number(rawId);
+          if (cid > 0) {
+            void queryClient.invalidateQueries({ queryKey: qk.convMessages(cid) });
+          }
+        }
         if (curTid) {
           void queryClient.invalidateQueries({ queryKey: qk.taskOverview(curTid) });
           void queryClient.invalidateQueries({ queryKey: qk.taskLoot(curTid) });
@@ -536,12 +556,51 @@ export function useCommandSseSync({
         return;
       }
 
+      if (evType === "conversation_step") {
+        const cid = Number(ev.conversation_id || 0);
+        if (cid > 0) {
+          const agentKey = typeof ev.agent_key === "string" ? ev.agent_key : "";
+          const step: LiveConvStep = {
+            agent_key: agentKey,
+            phase: String(ev.phase || "thinking"),
+            turn: Number(ev.turn || 1),
+            tool: String(ev.tool || ""),
+            input_preview: String(ev.input_preview || ""),
+            output_preview: String(ev.output_preview || ""),
+            summary: String(ev.summary || ""),
+            is_error: Boolean(ev.is_error),
+            duration_ms: Number(ev.duration_ms || 0),
+            ts: Number(ev.ts || Math.floor(Date.now() / 1000)),
+          };
+          useCommandStore
+            .getState()
+            .appendConvStep(cid, step, agentKey || undefined);
+        }
+        return;
+      }
+
+      if (evType === "conversation_error") {
+        const cid = Number(ev.conversation_id || 0);
+        if (cid > 0) {
+          useCommandStore.getState().setConvSending(cid, null);
+          toast.error(String(ev.error || "对话执行失败"));
+          void queryClient.invalidateQueries({ queryKey: qk.convMessages(cid) });
+        }
+        return;
+      }
+
       if (evType === "conversation_reply") {
         const cid = Number(ev.conversation_id || 0);
+        const tid = ev.task_id ? Number(ev.task_id) : null;
         if (cid > 0) {
           useCommandStore.getState().setConvSending(cid, null);
           void queryClient.invalidateQueries({ queryKey: qk.convMessages(cid) });
           void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
+          useCommandStore.getState().bumpScroll();
+        }
+        if (tid) {
+          void queryClient.invalidateQueries({ queryKey: qk.tasks });
+          void refreshTaskActivityIncremental(tid);
         }
         return;
       }

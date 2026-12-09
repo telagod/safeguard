@@ -19,9 +19,10 @@ use safeguard_storage::Storage;
 use safeguard_storage::assets::{BatchUpsertOptions, BatchUpsertReport};
 use safeguard_storage::llm::LlmHealthRow;
 use safeguard_agent::ExplorationEngine;
+use safeguard_agent::runner::LiveConvStep;
 use safeguard_notify::NotifyDispatcher;
 use safeguard_traffic::TrafficProxyHandle;
-use tokio::sync::{Semaphore, broadcast};
+use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::auth::{AUTH_EPOCH_KEY, AUTH_PASS_KEY, generate_random_token, load_or_create_jwt_key};
 use crate::logs::LogHub;
@@ -123,6 +124,42 @@ fn is_loopback_listen_addr(addr: &str) -> bool {
 }
 
 #[derive(Clone)]
+pub struct ActiveConversationRun {
+    pub conversation_id: i64,
+    pub agent_key: String,
+    pub started_at: i64,
+    pub user_content: String,
+    pub steps: Arc<Mutex<Vec<LiveConvStep>>>,
+    pub cancel_tx: watch::Sender<bool>,
+}
+
+impl ActiveConversationRun {
+    pub fn snapshot(&self) -> ActiveConversationRunSnapshot {
+        let steps = self
+            .steps
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        ActiveConversationRunSnapshot {
+            conversation_id: self.conversation_id,
+            agent_key: self.agent_key.clone(),
+            started_at: self.started_at,
+            user_content: self.user_content.clone(),
+            steps,
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct ActiveConversationRunSnapshot {
+    pub conversation_id: i64,
+    pub agent_key: String,
+    pub started_at: i64,
+    pub user_content: String,
+    pub steps: Vec<LiveConvStep>,
+}
+
+#[derive(Clone)]
 pub struct AppState {
     pub cfg: AppConfig,
     pub storage: Arc<Storage>,
@@ -140,6 +177,7 @@ pub struct AppState {
     pub argon2_sem: Arc<Semaphore>,
     pub init_bootstrap_token: Option<String>,
     pub scheduled_job_locks: Arc<DashMap<i64, ()>>,
+    pub conv_runs: Arc<DashMap<i64, ActiveConversationRun>>,
     pub events: broadcast::Sender<ServerEvent>,
     pub summary_cache: Arc<Mutex<Option<(Instant, serde_json::Value)>>>,
     pub sweeper: Arc<FunnelSweeper>,
@@ -261,6 +299,7 @@ impl AppState {
             argon2_sem: Arc::new(Semaphore::new(4)),
             init_bootstrap_token,
             scheduled_job_locks: Arc::new(DashMap::new()),
+            conv_runs: Arc::new(DashMap::new()),
             events,
             summary_cache: Arc::new(Mutex::new(None)),
             sweeper,
@@ -311,6 +350,10 @@ impl AppState {
     pub fn invalidate_summary_cache(&self) {
         let mut g = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
         *g = None;
+    }
+
+    pub fn active_conv_run_snapshot(&self, conv_id: i64) -> Option<ActiveConversationRunSnapshot> {
+        self.conv_runs.get(&conv_id).map(|e| e.value().snapshot())
     }
 
     pub fn attach_proxy_handle(&self, handle: Arc<TrafficProxyHandle>) {

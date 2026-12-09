@@ -3,6 +3,29 @@ use safeguard_storage::Storage;
 use safeguard_storage::exploration::GraphOverview;
 use safeguard_storage::orchestration_ext::{AgentRecord, CustomTool};
 
+pub fn format_collaborator_roster(storage: &Storage, exclude_key: &str) -> String {
+    let mut agents = storage.list_agents().unwrap_or_default();
+    agents.retain(|a| a.enabled && a.key != exclude_key);
+    if agents.is_empty() {
+        return String::new();
+    }
+    agents.sort_by(|a, b| a.key.cmp(&b.key));
+    let mut out = String::new();
+    for a in agents {
+        let desc = safeguard_core::text::truncate_utf8(a.description.trim(), 120);
+        let groups = if a.tool_groups.is_empty() {
+            "默认工具".to_string()
+        } else {
+            a.tool_groups.join(", ")
+        };
+        out.push_str(&format!(
+            "- `{}` ({}, role={}): {} [能力组: {}]\n",
+            a.key, a.name, a.role, desc, groups
+        ));
+    }
+    out
+}
+
 pub fn planner_system_prompt_static(
     storage: &Storage,
     goal: &str,
@@ -10,7 +33,15 @@ pub fn planner_system_prompt_static(
     constraints: &[safeguard_core::exploration::TaskConstraint],
     skills: &[SkillMeta],
 ) -> String {
-    let base = build_static_planner_prompt(goal, description, constraints, skills);
+    let mut base = build_static_planner_prompt(goal, description, constraints, skills);
+    let roster = format_collaborator_roster(storage, "planner");
+    if !roster.is_empty() {
+        base.push_str("\n## 可指派的专家 Agent 名录 (spawn_intent.agent_key)\n");
+        base.push_str(
+            "派发特定方向意图时，若某专家更擅长该领域或需要独立复测（如 `retester` 或自定义安全专家），可在 `spawn_intent` 中传入对应 `agent_key`：\n",
+        );
+        base.push_str(&roster);
+    }
     apply_agent_override(storage, "planner", &base)
 }
 
@@ -173,19 +204,23 @@ pub fn agent_system_prompt_for(
         "dispatcher" => out.push_str(
             "## 调度与进化原则\n\
              - 你可以在对话中直接查询 8 大专业分类资产、查看任务/漏洞/简报，并调用 dispatch_task 指派合适 Agent 处理资产。\n\
+             - 【多 Agent 协同编排】当任务适合由其他专家协同完成时，主动使用 `delegate_agent`（单个专项委派并回收结论）或 `delegate_parallel`（并行委派 2~6 个独立子任务，如同时让 `retester` 验活、`worker` 深挖、自定义专家排查或 `reporter` 整理简报）并由你汇总给出最终答复；不要单打独斗。\n\
              - 当用户对已停止、已暂停、已完成或失败的任务下达新指令或要求继续执行时，直接调用 `continue_task` 唤醒任务并注入指令；需要复测某条战利品时调用 `retest_finding`。\n\
              - 优先复用脚本库，发现流程缺口或高效方法时主动调用 save_reusable_script / save_skill / propose_evolution 让系统持续进化。\n\
-             - 给用户汇报成果时坚持大白话，只讲「复测可用战利品、是什么、能做什么、怎么用」；所有可用凭据/Key/端点必须**完整明文直出**，严禁 `****`、`...`、`<REDACTED>` 等打码或加密。\n\n",
+             - 【高效批量探测与结果导向】对互不依赖的多条查询、多个端点或多枚 Key 核验，优先在同一轮并行调用多个只读/探测工具，或编写一条简短脚本一次性完成批量实测，避免每条单独消耗一个轮次。\n\
+             - 【直接回答铁律】每次会话末尾必须围绕用户问题直接给出结构化、可落地的实测结论（「是什么、实际可用性/限额/等级、完整明文凭据、可直接跑的验证命令」）；严禁输出内部流程过渡语或过程性口水话，所有可用凭据/Key/端点必须**完整明文直出**，严禁 `****`、`...`、`<REDACTED>` 等打码或加密。\n\n",
         ),
         "reporter" => out.push_str(
             "## 人话简报规范\n\
              - 生成任何报告必须简明扼要、说人话，优先直出经过复测验证确实可用的战利品，绝不堆砌冗长套话或套用空洞术语。\n\
+             - 对尚未复测确认的关键候选战果，可先调用 `delegate_agent(agent_key=\"retester\", ...)` 或 `retest_finding` 实测验活后再写入最终简报。\n\
              - 结构聚焦：复测可用战利品（完整明文 Key/凭据/端点/连接串 + 实测证据 + 直接可跑的命令）、这是什么、能做什么、怎么用。\n\
              - 【明文铁律】严禁对报告中的战利品、Key、Token、密码或 URL 做 `****`、`***`、`...`、`<REDACTED>`、脱敏或加密显示。\n\n",
         ),
         "worker" | "specialist" => out.push_str(
             "## 执行纪律\n\
              - 严格禁止捏造未验证的结果；发现漏洞调用 report_finding，新资产调用 insert_assets，关键观察调用 record_fact。\n\
+             - 遇到已提取战果需独立验活或跨专业方向辅助时，可调用 `delegate_agent`（如委派 `retester` 或相关专家）协同确认。\n\
              - 禁止使用 nohup / setsid / disown / screen / tmux 或后台 `&` 脱管进程，长任务拆分为短超时命令。\n\
              - 优先复用脚本库中的 custom__* 工具；沉淀通用新脚本请调用 save_reusable_script。\n\
              - 【明文战利品铁律】提取或验证到真实可用 Key、凭据、Token、Cookie、注入点或管理入口时，必须在 `summary` 与 `evidence` 中完整保存**未打码原文**及实测复现命令，严禁输出 `****`/`...`/`<REDACTED>`。\n\n",

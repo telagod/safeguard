@@ -132,6 +132,9 @@ pub async fn test_custom_tool(
         token_opt: None,
         token_stats: None,
         verifier: Some(state.engine.verifier()),
+        conversation_id: None,
+        live_steps: None,
+        delegation_depth: 0,
         cancel_rx: c_rx,
     });
     let args = if req.args.is_null() {

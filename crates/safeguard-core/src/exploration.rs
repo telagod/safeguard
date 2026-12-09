@@ -469,4 +469,29 @@ pub enum ServerEvent {
         message_id: i64,
         ts: i64,
     },
+    ConversationStep {
+        conversation_id: i64,
+        agent_key: String,
+        phase: String,
+        turn: usize,
+        #[serde(default)]
+        tool: String,
+        #[serde(default)]
+        input_preview: String,
+        #[serde(default)]
+        output_preview: String,
+        #[serde(default)]
+        summary: String,
+        #[serde(default)]
+        is_error: bool,
+        #[serde(default)]
+        duration_ms: u64,
+        ts: i64,
+    },
+    ConversationError {
+        conversation_id: i64,
+        task_id: Option<i64>,
+        error: String,
+        ts: i64,
+    },
 }

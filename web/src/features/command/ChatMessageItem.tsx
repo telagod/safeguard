@@ -1,16 +1,91 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
-  Sparkles,
-  Wrench,
+  GitBranch,
+  Loader2,
+  Square,
+  Terminal,
 } from "lucide-react";
 import { AgentAvatar } from "../../components/AgentAvatar";
 import { MarkdownContent } from "../../components/MarkdownContent";
-import { formatDateTime, summarizeToolTrace } from "../../lib/format";
-import { AgentRecord, ConversationMessage } from "../../types";
+import {
+  extractActivityTargetPreview,
+  formatDateTime,
+  formatDurationMs,
+  formatElapsedSec,
+  summarizeToolTrace,
+  toolDisplayLabel,
+} from "../../lib/format";
+import { ConvSendingMeta } from "../../stores/commandStore";
+import { AgentRecord, ConversationMessage, ToolTraceEntry } from "../../types";
+
+function buildGroupedTraceSummary(traces: ToolTraceEntry[]): string {
+  const counts = new Map<string, number>();
+  for (const tr of traces) {
+    const label = toolDisplayLabel(tr.tool, "tool_result");
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const entries = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  const top = entries.slice(0, 3).map(([label, n]) => (n > 1 ? `${label} ×${n}` : label));
+  return entries.length > 3 ? `${top.join(" · ")} 等` : top.join(" · ");
+}
+
+function extractCollaborators(traces: ToolTraceEntry[]): string[] {
+  const names = new Set<string>();
+  for (const tr of traces) {
+    if (tr.tool === "retest_finding") {
+      names.add("retester");
+      continue;
+    }
+    if (tr.tool === "delegate_agent") {
+      try {
+        const obj = JSON.parse(tr.output_preview || tr.input_preview || "{}") as Record<
+          string,
+          unknown
+        >;
+        const ak = String(obj.agent_key || "").trim();
+        if (ak) names.add(ak);
+      } catch {
+        const m = (tr.input_preview || "").match(/"agent_key"\s*:\s*"([^"]+)"/);
+        if (m?.[1]) names.add(m[1]);
+      }
+      continue;
+    }
+    if (tr.tool === "delegate_parallel") {
+      const src = `${tr.input_preview || ""} ${tr.output_preview || ""}`;
+      const re = /"agent_key"\s*:\s*"([^"]+)"/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(src)) !== null) {
+        if (m[1]) names.add(m[1]);
+      }
+    }
+  }
+  return Array.from(names);
+}
+
+function RawPayloadDrawer({
+  inputPreview,
+  outputPreview,
+}: {
+  inputPreview?: string;
+  outputPreview?: string;
+}) {
+  if (!inputPreview && !outputPreview) return null;
+  return (
+    <div className="ml-5 mt-1 p-2 rounded-lg bg-code text-[#F2EFE9] border border-white/10 font-mono text-[10.5px] space-y-1.5 max-h-48 overflow-y-auto">
+      {inputPreview && (
+        <div className="text-slate-400 break-all">IN: {inputPreview}</div>
+      )}
+      {outputPreview && (
+        <div className="whitespace-pre-wrap break-all">OUT: {outputPreview}</div>
+      )}
+    </div>
+  );
+}
 
 export const ChatMessageItem = memo(function ChatMessageItem({
   message,
@@ -26,8 +101,27 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   copied: boolean;
 }) {
   const [traceOpen, setTraceOpen] = useState(false);
+  const [errorsOnly, setErrorsOnly] = useState(false);
   const [rawTraceIdx, setRawTraceIdx] = useState<Record<number, boolean>>({});
   const isUser = message.role === "user";
+
+  const traces = message.tool_calls || [];
+  const totalMs = useMemo(
+    () => traces.reduce((sum, t) => sum + (t.duration_ms || 0), 0),
+    [traces]
+  );
+  const errorCount = useMemo(
+    () => traces.filter((t) => t.is_error).length,
+    [traces]
+  );
+  const groupedSummary = useMemo(
+    () => (traces.length > 0 ? buildGroupedTraceSummary(traces) : ""),
+    [traces]
+  );
+  const collaborators = useMemo(
+    () => (traces.length > 0 ? extractCollaborators(traces) : []),
+    [traces]
+  );
 
   if (isUser) {
     return (
@@ -42,12 +136,15 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     );
   }
 
-  const traces = message.tool_calls || [];
-  const totalMs = traces.reduce((sum, t) => sum + (t.duration_ms || 0), 0);
-  const hasErr = traces.some((t) => t.is_error);
+  const visibleTraces =
+    errorsOnly && errorCount > 0
+      ? traces
+          .map((tr, origIdx) => ({ tr, origIdx }))
+          .filter(({ tr }) => tr.is_error)
+      : traces.map((tr, origIdx) => ({ tr, origIdx }));
 
   return (
-    <div className="w-full space-y-2 min-w-0 group">
+    <div className="w-full space-y-2.5 min-w-0 group">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <AgentAvatar
@@ -83,98 +180,134 @@ export const ChatMessageItem = memo(function ChatMessageItem({
       </div>
 
       {traces.length > 0 && (
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <button
             type="button"
             onClick={() => setTraceOpen((o) => !o)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-hairline bg-surface hover:bg-subtle text-[11.5px] text-ink-secondary transition-colors"
+            className="inline-flex items-center gap-1.5 py-0.5 text-left text-[12px] text-ink-secondary hover:text-ink-primary transition-colors flex-wrap"
           >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                hasErr ? "bg-rose-500" : "bg-emerald-500"
-              }`}
-            />
-            <Wrench className="w-3 h-3 text-ink-muted" />
-            <span>
-              已调用 {traces.length} 个工具 · {totalMs}ms
-            </span>
             {traceOpen ? (
-              <ChevronDown className="w-3 h-3 text-ink-muted" />
+              <ChevronDown className="w-3.5 h-3.5 text-ink-muted shrink-0" />
             ) : (
-              <ChevronRight className="w-3 h-3 text-ink-muted" />
+              <ChevronRight className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+            )}
+            <Terminal className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+            <span>
+              已执行 {traces.length} 步{groupedSummary ? ` · ${groupedSummary}` : ""}
+            </span>
+            {collaborators.length > 0 && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 text-[11px] font-medium"
+                title={`协作专家：${collaborators.map((c) => `@${c}`).join("、")}`}
+              >
+                <GitBranch className="w-3 h-3" />
+                <span>联动 {collaborators.length} 位专家</span>
+              </span>
+            )}
+            <span className="text-ink-muted tabular-nums">
+              · {formatDurationMs(totalMs)}
+            </span>
+            {errorCount > 0 && (
+              <span className="text-amber-700 dark:text-amber-300 font-medium">
+                · {errorCount} 项异常
+              </span>
             )}
           </button>
 
           {traceOpen && (
-            <div className="border-l border-hairline pl-3 ml-1.5 divide-y divide-hairline">
-              {traces.map((tr, idx) => {
-                const { label, summary } = summarizeToolTrace(
-                  tr.tool,
-                  tr.input_preview,
-                  tr.output_preview,
-                  tr.is_error
-                );
-                const rawOpen = Boolean(rawTraceIdx[idx]);
-                const hasRaw = Boolean(tr.input_preview || tr.output_preview);
-                return (
-                  <div
-                    key={idx}
-                    className="py-1.5 first:pt-0.5 last:pb-0 text-xs space-y-1 min-w-0"
+            <div className="space-y-1.5 pl-1.5">
+              {errorCount > 0 && traces.length > 5 && (
+                <div className="flex items-center gap-2 pl-3 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setErrorsOnly(false)}
+                    className={`px-2 py-0.5 rounded-md transition-colors ${
+                      !errorsOnly
+                        ? "bg-subtle text-ink-primary font-medium"
+                        : "text-ink-muted hover:text-ink-primary"
+                    }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2 min-w-0 flex-1">
-                        <span
-                          className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
-                            tr.is_error ? "bg-rose-500" : "bg-emerald-500/80"
-                          }`}
-                        />
-                        <div className="min-w-0 text-[12px] leading-relaxed">
-                          <span
-                            className={`font-medium mr-1.5 ${
-                              tr.is_error
-                                ? "text-rose-600 dark:text-rose-400"
-                                : "text-ink-primary"
-                            }`}
-                          >
-                            {label}
-                          </span>
-                          <span className="text-ink-secondary break-words">
-                            {summary}
-                          </span>
+                    全部 ({traces.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setErrorsOnly(true)}
+                    className={`px-2 py-0.5 rounded-md transition-colors ${
+                      errorsOnly
+                        ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium"
+                        : "text-ink-muted hover:text-ink-primary"
+                    }`}
+                  >
+                    仅看异常 ({errorCount})
+                  </button>
+                </div>
+              )}
+
+              <div className="border-l border-hairline pl-3 max-h-[360px] overflow-y-auto pr-1 divide-y divide-hairline/70">
+                {visibleTraces.map(({ tr, origIdx }) => {
+                  const { label, summary } = summarizeToolTrace(
+                    tr.tool,
+                    tr.input_preview,
+                    tr.output_preview,
+                    tr.is_error
+                  );
+                  const rawOpen = Boolean(rawTraceIdx[origIdx]);
+                  const hasRaw = Boolean(tr.input_preview || tr.output_preview);
+                  return (
+                    <div
+                      key={origIdx}
+                      className="py-1.5 first:pt-0.5 last:pb-0 text-xs space-y-1 min-w-0"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                          {tr.is_error ? (
+                            <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5 text-emerald-600/80 dark:text-emerald-400/80 mt-0.5 shrink-0" />
+                          )}
+                          <div className="min-w-0 text-[12px] leading-relaxed">
+                            <span
+                              className={`font-medium mr-1.5 ${
+                                tr.is_error
+                                  ? "text-amber-700 dark:text-amber-300"
+                                  : "text-ink-primary"
+                              }`}
+                            >
+                              {label}
+                            </span>
+                            <span className="text-ink-secondary break-words">
+                              {summary}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 text-[10.5px] text-ink-muted tabular-nums pt-0.5">
+                          <span>{formatDurationMs(tr.duration_ms)}</span>
+                          {hasRaw && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRawTraceIdx((p) => ({
+                                  ...p,
+                                  [origIdx]: !rawOpen,
+                                }))
+                              }
+                              className="text-ink-secondary hover:text-ink-primary hover:underline"
+                            >
+                              {rawOpen ? "收起" : "载荷"}
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0 text-[10.5px] text-ink-muted tabular-nums pt-0.5">
-                        <span>{tr.duration_ms}ms</span>
-                        {hasRaw && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setRawTraceIdx((p) => ({ ...p, [idx]: !rawOpen }))
-                            }
-                            className="text-ink-secondary hover:text-ink-primary hover:underline"
-                          >
-                            {rawOpen ? "收起载荷" : "原始载荷"}
-                          </button>
-                        )}
-                      </div>
+                      {rawOpen && (
+                        <RawPayloadDrawer
+                          inputPreview={tr.input_preview}
+                          outputPreview={tr.output_preview}
+                        />
+                      )}
                     </div>
-                    {rawOpen && hasRaw && (
-                      <div className="ml-3.5 p-2 rounded-lg bg-code text-[#F2EFE9] border border-white/10 font-mono text-[10.5px] space-y-1.5 max-h-48 overflow-y-auto">
-                        {tr.input_preview && (
-                          <div className="text-slate-400 break-all">
-                            IN: {tr.input_preview}
-                          </div>
-                        )}
-                        {tr.output_preview && (
-                          <div className="whitespace-pre-wrap break-all">
-                            OUT: {tr.output_preview}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
@@ -191,29 +324,76 @@ export const ThinkingBanner = memo(function ThinkingBanner({
   agent,
   agentFallbackName,
   startedAt,
+  sendingMeta,
+  onStop,
 }: {
   agent?: AgentRecord;
   agentFallbackName: string;
   startedAt: number | null;
+  sendingMeta?: ConvSendingMeta | null;
+  onStop?: () => void;
 }) {
+  const effStartedAt = sendingMeta?.startedAt ?? startedAt;
   const [elapsedSec, setElapsedSec] = useState(() =>
-    startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0
+    effStartedAt ? Math.max(0, Math.floor((Date.now() - effStartedAt) / 1000)) : 0
   );
+  const [showAllSteps, setShowAllSteps] = useState(false);
+  const [rawStepIdx, setRawStepIdx] = useState<Record<number, boolean>>({});
 
   useEffect(() => {
-    if (!startedAt) {
+    if (!effStartedAt) {
       setElapsedSec(0);
       return;
     }
     const tick = () =>
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - effStartedAt) / 1000)));
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [startedAt]);
+  }, [effStartedAt]);
+
+  const steps = useMemo(
+    () => (sendingMeta?.steps ?? []).filter((s) => s.phase !== "thinking"),
+    [sendingMeta?.steps]
+  );
+  const rootAgentKey = agent?.key || sendingMeta?.agentKey || agentFallbackName;
+
+  const activeTool = useMemo(() => {
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].phase === "tool_start" || steps[i].phase === "handoff_start") {
+        return steps[i];
+      }
+    }
+    return null;
+  }, [steps]);
+
+  const completedTools = useMemo(
+    () => steps.filter((s) => s.phase === "tool_done").length,
+    [steps]
+  );
+
+  const statusText = sendingMeta?.stopping
+    ? "正在停止..."
+    : activeTool?.phase === "handoff_start"
+    ? `委派协作 @${activeTool.agent_key || "专家"} 执行中...`
+    : activeTool
+    ? `正在执行 ${toolDisplayLabel(activeTool.tool, "tool_use")}${
+        activeTool.agent_key && activeTool.agent_key !== rootAgentKey
+          ? ` (@${activeTool.agent_key})`
+          : ""
+      }...`
+    : sendingMeta?.phase === "synthesizing"
+    ? "正在汇总实测结果并生成最终结论..."
+    : sendingMeta?.phase === "thought"
+    ? "继续分析并规划下一步..."
+    : "思考并分析上下文中...";
+
+  const foldedCount = steps.length > 4 && !showAllSteps ? steps.length - 3 : 0;
+  const visibleSteps = foldedCount > 0 ? steps.slice(-3) : steps;
+  const startIndex = foldedCount > 0 ? steps.length - 3 : 0;
 
   return (
-    <div className="rounded-xl border border-hairline bg-surface px-3.5 py-2.5 space-y-2">
+    <div className="w-full space-y-2 min-w-0">
       <div className="flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 min-w-0">
           <AgentAvatar
@@ -221,21 +401,281 @@ export const ThinkingBanner = memo(function ThinkingBanner({
             color={agent?.color}
             size="sm"
           />
-          <span className="font-medium text-ink-primary truncate">
+          <span className="font-semibold text-ink-primary truncate">
             {agent?.name || agentFallbackName}
           </span>
-          <span className="inline-flex items-center gap-1 text-ink-secondary">
-            <Sparkles className="w-3.5 h-3.5 animate-pulse text-emerald-500" />
-            <span>正在分析上下文并执行工具...</span>
+          <span className="inline-flex items-center gap-1.5 text-ink-secondary min-w-0">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="truncate">{statusText}</span>
           </span>
         </div>
-        <span className="text-[11px] font-mono tabular-nums text-ink-muted shrink-0">
-          {startedAt ? `已耗时 ${elapsedSec}s · 切页不中断` : "同步中..."}
-        </span>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {completedTools > 0 ? (
+            <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+              {completedTools} 步
+            </span>
+          ) : sendingMeta?.turn && sendingMeta.turn > 1 ? (
+            <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+              第 {sendingMeta.turn} 轮
+            </span>
+          ) : null}
+          <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+            {effStartedAt ? formatElapsedSec(elapsedSec) : "同步中"}
+          </span>
+          {onStop && (
+            <button
+              type="button"
+              disabled={Boolean(sendingMeta?.stopping)}
+              onClick={onStop}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink-primary disabled:opacity-50 transition-colors"
+              title="停止当前执行"
+            >
+              <Square className="w-2.5 h-2.5 fill-current" />
+              <span>{sendingMeta?.stopping ? "停止中" : "停止"}</span>
+            </button>
+          )}
+        </div>
       </div>
-      <div className="h-1 w-full rounded-full bg-subtle overflow-hidden">
-        <div className="h-full w-1/3 rounded-full bg-emerald-500/75 animate-pulse" />
-      </div>
+
+      {steps.length > 0 && (
+        <div className="pl-2 space-y-1.5">
+          {steps.length > 4 && (
+            <button
+              type="button"
+              onClick={() => setShowAllSteps((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11.5px] text-ink-muted hover:text-ink-primary pl-2 transition-colors"
+            >
+              {showAllSteps ? (
+                <>
+                  <ChevronDown className="w-3 h-3" />
+                  <span>收起早期步骤（保留最近 3 步）</span>
+                </>
+              ) : (
+                <>
+                  <ChevronRight className="w-3 h-3" />
+                  <span>已折叠前 {foldedCount} 步过程 · 展开全部 {steps.length} 步</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <div
+            className={`border-l border-hairline pl-3 space-y-1.5 ${
+              showAllSteps && visibleSteps.length > 8
+                ? "max-h-[300px] overflow-y-auto pr-1"
+                : ""
+            }`}
+          >
+            {visibleSteps.map((st, idx) => {
+              const globalIdx = startIndex + idx;
+              const rawOpen = Boolean(rawStepIdx[globalIdx]);
+              const isSubAgent = Boolean(st.agent_key && st.agent_key !== rootAgentKey);
+
+              if (st.phase === "handoff_start") {
+                return (
+                  <div
+                    key={globalIdx}
+                    className="flex items-start gap-1.5 text-[12px] text-cyan-700 dark:text-cyan-300"
+                  >
+                    <Loader2 className="w-3.5 h-3.5 animate-spin mt-0.5 shrink-0" />
+                    <GitBranch className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                    <div className="min-w-0 leading-relaxed">
+                      <span className="font-mono font-semibold mr-1.5">
+                        委派 → @{st.agent_key || "专家"}
+                      </span>
+                      <span className="text-ink-secondary break-words">
+                        {st.summary}
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (st.phase === "handoff_done") {
+                return (
+                  <div
+                    key={globalIdx}
+                    className="flex items-start justify-between gap-2 text-[12px]"
+                  >
+                    <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                      <GitBranch
+                        className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                          st.is_error
+                            ? "text-amber-600 dark:text-amber-400"
+                            : "text-cyan-600 dark:text-cyan-400"
+                        }`}
+                      />
+                      <div className="min-w-0 leading-relaxed">
+                        <span
+                          className={`font-mono font-semibold mr-1.5 ${
+                            st.is_error
+                              ? "text-amber-700 dark:text-amber-300"
+                              : "text-cyan-700 dark:text-cyan-300"
+                          }`}
+                        >
+                          @{st.agent_key || "专家"} 已返回
+                        </span>
+                        <span className="text-ink-secondary break-words">
+                          {st.summary}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-[10.5px] text-ink-muted tabular-nums shrink-0 pt-0.5">
+                      {formatDurationMs(st.duration_ms)}
+                    </span>
+                  </div>
+                );
+              }
+
+              if (st.phase === "thought") {
+                return (
+                  <div
+                    key={globalIdx}
+                    className="text-[11.5px] text-ink-muted leading-relaxed pl-0.5 break-words line-clamp-2"
+                  >
+                    {isSubAgent && (
+                      <span className="font-mono text-[10.5px] px-1 py-0.5 mr-1.5 rounded bg-cyan-500/10 text-cyan-700 dark:text-cyan-300">
+                        @{st.agent_key}
+                      </span>
+                    )}
+                    · {st.summary}
+                  </div>
+                );
+              }
+
+              if (st.phase === "synthesizing") {
+                return (
+                  <div
+                    key={globalIdx}
+                    className="flex items-center gap-1.5 text-[12px] text-emerald-700 dark:text-emerald-300"
+                  >
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    {isSubAgent && (
+                      <span className="font-mono text-[10.5px] px-1 py-0.5 rounded bg-cyan-500/10 text-cyan-700 dark:text-cyan-300">
+                        @{st.agent_key}
+                      </span>
+                    )}
+                    <span>{st.summary || "正在汇总实测结果并生成最终结论..."}</span>
+                  </div>
+                );
+              }
+
+              if (st.phase === "tool_start") {
+                const targetPreview = extractActivityTargetPreview(st.input_preview);
+                const hasRaw = Boolean(st.input_preview);
+                return (
+                  <div key={globalIdx} className="text-xs space-y-1 min-w-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                        <div className="min-w-0 text-[12px] leading-relaxed">
+                          {isSubAgent && (
+                            <span className="font-mono text-[10.5px] px-1 py-0.5 mr-1.5 rounded bg-cyan-500/10 text-cyan-700 dark:text-cyan-300">
+                              @{st.agent_key}
+                            </span>
+                          )}
+                          <span className="font-medium text-ink-primary mr-1.5">
+                            {toolDisplayLabel(st.tool, "tool_use")}
+                          </span>
+                          {targetPreview && (
+                            <span className="text-ink-secondary font-mono text-[11px] break-all">
+                              {targetPreview}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 text-[10.5px] text-ink-muted pt-0.5">
+                        <span>运行中</span>
+                        {hasRaw && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRawStepIdx((p) => ({
+                                ...p,
+                                [globalIdx]: !rawOpen,
+                              }))
+                            }
+                            className="hover:text-ink-primary hover:underline"
+                          >
+                            {rawOpen ? "收起" : "参数"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {rawOpen && (
+                      <RawPayloadDrawer inputPreview={st.input_preview} />
+                    )}
+                  </div>
+                );
+              }
+
+              const { label, summary } = summarizeToolTrace(
+                st.tool,
+                st.input_preview,
+                st.output_preview,
+                st.is_error
+              );
+              const hasRaw = Boolean(st.input_preview || st.output_preview);
+              return (
+                <div key={globalIdx} className="text-xs space-y-1 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                      {st.is_error ? (
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5 text-emerald-600/80 dark:text-emerald-400/80 mt-0.5 shrink-0" />
+                      )}
+                      <div className="min-w-0 text-[12px] leading-relaxed">
+                        {isSubAgent && (
+                          <span className="font-mono text-[10.5px] px-1 py-0.5 mr-1.5 rounded bg-cyan-500/10 text-cyan-700 dark:text-cyan-300">
+                            @{st.agent_key}
+                          </span>
+                        )}
+                        <span
+                          className={`font-medium mr-1.5 ${
+                            st.is_error
+                              ? "text-amber-700 dark:text-amber-300"
+                              : "text-ink-primary"
+                          }`}
+                        >
+                          {label}
+                        </span>
+                        <span className="text-ink-secondary break-words">
+                          {summary}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 text-[10.5px] text-ink-muted tabular-nums pt-0.5">
+                      <span>{formatDurationMs(st.duration_ms)}</span>
+                      {hasRaw && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRawStepIdx((p) => ({
+                              ...p,
+                              [globalIdx]: !rawOpen,
+                            }))
+                          }
+                          className="hover:text-ink-primary hover:underline"
+                        >
+                          {rawOpen ? "收起" : "载荷"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {rawOpen && (
+                    <RawPayloadDrawer
+                      inputPreview={st.input_preview}
+                      outputPreview={st.output_preview}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 });

@@ -240,6 +240,7 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::conversations::list_conversation_messages)
                 .post(routes::conversations::send_conversation_message),
         )
+        .route("/conversations/{id}/stop", post(routes::conversations::stop_conversation_run))
         .route("/chat/mentions", get(routes::conversations::chat_mentions))
         .route("/chat/upload", post(routes::conversations::chat_upload))
         .route("/agents", get(routes::agents_hub::list_agents_full).post(routes::agents_hub::create_agent))

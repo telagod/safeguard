@@ -2,11 +2,12 @@ import { Dispatch, FormEvent, MutableRefObject, SetStateAction, useCallback, use
 import { UseMutationResult } from "@tanstack/react-query";
 import { ComposerContextRef, MissionFeedTab } from "../components/MissionTimeline";
 import { SteerTargetInfo } from "../components/SwarmPulseStrip";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { qk, queryClient } from "../lib/queryClient";
 import { ComposerSendMode, useCommandStore } from "../stores/commandStore";
 import {
   ActionReport,
+  ActiveConversationRun,
   Conversation,
   ConversationMessage,
   Task,
@@ -535,6 +536,7 @@ export function useCommandActions(args: CommandActionsArgs) {
     const prevInput = chatInput;
     let convId = activeConvId;
     let optimisticUserId: number | null = null;
+    let handedOffToAsync = false;
     try {
       if (!convId) {
         if (selectedTaskId) {
@@ -563,9 +565,15 @@ export function useCommandActions(args: CommandActionsArgs) {
 
       inFlightSendConvRef.current = convId;
       msgFetchSeqRef.current += 1;
-      useCommandStore
-        .getState()
-        .setConvSending(convId, { startedAt: Date.now(), userContent: content });
+      useCommandStore.getState().setConvSending(convId, {
+        startedAt: Date.now(),
+        userContent: content,
+        agentKey: selectedTaskId ? activeConvAgent : selectedAgentKey,
+        phase: "thinking",
+        turn: 1,
+        steps: [],
+        pendingPost: true,
+      });
 
       const optNow = Math.floor(Date.now() / 1000);
       const optimisticUser: ConversationMessage = {
@@ -622,14 +630,54 @@ export function useCommandActions(args: CommandActionsArgs) {
       }
 
       const res = await api.post<{
+        accepted?: boolean;
+        active_run?: ActiveConversationRun | null;
         user_message: ConversationMessage;
-        assistant_message: ConversationMessage;
+        assistant_message?: ConversationMessage;
         tool_calls?: ToolTraceEntry[];
-      }>(`/conversations/${convId}/messages`, { content });
+      }>(`/conversations/${convId}/messages`, { content, async: true });
+
+      if (res.accepted) {
+        handedOffToAsync = true;
+        queryClient.setQueryData<ConversationMessage[]>(
+          qk.convMessages(convId),
+          (prev = []) => [
+            ...prev.filter(
+              (m) => m.id !== optimisticUser.id && m.id !== res.user_message.id
+            ),
+            res.user_message,
+          ]
+        );
+        if (activeConvIdRef.current === convId) {
+          setMessages((prev) => [
+            ...prev.filter(
+              (m) => m.id !== optimisticUser.id && m.id !== res.user_message.id
+            ),
+            res.user_message,
+          ]);
+          bumpScroll();
+        }
+        useCommandStore.getState().hydrateConvRun(
+          convId,
+          res.active_run ?? {
+            conversation_id: convId,
+            agent_key: selectedTaskId ? activeConvAgent : selectedAgentKey,
+            started_at: Date.now(),
+            user_content: content,
+            steps: [],
+          }
+        );
+        if (selectedTaskId) {
+          void queryClient.invalidateQueries({ queryKey: qk.tasks });
+        } else {
+          void queryClient.invalidateQueries({ queryKey: qk.globalConversations });
+        }
+        return true;
+      }
 
       const finalAssistant: ConversationMessage = {
-        ...res.assistant_message,
-        tool_calls: res.tool_calls || res.assistant_message.tool_calls || [],
+        ...res.assistant_message!,
+        tool_calls: res.tool_calls || res.assistant_message?.tool_calls || [],
       };
       queryClient.setQueryData<ConversationMessage[]>(
         qk.convMessages(convId),
@@ -677,13 +725,16 @@ export function useCommandActions(args: CommandActionsArgs) {
       if (optimisticUserId !== null && activeConvIdRef.current === convId) {
         setMessages((prev) => prev.filter((m) => m.id !== optimisticUserId));
       }
+      if (convId && err instanceof ApiError && err.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: qk.convMessages(convId) });
+      }
       if (!textOverride || clearComposer) {
         setChatInput(prevInput);
       }
       notify("error", err instanceof Error ? err.message : "发送失败");
       return false;
     } finally {
-      if (convId) {
+      if (convId && !handedOffToAsync) {
         useCommandStore.getState().setConvSending(convId, null);
       }
       if (inFlightSendConvRef.current === convId) {
@@ -692,6 +743,21 @@ export function useCommandActions(args: CommandActionsArgs) {
       setSending(false);
     }
   };
+
+  const handleStopConversation = useCallback(
+    async (convId: number) => {
+      if (!convId) return;
+      useCommandStore.getState().setConvStopping(convId, true);
+      try {
+        await api.post(`/conversations/${convId}/stop`, {});
+        notify("info", "已发送停止信号，正在收口当前步骤...");
+      } catch (err) {
+        useCommandStore.getState().setConvStopping(convId, false);
+        notify("error", err instanceof Error ? err.message : "停止执行失败");
+      }
+    },
+    [notify]
+  );
 
   const handleComposerSubmit = async () => {
     const raw = chatInput.trim();
@@ -737,6 +803,7 @@ export function useCommandActions(args: CommandActionsArgs) {
     handleGenerateTaskLootReport,
     handleExecuteSlashAction,
     sendMessage,
+    handleStopConversation,
     handleComposerSubmit,
   };
 }
