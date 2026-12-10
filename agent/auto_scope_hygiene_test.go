@@ -52,11 +52,11 @@ func TestAutoScopeOutsideDeclaredRootExcluded(t *testing.T) {
 			declared, inside, outside, fmt.Sprintf("f8-%d.invalid", stamp), outsideRoot)
 	})
 	// The goal target, as the goal decomposer registers it through add_task_scope.
-	if _, err := assets.AddAgentScope(task.ID, "subdomain", declared, "goal target", "agent"); err != nil {
+	if _, err := assets.AddAgentScope(task.ID, "subdomain", declared, "goal destination", "agent"); err != nil {
 		t.Fatal(err)
 	}
 	store := d.Exploration(task.ExplorationID)
-	intentID, err := store.AddNode(db.KindIntent, map[string]any{"summary": "recon"}, 0, "open", "planner", nil)
+	intentID, err := store.AddNode(db.KindIntent, map[string]any{"summary": "enumeration"}, 0, "open", "planner", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -557,7 +557,7 @@ func (d *DB) SetFindingStatusesWithNotify(ctx context.Context, ids []int64, stat
 }
 
 // GoalInvalidatingFindingStatuses is the single source of truth for finding
-// triage statuses that mean "not a valid vulnerability" and therefore cannot
+// triage statuses that mean "not a valid weakness" and therefore cannot
 // prove or keep a goal met (#269). Both db goal-reopen logic and agent
 // prove_goal checks use this list so they cannot drift.
 //
@@ -571,7 +571,7 @@ var GoalInvalidatingFindingStatuses = []string{
 }
 
 // FindingStatusInvalidatesGoal reports whether a finding disposition means the
-// finding is not a valid vulnerability and therefore cannot prove or keep a
+// finding is not a valid weakness and therefore cannot prove or keep a
 // goal met.
 func FindingStatusInvalidatesGoal(status string) bool {
 	s := strings.ToLower(strings.TrimSpace(status))

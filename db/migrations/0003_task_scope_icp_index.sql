@@ -1,4 +1,4 @@
--- The coverage target CTE (contextCoverageCTE / covTargetCTE / scopeTargetCTE)
+-- The coverage destination CTE (contextCoverageCTE / covTargetCTE / scopeTargetCTE)
 -- joins assets to task_scope on an OR of per-kind predicates. PostgreSQL plans it
 -- as one BitmapOr probe of task_scope per asset. Every branch had an index except
 -- kind='icp', which fell back to uq_task_scope_v2 with only "kind = 'icp'" as the

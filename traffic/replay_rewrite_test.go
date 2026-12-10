@@ -55,7 +55,7 @@ func TestReplayBypassesRewriteRulesByDefault(t *testing.T) {
 		sawNonce = hasNonceHeader(r.Header)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/plain")
-		_, _ = io.WriteString(w, "target-resp")
+		_, _ = io.WriteString(w, "destination-resp")
 	}))
 	t.Cleanup(target.Close)
 
@@ -67,7 +67,7 @@ func TestReplayBypassesRewriteRulesByDefault(t *testing.T) {
 		}},
 		rewrite.Rule{ID: 2, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetHeader, Name: "X-Rule-Resp", Value: "applied"},
-			{Type: rewrite.ActionReplaceBody, Regex: "target-resp", Value: "rewritten-resp"},
+			{Type: rewrite.ActionReplaceBody, Regex: "destination-resp", Value: "rewritten-resp"},
 		}},
 	))
 
@@ -86,10 +86,10 @@ func TestReplayBypassesRewriteRulesByDefault(t *testing.T) {
 	}
 	mu.Lock()
 	if gotMethod != http.MethodPost || gotBody != "orig-body" || gotOrig != "1" || gotRuleReq != "" || sawNonce {
-		t.Fatalf("target received method=%q body=%q X-Orig=%q X-Rule-Req=%q sawNonce=%v", gotMethod, gotBody, gotOrig, gotRuleReq, sawNonce)
+		t.Fatalf("destination received method=%q body=%q X-Orig=%q X-Rule-Req=%q sawNonce=%v", gotMethod, gotBody, gotOrig, gotRuleReq, sawNonce)
 	}
 	mu.Unlock()
-	if res.Status != 200 || !res.Recorded || strings.Contains(res.Raw, "X-Rule-Resp") || !strings.HasSuffix(res.Raw, "target-resp") {
+	if res.Status != 200 || !res.Recorded || strings.Contains(res.Raw, "X-Rule-Resp") || !strings.HasSuffix(res.Raw, "destination-resp") {
 		t.Fatalf("client received modified response: %+v", res)
 	}
 
@@ -127,7 +127,7 @@ func TestReplayBypassesRewriteRulesByDefault(t *testing.T) {
 	}
 	mu.Lock()
 	if sawNonce {
-		t.Fatal("target saw nonce header when only response rules were active")
+		t.Fatal("destination saw nonce header when only response rules were active")
 	}
 	mu.Unlock()
 	if strings.Contains(res2.Raw, "X-Rule-Resp") {
@@ -169,7 +169,7 @@ func TestReplayApplyRulesTrue(t *testing.T) {
 		sawNonce = hasNonceHeader(r.Header)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/plain")
-		_, _ = io.WriteString(w, "target-resp")
+		_, _ = io.WriteString(w, "destination-resp")
 	}))
 	t.Cleanup(target.Close)
 
@@ -181,7 +181,7 @@ func TestReplayApplyRulesTrue(t *testing.T) {
 		}},
 		rewrite.Rule{ID: 2, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetHeader, Name: "X-Rule-Resp", Value: "applied"},
-			{Type: rewrite.ActionReplaceBody, Regex: "target-resp", Value: "rewritten-resp"},
+			{Type: rewrite.ActionReplaceBody, Regex: "destination-resp", Value: "rewritten-resp"},
 		}},
 	))
 
@@ -199,7 +199,7 @@ func TestReplayApplyRulesTrue(t *testing.T) {
 	}
 	mu.Lock()
 	if gotBody != "rewritten-req" || gotRuleReq != "applied" || sawNonce {
-		t.Fatalf("target received body=%q X-Rule-Req=%q sawNonce=%v", gotBody, gotRuleReq, sawNonce)
+		t.Fatalf("destination received body=%q X-Rule-Req=%q sawNonce=%v", gotBody, gotRuleReq, sawNonce)
 	}
 	mu.Unlock()
 	if !strings.Contains(res.Raw, "X-Rule-Resp: applied") || !strings.HasSuffix(res.Raw, "rewritten-resp") {
@@ -227,7 +227,7 @@ func TestForgedReplayNonceHeaderStrippedAndIgnored(t *testing.T) {
 		sawNonce = hasNonceHeader(r.Header)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/plain")
-		_, _ = io.WriteString(w, "target-resp")
+		_, _ = io.WriteString(w, "destination-resp")
 	}))
 	t.Cleanup(target.Close)
 
@@ -246,7 +246,7 @@ func TestForgedReplayNonceHeaderStrippedAndIgnored(t *testing.T) {
 	})
 	mu.Lock()
 	if sawNonce {
-		t.Fatal("forged replay nonce header reached target")
+		t.Fatal("forged replay nonce header reached destination")
 	}
 	if gotRuleReq != "applied" {
 		t.Fatalf("forged nonce bypassed request rule: X-Rule-Req=%q", gotRuleReq)

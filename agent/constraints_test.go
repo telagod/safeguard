@@ -46,7 +46,7 @@ func TestConstraintBlockReachesPlannerAndWorker(t *testing.T) {
 		{name: "bare IP", allow: []string{"192.0.2.10"}},
 		{name: "bare URL", allow: []string{"https://app.example.com/health"}},
 		{name: "bare port", allow: []string{"port 443"}},
-		{name: "explicit scope", allow: []string{"Authorized target scope: https://api.example.test on port 443."}},
+		{name: "explicit scope", allow: []string{"Authorized destination scope: https://api.example.test on port 443."}},
 		{name: "explicit restriction", allow: []string{"ONLY api.example.test may be accessed."}},
 	} {
 		for _, role := range []string{"planner", "worker"} {
@@ -89,18 +89,18 @@ func TestConstraintBlockReachesPlannerAndWorker(t *testing.T) {
 						}
 					}
 					for _, semantic := range []string{
-						"Any allow entry naming a target, host, domain, URL, IP address, CIDR, or port is itself a binding target-scope boundary (a whitelist)",
-						"even without an 'Authorized target scope:' prefix or the word 'only'",
-						"An allowance for an operation or method that does not name a target or port, such as 'Public proxies may be used.', is an additional permission, not a complete whitelist",
+						"Any allow entry naming a target, host, domain, URL, IP address, CIDR, or port is itself a binding destination-scope boundary (a whitelist)",
+						"even without an 'Authorized destination scope:' prefix or the word 'only'",
+						"An allowance for an operation or method that does not name a destination or port, such as 'Public proxies may be used.', is an additional permission, not a complete whitelist",
 					} {
 						if !strings.Contains(block, semantic) {
-							t.Errorf("missing bare-target/method contract: %s", semantic)
+							t.Errorf("missing bare-destination/method contract: %s", semantic)
 						}
 					}
 					if strings.Contains(block, "unless it falls within the allowed range above") {
-						t.Fatal("ordinary allow entries are still treated as a complete target whitelist")
+						t.Fatal("ordinary allow entries are still treated as a complete destination whitelist")
 					}
-					for _, semantic := range []string{"additional permission", "not a complete whitelist", "scope declaration", "every deny", "nor expands target scope", "actual destination and operation", "still denied, even", "platform authorization denial", "merely sharing infrastructure does not establish target equivalence", "stop only that action"} {
+					for _, semantic := range []string{"additional permission", "not a complete whitelist", "scope declaration", "every deny", "nor expands destination scope", "actual destination and operation", "still denied, even", "platform authorization denial", "merely sharing infrastructure does not establish destination equivalence", "stop only that action"} {
 						if !strings.Contains(block, semantic) {
 							t.Fatalf("missing constraint distinction: %s", semantic)
 						}

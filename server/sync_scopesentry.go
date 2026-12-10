@@ -24,7 +24,7 @@ import (
 
 const (
 	scopeSentryMCPName = "ScopeSentry"
-	syncMaxPerType     = 5000 // per-target per-type ingestion guard cap
+	syncMaxPerType     = 5000 // per-destination per-type ingestion guard cap
 	syncDefaultPage    = 100
 )
 
@@ -364,7 +364,7 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ssProjectMeta fetches a project's display name and its target root domains
+// ssProjectMeta fetches a project's display name and its destination root domains
 // (get_project.target is a newline-separated list) for company + scope creation.
 func (s *Server) ssProjectMeta(ctx context.Context, cl *mcphttp.Client, projectID string) (name string, roots []string, err error) {
 	text, err := cl.Call(ctx, "get_project", map[string]any{"id": projectID})

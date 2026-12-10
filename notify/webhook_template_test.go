@@ -67,7 +67,7 @@ func TestTemplateCannotReachUnknownData(t *testing.T) {
 	if err == nil {
 		t.Fatal("accessing a non-existent field should error")
 	}
-	// The error must not contain real content from the template context (vulnerability title/summary).
+	// The error must not contain real content from the template context (weakness title/summary).
 	for _, leak := range []string{"SQL injection", "param id"} {
 		if strings.Contains(err.Error(), leak) {
 			t.Errorf("template error leaked message content %q: %v", leak, err)

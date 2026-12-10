@@ -133,8 +133,8 @@ func TestMatchVulnClassKeywords(t *testing.T) {
 
 func TestMatchStatusChangeRequiresOptIn(t *testing.T) {
 	ev := Snapshot{Kind: EventFindingStatusChanged, Severity: "critical", FromStatus: "pending", ToStatus: "fixed"}
-	// Default off: what most people mean by "push vulnerabilities" is discovering
-	// new vulnerabilities, not a running log of status changes.
+	// Default off: what most people mean by "push weaknesses" is discovering
+	// new weaknesses, not a running log of status changes.
 	if Match(Filter{MinSeverity: "low"}, ev) {
 		t.Fatal("status-change events should be skipped when not enabled")
 	}

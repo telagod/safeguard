@@ -607,7 +607,7 @@ function parseUserBody(body: string): { text: string; attachments: MsgAttachment
 
 // UserRow renders a right-aligned chat bubble: either a human turn (the message you
 // sent the main agent) or, in a worker session, the LLM-generated intent that leads
-// it (intent=true) — same bubble, but a target icon instead of the human avatar.
+// it (intent=true) — same bubble, but a destination icon instead of the human avatar.
 // summary is a truncated first line, so the full message is pulled from the detail
 // and shown in full (bubble is whitespace-pre-wrap, so long/multi-line text wraps).
 function UserRow({
@@ -646,9 +646,9 @@ function UserRow({
         {targetDerivedHosts && targetDerivedHosts.length > 0 && (
           <span
             className="rounded-md border border-amber-500/50 bg-amber-500/10 px-2 py-0.5 text-amber-700 text-xs [overflow-wrap:anywhere] dark:text-amber-400"
-            title={t("This request names hosts that are not in the task goal; they may come from target content.")}
+            title={t("This request names hosts that are not in the task goal; they may come from destination content.")}
           >
-            {t("Contains target-derived text: {hosts}", { hosts: targetDerivedHosts.join(", ") })}
+            {t("Contains destination-derived text: {hosts}", { hosts: targetDerivedHosts.join(", ") })}
           </span>
         )}
         {attachments.length > 0 && (

@@ -238,7 +238,7 @@ func TestLargeBodySpillsButStaysSearchable(t *testing.T) {
 }
 
 // TestBinaryBodyStaysOutOfIndex keeps the index spend on things worth searching:
-// binary payloads contribute nothing but a type tag.
+// binary bodies contribute nothing but a type tag.
 func TestBinaryBodyStaysOutOfIndex(t *testing.T) {
 	tr, _ := openTraffic(t)
 	if !tr.fts {

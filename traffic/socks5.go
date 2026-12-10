@@ -128,7 +128,7 @@ type SOCKS5Config struct {
 	OnRecordUDP func(RawUDPCapture)
 }
 
-// RawTCPCapture is the completed metadata and bounded directional payloads of
+// RawTCPCapture is the completed metadata and bounded directional bodies of
 // one relayed SOCKS5 TCP connection.
 type RawTCPCapture struct {
 	Host      string

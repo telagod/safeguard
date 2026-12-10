@@ -325,7 +325,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
-		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
+		// Weakness IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
 		// differ from the triggers' business cadence, and neither's failures drag the other down — a stuck push must not affect agent triggers.
 		go newNotifier(s).Run(s.ctx)
 		// Inbound chat bridges: an operator drives SAFEGUARD from a chat app. Off until a bridge is enabled,
@@ -861,8 +861,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/tasks/{id}/intercept-rules/{rid}", perm.Authenticated, s.taskInterceptUpdateRule)
 	s.handle(mux, "DELETE /api/tasks/{id}/intercept-rules/{rid}", perm.Authenticated, s.taskInterceptDeleteRule)
 	s.handle(mux, "POST /api/tasks/{id}/intercept-rules/{rid}/toggle", perm.Authenticated, s.taskInterceptToggleRule)
-	s.handle(mux, "GET /api/tasks/{id}/target-pins", perm.Authenticated, s.taskListTargetPins)
-	s.handle(mux, "POST /api/tasks/{id}/target-pins/{pid}/revoke", perm.Authenticated, s.taskRevokeTargetPin)
+	s.handle(mux, "GET /api/tasks/{id}/destination-pins", perm.Authenticated, s.taskListTargetPins)
+	s.handle(mux, "POST /api/tasks/{id}/destination-pins/{pid}/revoke", perm.Authenticated, s.taskRevokeTargetPin)
 	s.handle(mux, "POST /api/tasks/control/batch", perm.Authenticated, s.controlTasksBatch)
 	s.handle(mux, "GET /api/task-archives", perm.Authenticated, s.listTaskArchives)
 	s.handle(mux, "GET /api/task-archives/{id}", perm.Authenticated, s.getTaskArchive)
@@ -987,7 +987,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/settings", perm.Authenticated, s.getSettings)
 	s.handle(mux, "PUT /api/settings", perm.Authenticated, s.putSettings)
 	s.handle(mux, "GET /api/settings/noise", perm.Authenticated, s.noiseStatus) // current noise profile + per-host counters (no reset)
-	// Vulnerability IM push. Channels are "multi-instance + per-instance filter rules" resources, so they get their own group of
+	// Weakness IM push. Channels are "multi-instance + per-instance filter rules" resources, so they get their own group of
 	// REST endpoints instead of being stuffed into the flat /api/settings key-value store.
 	s.handle(mux, "GET /api/notify/meta", perm.Authenticated, s.notifyMeta)
 	s.handle(mux, "GET /api/notify/channels", perm.Authenticated, s.notifyListChannels)
@@ -1024,8 +1024,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/conversations/{id}/messages", perm.Authenticated, s.pgSendConversationMessage)
 	s.handle(mux, "POST /api/conversations/{id}/stop", perm.Authenticated, s.pgStopConversation)
 	s.handle(mux, "GET /api/conversations/{id}/messages/{seq}", perm.Authenticated, s.pgConversationMsgDetail)
-	s.handle(mux, "GET /api/conversations/{id}/target-pins", perm.Authenticated, s.convListTargetPins)
-	s.handle(mux, "POST /api/conversations/{id}/target-pins/{pid}/revoke", perm.Authenticated, s.convRevokeTargetPin)
+	s.handle(mux, "GET /api/conversations/{id}/destination-pins", perm.Authenticated, s.convListTargetPins)
+	s.handle(mux, "POST /api/conversations/{id}/destination-pins/{pid}/revoke", perm.Authenticated, s.convRevokeTargetPin)
 
 	s.handle(mux, "GET /api/agents", perm.Authenticated, s.pgListAgents)
 	s.handle(mux, "POST /api/agents", perm.Authenticated, s.pgCreateAgent)
@@ -1921,7 +1921,7 @@ type createTaskReq struct {
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
-	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
+	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset endpoints; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
@@ -2129,7 +2129,7 @@ func trimURLTail(s string) string {
 	return s
 }
 
-// parseTarget extracts a target (scheme, host, port) from free text, supporting
+// parseTarget extracts a destination (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
 	text = strings.TrimSpace(text)
@@ -2194,12 +2194,12 @@ func (s *Server) llmHost() string {
 func (s *Server) seed(t *Task, text string) {
 	scheme, host, port, ok := parseTarget(text)
 	if !ok {
-		log.Printf("[seed] task %s: could not parse a target host/IP from %q; no site created (configure scope manually)", t.ID, text)
+		log.Printf("[seed] task %s: could not parse a destination host/IP from %q; no site created (configure scope manually)", t.ID, text)
 		return
 	}
 	// P0-1 guard: never treat the configured LLM gateway as a target.
 	if gw := s.llmHost(); gw != "" && host == gw {
-		log.Printf("[seed] task %s: target %q is the LLM gateway; refusing it as a penetration-testing target", t.ID, host)
+		log.Printf("[seed] task %s: destination %q is the LLM gateway; refusing it as a assessment destination", t.ID, host)
 		return
 	}
 
@@ -2228,7 +2228,7 @@ func (s *Server) seed(t *Task, text string) {
 			_ = t.Store.Anchor(begin, rootID)
 		}
 	}
-	log.Printf("[seed] task %s: target site %s", t.ID, u)
+	log.Printf("[seed] task %s: destination site %s", t.ID, u)
 	// No Notify here: whether the first round fires is decided solely by engine.Run's HasActiveIntent (seed-intent tasks
 	// skip the first round). seed runs before Run; a Notify here would buffer into the channel and be consumed when plannerLoop
 	// starts, bypassing Run's gate → seed tasks would wrongly fire a first round.
@@ -2641,10 +2641,10 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, dto)
 }
 
-// findingsExport exports the Findings page's vulnerabilities.
+// findingsExport exports the Findings page's weaknesses.
 //
 //	scope   = filtered (keep the page filters) | all (everything) | selected (checked ids)
-//	format  = md-single (one combined .md) | md-zip (one .md per vulnerability, zipped)
+//	format  = md-single (one combined .md) | md-zip (one .md per weakness, zipped)
 //	          | csv | json
 //	ids     = comma-separated finding ids (required when scope=selected)
 //	Filter params severity/status/report_state/vulnclass/task_id/q/sort match the list endpoint (used when scope=filtered).
@@ -3824,7 +3824,7 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 }
 
 // getTrafficHosts returns distinct recorded hosts with counts, for the page's
-// target picker (pick a host → filter the list, then delete it).
+// destination picker (pick a host → filter the list, then delete it).
 func (s *Server) getTrafficHosts(w http.ResponseWriter, r *http.Request) {
 	tr := s.m.Traffic()
 	if tr == nil {
@@ -4132,7 +4132,7 @@ func (s *Server) settingsPayload() map[string]any {
 		// Experimental: noa model-driven context compaction (default off). When on, noa takes over context
 		// compaction for the platform's four agent kinds, replacing built-in compaction; read once per run, applies to runs started afterwards.
 		"noa_compaction": s.m.NoaCompactionEnabled(),
-		// Vulnerability IM push global settings. Channels are standalone resources managed via /api/notify/*;
+		// Weakness IM push global settings. Channels are standalone resources managed via /api/notify/*;
 		// only the three items that "apply to all channels" live here.
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
 		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
@@ -4140,7 +4140,7 @@ func (s *Server) settingsPayload() map[string]any {
 		// Render limits of IM messages; 0 = no truncation.
 		"notify_summary_max_runes": limits.SummaryRunes,
 		"notify_assets_max_shown":  limits.AssetsShown,
-		// Effective target noise profile (off by default): the stored setting, else SAFEGUARD_NOISE_PROFILE.
+		// Effective destination noise profile (off by default): the stored setting, else SAFEGUARD_NOISE_PROFILE.
 		"noise_profile": egress.CurrentProfile().Name,
 	}
 }
@@ -4219,7 +4219,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TriageMinConfidence *float64 `json:"triage_min_confidence"`
 		// Experimental: noa context compaction switch (default off); read per run, applies to runs started afterwards, no agent rebuild needed.
 		NoaCompaction *bool `json:"noa_compaction"`
-		// Vulnerability IM push global settings. The delivery engine re-reads all three every round, so changes
+		// Weakness IM push global settings. The delivery engine re-reads all three every round, so changes
 		// take effect immediately with no agent rebuild or restart.
 		NotifyEnabled    *bool   `json:"notify_enabled"`
 		NotifyBaseURL    *string `json:"notify_public_base_url"`
@@ -4227,7 +4227,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Render limits of IM messages: summary characters (0-4000) and asset names listed (0-50); 0 = no truncation.
 		NotifySummaryMaxRunes *int `json:"notify_summary_max_runes"`
 		NotifyAssetsMaxShown  *int `json:"notify_assets_max_shown"`
-		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
+		// Destination noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -4668,7 +4668,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Message     string           `json:"message"`
 		Attachments []chatAttachment `json:"attachments,omitempty"` // files uploaded via method 1 (paths relative to the task work dir)
-		Seg         *int             `json:"seg,omitempty"`         // target main-session segment; omitted = newest segment
+		Seg         *int             `json:"seg,omitempty"`         // destination main-session segment; omitted = newest segment
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -4696,7 +4696,7 @@ type taskChatTurn struct {
 	Message      string           // the text shown in the transcript
 	AgentMessage string           // the text the agent receives (with mention snapshots); "" = Message
 	Attachments  []chatAttachment // files uploaded via method 1
-	Seg          *int             // target main-session segment; nil = newest segment
+	Seg          *int             // destination main-session segment; nil = newest segment
 	// Done, when set, is called once an LLM turn has ended and the task is
 	// free for the next message, with the agent's final answer or the reason
 	// the turn ended without one. Rule mode does not call it: startTaskChat
@@ -4786,7 +4786,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			maTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 			resume := func() { s.reviveTask(t) } // an operator turn in the chat adds a goal → resumes the task like the console; the admission guards still refuse a settling or budget-exhausted task
 			// Splice the list of [absolute paths] of uploaded attachments into the message sent to the agent; it uses them to open files via Read/Bash.
-			// mainDir = the main agent's run directory (its CWD, tasks/<id>/main), the same call as chatUpload's target dir and the agent itself.
+			// mainDir = the main agent's run directory (its CWD, tasks/<id>/main), the same call as chatUpload's destination dir and the agent itself.
 			mainDir := agent.EnsureRunDir(s.m.dir, maTaskID, 0)
 			agentMsg := composeAgentMessage(agentMessage, turn.Attachments, mainDir)
 			// Tag the turn for the target gate: the task, the "mainagent" lane and the approval scope.
@@ -4899,7 +4899,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "no active task")
 		return
 	}
-	findings, err := t.Store.ListAllByKind(db.KindFinding, 1000) // pure vulnerabilities (facts are a separate KindFact and never enter the report)
+	findings, err := t.Store.ListAllByKind(db.KindFinding, 1000) // pure weaknesses (facts are a separate KindFact and never enter the report)
 	if err != nil {
 		log.Printf("[report] task=%s findings: %v", t.ID, err)
 		writeErr(w, 500, "report unavailable: could not load findings, retry")

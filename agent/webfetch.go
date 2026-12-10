@@ -16,7 +16,7 @@ import (
 // can depend on the run: every redirect hop goes through the target gate
 // (intercept.RedirectCheck), and every connection through the pinned dialer
 // (intercept.PinnedDialer), on the client that uses proxy and on the direct
-// retry client alike. ctx is the context of the run: when it carries a target
+// retry client alike. ctx is the context of the run: when it carries a destination
 // scope the dialer never connects without one, and when that scope's gate is
 // on the direct retry is turned off for the run, since it would leave without
 // the proxy. The tool is added after the session's own tools, where agentcore

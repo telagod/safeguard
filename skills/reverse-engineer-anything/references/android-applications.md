@@ -19,9 +19,9 @@ paths. Prefer `detail: "summary"`; complete Evidence remains retained and
 `android-jni` views page declarations, libraries, candidates or binding rows
 with exact fields. Global native-pair ambiguity survives class selection.
 Preserve slot/relocation provenance and source coverage: matched means observed
-candidate presence; partial scans do not establish uniqueness or absence.
+candidate presence; partial checks do not establish uniqueness or absence.
 This reads DEX/ELF bytes without loading the APK into the decompiler or executing
-target code. Runtime registration and loading remain unknown. See the
+destination code. Runtime registration and loading remain unknown. See the
 [JNI guide](https://github.com/morluto/rea/blob/main/docs/guides/android/android-analysis.md#link-native-declarations-to-jni-candidates).
 
 For an R8/ProGuard release build with its `mapping.txt`, pass the absolute

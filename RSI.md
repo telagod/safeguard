@@ -26,7 +26,7 @@ Any PR that proposes, probes, or adopts harness edits must satisfy all of:
 1. **Live tasks propose, benchmarks adopt.** A successful bounty task can
    generate a candidate lesson or edit, but it can never be the evidence for
    adoption. Adoption requires held-out benchmark runs, because a live task is
-   unreproducible and contaminated by its target.
+   unreproducible and contaminated by its destination.
 2. **Owner approval per adoption.** The loop may prepare a proposal branch and
    show the diff. It may not change the active prompt. Adoption is one explicit
    owner action, like a baseline pin.

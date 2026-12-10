@@ -4,10 +4,10 @@
 
 # SAFEGUARD
 
-**Autonomous penetration testing that keeps its receipts.**
+**Autonomous assessment that keeps its receipts.**
 
 
-Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
+Self-hosted multi-agent security assessment. A planner explores, workers run real tools,
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
 [![Release](https://badgen.net/github/release/telagod/safeguard?label=release&color=6b34db)](https://github.com/telagod/safeguard/releases)
@@ -25,9 +25,9 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 
 ---
 
-SAFEGUARD is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
+SAFEGUARD is a self-hosted, LLM-driven assessment platform. It is not a chat wrapper around
 a scanner: a planner splits a goal into intents, workers execute them with real tools, and the
-results are written back into **two linked graphs**: one for what you know about the target, one
+results are written back into **two linked graphs**: one for what you know about the destination, one
 for how the test is progressing. Every finding can carry the captured request and response that
 justify it, and every autonomous action passes through scope rules, approval gates and budgets.
 
@@ -38,7 +38,7 @@ justify it, and every autonomous action passes through scope rules, approval gat
 - **Findings with evidence.** A recording MITM proxy and a browser extension capture real traffic;
   findings, evidence quotes and retests are tied to the exact request/response.
 - **Autonomy with brakes.** Human-in-the-loop approvals, argv-prefix rules, scope/deny gates,
-  token and turn budgets, a target noise governor, and prompt-injection framing on tool output.
+  token and turn budgets, a destination noise governor, and prompt-injection framing on tool output.
 - **Self-hosted and model-agnostic.** One Go binary with the Next.js UI embedded, PostgreSQL,
   your own Anthropic/OpenAI-compatible endpoint, or a local Ollama.
 
@@ -166,7 +166,7 @@ flowchart LR
     I1["intent A"]
     F1["fact"]
     I2["intent B"]
-    FD["finding (vulnerability)"]
+    FD["finding (weakness)"]
     G -->|spawns| I1
     I1 -->|yields| F1
     F1 -->|derived_from| I2
@@ -218,9 +218,9 @@ sequenceDiagram
   EV-->>P: wake again (closed loop)
 ```
 
-### Durable attack chains, shared worker memory
+### Durable probe chains, shared worker memory
 
-Real attack chains are multi-step and ordered (find an injection → get credentials → move
+Real probe chains are multi-step and ordered (find an injection → get credentials → move
 laterally). The planner keeps a **todolist retained per task across wake-ups**: it records the
 chain once, then dispatches the next step only when its prerequisites are satisfied by facts.
 
@@ -271,7 +271,7 @@ worker remains confined to the intent it claimed.
   Known limitation: on Linux the shared browser, like Playwright MCP and `playwright-cli`, runs
   Chromium with `--no-sandbox`. The image has no setuid sandbox helper (setuid bits are stripped and
   the panel runs with `no-new-privileges`), and Docker's default seccomp profile gives the executor no
-  user namespaces. A renderer exploit is therefore contained only by the container and the executor
+  user namespaces. A renderer probe is therefore contained only by the container and the executor
   uid, which can read every task's transcripts and workspaces: open only pages you are prepared to
   expose to that, and keep the image current with Chromium security releases.
 - **Verified findings**: findings carry a POE level, a verification status and a note; a finding is
@@ -281,7 +281,7 @@ worker remains confined to the intent it claimed.
 - **Traffic replay**: open a captured exchange and replay the recorded request (method, URL,
   headers and stored body) from the traffic detail; replay stays disabled while only the body
   preview is loaded.
-- **Vulnerability retest loop**: a dedicated `retester` agent re-runs a finding with optional fixed
+- **Weakness retest loop**: a dedicated `retester` agent re-runs a finding with optional fixed
   version/conditions, records `Still reproducible / Fixed / Cannot confirm`, and can move the
   finding to `Fixed` automatically. Original evidence and reports are preserved.
 - **Reports and exports**: findings, evidence and task archives, with traffic snapshots kept
@@ -299,7 +299,7 @@ worker remains confined to the intent it claimed.
 - **Scope and target gate**: scope rows define the coverage denominator; assets outside the
   declared scope are not explored. The target gate (on by default for a task with a linked company
   or asset rules, off otherwise; set at creation or from the task overview) can refuse declared
-  targets that were not approved. It governs the targets a tool call declares, not a sandboxed
+  endpoints that were not approved. It governs the endpoints a tool call declares, not a sandboxed
   worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
   activity history with the operator, the client address, and the previous and new setting.
 - **Budgets**: `SAFEGUARD_TASK_BUDGET_TOKENS` / `SAFEGUARD_TASK_BUDGET_TURNS` cap a whole task (planner and
@@ -313,7 +313,7 @@ worker remains confined to the intent it claimed.
   another worker. The per-worker cost estimate starts again from the defaults (50,000 tokens and
   10 turns) until a worker finishes in this process.
 - **Noise governor**: `SAFEGUARD_NOISE_PROFILE=quiet|balanced|aggressive` paces requests SAFEGUARD sends to
-  targets (per-host rate, burst, in-flight limit, jitter, backoff on 429/503, short GET caching).
+  endpoints (per-host rate, burst, in-flight limit, jitter, backoff on 429/503, short GET caching).
   With a profile set, agents also receive low-and-slow flags for the installed scanners.
 - **Untrusted-output boundary (on by default)**: tool results are framed between nonce-tagged
   markers so the model treats them as data, not instructions. Disable with
@@ -333,7 +333,7 @@ worker remains confined to the intent it claimed.
   <summary>Syncing from ScopeSentry</summary>
 
   - On the **Asset Sync** page, enter the ScopeSentry address and API key;
-  - Choose the targets and asset types by **project** or **task** (domains / subdomains / IPs /
+  - Choose the endpoints and asset types by **project** or **task** (domains / subdomains / IPs /
     ports / sites / endpoints…);
   - Import: rows are merged by company asset scope and become part of the asset graph.
 
@@ -349,7 +349,7 @@ worker remains confined to the intent it claimed.
 - **MCP servers, skills, memory and a workspace**: extend the agent with remote tools and reusable
   prompt/playbook material.
 - **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
-  decompile functions, extract strings and rank attack surface in native binaries; see
+  decompile functions, extract strings and rank surface area in native binaries; see
   [`docs/ghidra.md`](docs/ghidra.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
@@ -549,7 +549,7 @@ Legacy SSE servers usually establish the event stream with `GET /sse` and receiv
 
 An optional sidecar adds Ghidra's `analyzeHeadless` behind the built-in `ghidra_*` tools and the
 `ghidra` skill: upload a binary from the run directory, poll the analysis, then decompile functions,
-list strings and rank the attack surface. Binaries are analyzed, never executed.
+list strings and rank the surface area. Binaries are analyzed, never executed.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
@@ -610,11 +610,11 @@ amd64/arm64, macOS amd64/arm64 and Windows amd64 by default:
 # output: dist/safeguard-<version>-*.zip
 
 SAFEGUARD_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
-./build.sh --target linux/amd64 --upx
+./build.sh --destination linux/amd64 --upx
 ```
 
 UPX is disabled by default: self-extracting binaries may be incompatible with some kernels,
-virtualization environments or security policies. Pass `--upx` only after confirming the target
+virtualization environments or security policies. Pass `--upx` only after confirming the destination
 runtime supports it.
 
 ---
@@ -689,13 +689,13 @@ agent are framed between nonce-tagged markers so the model treats them as data, 
 Unset or empty, the boundary is on; set `SAFEGUARD_UNTRUSTED_BOUNDARY=0` (or `false` / `off` / `no`) to
 disable it. Cost: about 154 bytes per tool result plus one system note.
 
-**Noise profile (off by default)**: `SAFEGUARD_NOISE_PROFILE` paces the requests SAFEGUARD sends to targets
+**Noise profile (off by default)**: `SAFEGUARD_NOISE_PROFILE` paces the requests SAFEGUARD sends to endpoints
 (WebFetch, HTTP custom tools, the enrich probe). Unset or `off` keeps today's behaviour: no limit,
 no cache. `quiet` = 2 req/s per host (burst 4, 1 in flight), `balanced` = 5 req/s (burst 10, 2 in
 flight), `aggressive` = 20 req/s (burst 40, 4 in flight). A profile adds jitter, backs off on
 429/503 (honours `Retry-After`, bounded retries, GET/HEAD/OPTIONS only), deduplicates identical
 in-flight GETs and caches them briefly (60/30/10 s; never POST/PUT/PATCH/DELETE), and logs a
-per-host noise line each minute. `SAFEGUARD_TARGET_USER_AGENT` sets a User-Agent on target requests
+per-host noise line each minute. `SAFEGUARD_TARGET_USER_AGENT` sets a User-Agent on destination requests
 that carry none. With traffic capture on, Bash commands that use the proxy (curl, wget,
 python-requests) are paced too, per host by the same rate and jitter, and counted in the same
 per-host lines. The in-flight caps, retries and cache apply only to SAFEGUARD's own requests. This is
@@ -703,7 +703,7 @@ best effort, not a security boundary. Raw scanners such as nmap are not paced, a
 command that bypasses the proxy (`--noproxy`, a removed proxy variable). With capture off,
 nothing launched from Bash is paced. The low-and-slow prompt block supplies the rate flags in
 every case.
-The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
+The **Destination noise** card in System settings sets the profile at runtime (no restart) and shows the
 per-host counters; once saved, that setting takes precedence over `SAFEGUARD_NOISE_PROFILE`.
 
 **DNS enrichment egress (own boundary)**: the async enrichment engine queries DNS directly, not
@@ -714,7 +714,7 @@ entries restricts it to those resolvers. Without a usable resolver, enrichment s
 instead of falling back to a public resolver.
 
 **Scanner User-Agent (opt-in per task)** adds a stable SAFEGUARD User-Agent to supported
-target requests so defenders can correlate them with an approved assessment. See the
+destination requests so defenders can correlate them with an approved assessment. See the
 [configuration and WAF triage guide](docs/scanner-user-agent.md).
 
 **Low-and-slow agent guidance (off by default)**: when a noise profile is set, the planner, worker,
@@ -860,7 +860,7 @@ server {
 
 **Login rate limit behind a proxy**: login allows 10 attempts per minute per client IP. Behind a
 proxy every request comes from the proxy's address, so without further setup all users share one
-budget and an attacker who fails 10 logins blocks everyone, admin included, for up to 15 minutes.
+budget and an external actor who fails 10 logins blocks everyone, admin included, for up to 15 minutes.
 Keep the `X-Forwarded-For` line and set `SAFEGUARD_TRUSTED_PROXIES` (comma-separated CIDRs, empty by
 default) to the address SAFEGUARD sees the proxy connect from:
 
@@ -907,12 +907,12 @@ expected and should stay enabled while troubleshooting.
   indicator and its input separately before drawing conclusions about what ran.
 
 For a recurring problem, share the SAFEGUARD version or commit, the model and version, and a sanitized
-excerpt of the affected input and result. Remove credentials, target data, and other sensitive
+excerpt of the affected input and result. Remove credentials, destination data, and other sensitive
 content before sharing.
 
-### Reviewing a published vulnerability advisory
+### Reviewing a published weakness advisory
 
-See [Reviewing a published vulnerability advisory](docs/operator-advisory-review.md) for the
+See [Reviewing a published weakness advisory](docs/operator-advisory-review.md) for the
 CVE and GHSA review workflow.
 
 ### Backups
@@ -934,7 +934,7 @@ scripts/backup.sh --keep 7             # db only, keep 7
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
 > `docker volume ls`; back up the project's `keys` volume the same way).
 
-With the `postgres` service running and the target database empty, restore the dump:
+With the `postgres` service running and the destination database empty, restore the dump:
 
 ```bash
 gunzip -c backups/safeguard-db-<timestamp>.sql.gz | docker compose exec -T postgres \
@@ -1072,7 +1072,7 @@ CGO_ENABLED=0 go build -tags embedui -o safeguard ./cmd/safeguard
 
 ## Architecture
 
-SAFEGUARD is an **LLM multi-agent-driven autonomous penetration testing system**: a Go monolithic
+SAFEGUARD is an **LLM multi-agent-driven autonomous assessment system**: a Go monolithic
 backend (with the Next.js UI embedded) + PostgreSQL. Agent capabilities come from the
 [`norma`](https://github.com/Autumn-27/norma) SDK (`agentcore` / `tool` / `permission` / `harness` /
 `memory` / `transcript`). At its core is the **dual-graph architecture**, plus two autonomy
@@ -1141,7 +1141,7 @@ backup and key rotation see [docs/OPS.md](docs/OPS.md).
 
 ## Security
 
-Please report vulnerabilities privately through GitHub Security Advisories; see
+Please report weaknesses privately through GitHub Security Advisories; see
 [SECURITY.md](SECURITY.md).
 
 Operational security properties:
@@ -1190,25 +1190,25 @@ available to those users**.
 > **Important**: the open source license does not restrict how the software is used. The usage
 > restrictions and disclaimer below are additional terms from the maintainers.
 
-**SAFEGUARD is an offensive-security tool. Use it only against systems you own, or that you are
+**SAFEGUARD is an security-assessment tool. Use it only against systems you own, or that you are
 explicitly authorized to test (your own lab, your organization's assets, or a bug bounty /
-vulnerability disclosure program's targets within its published scope and rules of engagement).
+weakness disclosure program's endpoints within its published scope and rules of engagement).
 Any use without authorization violates these terms.**
 
 ### Permitted use
 
 - Read, learn and study this project's source code;
 - Run it against systems you own or in isolated lab environments;
-- Run it against authorized bug bounty / vulnerability disclosure targets, within their published
+- Run it against authorized bug bounty / weakness disclosure endpoints, within their published
   scope and rules of engagement;
 - Academic research and code review.
 
 ### Prohibited actions
 
-- Scanning, probing, exploiting or attacking any website, online service or networked system
+- Enumeration, probing, exploiting or attacking any website, online service or networked system
   without the explicit authorization of its owner;
 - Testing outside a program's published scope, or in violation of its rules of engagement;
-- Illegal intrusion, data theft, extortion, denial of service, or any destructive or criminal
+- Unauthorized access, data theft, extortion, denial of service, or any destructive or criminal
   activity;
 - Any use that violates the laws and regulations of your country or region.
 

@@ -153,7 +153,7 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 }
 
 func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
-	// Keep operator goals and guard lease statuses structured; wrap agent/target
+	// Keep operator goals and guard lease statuses structured; wrap agent/destination
 	// summaries inside env so derived content never leaves the data envelope.
 	headerData := map[string]any{
 		"active_goals": brief.ActiveGoals,

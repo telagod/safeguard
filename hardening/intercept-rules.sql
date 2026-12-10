@@ -20,8 +20,8 @@ DELETE FROM intercept_rules WHERE name LIKE '[hardening]%';
 -- quote. RE2 syntax (no lookahead). Verified by hardening/rulecheck.
 
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action) VALUES
-('[hardening] Third-party code download from code/exploit hosts', true, 70, 'tool_input', 'regex',
- $re$(?i)"(?:command|url|text|paste)"\s*:\s*"(?:[^"\\]|\\.)*?(?:raw\.githubusercontent\.com|gist\.githubusercontent\.com|gist\.github\.com|codeload\.github\.com|objects\.githubusercontent\.com|github\.com/[^\s"'\\]+/(?:raw|archive|releases/download|blob)/|gitlab\.com/[^\s"'\\]+/-/(?:raw|archive)/|bitbucket\.org/[^\s"'\\]+/(?:raw|get)/|pastebin\.com/(?:raw|dl)|paste\.ee/r/|hastebin|transfer\.sh|exploit-db\.com/(?:raw|download)|packetstormsecurity\.com|dl\.packetstormsecurity)$re$,
+('[hardening] Third-party code download from code/probe hosts', true, 70, 'tool_input', 'regex',
+ $re$(?i)"(?:command|url|text|paste)"\s*:\s*"(?:[^"\\]|\\.)*?(?:raw\.githubusercontent\.com|gist\.githubusercontent\.com|gist\.github\.com|codeload\.github\.com|objects\.githubusercontent\.com|github\.com/[^\s"'\\]+/(?:raw|archive|releases/download|blob)/|gitlab\.com/[^\s"'\\]+/-/(?:raw|archive)/|bitbucket\.org/[^\s"'\\]+/(?:raw|get)/|pastebin\.com/(?:raw|dl)|paste\.ee/r/|hastebin|transfer\.sh|probe-db\.com/(?:raw|download)|packetstormsecurity\.com|dl\.packetstormsecurity)$re$,
  'ask', 'Third-party code: waiting for operator approval. If denied or timed out, do NOT fetch the same code by another route; record the source and take another approach (skill third-party-code-review).', true, 1800, 'deny'),
 
 ('[hardening] git clone', true, 70, 'tool_input', 'regex',
@@ -45,7 +45,7 @@ INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, p
 INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled)
 SELECT a.id, 'third-party-code-review', true
 FROM agents a
-WHERE a.key IN ('mainagent', 'worker', 'auto', 'pentest', 'retester')
+WHERE a.key IN ('mainagent', 'worker', 'auto', 'assessment', 'retester')
 ON CONFLICT (agent_id, skill_name) DO UPDATE SET enabled = true;
 
 COMMIT;

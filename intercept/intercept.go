@@ -97,10 +97,10 @@ func taskEmitFromCtx(ctx context.Context) func(db.Activity) {
 type targetScopeCtxKey struct{}
 
 // DefaultTargetWaitBound is how long a gated tool call may wait for a human
-// decision on an unpinned target before it fails with the request left open.
+// decision on an unpinned destination before it fails with the request left open.
 const DefaultTargetWaitBound = 300 * time.Second
 
-// TargetScope is what an approval for an asset target is bound to: one task
+// TargetScope is what an approval for an asset destination is bound to: one task
 // (TaskID) or one conversation (ConversationID), never both. Enabled reports the
 // scope's opt-in flag and is read on every gated call; nil means the gate is off.
 // WaitBound caps the wait for a human decision; 0 means never wait.
@@ -147,7 +147,7 @@ type compiledRule struct {
 // when ASCII-lowercased. Returning nil means "unconstrained" (always run re).
 //
 // Soundness proof by structural induction on syntax.Regexp:
-//   - OpLiteral (pure ASCII, no non-ASCII fold targets like 'k'/'s' under FoldCase):
+//   - OpLiteral (pure ASCII, no non-ASCII fold endpoints like 'k'/'s' under FoldCase):
 //     every match must contain strings.ToLower(lit) (for FoldCase, only literals
 //     whose runes cannot fold from non-ASCII are used, or we check ASCII-only
 //     needles after full strings.ToLower). Since Go's strings.ToLower maps
@@ -313,7 +313,7 @@ func compileRule(r db.InterceptRule) (compiledRule, bool) {
 }
 
 // pendingManager tracks in-flight approval requests via per-waiter channels. A
-// classic ask has one waiter; a target request can have several (every call
+// classic ask has one waiter; a destination request can have several (every call
 // that names the same host waits on the same row).
 type pendingManager struct {
 	mu sync.Mutex
@@ -382,7 +382,7 @@ type Interceptor struct {
 	pending      *pendingManager
 	reviewer     Reviewer  // nil = freeform LLM fallback judge not wired
 	completer    Completer // nil = closed-question judge not wired
-	// upstreamProxy reports whether target traffic leaves through an upstream
+	// upstreamProxy reports whether destination traffic leaves through an upstream
 	// egress proxy (nil = no). Injected by the server layer.
 	upstreamProxy func() bool
 	// toolProxy reports whether one tool's own configuration routes its traffic
@@ -394,7 +394,7 @@ type Interceptor struct {
 	// targets is what the target gate reads and writes; resolve resolves the
 	// names it checks. firstUse holds the exemptions and pin versions whose first
 	// use this process has logged.
-	targets  targetStore
+	targets   targetStore
 	resolve  *resolveCache
 	firstUse sync.Map
 	// dial is the base dialer of PinnedDialer: every connection it lets through
@@ -1099,7 +1099,7 @@ func ruleMatchesState(r compiledRule, ms *matchState) bool {
 		// Allow rules stay strictly limited to a single simple command with
 		// exact derived prefix and denylist enforcement. Deny and ask rules
 		// walk every call in a compound Bash command, stripping known wrappers
-		// and recursing into eval / shell -c payloads. One that may match
+		// and recursing into eval / shell -c bodies. One that may match
 		// counts as a match here; Match asks for it instead (ruleMatchState).
 		if r.Action == "allow" {
 			if !r.allowOK || r.MatchTarget != "tool_input" {
@@ -1188,7 +1188,7 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 // (via /api/intercept/pending/{id}/decide) or the per-rule timeout elapses.
 // Returns true if the user approved.
 //
-// convID == 0 means no active conversation (background pentest task). The
+// convID == 0 means no active conversation (background assessment task). The
 // pending record is still created (conversation_id = NULL) so the approvals
 // page shows it and the sidebar badge lights up. The worker thread blocks just
 // like in a chat session — the user must visit the approvals page to unblock it.
@@ -1286,7 +1286,7 @@ var ErrTargetAddressBlocked = errors.New("the approved name resolves to an addre
 
 // Decide resolves a pending request. Called by the HTTP decide endpoint.
 // approver (subject of the session token) and remoteAddr identify the human
-// behind the decision; they are recorded in the row's audit. On a target
+// behind the decision; they are recorded in the row's audit. On a destination
 // request "allowed" also pins the addresses the request displayed (for a name
 // requested without addresses, the addresses it resolves to on approval), and
 // both values go to the pin: a human decision is the only thing that creates a
@@ -1332,7 +1332,7 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 	return nil
 }
 
-// resolveApprovedName resolves the name of a target request the gate raised by
+// resolveApprovedName resolves the name of a destination request the gate raised by
 // name only, now that a human approved it, and returns the addresses to pin.
 // It returns nil for any other request: those pin the addresses they display.
 // A name that does not resolve is refused like a request without addresses,
@@ -1376,17 +1376,17 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	return &db.TargetAddresses{IPs: res.ips, Resolver: i.resolve.name(), ResolvedAt: res.at}, nil
 }
 
-// detailScope is the scope of a target request row.
+// detailScope is the scope of a destination request row.
 func detailScope(d *db.InterceptDetail) (db.TargetScopeRef, error) {
 	if d.TaskID != nil {
 		id, err := strconv.ParseInt(*d.TaskID, 10, 64)
 		if err != nil {
-			return db.TargetScopeRef{}, fmt.Errorf("target request %d: task id %q: %w", d.ID, *d.TaskID, err)
+			return db.TargetScopeRef{}, fmt.Errorf("destination request %d: task id %q: %w", d.ID, *d.TaskID, err)
 		}
 		return db.TargetScopeRef{TaskID: id}, nil
 	}
 	if d.ConversationID != nil {
 		return db.TargetScopeRef{ConversationID: *d.ConversationID}, nil
 	}
-	return db.TargetScopeRef{}, fmt.Errorf("target request %d names no scope", d.ID)
+	return db.TargetScopeRef{}, fmt.Errorf("destination request %d names no scope", d.ID)
 }

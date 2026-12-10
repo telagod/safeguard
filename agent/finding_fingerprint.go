@@ -33,7 +33,7 @@ var (
 
 // FindingFingerprint returns a deterministic SHA-256 fingerprint for a finding
 // from three required axes (#473):
-//  1. normalized vulnerability class / CWE,
+//  1. normalized weakness class / CWE,
 //  2. canonical asset IDs (sorted/deduplicated) or URL host,
 //  3. normalized affected endpoint path and/or parameter name.
 //

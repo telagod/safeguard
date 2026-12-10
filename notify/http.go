@@ -45,7 +45,7 @@ func allowLocalTargets() bool {
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
-// isBlockedDialIP reports whether the target IP belongs to the ranges "not
+// isBlockedDialIP reports whether the destination IP belongs to the ranges "not
 // allowed for delivery by default".
 //
 // Only loopback, link-local (including the cloud metadata 169.254.169.254),
@@ -53,7 +53,7 @@ func allowLocalTargets() bool {
 // rejected: self-hosted Mattermost / SMTP relays on an intranet are very common
 // legitimate uses, and blocking them too would make the feature flat-out
 // unusable in real environments. This trade-off is deliberate — the protection
-// must stop the truly sensitive targets without killing normal deployments along
+// must stop the truly sensitive endpoints without killing normal deployments along
 // the way.
 func isBlockedDialIP(ip net.IP) bool {
 	if ip == nil {
@@ -69,7 +69,7 @@ func isBlockedDialIP(ip net.IP) bool {
 }
 
 // blockInternalDial is the Control hook of the http.Transport dialer, checking
-// the target address **when the connection is established**.
+// the destination address **when the connection is established**.
 //
 // Why at dial time instead of only validating when the configuration is saved:
 // this is the final point of enforcement. It covers both ways of bypassing
@@ -87,7 +87,7 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 	}
 	ip := net.ParseIP(host)
 	if ip == nil {
-		return fmt.Errorf("cannot parse target address %q", host)
+		return fmt.Errorf("cannot parse destination address %q", host)
 	}
 	if isBlockedDialIP(ip) {
 		return fmt.Errorf("refusing to deliver to loopback/link-local address %s (if you really need to deliver to a local service, set %s=1)", ip, AllowLocalTargetsEnv)
@@ -105,7 +105,7 @@ var notifyTransport = func() *http.Transport {
 	}
 	clone := t.Clone()
 	// Clone keeps ProxyFromEnvironment. The dial would then be to the proxy, so
-	// blockInternalDial would see the proxy address and a link-local target
+	// blockInternalDial would see the proxy address and a link-local destination
 	// could still be reached through it. Notifications go direct.
 	clone.Proxy = nil
 	clone.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
@@ -115,12 +115,12 @@ var notifyTransport = func() *http.Transport {
 // httpClient is the client shared by all channel deliveries.
 //
 // It deliberately does **not** reuse the project's global egress proxy (the
-// server-side GlobalProxy): that proxy is for traffic to penetration-testing
+// server-side GlobalProxy): that proxy is for traffic to assessment
 // targets, often an unstable tunnel, and notification availability should not be
-// hostage to jitter in the target network. IM pushes go direct. The timeout is
+// hostage to jitter in the destination network. IM pushes go direct. The timeout is
 // 15 seconds — a peer slower than that is effectively down.
 //
-// Cross-host redirects are refused: delivery targets in this feature all take
+// Cross-host redirects are refused: delivery endpoints in this feature all take
 // the shape of "one fixed endpoint" and would not normally redirect to another
 // host; and the credentials of these platforms (DingTalk's access_token, WeCom's
 // key, Telegram's bot token) **are in the URL** — following a cross-host redirect

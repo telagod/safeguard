@@ -22,7 +22,7 @@ context_tasks AS (
 )`
 
 const contextCoverageCTE = directTaskContextCTE + `,
-target AS (
+destination AS (
   SELECT DISTINCT a.id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
   FROM assets a
@@ -74,7 +74,7 @@ context_tasks AS (
   JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
   WHERE relation.task_id=$1
 ),
-target AS (
+destination AS (
   SELECT DISTINCT a.id
   FROM assets a
   JOIN task_scope ts ON ts.approved_by_operator=true AND (
@@ -132,7 +132,7 @@ SELECT count(*) FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task
 	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
 SELECT target.type, count(*) AS total,
        count(*) FILTER (WHERE target.id IN (SELECT asset_id FROM tested)) AS tested
-FROM target GROUP BY target.type ORDER BY target.type`, taskID)
+FROM destination GROUP BY target.type ORDER BY target.type`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -173,14 +173,14 @@ func (s *AssetStore) ListUntestedAssetsWithSources(taskID int64, typ string, lim
 	}
 	var total int
 	if err := s.db.QueryRow(`WITH `+contextCoverageCTE+`
-SELECT count(*) FROM target WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total); err != nil {
+SELECT count(*) FROM destination WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limitPosition := strconv.Itoa(len(args) + 1)
 	offsetPosition := strconv.Itoa(len(args) + 2)
 	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
-SELECT target.id, target.type, target.label FROM target
+SELECT target.id, target.type, target.label FROM destination
 WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
 ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs...)
 	if err != nil {

@@ -7,7 +7,7 @@ import { usePathname } from "next/navigation";
 import { useQueryState } from "@/hooks/use-query-state";
 
 // Inspectors have no detail route. Cache visited rows in memory so back/forward
-// can reopen them even after changing pages or filters. Do not put payloads in
+// can reopen them even after changing pages or filters. Do not put bodies in
 // history.state, localStorage or URLs. A reload resolves against the loaded rows.
 const visited = new Map<string, { id: string | number }>();
 

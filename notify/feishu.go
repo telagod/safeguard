@@ -104,7 +104,7 @@ func feishuSign(timestamp, secret string) string {
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// feishuSeverityTemplate maps vulnerability severity to a card header color
+// feishuSeverityTemplate maps weakness severity to a card header color
 // template. Unknown severities use grey — not blue, to avoid confusion with low.
 func feishuSeverityTemplate(severity string) string {
 	switch severity {
@@ -221,11 +221,11 @@ func feishuButton(label, url string) map[string]any {
 	}
 }
 
-// feishuItemLines renders the lark_md body of a single vulnerability.
+// feishuItemLines renders the lark_md body of a single weakness.
 //
 // lark_md and markdown are sibling text formats that also parse links and
 // emphasis, so every field coming from outside goes through markdownText
-// (single-lining + escaping) — otherwise a single vulnerability title could turn
+// (single-lining + escaping) — otherwise a single weakness title could turn
 // into a clickable external link inside Feishu.
 func feishuItemLines(it Item, lim Limits) string {
 	out := fmt.Sprintf("**%s · %s**", SeverityLabel(it.Severity), markdownText(it.Title(), 0))

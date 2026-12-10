@@ -88,7 +88,7 @@ func TestSandboxWebFetchProxyRedirectChecksEgressPolicy(t *testing.T) {
 			got := seen()
 			for _, u := range got {
 				if u == location {
-					t.Fatalf("the proxy was asked for the denied redirect target %s (proxy log %q)", location, got)
+					t.Fatalf("the proxy was asked for the denied redirect destination %s (proxy log %q)", location, got)
 				}
 			}
 			if len(got) != 1 || got[0] != first {

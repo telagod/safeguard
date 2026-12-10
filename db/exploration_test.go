@@ -12,7 +12,7 @@ func TestExplorationFlow(t *testing.T) {
 	}
 	defer d.Close()
 
-	expID, err := d.CreateExploration("test", "take down the test target")
+	expID, err := d.CreateExploration("test", "take down the test destination")
 	if err != nil {
 		t.Fatal(err)
 	}

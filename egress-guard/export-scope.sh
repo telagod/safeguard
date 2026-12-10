@@ -55,11 +55,11 @@ done
 
 [ -d "$LISTS" ] || die "lists directory not found: $LISTS"
 # mv onto a directory would move the new list inside it and report success.
-for target in "$LISTS/scope-domains.txt" "$LISTS/scope-cidrs.txt"; do
-  if [ -d "$target" ]; then die "$target is a directory, not a list file"; fi
+for destination in "$LISTS/scope-domains.txt" "$LISTS/scope-cidrs.txt"; do
+  if [ -d "$destination" ]; then die "$destination is a directory, not a list file"; fi
 done
 
-# Staged in the same directory as the targets so rename(2) is atomic.
+# Staged in the same directory as the endpoints so rename(2) is atomic.
 RAW="$(mktemp "$LISTS/.scope-export.XXXXXX")"
 NEW_DOMAINS="$RAW.domains"
 NEW_CIDRS="$RAW.cidrs"

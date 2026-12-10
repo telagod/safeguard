@@ -196,7 +196,7 @@ func TestStageAskOperatorImageRefusesSymlinkedUploads(t *testing.T) {
 		}
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
-		t.Fatalf("the symlink target holds %v (%v), want it empty", entries, err)
+		t.Fatalf("the symlink destination holds %v (%v), want it empty", entries, err)
 	}
 	if fi, err := os.Lstat(uploads); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("the uploads symlink changed: %v %v", fi, err)
@@ -317,7 +317,7 @@ func TestOpenAskOperatorImageRefusesSwap(t *testing.T) {
 	}
 
 	// A symlink to a file outside the run directory takes the path. os.Root
-	// refuses the absolute target because it leaves the task root.
+	// refuses the absolute destination because it leaves the task root.
 	if err := os.Remove(src); err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestOpenAskOperatorImageRefusesSwap(t *testing.T) {
 	}
 	if f, err := openAskOperatorImage(root, rel, lst); err == nil {
 		f.Close()
-		t.Fatal("opened the target of a symlink that replaced the checked file")
+		t.Fatal("opened the destination of a symlink that replaced the checked file")
 	}
 	// The swap came before the Lstat: the last component is a symlink.
 	if lst, err = root.Lstat(rel); err != nil {
@@ -421,7 +421,7 @@ func TestAskOperatorActivityShape(t *testing.T) {
 	}
 }
 
-// F12: a host the question names outside the goal targets tags the request;
+// F12: a host the question names outside the goal endpoints tags the request;
 // a host of the goal, written alone or inside a URL, does not.
 func TestTargetDerivedHosts(t *testing.T) {
 	goal := commandTargets("Test https://app.example.com/login and 10.0.0.5:8080 for auth bypass")

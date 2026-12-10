@@ -93,7 +93,7 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 		})
 }
 
-// commandTargets reads the network targets of a free text with the gate's
+// commandTargets reads the network endpoints of a free text with the gate's
 // command-string rules (intercept.ExtractTargets on a Bash command): URLs with a
 // scheme, IP literals, IP:port, host:port and CIDR. A bare host name is not read.
 func commandTargets(s string) []intercept.Target {
@@ -101,7 +101,7 @@ func commandTargets(s string) []intercept.Target {
 	return intercept.ExtractTargets("Bash", in)
 }
 
-// goalTargets returns the goal targets a question is compared against: the
+// goalTargets returns the goal endpoints a question is compared against: the
 // commandTargets of the goal plus the bare host names the goal gate accepts
 // (goalDomainRE), which commandTargets does not read. A goalDomainRE match
 // covers two labels only (app.example.com matches as app.example), so each match
@@ -136,7 +136,7 @@ func isHostByte(c byte) bool {
 // targetDerivedHosts returns the hosts an ask_operator question names that are
 // not among the goal targets, without duplicates, in order of appearance (audit
 // F12). Such a host came from somewhere other than the operator's goal, most
-// likely from target content the worker read. Hosts are compared without the
+// likely from destination content the worker read. Hosts are compared without the
 // port. An empty goal list makes every named host count.
 func targetDerivedHosts(question string, goal []intercept.Target) []string {
 	inGoal := map[string]bool{}

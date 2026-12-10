@@ -1,6 +1,6 @@
 ---
 name: reverse-engineer-anything
-description: Reverse engineer native, managed, Electron/JavaScript, packaged, firmware, and browser targets with REA, and build agent environments (AgentEnv bundles) of web applications from a live instance or a capture, and of Linux desktop apps with a task from a request. Use shipped-artifact or requested runtime evidence to explain features, compare versions, decompile code, or guide a reconstruction. Skip REA for ordinary source-repository architecture analysis.
+description: Reverse engineer native, managed, Electron/JavaScript, packaged, firmware, and browser endpoints with REA, and build agent environments (AgentEnv bundles) of web applications from a live instance or a capture, and of Linux desktop apps with a task from a request. Use shipped-artifact or requested runtime evidence to explain features, compare versions, decompile code, or guide a reconstruction. Skip REA for ordinary source-repository architecture analysis.
 metadata:
   version: "63"
   tool_count: 263
@@ -30,7 +30,7 @@ the plugin bundles this skill and registers its own `rea` server, outside the
 state that `rea setup` and `rea doctor` manage.
 
 If REA tools are available and their registration is not known to be stale,
-proceed directly to the target. Do not run diagnostics or setup before every
+proceed directly to the destination. Do not run diagnostics or setup before every
 investigation. Use the connected server's actual tool list and input schemas;
 a skill installed from repository main may describe capabilities absent from
 an older npm release. Keep complete inline Evidence when that server does not
@@ -45,7 +45,7 @@ If the host times out without a REA result, do not repeat the unchanged call or
 assume work stopped. Read the recovery guide's deadline distinction before retrying.
 If the MCP connection drops, retry that call once only when it is safe to
 repeat or known not to have started. If it may already have changed the
-target, or it fails again, tell the user and ask them to restart the MCP
+destination, or it fails again, tell the user and ask them to restart the MCP
 client. If REA could not start its connection, retry once, then tell the user
 and ask them to restart the MCP client. Do not retry a startup failure that
 returns the same unchanged result. For plugin installs, follow
@@ -78,17 +78,17 @@ returns the Evidence record directly. This fallback does not establish that
 MCP is configured. Native CLI tasks still require their selected engine.
 Prefer an existing `rea` CLI. When none is installed and REA package acquisition
 is within the authorized scope, use `npx -y rea-agents@6.10.1` in its place from a
-trusted directory outside the target project, with absolute target paths. Managed
+trusted directory outside the destination project, with absolute destination paths. Managed
 setup binds the current installation directly; retain its runtime and package
 cache entry, or restore that installation before repairing its registration.
 For setup-owned registration, configuration repair starts with a read-only setup plan; show paths, backups and
 skill replacement before applying authorized changes. Preserve existing approval
-and target-execution boundaries.
+and destination-execution boundaries.
 
-## Route the target first
+## Route the destination first
 
-Choose the first tool from the target the user supplied. Use `open_binary` for
-active-target native or archive workflows; target-free tools take their own
+Choose the first tool from the destination the user supplied. Use `open_binary` for
+active-destination native or archive workflows; destination-free tools take their own
 explicit path or endpoint and do not need it.
 
 - ASAR or extracted JavaScript/Electron tree:
@@ -126,7 +126,7 @@ explicit path or endpoint and do not need it.
   Archive member inventory still uses the archive route above.
 - Managed PE/CLI assembly: `inspect_managed_artifact`.
 - UEFI firmware volumes and NVAR stores: use bundled `inspect_artifact`.
-  For external firmware scanning or extraction on Linux, use
+  For external firmware enumeration or extraction on Linux, use
   `inspect_firmware_regions` or `extract_firmware` with caller-supplied
   Binwalk or Unblob. Extraction needs a caller-selected new absolute output
   directory. See the [firmware guide](https://github.com/morluto/rea/blob/main/docs/guides/firmware/firmware-analysis.md).
@@ -215,7 +215,7 @@ explicit path or endpoint and do not need it.
 - Explicit local WebAssembly artifact: `inspect_wasm_artifact`. Supply WABT 1.0.42
   through `REA_WABT_BIN_DIRECTORY`; retain exact byte/tool identity and decoded WAT.
   Select JavaScript glue and candidate paths explicitly and preserve URL/path
-  ambiguity. No implicit fetch or target execution; WAT is not original source.
+  ambiguity. No implicit fetch or destination execution; WAT is not original source.
   See the [WASM guide](https://github.com/morluto/rea/blob/main/docs/guides/wasm/wasm-artifacts.md).
 - Explicit local Android APK (or ZIP/AAB) signing: `inspect_apk_signature`.
   Prefer its summary or selected signer/digest/lineage page; retain complete
@@ -232,7 +232,7 @@ explicit path or endpoint and do not need it.
   remain enforced, and the 256 MiB worker heap is independent. Preserve
   carrier/decoded digests and treat selectors,
   argument strings and mutability as inferred candidates; this performs no chain
-  lookup or target execution. For the complete inferred interface without hex or
+  lookup or destination execution. For the complete inferred interface without hex or
   duplicate stdout, discover support and select `detail: "summary"`; complete
   Evidence stays retained under its original identity. Use the returned
   `parent_evidence_id` for exact function or `bytecode_hex`/stdout/stderr pages.
@@ -243,13 +243,13 @@ explicit path or endpoint and do not need it.
   `include_string_literals: true` and optional `max_string_literals` for bounded
   inferred static string-header recovery, and page retained rows with
   `inspect_analysis_view` kind `go` collection `string_literals`). This built-in
-  target-free inspection requires no Go installation or disassembler. Preserve
+  destination-free inspection requires no Go installation or disassembler. Preserve
   raw module bytes and source ranges; absent metadata does not prove a binary is
   not Go, static string recovery excludes compiler-inlined stack or immediate
   strings, and unparsed text records remain explicit. See the
   [Go binary guide](https://github.com/morluto/rea/blob/main/docs/guides/native/go-binaries.md).
-- Embedded CUDA/HIP code objects: `inspect_gpu_code_objects`; inventory targets
-  first, then decode selected payloads and query retained GPU Evidence.
+- Embedded CUDA/HIP code objects: `inspect_gpu_code_objects`; inventory endpoints
+  first, then decode selected bodies and query retained GPU Evidence.
 - Bundled GGUF or safetensors model declarations: `inspect_model_artifact`
   with the explicit local file. Default header hashing leaves full-file identity
   unknown; `hash: "full"` additionally reads all weights for SHA-256. MCP returns
@@ -272,7 +272,7 @@ explicit path or endpoint and do not need it.
   [IL2CPP metadata guide](https://github.com/morluto/rea/blob/main/docs/il2cpp-metadata.md).
 - Embedded cargo-auditable Rust dependency metadata: `inspect_rust_binary`
   with the explicit local ELF, PE, thin Mach-O, or WebAssembly core-module
-  file. This built-in target-free inspection requires no Rust installation or
+  file. This built-in destination-free inspection requires no Rust installation or
   disassembler. Preserve package order, dependency indices, and the section file
   range. A missing `.dep-v0` section is null metadata, not proof the binary has
   no dependencies. A rustc commit hash is an inference from a
@@ -286,7 +286,7 @@ explicit path or endpoint and do not need it.
   See the
   [Rust binary guide](https://github.com/morluto/rea/blob/main/docs/rust-binaries.md).
 - Maven POM or Gradle module metadata: `inspect_maven_gradle_metadata` with
-  the explicit local `pom.xml` or `.module` file. This built-in target-free
+  the explicit local `pom.xml` or `.module` file. This built-in destination-free
   inspection requires no Maven or Gradle. Preserve coordinates as spelled,
   dependency and dependencyManagement rows, BOM imports, Gradle variants and
   rich versions, and unresolved property or parent references. Interpolation,
@@ -294,7 +294,7 @@ explicit path or endpoint and do not need it.
   the
   [Maven POM and Gradle module metadata guide](https://github.com/morluto/rea/blob/main/docs/maven-gradle-metadata.md).
 - PE Authenticode certificate table: `inspect_pe_certificates` with the explicit
-  local PE32/PE32+ file. This built-in target-free inspection requires no
+  local PE32/PE32+ file. This built-in destination-free inspection requires no
   Windows SDK. Preserve WIN_CERTIFICATE ranges, types, payload SHA-256, and
   PKCS#7 signer/X.509 identity fields, including `subject_key_identifier_hex`
   when the signer uses that form. A missing security directory is observed
@@ -302,7 +302,7 @@ explicit path or endpoint and do not need it.
   Signatures are not verified. See the
   [PE certificate guide](https://github.com/morluto/rea/blob/main/docs/pe-certificates.md).
 - PE import and delay-load tables: `inspect_pe_imports` with the explicit
-  local PE32/PE32+ file. This built-in target-free inspection requires no
+  local PE32/PE32+ file. This built-in destination-free inspection requires no
   Windows SDK. Preserve DLL names, named and ordinal functions, ILT/IAT RVAs,
   delay-load descriptors, and the pefile import hash of the standard import
   table. A missing import directory is observed absence of that table, not
@@ -310,15 +310,15 @@ explicit path or endpoint and do not need it.
   and loaded IAT contents remain unobserved. See the
   [PE import guide](https://github.com/morluto/rea/blob/main/docs/pe-imports.md).
 - Windows Shell Link shortcuts: `inspect_windows_shortcut` with the explicit
-  local `.lnk` file. This built-in target-free inspection requires no Windows
+  local `.lnk` file. This built-in destination-free inspection requires no Windows
   SDK or COM. Preserve header flags and FILETIMEs, IDList items, LinkInfo
   volume and network names, StringData arguments and icon location, ExtraData
   signatures, and Tracker droid facts labelled derived. Unknown IDList items
-  and ExtraData signatures stay raw with SHA-256. The target path is not
+  and ExtraData signatures stay raw with SHA-256. The destination path is not
   resolved or executed. See the
   [Windows shortcut guide](https://github.com/morluto/rea/blob/main/docs/guides/native/windows-shortcut.md).
 - PE TLS callbacks and load configuration: `inspect_pe_load_config` with the
-  explicit local PE32/PE32+ file. This built-in target-free inspection requires
+  explicit local PE32/PE32+ file. This built-in destination-free inspection requires
   no Windows SDK. Preserve callback VAs as strings with their RVA, file offset
   and section, and the size-covered security cookie, SafeSEH, CFG,
   EH-continuation and XFG fields. Guard-flag mitigation claims are inferred
@@ -326,7 +326,7 @@ explicit path or endpoint and do not need it.
   absence of that declaration. See the
   [PE load configuration guide](https://github.com/morluto/rea/blob/main/docs/pe-load-config.md).
 - ELF, PE, and Mach-O hardening: `inspect_binary_hardening` with the explicit
-  local file. This built-in target-free inspection requires no pwntools or other
+  local file. This built-in destination-free inspection requires no pwntools or other
   host tool. One image per Mach-O slice. Each property is `enabled`, `disabled`,
   `partial`, `unknown`, or `not_applicable`, with the header field or import
   behind it. A missing stack-protector or fortify import is `unknown`, not
@@ -335,14 +335,14 @@ explicit path or endpoint and do not need it.
   `inspect_signature`. The image is not executed. See the
   [binary hardening guide](https://github.com/morluto/rea/blob/main/docs/binary-hardening.md).
 - ELF note tables: `inspect_elf_notes` with the explicit local ELF32/ELF64
-  file. This built-in target-free inspection requires no disassembler. Preserve
+  file. This built-in destination-free inspection requires no disassembler. Preserve
   PT_NOTE and SHT_NOTE ranges, owners, types, descriptor SHA-256, and GNU
   build-id or ABI-tag fields. A missing table is observed absence of those
   declarations, not proof the image never carried notes. See the
   [ELF notes guide](https://github.com/morluto/rea/blob/main/docs/elf-notes.md).
 - DWARF compile units: `inspect_dwarf_units` with the explicit local ELF,
   Mach-O, or PE file, or the DWARF file inside a `.dSYM` bundle. This built-in
-  target-free inspection requires no disassembler. It reads DWARF 2 through 5
+  destination-free inspection requires no disassembler. It reads DWARF 2 through 5
   unit headers and the unit DIE: name, compilation directory, producer,
   language, and `dwo_name`, including compressed ELF sections. Page with
   `offset` and `limit`. Partial coverage means a later unit could not be
@@ -353,7 +353,7 @@ explicit path or endpoint and do not need it.
   [DWARF compile units guide](https://github.com/morluto/rea/blob/main/docs/guides/native/dwarf-units.md).
 
 - Separate ELF debug files: `inspect_elf_debug_link` with the explicit local
-  ELF32/ELF64 file. This built-in target-free inspection requires no
+  ELF32/ELF64 file. This built-in destination-free inspection requires no
   disassembler and does not search for debug files. Preserve the
   `.gnu_debuglink` name and CRC32, `.gnu_debugaltlink` build-id, GNU build-id,
   and lookup path strings. Those paths are not opened. Pass `candidate_path`
@@ -365,7 +365,7 @@ explicit path or endpoint and do not need it.
 
 - ELF load-time dynamic dependencies: `inspect_elf_dependencies` with the
   explicit local ELF32/ELF64 `ET_EXEC` or `ET_DYN` file. This built-in
-  target-free inspection requires no disassembler or dynamic loader. Preserve
+  destination-free inspection requires no disassembler or dynamic loader. Preserve
   ordered `DT_NEEDED` names (duplicates included), `DT_SONAME`, `DT_RPATH` /
   `DT_RUNPATH` as written including `$ORIGIN` / `$LIB` / `$PLATFORM` tokens,
   decoded `DT_FLAGS` / `DT_FLAGS_1`, `PT_INTERP`, GNU version requirements and
@@ -381,13 +381,13 @@ explicit path or endpoint and do not need it.
 - Code that runs before `main` or at exit in ELF or Mach-O:
   `inspect_native_initializers` with the explicit local file (and
   `architecture` for a universal Mach-O). This built-in inspection requires no
-  disassembler. Preserve slot and target addresses, the `resolution` of each
+  disassembler. Preserve slot and destination addresses, the `resolution` of each
   entry, and its limitations. An `unresolved` slot is not a zero pointer, and a
   missing table is not proof that no constructor exists. See the
   [initializer guide](https://github.com/morluto/rea/blob/main/docs/guides/native/native-initializers.md).
 
 - ELF unwind function ranges: `inspect_elf_unwind_ranges` with the explicit
-  local ELF32/ELF64 file. This built-in target-free inspection requires no
+  local ELF32/ELF64 file. This built-in destination-free inspection requires no
   disassembler. Preserve FDE start, end, size, containing section, exact
   symbol name, CIE index, LSDA, and personality. Page with `offset` and
   `limit`. A missing `.eh_frame` is observed absence of that declaration,
@@ -396,7 +396,7 @@ explicit path or endpoint and do not need it.
   evaluated. See the
   [ELF unwind ranges guide](https://github.com/morluto/rea/blob/main/docs/guides/native/elf-unwind-ranges.md).
 - Apple `.ips` crash reports: `inspect_apple_ips` with the explicit local
-  file. This built-in target-free inspection requires no Xcode, atos, or
+  file. This built-in destination-free inspection requires no Xcode, atos, or
   pwntools. Preserve first-line metadata, `bug_type` as a string, process and
   exception facts, lossless integer registers, usedImages UUIDs, and
   documented classification matches. Only `bug_type` `"309"` yields a crash
@@ -406,7 +406,7 @@ explicit path or endpoint and do not need it.
   static addresses do not resolve function names or dSYM symbols. See the
   [Apple IPS guide](https://github.com/morluto/rea/blob/main/docs/apple-ips.md).
 - Linux kernel module metadata: `inspect_kernel_module` with the explicit local
-  ELF32/ELF64 relocatable file. This built-in target-free inspection requires
+  ELF32/ELF64 relocatable file. This built-in destination-free inspection requires
   no Linux host or `modinfo`. Preserve `.modinfo` key order and duplicate keys,
   `__versions` CRC hex, section file ranges, and the appended signature
   trailer's PKCS#7 SHA-256. A missing section is observed absence when section
@@ -418,22 +418,22 @@ explicit path or endpoint and do not need it.
 - Linux kernel version and build config (`CONFIG_*` options such as
   `CONFIG_SECURITY_SELINUX`): `inspect_kernel_build_config` with the explicit
   local `vmlinux`, raw `Image`, x86 `bzImage`, or `configs.ko`. This built-in
-  target-free inspection requires no Linux host or `extract-ikconfig`. Preserve
+  destination-free inspection requires no Linux host or `extract-ikconfig`. Preserve
   the banner version, config SHA-256, option count, and value kinds; use `name`
   for one option. An `IKCFG_ST` string is a config only with a valid gzip member
   and `IKCFG_ED`. An absent config may mean the kernel was built without
-  `CONFIG_IKCONFIG`. Non-gzip payloads are unsupported; decompress externally,
+  `CONFIG_IKCONFIG`. Non-gzip bodies are unsupported; decompress externally,
   then inspect the result. See the
   [kernel build config guide](https://github.com/morluto/rea/blob/main/docs/guides/native/kernel-build-config.md).
 - CPython 3.7–3.15 `.pyc` header, nested marshal code objects and bytecode
   identity: `inspect_python_pyc` with the explicit local file. This built-in
-  target-free inspection requires no Python installation. Preserve magic,
+  destination-free inspection requires no Python installation. Preserve magic,
   PEP 552 hash or mtime/size, nested names, and bytecode SHA-256. Bytecode is
   not decompiled, and a decoded header does not prove the matching `.py` is
   present. See the
   [CPython pyc guide](https://github.com/morluto/rea/blob/main/docs/python-pyc.md).
 - Erlang BEAM IFF container: `inspect_erlang_beam` with the explicit local
-  `.beam` file. This built-in target-free inspection requires no Erlang
+  `.beam` file. This built-in destination-free inspection requires no Erlang
   installation. Preserve chunk names, atom order, export/import/lambda tables,
   and the Code header. For selected facts, prefer `detail: "summary"` plus a
   `beam` view (collection, names/indices, fields and paging), retaining the full
@@ -442,7 +442,7 @@ explicit path or endpoint and do not need it.
   [Erlang BEAM guide](https://github.com/morluto/rea/blob/main/docs/erlang-beam.md).
 - NuGet `.nupkg` package identity, dependency groups and ZIP inventory:
   `inspect_nuget_nupkg` with the explicit local file. This built-in
-  target-free inspection does not restore the package, execute it, or contact a
+  destination-free inspection does not restore the package, execute it, or contact a
   feed. Preserve identity fields as present, dependency version ranges as
   spelled, and path-derived member roles. Missing, ambiguous, or malformed
   `.nuspec` members still return the inventory with limitations. Encrypted
@@ -458,28 +458,28 @@ explicit path or endpoint and do not need it.
   than assuming a live database/WAL pair was copied atomically. See the
   [SQLite guide](https://github.com/morluto/rea/blob/main/docs/guides/data/sqlite-databases.md).
 - Explicit Linux ELF file for offline layout, symbols, relocations or static
-  mitigation evidence: `inspect_binary_layout`. This target-free operation uses
+  mitigation evidence: `inspect_binary_layout`. This destination-free operation uses
   caller-supplied pwntools without opening a disassembler database. Preserve its
   raw locations and inference/coverage limits; see the
   [offline binary guide](https://github.com/morluto/rea/blob/main/docs/guides/native/binary-diagnostics.md).
 - Supplied Linux x86-64 ELF core: `inspect_recorded_crash`. Read every recorded
-  thread, raw note and source-bound register without opening a live target.
+  thread, raw note and source-bound register without opening a live destination.
   Historical PIDs do not select live processes. Request `include_debugger_context`
   only when core-only mapping candidates help; see the
   [recorded crash guide](https://github.com/morluto/rea/blob/main/docs/guides/native/recorded-crashes.md).
 - PE resource type/name/language trees and static icon group references:
   `inspect_pe_resources` with an explicit path. This portable operation requires
-  no active target or engine; opaque payloads retain file ranges and SHA-256.
+  no active destination or engine; opaque bodies retain file ranges and SHA-256.
 - PE export directories and ELF dynamic-symbol exports: `inspect_native_exports`
-  with an explicit path; portable, no active target or engine.
+  with an explicit path; portable, no active destination or engine.
 - Native executable, library, or analysis database: `open_binary`, then
   use focused analysis tools directly; call `binary_overview` when metadata or
   inventory context is useful and available from the selected provider. If
   automatic selection returns `capability_unavailable` with
   `selection_reason: "ambiguous"`, several providers are usable for the
-  selected target. Choose one of the reported candidates and retry with its
-  `provider_id`. Without an active target, `binary_session({})` shows host
-  availability and leaves target support unknown.
+  selected destination. Choose one of the reported candidates and retry with its
+  `provider_id`. Without an active destination, `binary_session({})` shows host
+  availability and leaves destination support unknown.
 
 For an existing IDA MCP configuration, use `open_binary` with the original
 input binary and `provider_id: "ida"`; do not pass an `.idb` or `.i64` database.
@@ -503,7 +503,7 @@ lists, lookups, pseudocode, assembly and `analyze_function` from Kuna's cached
 whole-program export. Callers/callees use a separate body-free graph shared by
 the session; `xrefs` returns exact-address incoming sites and filters forwarding
 aliases. These queries and inventory lookups do not trigger a C export. Indirect
-targets remain unknown and can make relationship coverage partial. Reference
+endpoints remain unknown and can make relationship coverage partial. Reference
 caches expire on close; a fresh CLI process repeats the native reference walk.
 Typed references, CFG, raw-memory tools and annotations remain unsupported. A cold first
 answer can come from a single-function run (its limitations say so); assembly
@@ -512,20 +512,20 @@ cached `.c`/`.asm` file and byte span, which you may search directly instead of
 calling per function. See the
 [Kuna provider guide](https://github.com/morluto/rea/blob/main/docs/kuna-provider.md).
 
-If the user says only "my app" without a name, path, or target already selected
+If the user says only "my app" without a name, path, or destination already selected
 for this task, ask which app before searching for artifacts. Paths in unrelated
-saved reports and nearby test fixtures do not select the user's target. Resolve
+saved reports and nearby test fixtures do not select the user's destination. Resolve
 an actual human-readable app name to one clear installed artifact when possible;
 ask when matches are ambiguous. Never choose an example app on the user's behalf.
 
-In a target-free session, use `open_binary` to bind any archive/package or
-native target whose analysis tool operates on the active target. Do not call an
+In a destination-free session, use `open_binary` to bind any archive/package or
+native destination whose analysis tool operates on the active destination. Do not call an
 unadvertised tool; inspect `binary_session` with `{}` and its
 `result.tool_availability` for availability reasons and remediation. Expand each
 group's `names` into entries, inheriting the inventory-level client requirements
 unless the group overrides them. The grouped name union is the complete tool
 inventory; use `tools/list` for canonical tool schemas. The default summary keeps
-each provider candidate's availability and target-support status, code and
+each provider candidate's availability and destination-support status, code and
 reason; `omitted_fields` lists what it leaves out. Request `{"detail": "complete"}`
 only when you need an unavailable candidate's remediation, provider
 diagnostics, candidate capability sets, or tool surface, effect and annotation
@@ -539,7 +539,7 @@ For editable Ghidra analysis that must survive a later agent process, select
 the [owned Program checkpoint workflow](references/native-and-artifacts.md#continue-editable-ghidra-analysis-across-processes)
 before making metadata edits. It is separate from Evidence/Unknown persistence.
 
-For a Ghidra startup timeout on a large native target, follow
+For a Ghidra startup timeout on a large native destination, follow
 [deadline recovery](references/native-and-artifacts.md#ghidra-startup-deadline-recovery)
 before abandoning deep analysis or repeating the same cold import. The default
 330 seconds can be changed for new startup attempts through
@@ -584,7 +584,7 @@ repeating it merely to request the same oversized response. Complete CLI JSON
 output also streams without a single MCP frame.
 
 When the retained parent ID is unknown, use `get_evidence_bundle` with
-`detail: "summary"` and exact filters for operation, target SHA-256,
+`detail: "summary"` and exact filters for operation, destination SHA-256,
 analysis-profile digest or canonical procedure address. Select its returned
 Evidence ID for the next view instead of requesting the complete bundle. When
 that record has no supported view (for example an annotation), read it with
@@ -607,7 +607,7 @@ containment relationships even after summary analysis.
 Every conclusion must distinguish observations, inferences, and unknowns. Cite
 Evidence IDs, preserve limitations and incomplete coverage, and never imply
 that static analysis observed execution. Runtime requests execute the declared
-target and lifecycle; do not broaden the target or action beyond those fields.
+destination and lifecycle; do not broaden the destination or action beyond those fields.
 
 Within the user's requested investigation, call available analysis tools
 directly. REA does not require permission grants or per-call approval flags.
@@ -620,7 +620,7 @@ observed client-policy rejection.
 For requests that span multiple features or subsystems, use a staged workflow:
 
 1. Turn the request into a checklist of questions and the evidence each answer
-   needs. Resolve target identity and constraints from the conversation and
+   needs. Resolve destination identity and constraints from the conversation and
    workspace before asking for information again.
 2. Inspect the current REA session, artifact identity, saved analysis database,
    bookmarks, and prior evidence. Reuse matching state; do not open duplicate

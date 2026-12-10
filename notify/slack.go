@@ -15,7 +15,7 @@ import (
 //
 // Platform traits:
 //   - The webhook URL (https://hooks.slack.com/services/T…/B…/…) is the entire
-//     credential: whoever holds it can post. Slack scans for leaked webhook URLs
+//     credential: whoever holds it can post. Slack checks for leaked webhook URLs
 //     and revokes them.
 //   - Each URL is bound to the one destination picked when it was created: a
 //     channel or the installer's own direct messages. The payload cannot
@@ -47,7 +47,7 @@ func (slackChannel) Kind() string { return KindSlack }
 
 func (slackChannel) DefaultRatePerMin() int { return 60 }
 
-// The whole URL is the credential and also the destination, like WeCom.
+// The whole URL is the credential and also the target, like WeCom.
 func (slackChannel) SecretKeys() []string { return []string{"webhook"} }
 
 func (slackChannel) DestinationKeys() []string { return []string{"webhook"} }
@@ -195,7 +195,7 @@ func slackBatchLineRaw(it Item, idx int, lim Limits) string {
 // slackBatchTitle renders the digest title. The count shown first is the batch
 // total; when the message holds fewer items, it says how many follow.
 func slackBatchTitle(m Message, items []Item, total int) string {
-	title := fmt.Sprintf("Vulnerability digest · %d total", total)
+	title := fmt.Sprintf("Weakness digest · %d total", total)
 	if extra := total - len(items); extra > 0 {
 		title += fmt.Sprintf(" (showing the first %d, %d more in the next message)", len(items), extra)
 	}

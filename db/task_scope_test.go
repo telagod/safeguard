@@ -36,7 +36,7 @@ func TestCoverageEnabledQueryErrorStaysOn(t *testing.T) {
 }
 
 // TestStripHostPort covers the ip:port / [ipv6]:port stripping used by the
-// ip/cidr scope path so a target like "10.0.188.136:3000" no longer 404s.
+// ip/cidr scope path so a destination like "10.0.188.136:3000" no longer 404s.
 func TestStripHostPort(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"10.0.188.136:3000", "10.0.188.136"},       // the reported IP case

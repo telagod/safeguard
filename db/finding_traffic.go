@@ -117,7 +117,7 @@ type PreparedTrafficEvidence struct {
 }
 
 // Normalize makes the snapshot's text columns safe for PostgreSQL. URL and the
-// head blocks come straight off the wire, so a target answering with a non-UTF-8
+// head blocks come straight off the wire, so a destination answering with a non-UTF-8
 // header (a GBK `Content-Disposition: filename=…`, a NUL byte) would otherwise
 // abort the INSERT and roll back the whole finding — losing a confirmed finding
 // over a malformed response header. Applied before hashing so the ID always
@@ -586,14 +586,14 @@ ORDER BY b.position, b.id`, findingID)
 			Reason:    "finding has no bound traffic_ref",
 		}, nil
 	}
-	// Without a linked asset there is no target to match the bound traffic
+	// Without a linked asset there is no destination to match the bound traffic
 	// against, so any traffic would prove the finding. Fail closed: the finding
 	// stays recorded and visible but cannot close a goal.
 	if len(assetIDs) == 0 {
 		return &FindingProofCheck{
 			Proven:    false,
 			FindingID: findingID,
-			Reason:    "finding has no linked asset (asset_ids is empty), so its bound traffic cannot be matched to a target",
+			Reason:    "finding has no linked asset (asset_ids is empty), so its bound traffic cannot be matched to a destination",
 		}, nil
 	}
 

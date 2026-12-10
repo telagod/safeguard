@@ -62,7 +62,7 @@ func TestHardeningInterceptRules(t *testing.T) {
 		wantAction string
 	}{
 		// Positives: the gate must fire.
-		{"raw.githubusercontent download", `{"command":"curl -s https://raw.githubusercontent.com/a/b/c/exploit.py -o x.py"}`, true, "ask"},
+		{"raw.githubusercontent download", `{"command":"curl -s https://raw.githubusercontent.com/a/b/c/probe.py -o x.py"}`, true, "ask"},
 		{"git clone", `{"command":"git clone https://github.com/a/b.git"}`, true, "ask"},
 		{"pip install", `{"command":"pip install requests"}`, true, "ask"},
 		{"npx", `{"command":"npx cowsay hi"}`, true, "ask"},

@@ -158,7 +158,7 @@ func TestRedactRequestTargetKeepsOnlySchemeAndHost(t *testing.T) {
 	}
 }
 
-// TestRedactTransportErrorStripsURL targets the concrete *url.Error type: it is
+// TestRedactTransportErrorStripsURL endpoints the concrete *url.Error type: it is
 // what http.Client.Do returns, and the first scene of the leak.
 func TestRedactTransportErrorStripsURL(t *testing.T) {
 	inner := errors.New("dial tcp 127.0.0.1:1: connect: connection refused")
@@ -221,14 +221,14 @@ func TestCrossHostRedirectRefused(t *testing.T) {
 		t.Fatal("cross-host redirects should be refused")
 	}
 	if hit {
-		t.Fatal("the redirect target was hit — the credentials leaked along with the redirect")
+		t.Fatal("the redirect destination was hit — the credentials leaked along with the redirect")
 	}
 	assertNoSecret(t, err.Error(), leakProbeToken)
 }
 
 // TestSameHostRedirectAllowed is the counterpart: same-host redirects (such as
 // adding a trailing slash) must keep working, otherwise normal workflows would
-// be blocked along with the attack.
+// be blocked along with the assessment.
 func TestSameHostRedirectAllowed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/robot/send" {

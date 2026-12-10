@@ -7,7 +7,7 @@ import (
 
 // ResponseContaining matches only the response side, inside the time window:
 // a line that appears only in a request, or a capture outside the window, must
-// not classify a fact as target-authored (#124 row 1, step 3).
+// not classify a fact as destination-authored (#124 row 1, step 3).
 func TestResponseContaining(t *testing.T) {
 	tr, _ := openTraffic(t)
 	tr.record(newFlow("target.example", "GET", "/login",

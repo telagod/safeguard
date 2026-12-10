@@ -61,9 +61,9 @@ func (p *captureToolsLLM) Stream(_ context.Context, req llm.CompletionRequest) i
 //   - auto receives spawn_task, add_task_hint, set_goals, set_constraints and
 //     never receives Bash/Read/Write/Edit/WebFetch/Skill/shell_open even when a
 //     skill is visible in the DB or interactive_shell=true is set on auto;
-//   - auto's delegated set_goals and set_constraints write to the target task;
+//   - auto's delegated set_goals and set_constraints write to the destination task;
 //   - mainagent never receives Bash/Write/Edit/WebFetch/shell_open;
-//   - pentest and worker keep Bash, WebFetch, Skill, and shell_open.
+//   - assessment and worker keep Bash, WebFetch, Skill, and shell_open.
 func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")
@@ -115,7 +115,7 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 	// 1. Auto chat tool surface
 	autoProv := &captureToolsLLM{}
 	autoChat := agent.NewChatAgent(autoProv, "test-model", m.dir, nil, 100000)
-	if _, err := autoChat.Chat(ctx, "auto", "conv-auto-srv-544", "recon https://example.com", 1, 0, false, nil); err != nil {
+	if _, err := autoChat.Chat(ctx, "auto", "conv-auto-srv-544", "enumeration https://example.com", 1, 0, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	autoTools := autoProv.set()
@@ -153,16 +153,16 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 		}
 	}
 
-	// 3. Pentest solo chat keeps Bash, WebFetch, Skill, and shell_open
+	// 3. Assessment solo chat keeps Bash, WebFetch, Skill, and shell_open
 	pentestProv := &captureToolsLLM{}
 	pentestChat := agent.NewChatAgent(pentestProv, "test-model", m.dir, nil, 100000)
-	if _, err := pentestChat.Chat(ctx, "pentest", "conv-pentest-srv-544", "hello", 1, 0, false, nil); err != nil {
+	if _, err := pentestChat.Chat(ctx, "pentest", "conv-assessment-srv-544", "hello", 1, 0, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	pentestTools := pentestProv.set()
 	for _, want := range []string{"Bash", "WebFetch", "Skill", "shell_open"} {
 		if !pentestTools[want] {
-			t.Errorf("pentest missing %q", want)
+			t.Errorf("assessment missing %q", want)
 		}
 	}
 
@@ -190,12 +190,12 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 	if sc == nil {
 		t.Fatal("auto resolved tools missing set_constraints")
 	}
-	res, err = sc.Call(ctx, json.RawMessage(`{"task_id":"`+task.ID+`","text":"passive recon only","type":"deny"}`), nil)
+	res, err = sc.Call(ctx, json.RawMessage(`{"task_id":"`+task.ID+`","text":"passive enumeration only","type":"deny"}`), nil)
 	if err != nil || res.IsError {
 		t.Fatalf("auto set_constraints failed: err=%v out=%s", err, res.Flatten())
 	}
 	cs, err := task.Store.ListConstraints()
-	if err != nil || len(cs) != 1 || cs[0].Text != "passive recon only" {
+	if err != nil || len(cs) != 1 || cs[0].Text != "passive enumeration only" {
 		t.Fatalf("task constraints after auto set_constraints = %+v, err=%v", cs, err)
 	}
 	_ = s

@@ -2279,7 +2279,7 @@ function DeleteTaskDialog({
 // BulkDeleteTasksDialog deletes every checked task with one shared set of cleanup options.
 // The backend has no batch endpoint, so deletion runs one task at a time (see deleteTasks)
 // and the button shows live progress.
-// MoveTasksCategoryDialog confirms a target before applying, so a mis-click on a
+// MoveTasksCategoryDialog confirms a destination before applying, so a mis-click on a
 // large selection cannot silently re-file every task. UNCATEGORIZED_VALUE stands
 // in for "no category" because Select rejects an empty string value.
 function MoveTasksCategoryDialog({
@@ -2314,12 +2314,12 @@ function MoveTasksCategoryDialog({
           <DialogTitle>{t("Change the category of {count} selected tasks", { count })}</DialogTitle>
           <DialogDescription>
             {t(
-              'The target category applies to all selected tasks; choosing "Uncategorized" moves them out of their current category.',
+              'The destination category applies to all selected tasks; choosing "Uncategorized" moves them out of their current category.',
             )}
           </DialogDescription>
         </DialogHeader>
         <Field>
-          <FieldLabel htmlFor="bulk-category">{t("Target category")}</FieldLabel>
+          <FieldLabel htmlFor="bulk-category">{t("Destination category")}</FieldLabel>
           <Select value={target} onValueChange={setTarget} disabled={moving}>
             <SelectTrigger id="bulk-category" className="w-full">
               <SelectValue placeholder={t("Select a category")} />
@@ -2936,12 +2936,12 @@ function CategoryManagementSheet({
     }
   }
 
-  async function moveTask(task: Task, destination: string) {
+  async function moveTask(task: Task, target: string) {
     if (movingTaskID) return;
     const category =
-      destination === "uncategorized" ? null : (categories.find((item) => item.id === Number(destination)) ?? null);
+      target === "uncategorized" ? null : (categories.find((item) => item.id === Number(target)) ?? null);
     if (destination !== "uncategorized" && !category) {
-      toast.error(t("Target category does not exist; refresh and try again"));
+      toast.error(t("Destination category does not exist; refresh and try again"));
       return;
     }
     if (task.category_id === category?.id || (task.category_id == null && category == null)) return;
@@ -2971,11 +2971,11 @@ function CategoryManagementSheet({
     const taskID = activeID.startsWith("task:") ? activeID.slice("task:".length) : null;
     dispatch({ type: "dragChanged", patch: { activeTaskID: null } });
     if (!taskID || !event.over) return;
-    const destination = String(event.over.id);
-    if (!destination.startsWith("category:")) return;
+    const target = String(event.over.id);
+    if (!target.startsWith("category:")) return;
     const task = tasks.find((item) => item.id === taskID);
     if (!task) return;
-    void moveTask(task, destination.slice("category:".length));
+    void moveTask(task, target.slice("category:".length));
   }
 
   const saveLabel = saving ? t("Saving") : selectedView === "new" ? t("Create category") : t("Save changes");
@@ -3310,7 +3310,7 @@ function CreateTaskSheet({
         <SheetHeader className="border-b p-6">
           <SheetTitle>{t("New task")}</SheetTitle>
           <SheetDescription>
-            {t("Fill in the test target and goal; advanced parameters can be expanded as needed.")}
+            {t("Fill in the test destination and goal; advanced parameters can be expanded as needed.")}
           </SheetDescription>
         </SheetHeader>
 
@@ -3340,7 +3340,7 @@ function CreateTaskSheet({
               <Label htmlFor="name">{t("Name (optional)")}</Label>
               <Input
                 id="name"
-                placeholder={t("A recognizable name for the task, e.g. Acme website penetration test")}
+                placeholder={t("A recognizable name for the task, e.g. Acme website assessment test")}
                 value={name}
                 onChange={(e) => setField({ name: e.target.value })}
               />
@@ -3365,7 +3365,7 @@ function CreateTaskSheet({
               <Textarea
                 id="description"
                 className="min-h-32"
-                placeholder={t("Test target and background, e.g. test the example.com site")}
+                placeholder={t("Test destination and background, e.g. test the example.com site")}
                 value={description}
                 onChange={(e) => setField({ description: e.target.value })}
               />
@@ -3451,7 +3451,7 @@ function CreateTaskSheet({
               />
               <FieldDescription>
                 {t(
-                  'Applies to this task only and is not written to global rules. Evaluation order: "Block" rules (including global ones) match first, and a hit forbids testing; with no hit and "Allow" rules configured for this task, an asset must match an allow rule to be permitted, otherwise testing is likewise forbidden; with no allow rules configured, no whitelist is active. Assets are always checked, but outbound network targets are checked only while the task\'s target gate is on (Advanced settings).',
+                  'Applies to this task only and is not written to global rules. Evaluation order: "Block" rules (including global ones) match first, and a hit forbids testing; with no hit and "Allow" rules configured for this task, an asset must match an allow rule to be permitted, otherwise testing is likewise forbidden; with no allow rules configured, no whitelist is active. Assets are always checked, but outbound network endpoints are checked only while the task\'s target gate is on (Advanced settings).',
                 )}
               </FieldDescription>
             </Field>
@@ -3619,19 +3619,19 @@ function CreateTaskSheet({
                     onChange={(e) => setField({ targetGateMode: e.target.value as "auto" | "on" | "off" })}
                   >
                     <NativeSelectOption value="auto">{t("Auto (on when the task is scoped)")}</NativeSelectOption>
-                    <NativeSelectOption value="on">{t("On (approve every outbound target)")}</NativeSelectOption>
-                    <NativeSelectOption value="off">{t("Off (no target approvals)")}</NativeSelectOption>
+                    <NativeSelectOption value="on">{t("On (approve every outbound destination)")}</NativeSelectOption>
+                    <NativeSelectOption value="off">{t("Off (no destination approvals)")}</NativeSelectOption>
                   </NativeSelect>
                   <p className="text-muted-foreground text-xs">
                     {t(
-                      'The gate checks the targets an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared target that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default: on when the task links a company or carries any asset rule, off otherwise, so an allow-only list also turns it on. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the task overview.',
+                      'The gate checks the endpoints an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared destination that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default: on when the task links a company or carries any asset rule, off otherwise, so an allow-only list also turns it on. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the task overview.',
                     )}
                   </p>
                   {targetGateMode === "off" &&
                     interceptRules.some((r) => r.enabled && r.action !== "allow" && r.pattern.trim() !== "") && (
                       <p className="text-xs text-amber-600 dark:text-amber-400">
                         {t(
-                          "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.",
+                          "The gate is off and this task has block rules: they will be stored but never evaluated for network endpoints.",
                         )}
                       </p>
                     )}

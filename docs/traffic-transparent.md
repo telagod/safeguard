@@ -29,7 +29,7 @@ sudo iptables -t nat -N SAFEGUARD_TRANSPARENT
 # Never redirect SAFEGUARD's own outbound dials or loopback traffic
 sudo iptables -t nat -A SAFEGUARD_TRANSPARENT -m owner --uid-owner safeguard -j RETURN
 sudo iptables -t nat -A SAFEGUARD_TRANSPARENT -d 127.0.0.0/8 -j RETURN
-# Example: redirect outbound TCP to lab target 198.51.100.0/24 into SAFEGUARD on 127.0.0.1:1081
+# Example: redirect outbound TCP to lab destination 198.51.100.0/24 into SAFEGUARD on 127.0.0.1:1081
 sudo iptables -t nat -A SAFEGUARD_TRANSPARENT -p tcp -d 198.51.100.0/24 -j REDIRECT --to-ports 1081
 sudo iptables -t nat -A OUTPUT -p tcp -j SAFEGUARD_TRANSPARENT
 ```

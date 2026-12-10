@@ -389,7 +389,7 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     is_default       BOOLEAN NOT NULL DEFAULT false,
     -- Rotation (failover) parameters, see the LLM rotation design doc:
     --   priority     ordering; larger values are picked earlier; the active profile (is_default) always leads the chain, regardless of this value.
-    --   pool_exclude true=not a failover target (can still be explicitly bound by an agent/task).
+    --   pool_exclude true=not a failover destination (can still be explicitly bound by an agent/task).
     priority         INTEGER NOT NULL DEFAULT 0,
     pool_exclude     BOOLEAN NOT NULL DEFAULT false,
     -- streaming=true (default) uses streaming SSE; false uses true non-streaming (stream:false, one-shot JSON).
@@ -578,7 +578,7 @@ CREATE TRIGGER trg_tasks_upd BEFORE UPDATE ON tasks
 -- planner heartbeat trigger interval (seconds); backfills old databases. Default 300s (5min). See docs/planner-trigger-impl-plan.md
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS plan_heartbeat_seconds INTEGER NOT NULL DEFAULT 300;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS plan_quiet_mode BOOLEAN NOT NULL DEFAULT true;
--- Approval gate for asset targets, opt-in per task; backfills old databases. false (default) = no gate, behaviour unchanged.
+-- Approval gate for asset endpoints, opt-in per task; backfills old databases. false (default) = no gate, behaviour unchanged.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate_opt_out BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_rotate BOOLEAN NOT NULL DEFAULT false;
@@ -1035,7 +1035,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
--- Approval gate for asset targets, opt-in per conversation (a chat has no task). false (default) = no gate.
+-- Approval gate for asset endpoints, opt-in per conversation (a chat has no task). false (default) = no gate.
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
@@ -1150,7 +1150,7 @@ CREATE INDEX IF NOT EXISTS idx_intercept_pending_status ON intercept_pending(sta
 CREATE INDEX IF NOT EXISTS idx_intercept_pending_task   ON intercept_pending(task_id, created_at DESC);
 -- Backfills old databases: the reason column (already released; add the column with IF NOT EXISTS).
 ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT '';
--- Detail payloads are lazy-loaded; NULL preserves the meaning of legacy history.
+-- Detail bodies are lazy-loaded; NULL preserves the meaning of legacy history.
 ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS audit JSONB;
 ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS decision_source TEXT NOT NULL DEFAULT '';
 UPDATE intercept_pending SET decision_source=CASE WHEN rule_id IS NOT NULL THEN 'rule'
@@ -1165,7 +1165,7 @@ UPDATE intercept_pending SET decision_source='model'
 -- existed) | human | rule | model | system. No backfill: readers fall back to
 -- decision_source for legacy rows instead of rewriting history.
 ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS decided_by TEXT NOT NULL DEFAULT '';
--- Target approval requests. target_key = '<host>:<port>' of the asset target the row asks for;
+-- Destination approval requests. target_key = '<host>:<port>' of the asset destination the row asks for;
 -- NULL = classic ask (and every row that predates the column). At most one open request per
 -- scope (task or conversation) and target: concurrent calls to one host share one row.
 ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS target_key TEXT;
@@ -1173,7 +1173,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_intercept_pending_target
     ON intercept_pending (COALESCE(task_id,''), COALESCE(conversation_id,0), target_key)
     WHERE status = 'pending' AND target_key IS NOT NULL;
 
--- Target pins: host + port approved by a human for one task or one conversation, with the
+-- Destination pins: host + port approved by a human for one task or one conversation, with the
 -- addresses shown at approval time. Written only by the decide endpoint. No foreign keys on
 -- task_id, conversation_id and intercept_id: a pin outlives its task, its conversation and its
 -- request row as history (revoked, never deleted). status and revoked_reason carry no CHECK
@@ -1223,7 +1223,7 @@ CREATE TABLE IF NOT EXISTS findings (
     task_id     BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
     node_id     BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
     vulnclass   TEXT NOT NULL DEFAULT '',
-    -- Vulnerability name (human-readable title); when empty the frontend falls back to vulnclass. severity values:
+    -- Weakness name (human-readable title); when empty the frontend falls back to vulnclass. severity values:
     -- critical / high / medium / low (no CHECK; like status, validated by a server-side whitelist).
     name        TEXT NOT NULL DEFAULT '',
     severity    TEXT NOT NULL DEFAULT '',
@@ -1236,7 +1236,7 @@ CREATE TABLE IF NOT EXISTS findings (
     -- No CHECK on the values: old databases rely on the ALTER below to add the column and a CHECK cannot be
     -- backfilled, so a server-side whitelist validates uniformly.
     status      TEXT NOT NULL DEFAULT 'pending',
-    -- Detailed vulnerability report (Markdown); empty by default, read/shown only on the detail page, kept out of list APIs to avoid payload bloat.
+    -- Detailed weakness report (Markdown); empty by default, read/shown only on the detail page, kept out of list APIs to avoid payload bloat.
     report      TEXT NOT NULL DEFAULT '',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -1387,7 +1387,7 @@ ALTER TABLE side_question_requests ADD COLUMN IF NOT EXISTS context_info JSONB N
 -- =====================================================================
 -- Asset interception rules (global blacklist)
 -- Independent from §K command interception (intercept_rules): intercept_rules matches tool names/input text,
--- while this table matches "target assets" — exact/fuzzy domains, IPs, URLs, and CIDR ranges.
+-- while this table matches "destination assets" — exact/fuzzy domains, IPs, URLs, and CIDR ranges.
 -- Rules only; the concrete match/intercept logic is implemented elsewhere.
 -- Eight kinds:
 --   exact_domain / exact_ip / exact_url  —— exact match

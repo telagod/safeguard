@@ -1,7 +1,7 @@
 # Connection and task recovery
 
 Read this guide only for an observed connection, command, approval or provider
-blocker. Keep the user's target and question in view. Explain what prevented the
+blocker. Keep the user's destination and question in view. Explain what prevented the
 operation and the next useful step; after repair, continue the investigation.
 
 Commands below use an installed `rea`. If none is available, use the package
@@ -20,7 +20,7 @@ does not establish which server an approval wildcard covers. See
 | No REA tools in the active session                              | If REA was installed as a client plugin, follow the plugin section below. Otherwise inspect registration with `rea doctor --client codex --json`. A skill installation alone does not register MCP.                                                                                                                                                                                                                                                                                                                                                                                     |
 | Missing, malformed or stale registration                        | Prepare a scoped setup plan; apply only authorized changes with backups.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Aligned registration, but no connected tools                    | Restart/reconnect the client. Doctor checks registration; it cannot establish the current agent's connection. Inspect the client's launch error if reconnection fails.                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| MCP connection dropped or REA could not start                   | If the connection drops, retry that call once only when it is safe to repeat or known not to have started. If it may already have changed the target, or the same failure returns, tell the user REA's connection failed and ask them to restart the MCP client. If REA could not start its connection, retry once, then tell the user and ask them to restart the MCP client. Do not retry a startup failure that returns the same unchanged result. Run `rea doctor` when REA could not start or tools stay missing after restart. Doctor cannot restore a live connection by itself. |
+| MCP connection dropped or REA could not start                   | If the connection drops, retry that call once only when it is safe to repeat or known not to have started. If it may already have changed the destination, or the same failure returns, tell the user REA's connection failed and ask them to restart the MCP client. If REA could not start its connection, retry once, then tell the user and ask them to restart the MCP client. Do not retry a startup failure that returns the same unchanged result. Run `rea doctor` when REA could not start or tools stay missing after restart. Doctor cannot restore a live connection by itself. |
 | `MCP tool call requires approval, but approval policy is never` | Codex rejected the call before REA executed it. Do not install an engine or repeat setup to solve this client-policy decision. See the approval section below.                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | REA returns `provider_unavailable` or an unavailable tool entry | Read that operation's provider diagnostics or `binary_session.result.tool_availability`. Expand each group's tool names and inherit the shared client requirements unless overridden. Use the operation's availability, reason, and remediation; a complete tool catalog does not imply every operation is available. Request `{"detail": "complete"}` only for provider diagnostics.                                                                                                                                                                                                   |
 | `rea` is missing in a child shell, or Node is incompatible      | Inspect the actual shell PATH and launcher/runtime. A prefix installation may be absent from a login shell's PATH; this does not establish a broken MCP registration.                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -36,7 +36,7 @@ HAR inspection is offline and does not require a live browser. Native
 decompilation, Android analysis and firmware extraction have their own
 bring-your-own prerequisites. Use supported inventory/static evidence when it
 answers part of the question, and name the unavailable evidence separately.
-Do not substitute another target. Label observations from ordinary shell tools
+Do not substitute another destination. Label observations from ordinary shell tools
 as such; only actual REA output supplies REA Evidence.
 
 ## Distinguish client and server deadlines
@@ -46,7 +46,7 @@ the client's deadline expired before a result arrived. It does not establish
 that REA finished, canceled successfully, or released all resources. Do not
 repeat the unchanged analysis. Inspect available session/provider state and
 retained Evidence only when useful; an idle `binary_session` is not proof that
-every target-free operation stopped. Never invent a missing Evidence reference.
+every destination-free operation stopped. Never invent a missing Evidence reference.
 
 Allow the host tool deadline to cover execution, cancellation/cleanup, and
 response delivery. In Codex, the setting is
@@ -57,7 +57,7 @@ headroom, not a universal timeout. See the
 Apply configuration changes only within the authorized scope, preserving
 unrelated entries and backups; reconnect/restart as required by the host.
 When configuration is not editable, report the setting needed or use an
-authorized CLI fallback. Do not silently broaden permissions or switch targets.
+authorized CLI fallback. Do not silently broaden permissions or switch endpoints.
 
 A returned REA `provider_timeout` instead means the **server/provider** reached
 its deadline. Follow its `remediation.action`, reuse accessible partial Evidence,
@@ -94,7 +94,7 @@ is not a recommendation to change it. Do not invent a setting. Host memory and
 `NODE_OPTIONS` do not raise a REA admission unless that remediation says so.
 
 - MCP connection dropped: retry that call once only when it is safe to repeat
-  or known not to have started. If it may already have changed the target, or
+  or known not to have started. If it may already have changed the destination, or
   it fails again, tell the user REA's connection failed and ask them to restart
   the MCP client. Do not run `rea doctor` for the drop itself.
 - REA could not start its connection: retry once, then tell the user and ask
@@ -166,7 +166,7 @@ Use the current supported client's ID: `claude_code`, `claude_desktop`, `codex`,
 scope. `grok_bot` uses a chat registration step rather than local `mcp.json`.
 For unsupported clients, use manual stdio registration with the selected
 installation’s absolute runtime and entry script, or continue through the CLI.
-Acquire packages from a trusted directory outside the target project. Keep a
+Acquire packages from a trusted directory outside the destination project. Keep a
 package-runner installation and its runtime available while registrations use it.
 
 Show the plan's exact paths, backups, changes and bundled-skill replacement.
@@ -220,7 +220,7 @@ If `details.limit` names an editable setting and its bounds, call
 facts are already present. Retry the same input after work and cleanup settle.
 Runtime defaults affect new work only; explicit per-call arguments take
 precedence and must be corrected directly when selected. Reset restores launch
-values. Updates survive target close/open but disappear on REA restart. They do
+values. Updates survive destination close/open but disappear on REA restart. They do
 not edit host deadlines, response buffers, registrations or fixed limits.
 
 ## Continue through an installed CLI

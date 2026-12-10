@@ -20,7 +20,7 @@ func NewDialGate(t *testing.T) *DialGate {
 	return &DialGate{g: g, rec: rec}
 }
 
-// Ctx returns a context carrying the fixture's target scope, gate on.
+// Ctx returns a context carrying the fixture's destination scope, gate on.
 func (d *DialGate) Ctx() context.Context { return d.g.ctx() }
 
 func (d *DialGate) Pin(host string, port int, ips ...string) { d.g.pin(host, port, ips...) }

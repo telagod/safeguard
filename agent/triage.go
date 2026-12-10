@@ -192,7 +192,7 @@ func (c *SystemOneClient) Duplicate(ctx context.Context, cand TriageCandidate, e
 
 const duplicateInstructions = "The CANDIDATE finding is new. Decide whether it is the SAME defect as one of " +
 	"the REGISTERED findings (same endpoint, same parameter, same root cause) or a genuinely distinct finding. " +
-	"Answer 'none' when the candidate is distinct even if it shares the vulnerability class with a registered one."
+	"Answer 'none' when the candidate is distinct even if it shares the weakness class with a registered one."
 
 // buildDuplicateState renders the question's state. Deterministic: findings in the
 // order given, candidate first.
@@ -431,7 +431,7 @@ func triageCandidates(nodes []*db.Node, in db.RecordFindingInput) []TriageCandid
 
 // triageRelevant ranks candidate findings for the question and keeps the best cap.
 //
-// Ranking, strongest first: the same vulnerability class, an overlapping endpoint,
+// Ranking, strongest first: the same weakness class, an overlapping endpoint,
 // membership in another task that shares an asset (those nodes arrive pre-filtered
 // by asset, which is itself a signal), then newest. A flat "newest N" is arbitrary
 // and drops the true partner on a wide graph; relevance keeps what the question is

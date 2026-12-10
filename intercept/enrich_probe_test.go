@@ -12,7 +12,7 @@ import (
 )
 
 // F13: the HTTP probe of the enrich engine connects through the pinned dialer.
-// A probe without a target scope is refused and dials nothing; a probe under a
+// A probe without a destination scope is refused and dials nothing; a probe under a
 // gated scope dials the address the pin holds, never the name, and not the
 // recording proxy. Without a database: no address reached here is served, so
 // no probe writes to the asset store.

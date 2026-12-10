@@ -237,7 +237,7 @@ attempt("chmod", lambda: os.chmod(d, 0o777))
 	// run directory.
 	checkDir()
 	if entries, err := os.ReadDir(trap); err != nil || len(entries) != 0 {
-		t.Fatalf("the symlinked .tools target holds %v (%v), want it empty", entries, err)
+		t.Fatalf("the symlinked .tools destination holds %v (%v), want it empty", entries, err)
 	}
 	if fi, err := os.Lstat(filepath.Join(f.work, ".tools")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf(".tools in the run directory changed: %v %v", fi, err)
@@ -287,7 +287,7 @@ func TestPrepareNormaTaskDir(t *testing.T) {
 		t.Fatal("a symlink to a directory was accepted")
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
-		t.Fatalf("the symlink target holds %v (%v), want it empty", entries, err)
+		t.Fatalf("the symlink destination holds %v (%v), want it empty", entries, err)
 	}
 	file := filepath.Join(base, "file")
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
@@ -350,7 +350,7 @@ func fillNormaDir(t *testing.T, dir string) {
 
 // treeDigest hashes path and everything below it without following a symlink: each
 // name with its type, mode, owner and modification time, the bytes of a file and
-// the target of a symlink. Two equal digests mean nothing was added, removed,
+// the destination of a symlink. Two equal digests mean nothing was added, removed,
 // rewritten, chmodded or chowned in between.
 func treeDigest(t *testing.T, path string) string {
 	t.Helper()
@@ -641,7 +641,7 @@ func TestPrepareNormaTaskDirNotADirectory(t *testing.T) {
 			}
 			switch entries, err := os.ReadDir(target); {
 			case kind == "symlink to a directory" && (err != nil || len(entries) != 0):
-				t.Fatalf("the symlink target holds %v (%v), want it empty", entries, err)
+				t.Fatalf("the symlink destination holds %v (%v), want it empty", entries, err)
 			case kind == "dangling symlink" && !errors.Is(err, fs.ErrNotExist):
 				t.Fatalf("something was created through the dangling symlink: %v %v", entries, err)
 			}

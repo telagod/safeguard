@@ -18,7 +18,7 @@ import (
 
 // A probe scheduled while SAFEGUARD_SANDBOX=required must use the task egress policy,
 // not the recording proxy: loopback, IMDS and RFC1918 are refused even when the
-// target name is in scope and resolves there.
+// destination name is in scope and resolves there.
 func TestSandboxPolicyBlocksInternalProbes(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -59,12 +59,12 @@ func TestSandboxPolicyBlocksInternalProbes(t *testing.T) {
 	}
 	select {
 	case <-accepted:
-		t.Fatal("a sandboxed probe connected to a forbidden target")
+		t.Fatal("a sandboxed probe connected to a forbidden destination")
 	case <-time.After(100 * time.Millisecond):
 	}
 }
 
-// The sandbox dialer resolves and pins the target itself: a name in scope that
+// The sandbox dialer resolves and pins the destination itself: a name in scope that
 // answers a private address is refused before any connection, even when the URL
 // check is bypassed.
 func TestSandboxDialerPinsResolvedAddress(t *testing.T) {
@@ -100,7 +100,7 @@ func TestSandboxDialerPinsResolvedAddress(t *testing.T) {
 	}
 }
 
-// A target explicitly inside the task scope CIDRs still probes normally through
+// A destination explicitly inside the task scope CIDRs still probes normally through
 // the sandbox transport.
 func TestSandboxClientAllowsScopedTarget(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -119,13 +119,13 @@ func TestSandboxClientAllowsScopedTarget(t *testing.T) {
 	}
 	resp, err := sandboxClient(policy).Do(req)
 	if err != nil {
-		t.Fatalf("scoped target refused: %v", err)
+		t.Fatalf("scoped destination refused: %v", err)
 	}
 	resp.Body.Close()
 }
 
-// The sandbox policy narrows the target gate, it does not replace it: a target
-// inside the sandbox scope is still refused without a target scope, and under a
+// The sandbox policy narrows the target gate, it does not replace it: a destination
+// inside the sandbox scope is still refused without a destination scope, and under a
 // gated scope that does not decide it.
 func TestSandboxClientKeepsTargetGate(t *testing.T) {
 	var hits atomic.Int32
@@ -141,7 +141,7 @@ func TestSandboxClientKeepsTargetGate(t *testing.T) {
 	gated := intercept.WithTargetScope(context.Background(), intercept.TargetScope{
 		TaskID: "t1", Enabled: func() bool { return true },
 	})
-	for name, ctx := range map[string]context.Context{"no target scope": context.Background(), "gate on": gated} {
+	for name, ctx := range map[string]context.Context{"no destination scope": context.Background(), "gate on": gated} {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -152,7 +152,7 @@ func TestSandboxClientKeepsTargetGate(t *testing.T) {
 		}
 	}
 	if hits.Load() != 0 {
-		t.Fatalf("the target received %d request(s)", hits.Load())
+		t.Fatalf("the destination received %d request(s)", hits.Load())
 	}
 }
 
@@ -183,7 +183,7 @@ func TestDoHTTPUsesSandboxClient(t *testing.T) {
 
 // A DNS job takes the decisions a probe of the name takes. While the sandbox is
 // required, a name outside the task's sandbox egress scope is not looked up,
-// even when the target gate does not decide (gate off); without a target scope
+// even when the target gate does not decide (gate off); without a destination scope
 // nothing is looked up at all.
 func TestLookupAllowedFollowsSandboxScope(t *testing.T) {
 	policy, err := sandbox.NewEgressPolicy("7", []string{"lab.test"}, nil, nil)
@@ -202,7 +202,7 @@ func TestLookupAllowedFollowsSandboxScope(t *testing.T) {
 	if err := e.lookupAllowed(gateOff, "exfil.example"); err == nil {
 		t.Fatal("name outside the sandbox scope: the lookup would run")
 	}
-	for name, ctx := range map[string]context.Context{"nil context": nil, "no target scope": context.Background()} {
+	for name, ctx := range map[string]context.Context{"nil context": nil, "no destination scope": context.Background()} {
 		if err := e.lookupAllowed(ctx, "api.lab.test"); err == nil {
 			t.Fatalf("%s: the lookup would run", name)
 		}

@@ -43,7 +43,7 @@ func decodeConversationRequest(w http.ResponseWriter, r *http.Request, value any
 // ---------- conversations (chat page) ----------
 //
 // A conversation is a ChatGPT-style thread bound to an agent key, independent of
-// the pentest task graph. Turns run on ChatAgent; steps persist to
+// the assessment task graph. Turns run on ChatAgent; steps persist to
 // conversation_activities and the browser POLLS ?since=cursor for live updates
 // (no per-conversation SSE broadcaster needed).
 

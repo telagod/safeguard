@@ -1,13 +1,13 @@
 package notify
 
 // Snapshot is the contract for the notification_events.snapshot JSONB column.
-// The writer is the vulnerability persistence transaction in the db layer; the
+// The writer is the weakness persistence transaction in the db layer; the
 // readers are the delivery engine and filter matching in the server layer. The
 // definition lives in this package because it is the payload of the
 // "notification domain": db only serializes it and does not understand the fields.
 //
-// Why store vulnerability fields redundantly instead of looking them up at render
-// time: a vulnerability can be renamed, re-severitied, or re-statused after the
+// Why store weakness fields redundantly instead of looking them up at render
+// time: a weakness can be renamed, re-severitied, or re-statused after the
 // fact, while a pushed message must reflect the conclusion **at the moment of the
 // event** — a lookup would produce the dangerously misleading "later downgraded to
 // low" content. As a bonus, fan-out and rendering do not need to JOIN the
@@ -27,7 +27,7 @@ type Snapshot struct {
 	ToStatus   string `json:"to_status,omitempty"`
 }
 
-// Item is a single vulnerability to be pushed, rendered by channels.
+// Item is a single weakness to be pushed, rendered by channels.
 type Item struct {
 	FindingID int64
 	Name      string
@@ -38,7 +38,7 @@ type Item struct {
 	// Filled by the server layer — this package never touches the database
 	// and has no way to look up names.
 	Assets []string
-	// DetailURL is the backlink to the vulnerability details; empty means
+	// DetailURL is the backlink to the weakness details; empty means
 	// public_base_url is not configured and rendering omits it.
 	DetailURL string
 	// Only for status-change events; when both are non-empty, rendered as
@@ -51,7 +51,7 @@ type Item struct {
 func (i Item) IsStatusChange() bool { return i.FromStatus != "" || i.ToStatus != "" }
 
 // Title returns the display title of the item: prefer the human-assigned name,
-// fall back to the vulnerability class vulnclass, and use a placeholder when both
+// fall back to the weakness class vulnclass, and use a placeholder when both
 // are empty — never emit an empty title.
 func (i Item) Title() string {
 	if i.Name != "" {
@@ -60,7 +60,7 @@ func (i Item) Title() string {
 	if i.VulnClass != "" {
 		return i.VulnClass
 	}
-	return "(unnamed vulnerability)"
+	return "(unnamed weakness)"
 }
 
 // Message is the complete content of one channel send.
@@ -92,7 +92,7 @@ type Limits struct {
 	// SummaryRunes is how many characters the summary of a single push is
 	// compressed to.
 	SummaryRunes int
-	// AssetsShown is the maximum number of assets listed per vulnerability.
+	// AssetsShown is the maximum number of assets listed per weakness.
 	AssetsShown int
 }
 

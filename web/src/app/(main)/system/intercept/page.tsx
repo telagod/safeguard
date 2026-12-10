@@ -683,7 +683,7 @@ export default function InterceptPage() {
                     <TableRow className="hover:bg-transparent">
                       <TableHead className="w-[72px]">{t("Priority")}</TableHead>
                       <TableHead>{t("Name")}</TableHead>
-                      <TableHead className="w-[90px]">{t("Target")}</TableHead>
+                      <TableHead className="w-[90px]">{t("Destination")}</TableHead>
                       <TableHead className="w-[80px]">{t("Type")}</TableHead>
                       <TableHead>{t("Pattern")}</TableHead>
                       <TableHead className="w-[72px]">{t("Policy")}</TableHead>
@@ -787,7 +787,7 @@ export default function InterceptPage() {
 
             <Separator />
 
-            <Field label={t("Match target")}>
+            <Field label={t("Match destination")}>
               <Select
                 value={form.match_target}
                 onValueChange={(v) => set({ match_target: v as RuleForm["match_target"] })}

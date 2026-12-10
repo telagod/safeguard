@@ -21,7 +21,7 @@ func TestRenderTemplateCommand(t *testing.T) {
 		"ports":  []any{80.0, 443.0},
 	}, shellQuote)
 	if !strings.Contains(got, `'10.0.0.1; rm -rf /'`) {
-		t.Fatalf("target not shell-quoted: %q", got)
+		t.Fatalf("destination not shell-quoted: %q", got)
 	}
 	if strings.Contains(got, "rm -rf /'") && !strings.Contains(got, `'10.0.0.1; rm -rf /'`) {
 		t.Fatalf("possible injection leak: %q", got)

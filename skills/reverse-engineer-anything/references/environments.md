@@ -245,7 +245,7 @@ withheld with its hint:
 
 | Reason                | What to do                                                                                                                  |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `no-state-target`     | Check the path template and recorded views; record missing reads. The route form may not be supported as a mutation target. |
+| `no-state-destination`     | Check the path template and recorded views; record missing reads. The route form may not be supported as a mutation destination. |
 | `no-observation`      | Re-record: read the entity back by id after the write; read it first for an update or delete.                               |
 | `unconfirmed`         | Re-record: read the entity and its list after the write.                                                                    |
 | `incomplete-entities` | Re-record: read the entity through every view that lists it.                                                                |

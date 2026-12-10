@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	// StatefulGuardEnv controls whether the per-(task, host) stateful target
+	// StatefulGuardEnv controls whether the per-(task, host) stateful destination
 	// guard is active ("on" by default; "off"/"false"/"0"/"no" disables it).
 	StatefulGuardEnv = "SAFEGUARD_STATEFUL_GUARD"
 	// StatefulLeaseTTLEnv sets the heartbeat inactivity TTL in integer seconds
@@ -37,7 +37,7 @@ const (
 	MaxLeaseWait     = 300 * time.Second
 )
 
-// StatefulGuardEnabled reports whether the stateful target guard is enabled
+// StatefulGuardEnabled reports whether the stateful destination guard is enabled
 // (default on; disabled only by SAFEGUARD_STATEFUL_GUARD=off|false|0|no,
 // case-insensitive).
 func StatefulGuardEnabled() bool {
@@ -470,7 +470,7 @@ var (
 	// body too.
 	mutatingBodyFlagRe = regexp.MustCompile(`(?:^|\s)(?:-d|-F|--data[\w-]*|--json|--form[\w-]*|--upload-file|--post-data|--post-file)(?:[\s=@'"{\\]|$)`)
 	// curl also takes the value fully attached, with no separator at all
-	// (-dfoo=1, -Tshell.php, -Ffile=@payload). Among curl's short flags only d, F
+	// (-dfoo=1, -Tpage.php, -Ffile=@payload). Among curl's short flags only d, F
 	// and T send a body, and each is the only flag with that letter, so the
 	// letter right after the dash is unambiguous; a value that merely contains a
 	// d, F or T (-Dheaders.txt) is not. Only curl parses these as values: wget's
@@ -489,7 +489,7 @@ func isMutatingHTTPMethod(method string) bool {
 	}
 }
 
-// ClassifyHTTPAction extracts target hosts and whether the action performs a
+// ClassifyHTTPAction extracts destination hosts and whether the action performs a
 // mutating HTTP request across WebFetch, Bash/shell tools, and custom tools
 // (including runScriptTool).
 func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool) {

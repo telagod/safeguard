@@ -217,7 +217,7 @@ func TestTelegramEscapesHTMLInUntrustedContent(t *testing.T) {
 	})
 	m := Message{Items: []Item{{
 		Severity: "high",
-		// The title and summary come from the tested target / model output —
+		// The title and summary come from the tested destination / model output —
 		// untrusted content.
 		Name:    `<script>alert(1)</script>`,
 		Summary: "a & b < c",
@@ -370,7 +370,7 @@ func TestEmailMessageIsWellFormed(t *testing.T) {
 
 // TestEmailEscapesStructuralInjection covers the injections the email body
 // really must defend against: the finding title and summary come from the
-// tested target and model output — untrusted content. Text positions must
+// tested destination and model output — untrusted content. Text positions must
 // escape & < > (otherwise tags can be injected), and attribute positions must
 // also escape quotes (otherwise an href can be closed).
 func TestEmailEscapesStructuralInjection(t *testing.T) {

@@ -54,7 +54,7 @@ export type TrafficList = {
   reloadTick: number;
 };
 
-/** Target picker used for batch deletion by host. */
+/** Destination picker used for batch deletion by host. */
 export type TrafficHostPicker = {
   hosts: TrafficHost[];
   /** Hosts checked in the picker. */

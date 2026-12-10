@@ -3,7 +3,7 @@ package agent
 import "strings"
 import "testing"
 
-// The finding quality gates (attacker-goal proof standard, measured impact,
+// The finding quality gates (external actor-goal proof standard, measured impact,
 // proof basis, bounded testing) must stay in the executor agents' default
 // seeds. Methodology adapted from VulnHunter (Apache-2.0) and
 // bug-bounty-hunting-prompts (MIT).
@@ -12,7 +12,7 @@ func TestPromptSeedsCarryFindingQualityGates(t *testing.T) {
 		switch name {
 		case "worker", "pentest":
 			for _, marker := range []string{
-				"attacker's goal achieved end to end",
+				"external actor's goal achieved end to end",
 				"a number with its denominator",
 				"State the proof basis",
 				"at most three non-owned objects",

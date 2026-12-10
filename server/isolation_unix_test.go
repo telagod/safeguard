@@ -228,12 +228,12 @@ func TestParentReplaceable(t *testing.T) {
 // Runs without root: the test user stands in for the executor or for root.
 func TestSkillTreeFailures(t *testing.T) {
 	root := t.TempDir()
-	skill := filepath.Join(root, "recon")
+	skill := filepath.Join(root, "enumeration")
 	if err := os.Mkdir(skill, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	md := filepath.Join(skill, "SKILL.md")
-	if err := os.WriteFile(md, []byte("---\nname: recon\n---\n"), 0o644); err != nil {
+	if err := os.WriteFile(md, []byte("---\nname: enumeration\n---\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(root, 0o755); err != nil {

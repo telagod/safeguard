@@ -9,9 +9,9 @@ import (
 	"strings"
 )
 
-// The custom tools render their target from a template and the parameters of
+// The custom tools render their destination from a template and the parameters of
 // the call, after the hook has seen the call: the hook reads the parameters, not
-// the URL or the command they produce, and not a target written in the
+// the URL or the command they produce, and not a destination written in the
 // template itself. These functions run the gate inside the tool, on what the
 // tool is about to run, before anything is sent or started.
 
@@ -22,8 +22,8 @@ import (
 const renderedPasses = 3
 
 // GateRenderedURL is the target gate for the URL a custom http tool renders. It
-// reads the target as the HTTP client will: the host of the parsed URL and its
-// port, else the default port of the scheme. A URL whose target cannot be read
+// reads the destination as the HTTP client will: the host of the parsed URL and its
+// port, else the default port of the scheme. A URL whose destination cannot be read
 // is blocked with TARGET_GATE_UNAVAILABLE: the call is not executed and no
 // approval is requested.
 //
@@ -38,7 +38,7 @@ func GateRenderedURL(ctx context.Context, toolName, rawURL string) TargetResult 
 	input := renderedInput("url", rawURL)
 	t, err := urlTarget(rawURL)
 	if err != nil {
-		return undeterminedTarget(ctx, scope, toolName, input, "the target of the rendered URL could not be read ("+err.Error()+")")
+		return undeterminedTarget(ctx, scope, toolName, input, "the destination of the rendered URL could not be read ("+err.Error()+")")
 	}
 	return gateRendered(ctx, scope, toolName, input, []Target{t}, []string{rawURL})
 }
@@ -48,7 +48,7 @@ func GateRenderedURL(ctx context.Context, toolName, rawURL string) TargetResult 
 // renderings of the same command that are read as well: the shell quoting of a
 // parameter placed inside a host name hides that name from the rules, and the
 // shell removes the quotes before the command runs. A command that names no
-// target passes, as it does in Bash: what a command hides is advisory (D9).
+// destination passes, as it does in Bash: what a command hides is advisory (D9).
 //
 // The result is empty when the tool may run. With the gate off, or with no
 // scope in ctx, it returns at once.
@@ -80,7 +80,7 @@ func renderedInput(field, value string) []byte {
 	return b
 }
 
-// gateRendered runs the gate decision on the targets of a rendered call, asks
+// gateRendered runs the gate decision on the endpoints of a rendered call, asks
 // for the approval of those no pin covers, and checks again after the
 // decisions. urls are the URLs the call renders, for the URL block rules. It
 // never merges an ask: the rules and the judge decided at the hook, before the
@@ -92,7 +92,7 @@ func gateRendered(ctx context.Context, scope TargetScope, toolName string, input
 	i := scope.Interceptor
 	if i == nil {
 		return TargetResult{Code: TargetGateUnavailable, Host: targets[0].Host, Port: targets[0].Port,
-			Reason: "the session's target scope carries no gate"}
+			Reason: "the session's destination scope carries no gate"}
 	}
 	ctx = WithCall(ctx, toolName, input)
 	check := func() ([]TargetRequest, TargetResult) {
@@ -107,7 +107,7 @@ func gateRendered(ctx context.Context, scope TargetScope, toolName string, input
 		if pass == renderedPasses {
 			t := unpinned[0]
 			return TargetResult{Code: TargetApprovalPending, Host: t.Host, Port: t.Port,
-				Reason: fmt.Sprintf("the target is still not covered by a pin after %d approval rounds; its addresses changed again", renderedPasses)}
+				Reason: fmt.Sprintf("the destination is still not covered by a pin after %d approval rounds; its addresses changed again", renderedPasses)}
 		}
 		if res = i.RequestTargets(ctx, scope, toolName, input, unpinned, nil); res.Code != "" {
 			return res
@@ -117,7 +117,7 @@ func gateRendered(ctx context.Context, scope TargetScope, toolName string, input
 	return res
 }
 
-// undeterminedTarget blocks a call whose target cannot be read, and logs the
+// undeterminedTarget blocks a call whose destination cannot be read, and logs the
 // block as a decided row.
 func undeterminedTarget(ctx context.Context, scope TargetScope, toolName string, input []byte, reason string) TargetResult {
 	res := TargetResult{Code: TargetGateUnavailable, Reason: reason}
@@ -133,7 +133,7 @@ func undeterminedTarget(ctx context.Context, scope TargetScope, toolName string,
 	return res
 }
 
-// urlTarget reads the target of a URL the way net/http dials it: the host of
+// urlTarget reads the destination of a URL the way net/http dials it: the host of
 // the parsed URL, and its port, else the default port of the scheme.
 func urlTarget(raw string) (Target, error) {
 	u, err := url.Parse(raw)

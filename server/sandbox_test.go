@@ -196,7 +196,7 @@ func TestSandboxSharedBrowserBlocksNonScopeNavigation(t *testing.T) {
 		"http://1.1.1.1/",
 		"http://10.0.0.1/admin",
 		"http://127.0.0.1:8787/",
-		"https://evil.attacker.invalid/exfil",
+		"https://evil.external actor.invalid/exfil",
 		"file:///etc/passwd",
 	}
 	for _, u := range blockedURLs {

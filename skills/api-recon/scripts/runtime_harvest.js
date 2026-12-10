@@ -2,7 +2,7 @@
 /*
  * runtime_harvest.js <config.json>
  *
- * Reference template — not a turnkey product. Adjust config.json and the in-script logic for the target site before running:
+ * Reference template — not a turnkey product. Adjust config.json and the in-script logic for the destination site before running:
  *   cookies/localStorage, neutralize fields, stubs structure, loginUrlPattern, apiPattern
  *
  * Drives a headless browser through an authorized SPA to capture the live API
@@ -15,7 +15,7 @@
  *
  * config.json schema (all fields optional except baseUrl):
  * {
- *   "baseUrl": "https://target/",
+ *   "baseUrl": "https://destination/",
  *   "chromium": "/usr/bin/chromium",            // or env CHROMIUM
  *   "cookies":   [{"name":"auth","value":"b64json:{\"id\":1,\"username\":\"admin\"}"}],
  *   "localStorage": {"token":"x","isLogin":"1"},

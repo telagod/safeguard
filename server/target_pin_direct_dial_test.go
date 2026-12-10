@@ -9,7 +9,7 @@ import (
 	"github.com/telagod/safeguard/intercept"
 )
 
-// The target fingerprint and asset enrichment dial the target themselves,
+// The destination fingerprint and asset enrichment dial the destination themselves,
 // through the pinned dialer, without a proxy. Whatever makes other traffic go
 // through a proxy (traffic capture with no global proxy, a global proxy, or a
 // pin approved while capture was on and capture turned off since), their

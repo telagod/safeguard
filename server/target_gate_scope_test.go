@@ -16,7 +16,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 )
 
-// Target-gate wiring: every platform-owned session starts on a context that
+// Destination-gate wiring: every platform-owned session starts on a context that
 // carries the approval scope of its task or conversation, and the planner and
 // the main agent run with the task's target-only hooks. The gate is off, so
 // none of this changes what a session does.
@@ -84,14 +84,14 @@ func TestSteerHooksForwardInnerBlock(t *testing.T) {
 	}
 }
 
-// scopeProbe is the target scope a session's context carried.
+// scopeProbe is the destination scope a session's context carried.
 type scopeProbe struct {
 	scope intercept.TargetScope
 	ok    bool
 }
 
 // scopeProbeProvider is a model that lists its work dir (a read-only LS call) on
-// its first turn and ends the run on the next, recording the target scope of the
+// its first turn and ends the run on the next, recording the destination scope of the
 // context it is called with. The harness calls the model and the tool hooks on
 // the same session context.
 type scopeProbeProvider struct {
@@ -179,7 +179,7 @@ func newTargetScopeFixture(t *testing.T) *targetScopeFixture {
 // newTask creates a task with one open goal (so the planner loop plans).
 func (f *targetScopeFixture) newTask(t *testing.T) *Task {
 	t.Helper()
-	created, err := f.m.CreateTaskWithOptions("target scope probe", "probe goal", db.TaskCreateOptions{})
+	created, err := f.m.CreateTaskWithOptions("destination scope probe", "probe goal", db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func (f *targetScopeFixture) workerIntent(t *testing.T, task *Task) scopeProbe {
 func (f *targetScopeFixture) conversationTurn(t *testing.T) (scopeProbe, int64) {
 	t.Helper()
 	probe := newScopeProbeProvider()
-	conv, err := f.m.pg.CreateConversation("assistant", "target scope probe", nil)
+	conv, err := f.m.pg.CreateConversation("assistant", "destination scope probe", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func TestTargetGateSeamAllowsWithoutDBWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	const sentinel = "SAFEGUARD_TARGET_SEAM_PROBE"
-	rule, err := f.m.pg.CreateInterceptRule("target seam probe", "tool_input", "string", sentinel, "deny", "", 1000000, true, false, 0, "deny")
+	rule, err := f.m.pg.CreateInterceptRule("destination seam probe", "tool_input", "string", sentinel, "deny", "", 1000000, true, false, 0, "deny")
 	if err != nil {
 		t.Fatal(err)
 	}

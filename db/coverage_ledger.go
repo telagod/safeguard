@@ -331,5 +331,5 @@ func CoverageCompletenessFor(status string, paused, budget, pastDeadline bool) C
 	if state == "complete" {
 		return CoverageCompleteness{true, state, "Run ended normally. Classes listed as unexamined were not tested and are not clean."}
 	}
-	return CoverageCompleteness{false, state, "Incomplete scan (" + state + "): the absence of a finding does not mean the target is clean; unexamined classes and open gaps were not covered."}
+	return CoverageCompleteness{false, state, "Incomplete scan (" + state + "): the absence of a finding does not mean the destination is clean; unexamined classes and open gaps were not covered."}
 }

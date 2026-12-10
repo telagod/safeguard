@@ -191,7 +191,7 @@ function TaskTemplateManager({
                     id="task-template-name"
                     value={draft.name}
                     maxLength={120}
-                    placeholder={t("e.g. External web penetration testing")}
+                    placeholder={t("e.g. External web assessment")}
                     onChange={(event) => dispatch({ type: "draftChanged", patch: { name: event.target.value } })}
                   />
                 </Field>
@@ -201,7 +201,7 @@ function TaskTemplateManager({
                     id="task-template-description"
                     className="min-h-28"
                     value={draft.description}
-                    placeholder={t("Test target and background")}
+                    placeholder={t("Test destination and background")}
                     onChange={(event) => dispatch({ type: "draftChanged", patch: { description: event.target.value } })}
                   />
                 </Field>

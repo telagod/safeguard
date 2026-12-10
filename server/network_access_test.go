@@ -116,7 +116,7 @@ func TestNetworkAccessOperatorApprovalAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	call("denied")
-	// Declarations still respect explicit blocks when runtime target gating is off.
+	// Declarations still respect explicit blocks when runtime destination gating is off.
 	if _, err := f.pg.Exec(`UPDATE tasks SET target_gate=false WHERE id=$1`, tid); err != nil {
 		t.Fatal(err)
 	}

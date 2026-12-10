@@ -44,10 +44,10 @@ type InterceptAudit struct {
 	Output           string                  `json:"output,omitempty"`
 	OutputTruncated  bool                    `json:"output_truncated,omitempty"`
 	ExecutionEndedAt *time.Time              `json:"execution_ended_at,omitempty"`
-	// Targets is set on the rows of the target gate only (decision_source = target):
+	// Endpoints is set on the rows of the target gate only (decision_source = target):
 	// approval requests, blocks, and the first use of an exemption or pin version.
 	Targets []InterceptTarget `json:"targets,omitempty"`
-	// MergedAsk marks a target request that also carries the ask of a rule or of
+	// MergedAsk marks a destination request that also carries the ask of a rule or of
 	// the judge: one row, one decision for both.
 	MergedAsk bool `json:"merged_ask,omitempty"`
 	// Approver and ApproverAddr identify the human behind a decision: the subject
@@ -65,7 +65,7 @@ type JudgeAnswer struct {
 	Evidence string `json:"evidence"`
 }
 
-// InterceptTarget is one asset target of a target approval request: what was
+// InterceptTarget is one asset destination of a destination approval request: what was
 // asked for, the addresses shown to the human, and the pin it relates to.
 type InterceptTarget struct {
 	Host        string    `json:"host"`
@@ -87,7 +87,7 @@ type InterceptTarget struct {
 	// the name resolved to a private, loopback or otherwise local address.
 	ExemptVoid bool `json:"exempt_void,omitempty"`
 	// RedirectFrom: the origin (host:port) of the redirect hop that led to this
-	// target; empty when the call named the target itself.
+	// destination; empty when the call named the destination itself.
 	RedirectFrom string `json:"redirect_from,omitempty"`
 }
 

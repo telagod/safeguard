@@ -41,7 +41,7 @@ func storedExemptions(t *testing.T, d *db.DB, list ...db.TargetExemption) {
 func decidedRows(t *testing.T, d *db.DB, scope TargetScope) []*db.InterceptDetail {
 	t.Helper()
 	rows, err := d.Query(`SELECT id FROM intercept_pending
-WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2 AND decision_source='target' AND decided_by='system' AND target_key IS NULL ORDER BY id`,
+WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2 AND decision_source='destination' AND decided_by='system' AND target_key IS NULL ORDER BY id`,
 		scope.TaskID, scope.ConversationID)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func approveAll(t *testing.T, d *db.DB, ic *Interceptor, scope TargetScope) {
 	}
 }
 
-// pin opens the request for an unpinned WebFetch target and approves it.
+// pin opens the request for an unpinned WebFetch destination and approves it.
 func pinURL(t *testing.T, d *db.DB, ic *Interceptor, scope TargetScope, url string) {
 	t.Helper()
 	reqs, res := ic.CheckTargets(context.Background(), scope, "WebFetch", fetchInput(url))
@@ -392,7 +392,7 @@ func TestApprovalNeverPinsEmptyAddressList(t *testing.T) {
 			t.Fatalf("request with %v: %+v, want %s", ips, out, TargetResolveFailed)
 		}
 	}
-	// One empty target refuses the whole call, before any row is written.
+	// One empty destination refuses the whole call, before any row is written.
 	out := ic.RequestTargets(context.Background(), scope, "Bash", []byte(`{"command":"x"}`),
 		[]TargetRequest{target("a.example.com", 443, "203.0.113.7"),
 			{Host: "b.example.com", Port: 443, Kind: TargetDomain, Reason: "new_ip", Pin: &db.TargetPin{ID: 1, Version: 1, PinnedIPs: []string{"203.0.113.8"}}}}, nil)

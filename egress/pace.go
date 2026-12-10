@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// Bash commands reach targets through the recording proxy, outside the clients
+// Bash commands reach destinations through the recording proxy, outside the clients
 // this package governs. With traffic capture on, the proxy URL in their
 // environment carries a marker userinfo (MarkProxyURL). The proxy paces each
 // request of a marked client connection with Wait, and leaves unmarked

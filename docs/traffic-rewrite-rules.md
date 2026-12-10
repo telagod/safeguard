@@ -40,7 +40,7 @@ All matchers of a rule must hold. An absent matcher is true.
 | `resp_headers` | response | Like `headers`, on the response. |
 | `resp_body_regex` | response | Applied to the response body. |
 
-In the response phase, the request matchers see the request as it was sent to the target, that is,
+In the response phase, the request matchers see the request as it was sent to the destination, that is,
 after the request-phase rules.
 
 Regular expressions use Go's `regexp` syntax (RE2).
@@ -65,7 +65,7 @@ Within a rule, actions run in a fixed order whatever the order they are listed i
 `delete_header`, `set_header` and `replace_header` (in listed order), body, status. A rule is
 atomic: if one action fails, none of the rule's actions applies.
 
-A rule can never change the scheme, the host or the port. These header targets are refused: `Host`,
+A rule can never change the scheme, the host or the port. These header endpoints are refused: `Host`,
 `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Expect`,
 `Upgrade` and every `Proxy-*` header. A header value cannot contain a line break or a NUL byte.
 
@@ -91,7 +91,7 @@ matcher is not part of this comparison, an accepted limit: a kept value follows 
 `url_regex` changes on the same host.
 
 The flag covers the action's value only. Matchers are not masked. A value an action places in the
-URL, marked sensitive or not, is sent to the target as part of the URL.
+URL, marked sensitive or not, is sent to the destination as part of the URL.
 
 ## Limits
 
@@ -152,14 +152,14 @@ change, and hands it to the proxy without a restart.
 ## Application in the capture proxy
 
 The proxy applies the snapshot to each exchange in two phases. The request phase runs before the
-request is sent to the target; the response phase runs before the response is returned to the
+request is sent to the destination; the response phase runs before the response is returned to the
 client. Each rule sees the output of the previous one. Only rules whose phase matches the step
 are run, and a rule that fails leaves the message as it was (fail open).
 
 ### What is recorded
 
 For a rewritten exchange, the record keeps the request as the client sent it and the response as
-the target sent it. The rewritten values are not stored as the exchange's original data.
+the destination sent it. The rewritten values are not stored as the exchange's original data.
 
 - Each action that ran (applied, skipped or failed) is written in the SQLite table
   `exchange_rewrites`, in the same transaction as the exchange itself, with the rule id, a copy of
@@ -217,7 +217,7 @@ run enabled capture rules against a replay and trace them like captured traffic,
 When `apply_rules` is false, `traffic.Replay` registers a single-use random 32-byte hex nonce in an
 in-memory registry, attaches the internal header `X-SAFEGUARD-Replay-Nonce: <nonce>`, and removes the
 nonce when the call returns. The capture proxy strips `X-SAFEGUARD-Replay-Nonce` unconditionally in the
-request hook so the target never sees it; only a value matching a registered nonce bypasses both
+request hook so the destination never sees it; only a value matching a registered nonce bypasses both
 request and response rule phases, while any forged header is stripped and ignored.
 
 ### Stats

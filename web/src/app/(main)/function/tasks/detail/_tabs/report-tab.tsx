@@ -76,7 +76,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
     <Card>
       <CardHeader className="flex-row items-center justify-between">
         <CardTitle className="flex items-center gap-2 text-sm">
-          <FileTextIcon className="size-4" /> {t("Penetration test report (Markdown)")}
+          <FileTextIcon className="size-4" /> {t("Assessment report (Markdown)")}
         </CardTitle>
         <div className="flex gap-2">
           {report && (

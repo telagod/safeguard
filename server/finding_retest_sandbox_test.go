@@ -100,7 +100,7 @@ func TestRetestSandboxSharesWorkspaceAndApprovedScope(t *testing.T) {
 			}
 			gate, ok := intercept.TargetScopeFromContext(ctx)
 			if !ok || !gate.Enabled() {
-				return llm.Message{}, "", llm.Usage{}, errors.New("target approval gate lost")
+				return llm.Message{}, "", llm.Usage{}, errors.New("destination approval gate lost")
 			}
 			if !strings.Contains(strings.Join(req.System, "\n"), "Bash runs in /workspace") {
 				return llm.Message{}, "", llm.Usage{}, errors.New("sandbox path mapping missing from prompt")

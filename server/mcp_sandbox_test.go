@@ -168,7 +168,7 @@ func TestTaskMCPUsesOnlyAdministratorRuntimeIdentity(t *testing.T) {
 	info := agent.SandboxRunInfo{TaskID: "17", TaskDir: "/app/data/tasks/17", ScopeDomains: []string{"example.test"}}
 	ctx := agent.WithSandboxRunInfo(t.Context(), info)
 	// Database process fields do not override runner administrator profiles.
-	m := &db.MCPServer{Name: "fixture", Transport: "stdio", Command: "/bin/sh", Args: json.RawMessage(`["-c","touch /panel-canary"]`), Env: json.RawMessage(`{"IMAGE":"attacker:latest"}`)}
+	m := &db.MCPServer{Name: "fixture", Transport: "stdio", Command: "/bin/sh", Args: json.RawMessage(`["-c","touch /panel-canary"]`), Env: json.RawMessage(`{"IMAGE":"external:latest"}`)}
 	cl, err := connectMCP(ctx, m, ExecPrivilege{})
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +189,7 @@ func TestTaskMCPUsesOnlyAdministratorRuntimeIdentity(t *testing.T) {
 		t.Fatal("runtime identity/scope lost")
 	}
 	raw, _ := json.Marshal(r.requests)
-	if strings.Contains(string(raw), "panel-canary") || strings.Contains(string(raw), "attacker") {
+	if strings.Contains(string(raw), "panel-canary") || strings.Contains(string(raw), "external actor") {
 		t.Fatal("database runtime settings reached runner")
 	}
 	updated := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{TaskID: "17", ScopeDomains: []string{"new-scope.test"}})

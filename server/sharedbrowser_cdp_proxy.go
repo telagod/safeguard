@@ -18,7 +18,7 @@ import (
 // cdpProxy is the server-owned authenticated CDP endpoint exposed to
 // playwright-mcp. Every agent run receives an ephemeral 256-bit random token
 // that is revoked when the run finishes. Unauthenticated callers (such as an
-// agent Bash process scanning loopback ports) receive 401 Unauthorized, and
+// agent Bash process enumeration loopback ports) receive 401 Unauthorized, and
 // requests while the operator holds control or another holder owns the lease
 // receive 403 Forbidden.
 //

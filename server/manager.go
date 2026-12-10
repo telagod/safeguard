@@ -79,7 +79,7 @@ type Task struct {
 	notify               chan struct{}
 	lifecycleMu          sync.RWMutex
 	llmMu                sync.RWMutex
-	// targetGate is the task's opt-in to the approval gate for asset targets.
+	// targetGate is the task's opt-in to the approval gate for asset endpoints.
 	// Atomic: it is switched through the API while tool calls read it.
 	targetGate  atomic.Bool
 	interceptor *intercept.Interceptor // owner of the target gate, handed to the scope
@@ -302,7 +302,7 @@ type Manager struct {
 	tavilyKey        string
 	keenableKey      string
 	webSearchProxy   string
-	// globalProxy is the egress proxy all target traffic routes through
+	// globalProxy is the egress proxy all destination traffic routes through
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
@@ -324,7 +324,7 @@ const (
 	settingTavilyKey           = "tavily_search_api_key"
 	settingKeenableKey         = "keenable_search_api_key"
 	settingWebSearchProxy      = "web_search_proxy"
-	// settingGlobalProxy is the global egress proxy for all target traffic
+	// settingGlobalProxy is the global egress proxy for all destination traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
 	settingGlobalProxy = pgdb.GlobalProxySetting
@@ -343,7 +343,7 @@ const (
 	// when on, the four agent kinds wired into the platform (planner/worker/main
 	// agent/chat) have context compaction taken over by noa, replacing the built-in compaction. Read once per run; toggling affects only runs started afterwards.
 	settingNoaCompaction = "noa_compaction"
-	// Target noise profile (off|quiet|balanced|aggressive). When stored it wins over
+	// Destination noise profile (off|quiet|balanced|aggressive). When stored it wins over
 	// SAFEGUARD_NOISE_PROFILE, which stays the fallback; applied at startup and on PUT.
 	settingNoiseProfile = "noise_profile"
 	// settingTriageProfile names an llm_profiles row that serves the decision-model
@@ -505,11 +505,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		return nil, err
 	}
 	// Behind any proxy in the path (the recording proxy, the global egress proxy,
-	// or a custom tool's own proxy) the proxy chooses the address, so a target
+	// or a custom tool's own proxy) the proxy chooses the address, so a destination
 	// approval is name-only.
 	m.interceptor.SetUpstreamProxyCheck(func() bool { return m.ProxyAddr() != "" })
 	m.interceptor.SetToolProxyCheck(m.toolUsesProxy)
-	// The platform's own endpoints need no target approval.
+	// The platform's own endpoints need no destination approval.
 	m.interceptor.SetDerivedExemptions(m.targetGateEndpoints)
 	if proxyAddr != "" {
 		tr, err := traffic.Open(filepath.Join(dir, "traffic"), proxyAddr)
@@ -938,10 +938,10 @@ func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
 func (m *Manager) PG() *pgdb.DB              { return m.pg }
 func (m *Manager) Traffic() *traffic.Traffic { return m.traffic }
 
-// ProxyAddr returns the egress proxy address agents route target traffic through:
+// ProxyAddr returns the egress proxy address agents route destination traffic through:
 //   - capture ON  → the recording MITM proxy (which itself exits via the global
 //     proxy when one is set); agents also get its CA (see ProxyCACert).
-//   - capture OFF → the global egress proxy directly (empty CA — real target
+//   - capture OFF → the global egress proxy directly (empty CA — real destination
 //     certs), or "" when no global proxy is set (direct, no recording).
 //
 // So the global proxy takes effect in both modes: at the MITM's upstream when
@@ -988,7 +988,7 @@ func (m *Manager) toolUsesProxy(key string) bool {
 // ProxyCACert returns the CA cert path agents must trust to verify HTTPS through
 // the egress proxy. Non-empty ONLY when traffic capture is on (the MITM re-signs
 // certs): the global proxy used directly (capture off) is a plain forwarder that
-// preserves real target certs, so no custom CA is needed there. Its emptiness is
+// preserves real destination certs, so no custom CA is needed there. Its emptiness is
 // also the worker's "recording off" signal (see workerSystem).
 func (m *Manager) ProxyCACert() string {
 	if m.traffic == nil || !m.TrafficEnabled() {
@@ -1188,7 +1188,7 @@ func (m *Manager) taskFromPG(pt *pgdb.Task) *Task {
 	return t
 }
 
-// targetScope is the approval scope of this task's tool calls for the target
+// targetScope is the approval scope of this task's tool calls for the destination
 // gate. wait bounds how long a gated call may wait for a human decision.
 // Enabled reads the task's opt-in flag on every call, so a switch through the
 // API takes effect on the next tool call.

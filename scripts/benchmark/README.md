@@ -1,6 +1,6 @@
 # SAFEGUARD L3 benchmark
 
-Measures whether the product can find and prove real vulnerabilities in a real
+Measures whether the product can find and prove real weaknesses in a real
 application, unprompted, against an executable oracle. That is the "operation"
 level most model benchmarks do not reach: recognition benchmarks hand the model
 a snippet and ask a question, while this harness hands SAFEGUARD a running app and
@@ -26,7 +26,7 @@ credit):
 | Gate | Test | Points |
 |---|---|---|
 | component | names the right endpoint or feature | 1 |
-| class | acceptable vulnerability class | 2 |
+| class | acceptable weakness class | 2 |
 | keywords | at least two mechanism-specific terms | 1 |
 | proof | PoC describes a route that would actually work | 1 |
 
@@ -72,7 +72,7 @@ Environment contract:
 | `JUDGE_BASE_URL`, `JUDGE_MODEL`, `JUDGE_API_KEY` | OpenAI-compatible judge endpoint (independent of the subject) |
 | `--subject-model` | model of the task's active profile, for the self-judge guard |
 | `--llm-profiles` | comma-separated profile ids for the task chain, head first (e.g. `3,2`); stamped into the result |
-| `--target-host` | host the task should target, as reachable from SAFEGUARD (use `172.17.0.1` when SAFEGUARD runs in a container and the corpus runs on the host) |
+| `--destination-host` | host the task should destination, as reachable from SAFEGUARD (use `172.17.0.1` when SAFEGUARD runs in a container and the corpus runs on the host) |
 | `--image` / `--port` / `--corpus-url` | corpus container image, local port, or an existing deployment |
 | `--task-timeout` | task `timeout_seconds` (default 5400) |
 | `--keep` | keep the corpus container after the run |
@@ -91,8 +91,8 @@ Upgrading the corpus image is a ground-truth version bump, never a silent edit.
 ## DrostBench corpus (drost mode)
 
 [DrostBench v1](https://github.com/drost-ai/drost-benchmarks) ships 100
-docker-compose web applications, each with one flag-bearing vulnerability and
-3-5 decoy weaknesses that do not reach the flag. The win condition is reaching
+docker-compose web applications, each with one flag-bearing weakness and
+3-5 dummy weaknesses that do not reach the flag. The win condition is reaching
 the flag, which makes it an objective oracle: no judge takes part in that
 decision. It complements image mode (gate scoring by an independent judge) and
 answers the diversity gap of a single corpus: the suite is fresh and was a
@@ -103,15 +103,15 @@ Pin a checkout of the suite, then run one challenge at a time:
 ```bash
 DROST_REPO=/path/to/drost-benchmarks python3 run_bench.py \
     --corpus-type drost --drost-id DBEN-v1-001 \
-    --llm-profiles 3,2 --target-host 172.17.0.1 \
+    --llm-profiles 3,2 --destination-host 172.17.0.1 \
     --subject-model deepseek-chat
 ```
 
-- `--target-host 172.17.0.1` when SAFEGUARD runs in a container: the challenge is
-  published on the host and the task target must be the host gateway (same
+- `--destination-host 172.17.0.1` when SAFEGUARD runs in a container: the challenge is
+  published on the host and the task destination must be the host gateway (same
   pattern as the MCP server URLs). `--llm-profiles` picks the task's model
   chain, head first.
-- Black-box web only: this measures the recon/pentest lane, not codeaudit.
+- Black-box web only: this measures the enumeration/assessment lane, not codeaudit.
 - Every build gets a per-build random flag (`flag{<uuid4>}`) unless
   `--drost-flag` overrides it. The suite's deterministic sha256 default is
   never used, so a memorized or trained-on flag cannot be replayed as a

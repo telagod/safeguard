@@ -4,29 +4,29 @@ import test from "node:test";
 
 const CONVS = [
   { id: 10, agent_key: "auto" },
-  { id: 20, agent_key: "recon" },
+  { id: 20, agent_key: "enumeration" },
 ];
 
-const AGENTS = [{ key: "auto" }, { key: "recon" }, { key: "reporter" }];
+const AGENTS = [{ key: "auto" }, { key: "enumeration" }, { key: "reporter" }];
 
 test("nextSelectedIdForAgentFilter clears selectedId when open conversation does not match", () => {
-  assert.equal(nextSelectedIdForAgentFilter(10, CONVS, "recon"), null);
+  assert.equal(nextSelectedIdForAgentFilter(10, CONVS, "enumeration"), null);
   assert.equal(nextSelectedIdForAgentFilter(20, CONVS, "auto"), null);
-  assert.equal(nextSelectedIdForAgentFilter(999, CONVS, "recon"), null);
+  assert.equal(nextSelectedIdForAgentFilter(999, CONVS, "enumeration"), null);
 });
 
 test("nextSelectedIdForAgentFilter keeps selectedId when filter matches or is cleared", () => {
   assert.equal(nextSelectedIdForAgentFilter(10, CONVS, "auto"), 10);
-  assert.equal(nextSelectedIdForAgentFilter(20, CONVS, "recon"), 20);
+  assert.equal(nextSelectedIdForAgentFilter(20, CONVS, "enumeration"), 20);
   assert.equal(nextSelectedIdForAgentFilter(20, CONVS, null), 20);
-  assert.equal(nextSelectedIdForAgentFilter(null, CONVS, "recon"), null);
+  assert.equal(nextSelectedIdForAgentFilter(null, CONVS, "enumeration"), null);
 });
 
 test("resolveDraftAgentKey defaults to filtered agent and syncs on filter changes", () => {
   // Initial mount with filter already selected.
-  assert.equal(resolveDraftAgentKey("", AGENTS, "recon", true), "recon");
+  assert.equal(resolveDraftAgentKey("", AGENTS, "enumeration", true), "enumeration");
   // Agents arrive asynchronously after mount with filter set.
-  assert.equal(resolveDraftAgentKey("", AGENTS, "recon", false), "recon");
+  assert.equal(resolveDraftAgentKey("", AGENTS, "enumeration", false), "enumeration");
   // Switching sidebar filter updates an active draft picker.
   assert.equal(resolveDraftAgentKey("auto", AGENTS, "reporter", true), "reporter");
   // Clearing sidebar filter resets back to auto.
@@ -35,9 +35,9 @@ test("resolveDraftAgentKey defaults to filtered agent and syncs on filter change
 
 test("resolveDraftAgentKey preserves manual picker selection and falls back for unknown filter", () => {
   // Manual override is kept when agents refresh without a filter change.
-  assert.equal(resolveDraftAgentKey("reporter", AGENTS, "recon", false), "reporter");
+  assert.equal(resolveDraftAgentKey("reporter", AGENTS, "enumeration", false), "reporter");
   // Disabled/historical agent not in chatAgents falls back to auto.
   assert.equal(resolveDraftAgentKey("", AGENTS, "deleted-agent", true), "auto");
-  assert.equal(resolveDraftAgentKey("recon", AGENTS, "deleted-agent", true), "recon");
-  assert.equal(resolveDraftAgentKey("", [], "recon", true), "");
+  assert.equal(resolveDraftAgentKey("enumeration", AGENTS, "deleted-agent", true), "enumeration");
+  assert.equal(resolveDraftAgentKey("", [], "enumeration", true), "");
 });

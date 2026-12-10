@@ -38,7 +38,7 @@ func (passHooks) Stop(context.Context, []llm.Message) (bool, []string, string) {
 }
 
 // redirectPair is a server that redirects to a second one on another port of
-// 127.0.0.1, so the hop is another target (an IP literal: never resolved).
+// 127.0.0.1, so the hop is another destination (an IP literal: never resolved).
 type redirectPair struct {
 	start, final         string // URLs
 	startHits, finalHits *atomic.Int64
@@ -51,7 +51,7 @@ func newRedirectPair(t *testing.T) redirectPair {
 	final := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.finalHits.Add(1)
 		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte("redirect-target-reached"))
+		_, _ = w.Write([]byte("redirect-destination-reached"))
 	}))
 	t.Cleanup(final.Close)
 	start := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +64,7 @@ func newRedirectPair(t *testing.T) redirectPair {
 	return p
 }
 
-// gatedScope is a gated target scope on task taskID, whose rows are removed
+// gatedScope is a gated destination scope on task taskID, whose rows are removed
 // afterwards.
 func gatedScope(t *testing.T, d *db.DB, taskID string) intercept.TargetScope {
 	t.Helper()
@@ -73,7 +73,7 @@ func gatedScope(t *testing.T, d *db.DB, taskID string) intercept.TargetScope {
 		WaitBound: intercept.DefaultTargetWaitBound, Interceptor: intercept.New(d)}
 }
 
-// openRedirectRequests returns the target keys of the open requests of task.
+// openRedirectRequests returns the destination keys of the open requests of task.
 func openRedirectRequests(t *testing.T, d *db.DB, taskID string) []string {
 	t.Helper()
 	rows, err := d.Query(`SELECT target_key FROM intercept_pending WHERE task_id=$1 AND status='pending' AND target_key IS NOT NULL ORDER BY id`, taskID)
@@ -98,9 +98,9 @@ func fetchInputJSON(u string) string {
 }
 
 // Each agent kind that carries WebFetch runs a scripted WebFetch on a URL that
-// redirects to a target no pin covers. The hooks let the call run, so the hop
+// redirects to a destination no pin covers. The hooks let the call run, so the hop
 // is what the gate sees: each kind must stop at the hop, leave the redirect
-// target untouched and open one request for it. Orchestration-only agents
+// destination untouched and open one request for it. Orchestration-only agents
 // (auto, mainagent) carry no WebFetch at all. The origin is pinned first: the
 // hooks never check it here, and the pinned dialer (step 2.1) connects only to
 // a pinned target.
@@ -136,7 +136,7 @@ func TestWebFetchRedirectCheckWiredOnEveryAgentKind(t *testing.T) {
 			case "pentest":
 				c := NewChatAgent(prov, "test-model", t.TempDir(), nil, 0)
 				c.SetGuard(guard.New())
-				if _, err := c.Chat(ctx, "pentest", "conv-redirect-pentest", "fetch it", 3, 0, false, nil); err != nil {
+				if _, err := c.Chat(ctx, "pentest", "conv-redirect-assessment", "fetch it", 3, 0, false, nil); err != nil {
 					t.Fatal(err)
 				}
 			case "chat":
@@ -151,7 +151,7 @@ func TestWebFetchRedirectCheckWiredOnEveryAgentKind(t *testing.T) {
 				t.Fatalf("the fetch did not run: %d hits on the origin", pair.startHits.Load())
 			}
 			if pair.finalHits.Load() != 0 {
-				t.Fatal("the redirect was followed to a target no pin covers")
+				t.Fatal("the redirect was followed to a destination no pin covers")
 			}
 			if keys := openRedirectRequests(t, d, f.taskID); len(keys) != 1 || keys[0] != pair.finalKey {
 				t.Fatalf("open requests = %v, want one for %s", keys, pair.finalKey)
@@ -182,7 +182,7 @@ func TestWebFetchGatedScopeHasNoDirectRetry(t *testing.T) {
 		t.Fatalf("proxied fetch: error=%v out=%q, want the proxy's error", isErr, out)
 	}
 	if pair.startHits.Load() != 0 || pair.finalHits.Load() != 0 {
-		t.Fatalf("hits origin=%d target=%d, want no direct retry", pair.startHits.Load(), pair.finalHits.Load())
+		t.Fatalf("hits origin=%d destination=%d, want no direct retry", pair.startHits.Load(), pair.finalHits.Load())
 	}
 	var requests int
 	if err := d.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND target_key IS NOT NULL`, taskID).Scan(&requests); err != nil || requests != 0 {
@@ -206,7 +206,7 @@ func TestWebFetchRedirectGateOffUnchanged(t *testing.T) {
 	} {
 		pair := newRedirectPair(t)
 		for _, proxy := range []string{"", "http://127.0.0.1:1"} {
-			if out, isErr := callWebFetch(t, ctx, proxy, pair.start); isErr || !strings.Contains(out, "redirect-target-reached") {
+			if out, isErr := callWebFetch(t, ctx, proxy, pair.start); isErr || !strings.Contains(out, "redirect-destination-reached") {
 				t.Fatalf("%s, proxy %q: error=%v out=%q", name, proxy, isErr, out)
 			}
 		}
@@ -222,7 +222,7 @@ func TestWebFetchRedirectGateOffUnchanged(t *testing.T) {
 	}
 }
 
-// pinTarget opens the request for the target of rawURL in scope and approves
+// pinTarget opens the request for the destination of rawURL in scope and approves
 // it, as a click on the approval card does.
 func pinTarget(t *testing.T, d *db.DB, scope intercept.TargetScope, rawURL string) {
 	t.Helper()

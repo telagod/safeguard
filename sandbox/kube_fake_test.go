@@ -274,7 +274,7 @@ func (f *fakeKubeAPI) serveExec(w http.ResponseWriter, r *http.Request, pod stri
 		stdout, stderr, exit = fn(pod, argv)
 	}
 	send := func(ch byte, data string) {
-		// Split large payloads into frames like the API server does.
+		// Split large bodies into frames like the API server does.
 		for len(data) > 0 {
 			n := min(len(data), 32*1024)
 			_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte{ch}, data[:n]...))

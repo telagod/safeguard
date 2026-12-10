@@ -2,7 +2,7 @@
 """
 harvest_static.py <BASE_URL> <OUTDIR>
 
-Reference template — not a turnkey product. Adjust for the target site before running; common changes:
+Reference template — not a turnkey product. Adjust for the destination site before running; common changes:
   - extract_endpoints regex (endpoint dialect)
   - webpack/Vite manifest parsing logic
   - micro-frontend publicPath, retry strategy
@@ -14,7 +14,7 @@ Static SPA bundle harvester. Framework-agnostic; tuned for webpack + Vite.
      micro-frontend runtimes, each with its own publicPath.
   3. Extract API endpoints and route paths from all downloaded JS.
 
-Stdlib only. TLS verification is disabled (recon against self-signed/internal hosts).
+Stdlib only. TLS verification is disabled (enumeration against self-signed/internal hosts).
 """
 import sys, os, re, ssl, json, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor

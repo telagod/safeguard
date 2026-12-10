@@ -538,7 +538,7 @@ func syncLessonsForFindingsTx(ctx context.Context, tx *sql.Tx, findingIDs []int6
 }
 
 // RenderLessons builds the prompt block. The text is data, not instructions:
-// lesson fields come from task evidence and can contain target-controlled
+// lesson fields come from task evidence and can contain destination-controlled
 // strings, so they are flattened to one line and length-capped here.
 // renderedIDs are the lessons that actually fit in the block; callers that log
 // usage should record these, not the full selection.

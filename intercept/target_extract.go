@@ -49,16 +49,16 @@ var noTargetTools = strSet(
 	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages",
 )
 
-// ExtractTargets returns the network targets a tool call declares in its
+// ExtractTargets returns the network endpoints a tool call declares in its
 // input, normalised and without duplicates, in order of appearance.
 //
-// WebFetch names its target exactly. The command tools are read with the
+// WebFetch names its destination exactly. The command tools are read with the
 // command-string rules: URLs with a scheme, IP literals, IP:port, host:port and
-// CIDR. A bare host name is not a target there, because a file name such as
+// CIDR. A bare host name is not a destination there, because a file name such as
 // x.py is a valid host name. Every other tool that is not known to have no
-// target has each string of its input read with the same rules. This is what
+// destination has each string of its input read with the same rules. This is what
 // the model declared: a command can hide its target, and the process resolves
-// names on its own. The gate detects a declared target; it does not prevent an
+// names on its own. The gate detects a declared destination; it does not prevent an
 // undeclared connection.
 func ExtractTargets(toolName string, input []byte) []Target {
 	return extractDeclared(toolName, input).targets
@@ -204,11 +204,11 @@ var (
 	// IPv6 and IPv6/len: at least two colons, checked by the parser afterwards.
 	reIPv6 = regexp.MustCompile(`[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(?:%[\w.\-]+)?(?:/\d{1,3})?`)
 	// name:port, for a name with a dot and an alphabetic last label, or localhost.
-	// A single label is not read as a host: user:1234 and image:22 are not targets.
+	// A single label is not read as a host: user:1234 and image:22 are not endpoints.
 	reHostPort = regexp.MustCompile(`(?i)(?:localhost|[a-z0-9_](?:[a-z0-9_\-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_\-]*[a-z0-9_])?)*\.[a-z][a-z0-9\-]*[a-z0-9]):\d{1,5}`)
 )
 
-// scan reads the targets of one string with the command-string rules. Each
+// scan reads the endpoints of one string with the command-string rules. Each
 // form is blanked once it is read, so a later rule never reads part of it again.
 func (l *targetList) scan(s string) {
 	if s == "" {
@@ -525,7 +525,7 @@ func isWord(c byte) bool {
 // shell syntax or quoting can make the shell read differently is not a version
 // prefix: ${x-192.0.2.10} and $x-192.0.2.10 are expansions whose value is the
 // address, and a quoted /dev/tcp path (a quote between /dev/ and tcp) is still
-// the /dev/tcp path, so the address stays a target there.
+// the /dev/tcp path, so the address stays a destination there.
 func hasVersionPrefix(b []byte, start int) bool {
 	if start < 2 {
 		return false

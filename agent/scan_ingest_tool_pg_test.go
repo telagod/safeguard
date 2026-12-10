@@ -81,7 +81,7 @@ func TestIngestScanOutputPG(t *testing.T) {
 		t.Fatalf("%d http service assets, want 3", n)
 	}
 	if n := count(`SELECT count(*) FROM assets WHERE url LIKE '%evil%' OR domain LIKE '%evil%' OR domain = 'ptr.example.net'`); n != 0 {
-		t.Fatalf("%d assets from target text or a PTR name", n)
+		t.Fatalf("%d assets from destination text or a PTR name", n)
 	}
 	assets, nFacts := count(`SELECT count(*) FROM assets WHERE `+assetsWhere), facts()
 	if nFacts != 2 {
@@ -182,7 +182,7 @@ func TestIngestScanOutputJSONPG(t *testing.T) {
 	}
 	var n int
 	if err := d.QueryRow(`SELECT count(*) FROM assets WHERE url LIKE '%evil%' OR domain LIKE '%evil%'`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("%d assets from target text (%v)", n, err)
+		t.Fatalf("%d assets from destination text (%v)", n, err)
 	}
 	for format := range formats {
 		out := ingest(format)

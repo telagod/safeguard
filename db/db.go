@@ -133,7 +133,7 @@ func SuffixTestDatabase(suffix string) {
 // (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
 type DB struct{ *sql.DB }
 
-// ensureDatabase connects to the postgres system database and creates the target
+// ensureDatabase connects to the postgres system database and creates the destination
 // database if it does not exist. dsn must be a postgres:// URL.
 func ensureDatabase(dsn string) error {
 	u, err := url.Parse(dsn)
@@ -252,8 +252,8 @@ func intp(v int) *int { return &v }
 // later toggles); interactiveShell here is only for new agents that need
 // "on by default at row creation".
 var builtinAgents = []builtinAgent{
-	{"goals", "Goal Decomposer", "goals", "Breaks a penetration testing task's goal into several independent, verifiable sub-goals.", []promptVar{
-		{"EngagementDescription", "Task description (test target/background)", "Test the example.com site", "exploration"},
+	{"goals", "Goal Decomposer", "goals", "Breaks a assessment task's goal into several independent, verifiable sub-goals.", []promptVar{
+		{"EngagementDescription", "Task description (test destination/background)", "Test the example.com site", "exploration"},
 		// Now is a global runtime variable (see server.globalPromptVars) and is no
 		// longer defined in each agent's catalog, otherwise withGlobalVars would
 		// collide with the global entry when appending.
@@ -265,19 +265,19 @@ var builtinAgents = []builtinAgent{
 	{"mainagent", "Main", "main", "Human-machine interface: observes progress and turns human intent into hints or high-priority intents.", []promptVar{
 		{"Goal", "Current task goal", "Gain admin access to example.com", "exploration"},
 		{"AssetSummary", "Initial posture summary (optional)", "domain:3 ip:5", "distilled"},
-		{"FindingsSummary", "Confirmed vulnerability summary (optional)", "high:1 medium:2", "distilled"},
+		{"FindingsSummary", "Confirmed weakness summary (optional)", "high:1 medium:2", "distilled"},
 	}, false, nil},
-	{"worker", "Worker", "worker", "Picks up one intent and executes it, writes discovered facts/vulnerabilities back to the knowledge graph, then stops.", []promptVar{
+	{"worker", "Worker", "worker", "Picks up one intent and executes it, writes discovered facts/weaknesses back to the knowledge graph, then stops.", []promptVar{
 		{"ProxyAddr", "Recorded proxy address (drives the if/else dual wording)", "127.0.0.1:8080", "runtime"},
 		{"WorkerName", "Worker self-identifier (optional)", "worker-1", "runtime"},
 	}, false, nil},
-	// Auto: built-in "platform operations" agent. Does not join the pentest
+	// Auto: built-in "platform operations" agent. Does not join the assessment
 	// orchestration loop; driven from the chat page, operates the platform with tools.
 	{"auto", "Auto", "assistant", "Platform operations assistant: manages tasks (create/view/pause/hint) and assets with tools, and can create/modify skills, custom tools, and MCP.", nil, false, nil},
-	// Pentest: built-in "solo pentest" agent. Driven from the chat page, it walks the
-	// full pentest chain alone from recon to wrap-up, planning, executing and
+	// Assessment: built-in "solo assessment" agent. Driven from the chat page, it walks the
+	// full assessment chain alone from enumeration to wrap-up, planning, executing and
 	// verifying by itself. Interactive shell is on by default.
-	{"pentest", "Penetration Testing", "assistant", "Solo pentest agent: single-handedly walks the full chain from recon → attack surface → deep exploitation → verification → wrap-up, with its own planning, execution, and adversarial verification.", nil, true, intp(0)},
+	{"pentest", "Assessment", "assistant", "Solo assessment agent: single-handedly walks the full chain from enumeration → surface-area mapping → deep probing → verification → wrap-up, with its own planning, execution, and adversarial verification.", nil, true, intp(0)},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
@@ -554,7 +554,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			typ:      "regex",
 			pattern:  recursiveForceDeletePattern,
 			action:   "deny",
-			message:  "Recursive force delete is forbidden (rm -rf / rm --recursive); it can permanently damage the system or the target machine environment",
+			message:  "Recursive force delete is forbidden (rm -rf / rm --recursive); it can permanently damage the system or the destination machine environment",
 			priority: 100,
 		},
 		{
@@ -677,7 +677,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			typ:      "regex",
 			pattern:  curlDeletePattern,
 			action:   "deny",
-			message:  "Sending HTTP DELETE requests via curl/wget is forbidden; it may delete data on the target system",
+			message:  "Sending HTTP DELETE requests via curl/wget is forbidden; it may delete data on the destination system",
 			priority: 80,
 		},
 		{
@@ -842,7 +842,7 @@ func pipeIntoShellRegex() string {
 // intercept rules. Gated by its own flag so it also lands on DBs that already ran
 // v1. Unlike the old guard.go floor, these are plain [built-in] rules — the user can
 // disable or delete them. The exfil rule ships DISABLED by default (its
-// curl/wget/nc pipe pattern mis-fires on legitimate CTF/pentest reverse-shell and
+// curl/wget/nc pipe pattern mis-fires on legitimate CTF/assessment reverse-shell and
 // data-transfer pipes); enable it manually when exfil gating is actually wanted.
 func (d *DB) seedDefaultInterceptRulesV2() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v2"); v == "done" {
@@ -913,7 +913,7 @@ SELECT $1, true, 80, 'tool_input', 'regex', $2, 'deny', $3, false, 60, 'deny'
 WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		name,
 		deleteEndpointPathPattern,
-		"Calling delete-style endpoints is forbidden (/delete /remove /unlink /erase etc.), regardless of the HTTP method — most apps' delete endpoints can be triggered with GET/POST and will still really delete target data",
+		"Calling delete-style endpoints is forbidden (/delete /remove /unlink /erase etc.), regardless of the HTTP method — most apps' delete endpoints can be triggered with GET/POST and will still really delete destination data",
 	); err != nil {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}

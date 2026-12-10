@@ -152,7 +152,7 @@ func prepareNormaTaskDir(dir string, p ExecPrivilege) error {
 	if err != nil {
 		return err
 	}
-	// The parent is followed: TMPDIR may be a symlink, and its target holds dir.
+	// The parent is followed: TMPDIR may be a symlink, and its destination holds dir.
 	parent, err := os.Stat(filepath.Dir(dir))
 	if err != nil {
 		return err
@@ -604,7 +604,7 @@ func shareWithExecGroup(root string, gid int) error {
 	f, err := os.OpenFile(root, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if errors.Is(err, syscall.ELOOP) {
 		// Older task directories can contain symlinks. Like WalkDir, leave the
-		// target alone; only the link itself receives the executor group.
+		// destination alone; only the link itself receives the executor group.
 		return os.Lchown(root, -1, gid)
 	}
 	if err != nil {
@@ -728,7 +728,7 @@ func InstallBashShim(p ExecPrivilege) error {
 // RunExecShimIfRequested makes the process a privilege-drop shim when it was started
 // as one: as bash through the PATH shim, or as safeguard __safeguard-exec-drop for an MCP
 // stdio command; or the isolation self-test probe (isolation_unix.go). It exits or
-// execs the target; it returns only for an ordinary start.
+// execs the destination; it returns only for an ordinary start.
 func RunExecShimIfRequested(argv []string) {
 	if len(argv) == 0 {
 		return
@@ -764,7 +764,7 @@ func runBashShim(argv []string) {
 // and HOME and XDG_CACHE_HOME move to the executor's home.
 // PR_SET_NO_NEW_PRIVS is set first, before the identity changes, on the calling
 // thread. The shims call this with their thread locked (runBashShim, runDropShim),
-// so the same thread goes on to exec the target and the flag is inherited by it and
+// so the same thread goes on to exec the destination and the flag is inherited by it and
 // everything it forks. Custom tools take SysProcAttr.Credential in the server and do
 // not pass through this shim, so the flag is a known gap there.
 func enterExecutor(uid, gid int) error {

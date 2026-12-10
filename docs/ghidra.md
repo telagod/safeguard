@@ -1,6 +1,6 @@
 # Ghidra static binary analysis
 
-SAFEGUARD can analyze native binaries with a self-hosted Ghidra sidecar: the agent uploads an artifact from its run directory, waits for `analyzeHeadless` to finish, then decompiles functions, reads strings and imports, and ranks the attack surface. The sidecar analyzes the file; it never executes it.
+SAFEGUARD can analyze native binaries with a self-hosted Ghidra sidecar: the agent uploads an artifact from its run directory, waits for `analyzeHeadless` to finish, then decompiles functions, reads strings and imports, and ranks the surface area. The sidecar analyzes the file; it never executes it.
 
 This is an optional service. Without it SAFEGUARD runs exactly as before: the `ghidra_*` tools stay in the catalog but answer "Ghidra is not configured", and the `ghidra` skill tells the agent to continue with the tools it has.
 
@@ -53,7 +53,7 @@ All seven are built-in worker tools, so no MCP server is involved.
 
 Every read tool clips its JSON at 96 KB and appends a note saying so, instead of silently returning a truncated document.
 
-The attack-surface score is a review prior, not a verdict: it orders what to read first. A finding still needs the decompiled code and, where it matters, a proof.
+The surface-area score is a review prior, not a verdict: it orders what to read first. A finding still needs the decompiled code and, where it matters, a proof.
 
 ## Workflow the skill enforces
 

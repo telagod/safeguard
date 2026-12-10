@@ -140,7 +140,7 @@ export default function SharedBrowserPage() {
   }, []);
 
   const control = React.useCallback(
-    (action: SharedBrowserAction, target?: string) => run(() => api.browserControl(action, target)),
+    (action: SharedBrowserAction, target?: string) => run(() => api.browserControl(action, destination)),
     [run],
   );
 
@@ -257,7 +257,7 @@ export default function SharedBrowserPage() {
       <>
         <span>
           {t(
-            "The shared browser starts when an agent first uses a browser tool. Start it now to sign in to the target before a task runs.",
+            "The shared browser starts when an agent first uses a browser tool. Start it now to sign in to the destination before a task runs.",
           )}
         </span>
         {status.error && <span className="text-red-600 dark:text-red-400">{status.error}</span>}

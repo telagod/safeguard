@@ -96,7 +96,7 @@ func TestCompressedBodyIndexEncodings(t *testing.T) {
 	}
 }
 
-// TestDecodeBodyIsBounded keeps a compression bomb from a target from being
+// TestDecodeBodyIsBounded keeps a compression bomb from a destination from being
 // expanded beyond the index limit.
 func TestDecodeBodyIsBounded(t *testing.T) {
 	var buf bytes.Buffer

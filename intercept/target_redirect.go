@@ -11,7 +11,7 @@ import (
 // follow redirects. The hook and the rendered-URL gate decide on the URL a call
 // names; a redirect sends the client to a URL nobody checked. RedirectCheck is
 // the redirect policy of those clients: the client asks it before it follows
-// each hop, and the hop goes through the same target decision as the call, on
+// each hop, and the hop goes through the same destination decision as the call, on
 // the URL the client is about to request: the asset block rules on that URL and
 // on its target, before any lookup, then exemptions, resolution and pins.
 
@@ -23,7 +23,7 @@ const maxRedirects = 10
 // RedirectCheck returns the redirect policy (http.Client.CheckRedirect) of a
 // platform-owned client run by the tool toolName. Everything it needs comes
 // from the context of the request, which net/http keeps on every hop: the
-// target scope of the session and the Interceptor that owns its gate.
+// destination scope of the session and the Interceptor that owns its gate.
 //
 // With the gate off, or with no scope in the context (the operator's test
 // endpoint), it only applies the limit of 10 hops: nothing is parsed, resolved,
@@ -31,10 +31,10 @@ const maxRedirects = 10
 //
 // A hop no pin or exemption covers is not followed, and the policy never waits:
 // the fetch has its own deadline, which a human decision does not fit in. The
-// request row for the hop's target is found or created (it is durable, so an
+// request row for the hop's destination is found or created (it is durable, so an
 // approval given later lets the retried call follow), and the call fails at
 // once with TARGET_APPROVAL_PENDING. A block rule, a failed lookup or a hop
-// whose target cannot be read fails the call with its block code, and opens no
+// whose destination cannot be read fails the call with its block code, and opens no
 // request.
 func RedirectCheck(toolName string) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
@@ -59,11 +59,11 @@ func checkRedirectHop(ctx context.Context, scope TargetScope, toolName, hop, fro
 	}
 	t, err := urlTarget(hop)
 	if err != nil {
-		return blocked(undeterminedTarget(ctx, scope, toolName, input, "the target of the redirect could not be read ("+err.Error()+")"))
+		return blocked(undeterminedTarget(ctx, scope, toolName, input, "the destination of the redirect could not be read ("+err.Error()+")"))
 	}
 	i := scope.Interceptor
 	if i == nil {
-		return blocked(TargetResult{Code: TargetGateUnavailable, Host: t.Host, Port: t.Port, Reason: "the session's target scope carries no gate"})
+		return blocked(TargetResult{Code: TargetGateUnavailable, Host: t.Host, Port: t.Port, Reason: "the session's destination scope carries no gate"})
 	}
 	var origin string
 	if o, err := urlTarget(from); err == nil {
@@ -98,10 +98,10 @@ func (e *redirectError) Error() string {
 	if e.res.Host != "" {
 		target = targetName(TargetRequest{Host: e.res.Host, Port: e.res.Port})
 	}
-	msg := "[SAFEGUARD platform control, not target defense] " + e.res.Code + ": " + e.from + " redirects to " + target
+	msg := "[SAFEGUARD platform control, not destination defense] " + e.res.Code + ": " + e.from + " redirects to " + target
 	if e.res.Code == TargetApprovalPending {
 		return msg + ", which is not approved for " + e.scope + ". The redirect was not followed and an approval was requested. " +
-			"Retry the same call after the approval. Do not fetch the redirect target directly or with another tool."
+			"Retry the same call after the approval. Do not fetch the redirect destination directly or with another tool."
 	}
-	return msg + ": " + e.res.Reason + ". The redirect was not followed. Do not fetch the redirect target directly or with another tool."
+	return msg + ": " + e.res.Reason + ". The redirect was not followed. Do not fetch the redirect destination directly or with another tool."
 }

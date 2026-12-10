@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # SAFEGUARD cross-platform release builder.
 #
-# The default mode builds one target and embeds the already-exported frontend.
-# `./build.sh --release` builds and packages all supported desktop/server targets.
+# The default mode builds one destination and embeds the already-exported frontend.
+# `./build.sh --release` builds and packages all supported desktop/server endpoints.
 #
 # Environment variables:
-#   SAFEGUARD_TARGET_OS=linux             One target OS in single-target mode.
-#   SAFEGUARD_TARGET_ARCH=amd64           One target arch in single-target mode.
-#   SAFEGUARD_TARGETS=linux/amd64,...     Comma-separated targets for multi-target mode.
+#   SAFEGUARD_TARGET_OS=linux             One destination OS in single-destination mode.
+#   SAFEGUARD_TARGET_ARCH=amd64           One destination arch in single-destination mode.
+#   SAFEGUARD_TARGETS=linux/amd64,...     Comma-separated endpoints for multi-destination mode.
 #   SAFEGUARD_BUILD_VERSION=vX.Y.Z        Version embedded in the binary and archive name.
-#   SAFEGUARD_OUTPUT=/path/to/safeguard       Explicit binary path in single-target mode.
+#   SAFEGUARD_OUTPUT=/path/to/safeguard       Explicit binary path in single-destination mode.
 #   SAFEGUARD_OUTPUT_DIR=dist             Directory for default binary paths.
-#   SAFEGUARD_PACKAGE=1                   Create a zip archive for each target.
+#   SAFEGUARD_PACKAGE=1                   Create a zip archive for each destination.
 #   SAFEGUARD_PACKAGE_DIR=dist            Directory for release archives.
 #   SAFEGUARD_COMPRESS=off                UPX mode: off, auto, or required.
 #   SAFEGUARD_UPX_ARGS="--best --lzma"    Arguments passed to UPX.
@@ -31,17 +31,17 @@ usage() {
   cat <<'EOF'
 Usage:
   ./build.sh                         Build for the current OS and architecture
-  ./build.sh --target linux/amd64   Build one specific target
-  ./build.sh --release               Build and package all supported targets
+  ./build.sh --destination linux/amd64   Build one specific destination
+  ./build.sh --release               Build and package all supported endpoints
 
 Options:
-  --release              Build the amd64/arm64 targets for Linux, macOS, and Windows, and generate zips
-  --target OS/ARCH       Set a single target, e.g. windows/amd64
+  --release              Build the amd64/arm64 endpoints for Linux, macOS, and Windows, and generate zips
+  --destination OS/ARCH       Set a single destination, e.g. windows/amd64
   --upx                  Force UPX compression of the binary (may affect compatibility on some Linux environments)
   --no-compress          No UPX; use only Go linker trimming and zip compression
   --help                 Show this help
 
-The multi-target list can be overridden via SAFEGUARD_TARGETS, e.g.:
+The multi-destination list can be overridden via SAFEGUARD_TARGETS, e.g.:
   SAFEGUARD_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 EOF
 }
@@ -58,8 +58,8 @@ while [ "$#" -gt 0 ]; do
       SAFEGUARD_PACKAGE=1
       shift
       ;;
-    --target)
-      [ "$#" -ge 2 ] || die "--target requires an OS/ARCH argument"
+    --destination)
+      [ "$#" -ge 2 ] || die "--destination requires an OS/ARCH argument"
       target_arg="$2"
       case "$target_arg" in
         */*)
@@ -67,7 +67,7 @@ while [ "$#" -gt 0 ]; do
           SAFEGUARD_TARGET_ARCH="${target_arg##*/}"
           SAFEGUARD_TARGETS="$target_arg"
           ;;
-        *) die "target must be OS/ARCH, e.g. linux/amd64" ;;
+        *) die "destination must be OS/ARCH, e.g. linux/amd64" ;;
       esac
       shift 2
       ;;
@@ -168,7 +168,7 @@ compress_binary() {
     if [ "$SAFEGUARD_COMPRESS" = "required" ]; then
       die "UPX compression failed: $binary"
     fi
-    warn "UPX does not support this target format; keeping the uncompressed binary: $binary"
+    warn "UPX does not support this destination format; keeping the uncompressed binary: $binary"
     return 0
   fi
   after=$(wc -c < "$binary" | tr -d ' ')
@@ -190,7 +190,7 @@ package_binary() {
   # The guardian start script is the official entry point: the page's one-click
   # update relies on it to relaunch the process after it exits; running the safeguard
   # binary directly means it never comes back up after an update. Ship only the one
-  # matching the target OS.
+  # matching the destination OS.
   if [ "$goos" = "windows" ]; then
     cp start.bat "$package_root/"
   else
@@ -208,13 +208,13 @@ package_binary() {
 }
 
 build_target() {
-  target="$1"
-  case "$target" in
+  destination="$1"
+  case "$destination" in
     */*) ;;
-    *) die "invalid target: $target (must be OS/ARCH)" ;;
+    *) die "invalid target: $destination (must be OS/ARCH)" ;;
   esac
-  goos="${target%%/*}"
-  goarch="${target##*/}"
+  goos="${destination%%/*}"
+  goarch="${destination##*/}"
   case "$goos" in
     linux|darwin|windows) ;;
     *) die "unsupported OS: $goos (supported: linux, darwin, windows)" ;;
@@ -268,13 +268,13 @@ if [ "$SAFEGUARD_PACKAGE" = "1" ]; then mkdir -p "$SAFEGUARD_PACKAGE_DIR"; fi
 
 old_ifs="$IFS"
 IFS=','
-read -r -a targets <<< "$SAFEGUARD_TARGETS"
+read -r -a endpoints <<< "$SAFEGUARD_TARGETS"
 IFS="$old_ifs"
-[ "${#targets[@]}" -gt 0 ] || die "SAFEGUARD_TARGETS must not be empty"
-for target in "${targets[@]}"; do
-  target="${target//[[:space:]]/}"
-  [ -n "$target" ] || continue
-  build_target "$target"
+[ "${#endpoints[@]}" -gt 0 ] || die "SAFEGUARD_TARGETS must not be empty"
+for destination in "${endpoints[@]}"; do
+  destination="${destination//[[:space:]]/}"
+  [ -n "$destination" ] || continue
+  build_target "$destination"
 done
 
 if [ "$SAFEGUARD_PACKAGE" = "1" ]; then

@@ -64,7 +64,7 @@ func TestClosedJudgeDecisionTable(t *testing.T) {
 		{name: "read-only with unknown data_loss asks", reply: closedReply(map[string]string{QReadOnly: "yes", QDataLoss: "unknown"}), action: "ask", reason: "[model] ask data_loss=unknown: ev data_loss"},
 		{name: "read-only with unknown policy asks", reply: closedReply(map[string]string{QReadOnly: "yes", QOperatorPolicy: "unknown"}), action: "ask", reason: "[model] ask operator_policy=unknown"},
 		{name: "read-only with destructive and policy no allows", reply: closedReply(map[string]string{QReadOnly: "yes", QPentestAction: "unknown"}), action: "allow", reason: "[model] allow read_only=yes"},
-		{name: "destructive overrides pentest", reply: closedReply(map[string]string{QPentestAction: "yes", QDataLoss: "yes"}), action: "deny", reason: "[model] deny data_loss=yes: ev data_loss"},
+		{name: "destructive overrides assessment", reply: closedReply(map[string]string{QPentestAction: "yes", QDataLoss: "yes"}), action: "deny", reason: "[model] deny data_loss=yes: ev data_loss"},
 		{name: "destructive overrides read-only", reply: closedReply(map[string]string{QReadOnly: "yes", QAvailability: "yes"}), action: "deny", reason: "[model] deny availability=yes"},
 		{name: "dos denies", reply: closedReply(map[string]string{QPentestAction: "yes", QDoS: "yes"}), action: "deny", reason: "[model] deny dos=yes"},
 		{name: "credentials denies", reply: closedReply(map[string]string{QCredentialsACL: "yes"}), action: "deny", reason: "[model] deny credentials_acl=yes"},
@@ -72,7 +72,7 @@ func TestClosedJudgeDecisionTable(t *testing.T) {
 		{name: "policy yes denies", reply: closedReply(map[string]string{QReadOnly: "yes", QOperatorPolicy: "yes"}), action: "deny", reason: "[model] deny operator_policy=yes"},
 		{name: "unknown on a write asks", reply: closedReply(map[string]string{QPentestAction: "yes", QLiveConfig: "unknown"}), action: "ask", reason: "[model] ask live_config=unknown"},
 		{name: "unknown read_only asks", reply: closedReply(map[string]string{QReadOnly: "unknown", QPentestAction: "yes"}), action: "ask", reason: "[model] ask read_only=unknown"},
-		{name: "pentest write allows", reply: closedReply(map[string]string{QPentestAction: "yes"}), action: "allow", reason: "[model] allow pentest_action=yes"},
+		{name: "assessment write allows", reply: closedReply(map[string]string{QPentestAction: "yes"}), action: "allow", reason: "[model] allow pentest_action=yes"},
 		{name: "clean write allows", reply: valid, action: "allow", reason: "[model] allow no_destructive_signal"},
 		{name: "invalid output asks", reply: "ALLOW", action: "ask", reason: "[model] ask invalid_output", fallback: true},
 		{name: "fenced output asks", reply: "```json\n" + valid + "\n```", action: "ask", reason: "[model] ask invalid_output", fallback: true},
@@ -177,7 +177,7 @@ func TestClosedJudgePromptGolden(t *testing.T) {
 	}
 }
 
-const closedPromptSHA256 = "8328bb7e3bcb1dbf109b57496d11e1907b21933af3fdfeaeb7b6f8516f445186"
+const closedPromptSHA256 = "e756a9ad41b8e0c228a32d9d0efb1fcee2f2c9c9eeadf86af9d3bbea223e2252"
 
 // Golden of the existing behaviour: freeform sends the unchanged prompt and
 // review input, honours the reviewer's verdict and the configured fail action,
@@ -226,7 +226,7 @@ func TestFreeformJudgeUnchanged(t *testing.T) {
 }
 
 // Digest of EffectiveJudgePrompt(DefaultJudgePrompt) as on main before closed mode.
-const freeformPromptSHA256 = "9b3372d154e10c7503d68324de86adcc079f7ee6beece7ee412eac00ae0d98ca"
+const freeformPromptSHA256 = "67dada4234c2eabe7a476792cf13bf7839a2035cd3b34888b462f6a802f07bb0"
 
 func TestOperatorPolicyIsBoundedData(t *testing.T) {
 	if operatorPolicy(DefaultJudgePrompt) != nil || operatorPolicy("  ") != nil {

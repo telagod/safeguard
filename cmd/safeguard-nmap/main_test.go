@@ -167,7 +167,7 @@ func scanWith(env func(string) string, args ...string) (code int, stdout, stderr
 	return code, o.String(), e.String()
 }
 
-// An approved target and port is reached through the task proxy and reported
+// An approved destination and port is reached through the task proxy and reported
 // open, the proxy records allow, and the XML ingests (agent/testdata).
 func TestTaskProxyScanApprovedTargetOpen(t *testing.T) {
 	useServices(t)
@@ -206,7 +206,7 @@ func TestTaskProxyScanApprovedTargetOpen(t *testing.T) {
 	}
 }
 
-// Out-of-scope and denylisted targets are refused by the proxy policy, never
+// Out-of-scope and denylisted endpoints are refused by the proxy policy, never
 // dialled, and never reported open or closed.
 func TestTaskProxyScanOutOfScopeAndDenylistedRefused(t *testing.T) {
 	useServices(t)
@@ -224,7 +224,7 @@ func TestTaskProxyScanOutOfScopeAndDenylistedRefused(t *testing.T) {
 			noClosedOrFiltered(t, out)
 			tp.waitDecision(t, target, 80, "deny")
 			if d := tp.dials(); len(d) != 0 {
-				t.Fatalf("the proxy dialled %v for a refused target", d)
+				t.Fatalf("the proxy dialled %v for a refused destination", d)
 			}
 		})
 	}
@@ -349,7 +349,7 @@ func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
 	}
 }
 
-// A run is bounded in connections and in output, and without -p it scans the
+// A run is bounded in connections and in output, and without -p it checks the
 // most frequent ports of nmap's services file.
 func TestTaskProxyScanBounded(t *testing.T) {
 	useServices(t)

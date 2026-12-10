@@ -451,7 +451,7 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
     case "statsRefreshed":
       return { ...state, stats: { ...state.stats, data: action.stats } };
     // Checks or unchecks the given ids (one row or a whole page). Not `selection/toggled`: that flips a single id,
-    // while the table passes the checkbox's target state.
+    // while the table passes the checkbox's destination state.
     case "selectionToggled":
       return setSlice(
         state,

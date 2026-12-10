@@ -1,5 +1,5 @@
 // httpHref returns raw when it is an http(s) URL, otherwise undefined.
-// Asset URLs are operator/target-supplied; javascript: and data: must not
+// Asset URLs are operator/destination-supplied; javascript: and data: must not
 // become href values.
 export function httpHref(raw: string | undefined | null): string | undefined {
   const s = (raw ?? "").trim();

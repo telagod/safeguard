@@ -191,7 +191,7 @@ if [[ "$MODE" == "local" ]]; then
   declare -a PSQL_ARGS=()
   if [[ -n "$DSN" ]]; then
     PSQL_ARGS=("$DSN")
-    target="$DSN"
+    destination="$DSN"
   else
     [[ -n "$USER"   ]] || die "missing database user (-U) or a valid config.json/DSN"
     [[ -n "$DBNAME" ]] || die "missing database name (-d) or a valid config.json/DSN"
@@ -199,10 +199,10 @@ if [[ "$MODE" == "local" ]]; then
     PSQL_ARGS=(-h "$HOST" -p "$PORT" -U "$USER" -d "$DBNAME")
     [[ -n "$SSLMODE" ]] && export PGSSLMODE="$SSLMODE"
     [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
-    target="$USER@$HOST:$PORT/$DBNAME"
+    destination="$USER@$HOST:$PORT/$DBNAME"
   fi
 
-  info "target database: $target"
+  info "destination database: $destination"
   if [[ "$ASSUME_YES" -ne 1 ]]; then
     read -r -p "Reset the SAFEGUARD password in this database? [y/N] " ans
     [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelled"

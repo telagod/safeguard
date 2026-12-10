@@ -88,7 +88,7 @@ Relevant regressions: [exec cleanup](../sandbox/exec_cleanup_test.go),
 
 ## Compatibility and qualification
 
-Preserve the five controller release targets and the Linux amd64/arm64 container
+Preserve the five controller release endpoints and the Linux amd64/arm64 container
 builds in the [release workflow](../.github/workflows/release.yml). Those are build
 contracts, not evidence of native Windows/macOS isolation. Linux containers on a
 Desktop/VM/remote daemon execute Linux tools; host sharing, credentials, mounts,

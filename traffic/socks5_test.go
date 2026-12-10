@@ -523,7 +523,7 @@ func TestSOCKS5DeniedTargetRefusedBeforeDial(t *testing.T) {
 	c, rep := socks5DialNoAuth(t, proxyAddr, host, port)
 	_ = c.Close()
 	if rep != socks5RepNotAllowed {
-		t.Fatalf("denied target reply = 0x%02x, want 0x%02x", rep, socks5RepNotAllowed)
+		t.Fatalf("denied destination reply = 0x%02x, want 0x%02x", rep, socks5RepNotAllowed)
 	}
 	if accepted.Load() != 0 {
 		t.Fatalf("upstream accepted %d connections despite target gate refusal", accepted.Load())

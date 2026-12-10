@@ -43,7 +43,7 @@ func TestSeedAssociatesTargetAssetWithTask(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("seed target was not associated with task %s: %+v", task.ID, assets)
+		t.Fatalf("seed destination was not associated with task %s: %+v", task.ID, assets)
 	}
 }
 
@@ -116,7 +116,7 @@ func TestDeleteTaskFilesMissingTargetsIsIdempotent(t *testing.T) {
 		t.Fatalf("delete missing task files: %v", err)
 	}
 	if deleted {
-		t.Fatal("missing targets must not be reported as deleted")
+		t.Fatal("missing endpoints must not be reported as deleted")
 	}
 }
 

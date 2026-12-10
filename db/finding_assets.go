@@ -325,7 +325,7 @@ func (d *DB) loadFindingAssetRows(ids map[int64]bool) (map[int64]*assetRow, erro
 }
 
 // missingHosts holds the host identifiers to look up in one backfill round,
-// separated by the target asset kind.
+// separated by the destination asset kind.
 type missingHosts struct {
 	services []string // endpoint hosts (looking for service rows)
 	domains  []string // host domains of services/endpoints (looking for subdomain rows)

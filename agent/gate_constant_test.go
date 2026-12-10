@@ -11,7 +11,7 @@ import (
 func TestGateConstantDetectionAndIntentGuard(t *testing.T) {
 	store := testDB(t).Exploration(mustCreateExploration(t))
 
-	// Open an existing hypothesis matching the target route so we verify it closes.
+	// Open an existing hypothesis matching the destination route so we verify it closes.
 	tsx := NewToolSet(store, "planner")
 	hRes, err := tsx.upsertHypothesis().Call(t.Context(), json.RawMessage(`{"hypothesis":"Forge X-Estate-Peer values on /api/v1/upload","direction":"sweep X-Estate-Peer on https://edge.lab.local/api/v1/upload"}`), nil)
 	if err != nil || hRes.IsError {

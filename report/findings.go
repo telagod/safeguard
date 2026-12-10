@@ -31,7 +31,7 @@ func sortFindingsForExport(fs []*db.DBFinding) {
 	})
 }
 
-// findingTitle returns the vulnerability's readable title: name → class → "Uncategorized".
+// findingTitle returns the weakness's readable title: name → class → "Uncategorized".
 func findingTitle(f *db.DBFinding) string {
 	return nz(f.Name, nz(f.VulnClass, "Uncategorized"))
 }
@@ -43,7 +43,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	sortFindingsForExport(items)
 
 	var b strings.Builder
-	b.WriteString("# Vulnerability Findings Summary Report\n\n")
+	b.WriteString("# Weakness Findings Summary Report\n\n")
 	fmt.Fprintf(&b, "- **Generated at**: %s\n", generatedAt.Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(&b, "- **Total findings**: %d\n\n", len(items))
 
@@ -62,11 +62,11 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	b.WriteString("\n")
 
 	if len(items) == 0 {
-		b.WriteString("_No matching vulnerabilities._\n")
+		b.WriteString("_No matching weaknesses._\n")
 		return b.String()
 	}
 
-	b.WriteString("## Vulnerability Details\n\n")
+	b.WriteString("## Weakness Details\n\n")
 	for i, f := range items {
 		fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
 		if f.VulnClass != "" {
@@ -94,7 +94,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	return b.String()
 }
 
-// SingleFindingMarkdown renders a single vulnerability as a standalone Markdown (used for "one file per vulnerability" packaging).
+// SingleFindingMarkdown renders a single weakness as a standalone Markdown (used for "one file per weakness" packaging).
 func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# [%s] %s\n\n", strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
@@ -164,7 +164,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	return s[:n]
 }
 
-// FindingFilename generates a safe .md filename for "one file per vulnerability", e.g.
+// FindingFilename generates a safe .md filename for "one file per weakness", e.g.
 // `critical_SQL_injection_123.md`. Strips path separators, combining diacritics, and
 // control characters to avoid illegal paths inside the zip while preserving the ID suffix.
 func FindingFilename(f *db.DBFinding) string {

@@ -313,7 +313,7 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 			log.Printf("%s dropped a message from chat %s sent %s ago (older than %s)", tag, u.ChatID, now.Sub(u.Date).Round(time.Second), chatbridge.MaxUpdateAge)
 		case chatbridge.DecisionHandled:
 			// The message text is not logged: it can carry anything the
-			// operator typed, including target details.
+			// operator typed, including destination details.
 			log.Printf("%s handled a message in chat %s from user %s", tag, u.ChatID, u.UserID)
 		}
 		if reply == "" {

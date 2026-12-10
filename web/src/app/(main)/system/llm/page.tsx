@@ -990,7 +990,7 @@ function ProfileSheet({
                 <Label className="text-sm">{t("Excluded from pool")}</Label>
                 <p className="text-muted-foreground text-xs">
                   {t(
-                    "When enabled, this profile is never used as a failover target (Agents / tasks can still pin it explicitly). Suited to expensive profiles reserved for one specific Agent that should not be burned through by other agents' failures.",
+                    "When enabled, this profile is never used as a failover destination (Agents / tasks can still pin it explicitly). Suited to expensive profiles reserved for one specific Agent that should not be burned through by other agents' failures.",
                   )}
                 </p>
               </div>

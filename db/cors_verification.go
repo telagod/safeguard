@@ -234,7 +234,7 @@ func ValidateCORSProofHeads(reqHead, respHead string) error {
 }
 
 // IsCORSFinding reports whether vulnclass identifies a CORS finding. Finding
-// class is the canonical vulnerability type stored on a findings row; task
+// class is the canonical weakness type stored on a findings row; task
 // categories are not part of this decision.
 func IsCORSFinding(vulnClass string) bool {
 	for _, token := range strings.FieldsFunc(strings.ToLower(strings.TrimSpace(vulnClass)), func(r rune) bool {

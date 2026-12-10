@@ -276,7 +276,7 @@ func TestFindingsPageAndStats(t *testing.T) {
 	seed := []struct {
 		sev, status, name string
 	}{
-		{"critical", "pending", "Critical Vulnerability Title"},
+		{"critical", "pending", "Critical Weakness Title"},
 		{"high", "resolved", ""},
 		{"high", "resolved", ""},
 		{"high", "pending", ""},
@@ -310,8 +310,8 @@ func TestFindingsPageAndStats(t *testing.T) {
 	if p1[0].Severity != "critical" {
 		t.Fatalf("severity sort: want critical first, got %q", p1[0].Severity)
 	}
-	if p1[0].Name != "Critical Vulnerability Title" {
-		t.Fatalf("name round-trip: want Critical Vulnerability Title, got %q", p1[0].Name)
+	if p1[0].Name != "Critical Weakness Title" {
+		t.Fatalf("name round-trip: want Critical Weakness Title, got %q", p1[0].Name)
 	}
 	if p1[1].Severity != "high" {
 		t.Fatalf("severity sort: want high second, got %q", p1[1].Severity)
@@ -356,7 +356,7 @@ func TestFindingsPageAndStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if one == nil || one.ID != ids[0] || one.Severity != "critical" || one.Name != "Critical Vulnerability Title" {
+	if one == nil || one.ID != ids[0] || one.Severity != "critical" || one.Name != "Critical Weakness Title" {
 		t.Fatalf("GetFinding mismatch: %+v", one)
 	}
 	if one.ReportState != FindingReportNone {
@@ -377,7 +377,7 @@ func TestFindingsPageAndStats(t *testing.T) {
 		query string
 		want  int
 	}{
-		{name: "name", query: "Critical Vulnerability Title", want: 1},
+		{name: "name", query: "Critical Weakness Title", want: 1},
 		{name: "summary", query: "summary", want: 6},
 		{name: "evidence", query: "poc", want: 6},
 		{name: "report", query: "Body", want: 1},
@@ -640,13 +640,13 @@ func TestAddFindingFollowUpIntent(t *testing.T) {
 	}
 	defer d.DeleteFinding(findingID)
 
-	auditInput := Activity{Worker: "system", Kind: "text", Summary: "Manually submitted vulnerability deep-exploitation intent", Detail: "Verify exploitability and build an evidence chain"}
+	auditInput := Activity{Worker: "system", Kind: "text", Summary: "Manually submitted weakness deep-probing intent", Detail: "Verify exploitability and build an evidence chain"}
 	intentID, audit, err := store.AddFindingFollowUpIntent(findingID, findingNodeID, "Verify exploitability and build an evidence chain", auditInput)
 	if err != nil {
 		t.Fatal(err)
 	}
 	secondID, _, err := store.AddFindingFollowUpIntent(findingID, findingNodeID, "Go deeper via another path", Activity{
-		Worker: "system", Kind: "text", Summary: "Manually submitted vulnerability deep-exploitation intent", Detail: "Go deeper via another path",
+		Worker: "system", Kind: "text", Summary: "Manually submitted weakness deep-probing intent", Detail: "Go deeper via another path",
 	})
 	if err != nil {
 		t.Fatal(err)

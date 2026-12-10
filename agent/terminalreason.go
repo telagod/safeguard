@@ -39,7 +39,7 @@ var reasonHint = map[harness.TerminalReason]string{
 	harness.ReasonPromptTooLong:     "the prompt was too long and context-compaction retries were exhausted; cannot continue",
 	harness.ReasonImageError:        "the current model does not support this turn's multimodal content; switch to a vision-capable model or avoid returning images from tools",
 	harness.ReasonStopHookPrevented: "a Stop hook prevented this turn from ending and the run could not continue afterwards; check whether the task's Guard rules are too strict",
-	harness.ReasonHookStopped:       "a tool or hook actively stopped execution, e.g. an out-of-scope target or a banned command; check the interception note on the last tool_result",
+	harness.ReasonHookStopped:       "a tool or hook actively stopped execution, e.g. an out-of-scope destination or a banned command; check the interception note on the last tool_result",
 	harness.ReasonAbortedStreaming:  "the run was cancelled while the model was streaming its output",
 	harness.ReasonAbortedTools:      "the run was cancelled during tool execution",
 }

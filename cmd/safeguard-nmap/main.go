@@ -6,7 +6,7 @@
 // open port reads "filtered" (#1060).
 //
 // This command runs the TCP connect scan itself, one SOCKS5 CONNECT through
-// the task proxy named by ALL_PROXY per target and port, so the proxy still
+// the task proxy named by ALL_PROXY per destination and port, so the proxy still
 // decides every connection. A port is open only when the proxy reports the
 // connection made. The proxy answers the same refusal for an out-of-scope or
 // denylisted address and for a closed, filtered or unreachable port, so every
@@ -50,7 +50,7 @@ var (
 	servicesPath = "/usr/share/nmap/nmap-services"
 )
 
-const supportedHelp = "Supported: -sT -Pn -n -6 -p <ports> -oN <file> -oX <file> --open --reason -v -d -T<0-5> --max-rate <n> --max-retries <n> --unprivileged, and IP address or host name targets."
+const supportedHelp = "Supported: -sT -Pn -n -6 -p <ports> -oN <file> -oX <file> --open --reason -v -d -T<0-5> --max-rate <n> --max-retries <n> --unprivileged, and IP address or host name endpoints."
 
 const bypassNote = "Do not run /usr/bin/nmap instead: the worker has no direct route, so its filtered or net-unreach results are inconclusive, not evidence."
 
@@ -91,7 +91,7 @@ func main() {
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "-V" || args[0] == "--version" {
-		fmt.Fprintf(stdout, "nmap (SAFEGUARD task-proxy TCP connect scan)\nRuns TCP connect scans through the task egress proxy (ALL_PROXY).\n%s\n%s\n", supportedHelp, bypassNote)
+		fmt.Fprintf(stdout, "nmap (SAFEGUARD task-proxy TCP connect scan)\nRuns TCP connect checks through the task egress proxy (ALL_PROXY).\n%s\n%s\n", supportedHelp, bypassNote)
 		return 0
 	}
 	services, top := loadServices(servicesPath)
@@ -102,7 +102,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	proxy, err := proxyAddr(getenv)
 	if err != nil {
-		msg := fmt.Sprintf("no task proxy path: %v. No target was reached, so this scan is INCONCLUSIVE: it is not evidence that any port is closed or filtered or that no port is open. %s", err, bypassNote)
+		msg := fmt.Sprintf("no task proxy path: %v. No destination was reached, so this scan is INCONCLUSIVE: it is not evidence that any port is closed or filtered or that no port is open. %s", err, bypassNote)
 		fmt.Fprintf(stdout, "nmap (SAFEGUARD task-proxy scan): %s\n", msg)
 		return 1
 	}
@@ -145,7 +145,7 @@ func unsupported(opt string) error {
 		what, ok = rawModes[opt[:3]]
 	}
 	if ok {
-		return fmt.Errorf("%s (%s) is unsupported in the task worker: it needs raw packets or ICMP, and the worker has no raw-socket capability and no direct route. Raw SYN, UDP, ICMP and other raw-packet scans are unsupported; a TCP connect scan (-sT) runs through the task proxy. %s", opt, what, bypassNote)
+		return fmt.Errorf("%s (%s) is unsupported in the task worker: it needs raw packets or ICMP, and the worker has no raw-socket capability and no direct route. Raw SYN, UDP, ICMP and other raw-packet checks are unsupported; a TCP connect scan (-sT) runs through the task proxy. %s", opt, what, bypassNote)
 	}
 	return fmt.Errorf("option %s is not supported by the task-proxy scan. %s %s", opt, supportedHelp, bypassNote)
 }
@@ -237,7 +237,7 @@ func parseArgs(args []string, top []int) (*options, error) {
 		}
 	}
 	if len(o.targets) == 0 {
-		return nil, errors.New("no target given")
+		return nil, errors.New("no destination given")
 	}
 	if !portsSet {
 		if len(top) == 0 {
@@ -248,7 +248,7 @@ func parseArgs(args []string, top []int) (*options, error) {
 	}
 	o.targets = dedupe(o.targets)
 	if n := len(o.targets) * len(o.ports); n > maxProbes {
-		return nil, fmt.Errorf("the scan would open %d connections through the task proxy; the limit is %d per run: scan fewer ports or targets per run", n, maxProbes)
+		return nil, fmt.Errorf("the scan would open %d connections through the task proxy; the limit is %d per run: scan fewer ports or endpoints per run", n, maxProbes)
 	}
 	return o, nil
 }
@@ -278,11 +278,11 @@ func checkTarget(t string) error {
 			letter = true
 		case c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_':
 		default:
-			return fmt.Errorf("target %q is not supported by the task-proxy scan: give single IP addresses or host names, not ranges, CIDR blocks or wildcards", t)
+			return fmt.Errorf("destination %q is not supported by the task-proxy scan: give single IP addresses or host names, not ranges, CIDR blocks or wildcards", t)
 		}
 	}
 	if !letter || len(t) > 253 || strings.HasPrefix(t, "-") {
-		return fmt.Errorf("target %q is not supported by the task-proxy scan: give single IP addresses or host names, not ranges, CIDR blocks or wildcards", t)
+		return fmt.Errorf("destination %q is not supported by the task-proxy scan: give single IP addresses or host names, not ranges, CIDR blocks or wildcards", t)
 	}
 	return nil
 }
@@ -432,7 +432,7 @@ func scan(proxy string, o *options) []result {
 }
 
 // probe makes one SOCKS5 CONNECT through the proxy (RFC 1928, no
-// authentication). Only a success reply means the target port accepted.
+// authentication). Only a success reply means the destination port accepted.
 func probe(ctx context.Context, proxy, target string, port int) (state, reason string, reached bool) {
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
@@ -564,7 +564,7 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 		b.WriteString("\n")
 	}
 	if !reachedProxy {
-		fmt.Fprintf(&b, "The task proxy %s was not reached: no target was reached and the whole scan is INCONCLUSIVE. %s\n", proxy, bypassNote)
+		fmt.Fprintf(&b, "The task proxy %s was not reached: no destination was reached and the whole scan is INCONCLUSIVE. %s\n", proxy, bypassNote)
 	}
 	fmt.Fprintf(&b, "Scan done: %d address(es), %d with an open port, %d port(s) each, in %.2f seconds\n", len(o.targets), hostsOpen, len(o.ports), took.Seconds())
 	return b.String()
@@ -617,7 +617,7 @@ type xRun struct {
 // renderXML writes nmap-style XML that ingest_scan_output reads. A host is
 // "up" only when one of its ports was reached as open; a host with no open
 // port carries status "unknown", so ingestion records no "0 open ports" fact
-// for it. A host name target has no address: the proxy resolved it.
+// for it. A host name destination has no address: the proxy resolved it.
 func renderXML(o *options, results []result, services map[int]string) []byte {
 	run := xRun{Scanner: "safeguard-nmap", Args: strings.Join(append([]string{"nmap"}, o.args...), " "), Version: "task-proxy-connect"}
 	run.ScanInfo.Type, run.ScanInfo.Protocol = "connect", "tcp"

@@ -80,7 +80,7 @@ func approveTarget(t *testing.T, g *gateServer, task *Task, tool interface {
 	decide(t, g, id, "allowed")
 }
 
-// A gated direct call reaches its target at the pinned address; once the name
+// A gated direct call reaches its destination at the pinned address; once the name
 // answers another address, the rendered-URL gate passes on the cached answer
 // and the dial connects nowhere.
 func TestCustomHTTPDirectDialPinned(t *testing.T) {
@@ -232,7 +232,7 @@ func TestCustomToolTestEndpointDialUngated(t *testing.T) {
 	dialer := newRouteDialer(g)
 	_, hits, host, port := countingServer(t)
 	before := 0
-	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&before); err != nil {
+	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='destination' OR target_key IS NOT NULL`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"url":"http://%s:%s/test"}}`, host, port))
@@ -240,14 +240,14 @@ func TestCustomToolTestEndpointDialUngated(t *testing.T) {
 		t.Fatalf("test endpoint: %d %v hits=%d dialled %v", code, out, hits.Load(), dialer.calls())
 	}
 	after := 0
-	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&after); err != nil || after != before {
-		t.Fatalf("the test endpoint wrote %d target rows (%v)", after-before, err)
+	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='destination' OR target_key IS NOT NULL`).Scan(&after); err != nil || after != before {
+		t.Fatalf("the test endpoint wrote %d destination rows (%v)", after-before, err)
 	}
 }
 
 // A custom http tool that goes through a proxy: the target pin is name-only,
 // since the proxy makes the connection to the target, and the proxy here
-// connects to a peer nobody pinned. The tool's own proxy is a gate target
+// connects to a peer nobody pinned. The tool's own proxy is a gate destination
 // (formerly the known limit OPEN-6): the call waits for its approval, then the
 // proxy is dialled through the pinned dialer. The recording and global proxies
 // are not checked here and are dialled as before.

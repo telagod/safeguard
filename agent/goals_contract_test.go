@@ -277,7 +277,7 @@ func TestPlannerRefusesEmptyContextAndOverviewOmitsEmptyFields(t *testing.T) {
 }
 func TestDecomposeGoalsNoProviderReturnsSentinel(t *testing.T) {
 	ts := guardTaskStore(t)
-	got, err := DecomposeGoals(t.Context(), nil, t.TempDir(), "Audit target", "desc", nil, ts, 0, nil)
+	got, err := DecomposeGoals(t.Context(), nil, t.TempDir(), "Audit destination", "desc", nil, ts, 0, nil)
 	if !errors.Is(err, ErrGoalDecompositionNoProvider) {
 		t.Fatalf("expected ErrGoalDecompositionNoProvider, got goals=%+v err=%v", got, err)
 	}

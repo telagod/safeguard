@@ -33,13 +33,13 @@ const (
 	// DefaultHARMaxExportEntries caps how many exchanges a single HAR export emits.
 	DefaultHARMaxExportEntries = 1000
 	// DefaultHARMaxExportBytes caps total raw header + body bytes emitted in a
-	// single HAR export. At 20 MiB raw, even pure binary payloads expand via
+	// single HAR export. At 20 MiB raw, even pure binary bodies expand via
 	// base64 (4/3x ≈ 26.7 MiB) plus HAR JSON overhead safely below the 32 MiB
 	// HTTP import limit.
 	DefaultHARMaxExportBytes int64 = 20 << 20
 	// DefaultHARMaxExportJSONBytes backstops the marshaled JSON size of an export
 	// (31 MiB, leaving 1 MiB margin below the 32 MiB import HTTP body cap) so
-	// even pathological JSON-escaped control-character payloads cannot exceed
+	// even pathological JSON-escaped control-character bodies cannot exceed
 	// the import limit.
 	DefaultHARMaxExportJSONBytes int64 = 31 << 20
 
@@ -895,7 +895,7 @@ func splitLegacyHTTP(raw []byte) (string, []byte) {
 }
 
 // encodeHARBody returns plain text for valid NUL-free UTF-8 bodies, and base64
-// otherwise so binary payloads survive export and re-import bit-for-bit.
+// otherwise so binary bodies survive export and re-import bit-for-bit.
 func encodeHARBody(body []byte) (text, encoding string) {
 	if utf8.Valid(body) && bytes.IndexByte(body, 0) < 0 {
 		return string(body), ""

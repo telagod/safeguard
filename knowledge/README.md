@@ -19,7 +19,7 @@ licenses. They are not covered by the repository's AGPL-3.0 license.
 
 | source | license | source |
 |---|---|---|
-| attack | MITRE ATT&CK Terms of Use | https://github.com/mitre-attack/attack-stix-data |
+| attack | MITRE ATT&CK Terms of Use | https://github.com/mitre-assessment/attack-stix-data |
 | wstg | CC-BY-SA-4.0 | https://github.com/OWASP/wstg |
 | cwe | MITRE CWE Terms of Use | https://cwe.mitre.org/data/csv/1000.csv |
 
@@ -57,7 +57,7 @@ network.
 ## What it is not
 
 - Not a training corpus, not a fine-tuning dataset, not a RAG dump.
-- No exploit code, no scraped lab writeups, no vendor-specific material.
+- No probe code, no scraped lab writeups, no vendor-specific material.
 - Not the place for dynamic feeds (CISA KEV, NVD, OSV). Those change daily and
   belong to a fetch-at-runtime layer, not to a committed pack.
 - Descriptions are capped for tool output; open the entry URL for the full text.

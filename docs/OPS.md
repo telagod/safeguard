@@ -45,7 +45,7 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Noise profile | `SAFEGUARD_NOISE_PROFILE` (`off` default; `quiet`, `balanced`, `aggressive`), also settable in UI | `egress.ProfileFromEnv` |
 | Untrusted-output boundary | on by default; `SAFEGUARD_UNTRUSTED_BOUNDARY=0\|false\|off\|no` disables it | `agent/untrusted_boundary.go` |
 | Trusted proxies for login rate limit | `SAFEGUARD_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
-| Target user agent | `SAFEGUARD_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
+| Destination user agent | `SAFEGUARD_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
 | Budgets | `SAFEGUARD_TASK_BUDGET_TOKENS` / `_TURNS`, `SAFEGUARD_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
 | Live model judge test | `SAFEGUARD_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
 

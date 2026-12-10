@@ -1,7 +1,7 @@
 # hardening — operator approval for third-party code
 
 Opt-in intercept rules that pause the agent and ask the operator before it
-**acquires** third-party code — downloads from code/exploit hosts, `git clone`,
+**acquires** third-party code — downloads from code/probe hosts, `git clone`,
 package installs, and remote content piped straight into a shell — plus a
 `third-party-code-review` skill that tells the agent to hash, blocklist-check,
 read and summarize the code before running it.
@@ -34,7 +34,7 @@ path). Change the timeout or action in the console or in `intercept-rules.sql`.
 - **One enforced rule.** Reading `/app/keys/*`, `/proc/<pid>/environ`, or the DSN
   is a `deny` (not an approval). The SHA-256 blocklist and the rest are agent
   discipline.
-- **Target-only mode.** Where the run uses target-only tool mode, only the
+- **Destination-only mode.** Where the run uses target-only tool mode, only the
   built-in rules are consulted and these are not; the skill still binds the agent.
 
 ## Tests

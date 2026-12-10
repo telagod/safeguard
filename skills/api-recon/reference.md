@@ -4,7 +4,7 @@ Grep recipes, `config.json` templates, and troubleshooting. All greps run agains
 
 ## Script notes
 
-Every file in `scripts/` is a **reference template** and must be adapted to the target site before running. Typical changes:
+Every file in `scripts/` is a **reference template** and must be adapted to the destination site before running. Typical changes:
 
 | Script | Common adjustments |
 |---|---|
@@ -16,7 +16,7 @@ Every file in `scripts/` is a **reference template** and must be adapted to the 
 | `build_perm_tree.py` | `userRouteAuth` parsing, `ROOTS`/`PREFIX_PARENT` hierarchy heuristics, stub outer field names |
 | `config.json` | single entry point for all the site-specific parameters above |
 
-Put adjusted files in the task working directory (e.g. `recon/`) and note the concrete changes relative to the reference scripts in the report.
+Put adjusted files in the task working directory (e.g. `enumeration/`) and note the concrete changes relative to the reference scripts in the report.
 
 ---
 
@@ -56,7 +56,7 @@ grep -rhoaE '.{0,30}(location\.href|router\.(push|replace)|navigate)\([^)]*login
 Pin down the **field name**, the **success value** (usually `0` or `200`), and the **failure value that triggers the redirect**. Verify with a junk session:
 
 ```bash
-curl -sk -X POST -H 'Cookie: <fakekey>=junk' https://target/api/<protected> -d '{}' -H 'Content-Type: application/json'
+curl -sk -X POST -H 'Cookie: <fakekey>=junk' https://destination/api/<protected> -d '{}' -H 'Content-Type: application/json'
 ```
 
 → write into `neutralize.fields` + `neutralize.success`.
@@ -91,7 +91,7 @@ Read the consumer code to confirm how `getResultTree(tree, permissions)` filters
 
 ```json
 {
-  "baseUrl": "https://target/",
+  "baseUrl": "https://destination/",
   "runtimeMode": "both",
   "chromium": "/usr/bin/chromium",
 
@@ -285,7 +285,7 @@ grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
 
 ---
 
-## G. Hardened targets
+## G. Hardened endpoints
 
 When the server validates sessions step by step (signed cookies that cannot be forged, server-rendered menus that cannot be stubbed), runtime gets stuck at the shell. Expected behavior:
 
@@ -297,7 +297,7 @@ When the server validates sessions step by step (signed cookies that cannot be f
 ## H. Single-task checklist
 
 1. Confirm the authorized scope
-2. **Read** `scripts/harvest_static.py` → adjust for the target → run → review `api_static.txt`, `routes.txt`
+2. **Read** `scripts/harvest_static.py` → adjust for the destination → run → review `api_static.txt`, `routes.txt`
 3. **Phase 1b**: path anchor window expansion + binding layer → `param_candidates.json` (section J)
 4. Reverse-engineer A1/A2/A3 → write a site-specific `config.json`
 5. **Read and adjust** `runtime_harvest.js` / `preload.js` before executing
@@ -326,8 +326,8 @@ Record: **permission API paths**, **response field names**, **consuming chunk fi
 ### I2. Extract the routeMap
 
 ```bash
-python3 scripts/extract_route_map.py recon/js recon/
-# produces recon/route_map.json
+python3 scripts/extract_route_map.py enumeration/js enumeration/
+# produces enumeration/route_map.json
 ```
 
 If `[!] no routeMap pattern found`: loosen the regex in `extract_route_map.py`, or grep by hand:
@@ -339,7 +339,7 @@ grep -rhoaE '([A-Z_][A-Z0-9_]*):\{name:"[^"]*",link:"/[^"]+"\}' js | head -20
 ### I3. Build the permission tree + stubs
 
 ```bash
-python3 scripts/build_perm_tree.py recon/js recon/ --config recon/config.json
+python3 scripts/build_perm_tree.py enumeration/js enumeration/ --config enumeration/config.json
 ```
 
 Script logic:
@@ -349,7 +349,7 @@ Script logic:
 4. Output `permissions_tree.json`, `permissions_all_stub.json`, `role_permissions_stub.json`
 5. With `--config`, automatically write `config.json` `stubs` and extend `routes`
 
-**Adjust for the target** (at the top of the script):
+**Adjust for the destination** (at the top of the script):
 - `DEFAULT_ROOTS`: list of top-level module codes
 - `DEFAULT_PREFIX_PARENT`: `PREFIX_` → parent mapping
 - `DEFAULT_EXTRA_PARENT`: orphan nodes without a prefix relationship
@@ -358,16 +358,16 @@ Script logic:
 
 ```bash
 # the number of permissions should be ≈ the number of userRouteAuth entries
-wc -l recon/perm_codes_all.txt
+wc -l enumeration/perm_codes_all.txt
 # routes should cover every link in route_map
-python3 -c "import json; m=json.load(open('recon/route_map.json')); r=set(json.load(open('recon/config.json'))['routes']); print('missing', [v['link'] for v in m.values() if v['link'] not in r])"
+python3 -c "import json; m=json.load(open('enumeration/route_map.json')); r=set(json.load(open('enumeration/config.json'))['routes']); print('missing', [v['link'] for v in m.values() if v['link'] not in r])"
 ```
 
 ### I5. Rerun runtime and compare
 
 ```bash
-node recon/runtime_harvest.js recon/config.json
-# compare runtime_api.json entry counts before/after forging; check whether module APIs such as /attack and /asset appear
+node enumeration/runtime_harvest.js enumeration/config.json
+# compare runtime_api.json entry counts before/after forging; check whether module APIs such as /assessment and /asset appear
 ```
 
 | Before forging | After forging (success) |
@@ -479,7 +479,7 @@ Produces `param_samples.json`: `[{ "path", "method", "action": "search", "body",
 
 ### J9. Mapping to api-recon phases
 
-| api-recon | parameter recon |
+| api-recon | parameter enumeration |
 |---|---|
 | Phase 1 static | J1 anchor window expansion |
 | Phase 2 A2 interceptor | globally injected fields (tenantId, sign) |

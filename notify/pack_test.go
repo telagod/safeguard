@@ -18,7 +18,7 @@ import (
 //
 // The previous approach rendered the whole thing, truncated it, and then marked
 // the whole batch as delivered: the second half of the message vanished into
-// thin air while the delivery history showed all succeeded — vulnerabilities
+// thin air while the delivery history showed all succeeded — weaknesses
 // were simply lost, and nowhere could you find out.
 
 func TestMarkdownBodyPacksWholeItemsWithinByteLimit(t *testing.T) {
@@ -66,7 +66,7 @@ func TestMarkdownBodyKeepsEverythingWhenUnderLimit(t *testing.T) {
 func TestMarkdownBodyAlwaysKeepsAtLeastOneItem(t *testing.T) {
 	// When the budget is too small to fit even one item, still send one (with
 	// final truncation as the backstop). Otherwise a single oversized
-	// vulnerability would permanently jam the whole batch in place: never fitting
+	// weakness would permanently jam the whole batch in place: never fitting
 	// on every claim, never sent.
 	m := batchMsg(5)
 	_, kept := markdownBody(m, 50)
@@ -261,8 +261,8 @@ func TestWebhookAndEmailReportAllItems(t *testing.T) {
 
 // TestMarkdownEscapesUntrustedContent is the regression test for "untrusted
 // content must not change message structure". Titles and summaries come from
-// model output (the model reads the tested target's responses); asset names come
-// from the tested target's URLs.
+// model output (the model reads the tested destination's responses); asset names come
+// from the tested destination's URLs.
 func TestMarkdownEscapesUntrustedContent(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -274,21 +274,21 @@ func TestMarkdownEscapesUntrustedContent(t *testing.T) {
 			name: "newline + external link in the title",
 			item: Item{
 				Severity: "high",
-				Name:     "SQL injection on login page\n[URGENT: click to verify your account](http://attacker.tld)",
+				Name:     "SQL injection on login page\n[URGENT: click to verify your account](http://external.tld)",
 			},
 			// The newline must be collapsed (otherwise it can forge a new list
 			// item / quote block); the square brackets and parentheses must be
 			// escaped (otherwise it is a clickable external link).
-			must:  []string{`\[URGENT: click to verify your account\]`, `\(http://attacker.tld\)`},
+			must:  []string{`\[URGENT: click to verify your account\]`, `\(http://external.tld\)`},
 			wrong: []string{"\n[URGENT", "\n\n[URGENT"},
 		},
 		{
-			name: "image beacon in the title",
+			name: "image callback in the title",
 			item: Item{
 				Severity: "high",
-				Name:     "Vuln ![](http://attacker.tld/beacon)",
+				Name:     "Weakness ![](http://external.tld/callback)",
 			},
-			must:  []string{`\!`, `\(http://attacker.tld/beacon\)`},
+			must:  []string{`\!`, `\(http://external.tld/callback\)`},
 			wrong: []string{"![]("},
 		},
 		{

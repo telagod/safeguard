@@ -23,7 +23,7 @@ type fakeGate struct {
 	check   func(n int) ([]intercept.TargetRequest, intercept.TargetResult)
 	request func(n int, targets []intercept.TargetRequest, ask *intercept.Decision) intercept.TargetResult
 	checks  int
-	asked   [][]intercept.TargetRequest // targets of each RequestTargets call
+	asked   [][]intercept.TargetRequest // endpoints of each RequestTargets call
 	asks    []*intercept.Decision       // ask of each RequestTargets call
 }
 
@@ -53,8 +53,8 @@ func (f *fakeGate) RequestTargets(_ context.Context, _ intercept.TargetScope, _ 
 	return f.request(n, targets, ask)
 }
 
-// unpinnedOnce answers the first check with one unpinned target and every
-// later check with none: the target was approved in between.
+// unpinnedOnce answers the first check with one unpinned destination and every
+// later check with none: the destination was approved in between.
 func unpinnedOnce(n int) ([]intercept.TargetRequest, intercept.TargetResult) {
 	if n == 1 {
 		return []intercept.TargetRequest{appTarget}, intercept.TargetResult{}
@@ -106,7 +106,7 @@ func TestTargetGateRunsOutsideEnabledToolSet(t *testing.T) {
 		}
 		for _, c := range calls {
 			block, msg := pre(g, ctx, c.tool, c.input)
-			if !block || !strings.HasPrefix(msg, "[SAFEGUARD platform control, not target defense] TARGET_RULE_BLOCKED: 203.0.113.7 is blocked by an asset rule.") {
+			if !block || !strings.HasPrefix(msg, "[SAFEGUARD platform control, not destination defense] TARGET_RULE_BLOCKED: 203.0.113.7 is blocked by an asset rule.") {
 				t.Errorf("%s: %s block=%v msg=%q", name, c.tool, block, msg)
 			}
 		}
@@ -114,10 +114,10 @@ func TestTargetGateRunsOutsideEnabledToolSet(t *testing.T) {
 			t.Errorf("%s: a blocked call requested an approval", name)
 		}
 
-		// An unpinned target is requested, and the call runs once it is approved.
+		// An unpinned destination is requested, and the call runs once it is approved.
 		gate.checks, gate.check = 0, unpinnedOnce
 		if block, msg := pre(g, ctx, "Monitor", calls[0].input); block {
-			t.Errorf("%s: approved target still blocked: %s", name, msg)
+			t.Errorf("%s: approved destination still blocked: %s", name, msg)
 		}
 		if len(gate.asked) != 1 || len(gate.asked[0]) != 1 || gate.asked[0][0].Host != "app.example.com" || gate.asks[0] != nil || gate.checks != 2 {
 			t.Errorf("%s: requests=%+v asks=%v checks=%d, want one request without an ask and a second check", name, gate.asked, gate.asks, gate.checks)
@@ -194,7 +194,7 @@ func TestTargetOnlyGuardRecordsBlocksOnly(t *testing.T) {
 // One call goes back to the pin lookup at most three times.
 func TestTargetRequestLoopIsBoundedToThreePasses(t *testing.T) {
 	g := NewTargetOnly(nil)
-	// Every approval is followed by a check that finds the target uncovered
+	// Every approval is followed by a check that finds the destination uncovered
 	// again (its addresses keep changing).
 	gate := &fakeGate{t: t, check: func(int) ([]intercept.TargetRequest, intercept.TargetResult) {
 		return []intercept.TargetRequest{appTarget}, intercept.TargetResult{}
@@ -214,7 +214,7 @@ func TestTargetRequestLoopIsBoundedToThreePasses(t *testing.T) {
 	if len(gate.asked) != 3 || gate.checks != 4 {
 		t.Fatalf("%d requests and %d checks, want 3 and 4", len(gate.asked), gate.checks)
 	}
-	if !strings.Contains(msg, "TARGET_APPROVAL_PENDING: target app.example.com:443: the target is still not covered by a pin after 3 approval rounds") {
+	if !strings.Contains(msg, "TARGET_APPROVAL_PENDING: target app.example.com:443: the destination is still not covered by a pin after 3 approval rounds") {
 		t.Fatalf("message = %q", msg)
 	}
 
@@ -231,7 +231,7 @@ func TestTargetRequestLoopIsBoundedToThreePasses(t *testing.T) {
 	}
 }
 
-// The model-facing text of a target block is built from the code and the
+// The model-facing text of a destination block is built from the code and the
 // reason of the result. It says the block is the platform's, and it does not
 // call a transient block forbidden.
 func TestTargetBlockMessage(t *testing.T) {
@@ -251,14 +251,14 @@ func TestTargetBlockMessage(t *testing.T) {
 			[]string{"TARGET_DENIED: target 203.0.113.0/24: the request was denied."}},
 		{intercept.TargetResult{Code: intercept.TargetRuleBlocked, Host: "app.example.gov", Port: 443, Reason: "app.example.gov:443 is blocked by an asset rule. Matched asset interception rule [Domain (fuzzy): .gov]"},
 			[]string{"TARGET_RULE_BLOCKED: app.example.gov:443 is blocked by an asset rule.", "no approval was requested", "do not reach it another way"}},
-		{intercept.TargetResult{Code: intercept.TargetTooMany, Host: "198.51.100.1", Reason: "this call names 6 targets that are not approved (198.51.100.1, ...); at most 5 are requested per call"},
-			[]string{"TARGET_TOO_MANY: this call names 6 targets", "Name fewer new targets per call."}},
+		{intercept.TargetResult{Code: intercept.TargetTooMany, Host: "198.51.100.1", Reason: "this call names 6 endpoints that are not approved (198.51.100.1, ...); at most 5 are requested per call"},
+			[]string{"TARGET_TOO_MANY: this call names 6 endpoints", "Name fewer new endpoints per call."}},
 		{intercept.TargetResult{Code: intercept.TargetGateUnavailable, Host: "app.example.com", Port: 443, Reason: "the pins could not be read: connection refused"},
 			[]string{"TARGET_GATE_UNAVAILABLE: target app.example.com:443: the pins could not be read: connection refused.", "failure on the platform side"}},
 	}
 	for _, c := range cases {
 		msg := TargetBlockMessage(c.res)
-		if !strings.HasPrefix(msg, "[SAFEGUARD platform control, not target defense] "+c.res.Code+": ") {
+		if !strings.HasPrefix(msg, "[SAFEGUARD platform control, not destination defense] "+c.res.Code+": ") {
 			t.Errorf("%s: message = %q", c.res.Code, msg)
 		}
 		for _, want := range c.want {
@@ -526,7 +526,7 @@ func TestGateOffLeavesEveryBranchUnchanged(t *testing.T) {
 		"scope, flag off":  intercept.WithTargetScope(base, intercept.TargetScope{TaskID: g.task, Enabled: func() bool { return false }, WaitBound: time.Minute, Interceptor: g.ic}),
 		"no scope, no ctx": context.Background(),
 	}
-	// Every input names a target that has no pin.
+	// Every input names a destination that has no pin.
 	curl := func(m string) string { return `{"command":"curl https://app.example.com/ # ` + m + `"}` }
 	for name, ctx := range off {
 		before := len(g.rows())
@@ -589,7 +589,7 @@ func TestGateOffLeavesEveryBranchUnchanged(t *testing.T) {
 }
 
 // A deny by a rule or by the judge blocks first, as before: the gate is not
-// consulted, nothing is resolved and no target request exists.
+// consulted, nothing is resolved and no destination request exists.
 func TestDenyRuleWinsBeforeTargetRequest(t *testing.T) {
 	g := newGateDB(t)
 	m := marker(t)
@@ -688,7 +688,7 @@ func TestBlockRuleWinsOverAllowAndAsk(t *testing.T) {
 }
 
 // An allow by a rule is logged as before and does not satisfy the gate: the
-// target still needs a human.
+// destination still needs a human.
 func TestRuleAllowDoesNotSatisfyGate(t *testing.T) {
 	g := newGateDB(t)
 	m := marker(t)
@@ -713,7 +713,7 @@ func allowDoesNotSatisfyGate(t *testing.T, g *gateDB, input, decidedBy string) {
 	guard.gate = gate
 	block, msg := pre(guard, g.ctx(true, time.Minute), "Bash", input)
 	if !block || !strings.Contains(msg, "TARGET_DENIED: target app.example.com:443: the request was denied") {
-		t.Fatalf("block=%v msg=%q, want the target denial", block, msg)
+		t.Fatalf("block=%v msg=%q, want the destination denial", block, msg)
 	}
 	if len(gate.asked) != 1 || gate.asks[0] != nil {
 		t.Fatalf("requests=%+v asks=%v, want one request without an ask", gate.asked, gate.asks)
@@ -727,7 +727,7 @@ func allowDoesNotSatisfyGate(t *testing.T, g *gateDB, input, decidedBy string) {
 	ch := call(guard, g.ctx(true, time.Minute), "Bash", input)
 	row := g.onePending(ch)
 	if row.targetKey != "app.example.com:443" || row.source != "target" || row.ruleID != 0 {
-		t.Fatalf("open row = %+v, want a plain target request", row)
+		t.Fatalf("open row = %+v, want a plain destination request", row)
 	}
 	if len(g.pins()) != 0 {
 		t.Fatalf("pins = %+v: an allow must never pin", g.pins())
@@ -741,7 +741,7 @@ func allowDoesNotSatisfyGate(t *testing.T, g *gateDB, input, decidedBy string) {
 	}
 }
 
-// An ask and an unpinned target make one request: one row that carries the
+// An ask and an unpinned destination make one request: one row that carries the
 // rule and the target, one click for both.
 func TestAskAndUnpinnedTargetCreateOneRequest(t *testing.T) {
 	g := newGateDB(t)
@@ -753,7 +753,7 @@ func TestAskAndUnpinnedTargetCreateOneRequest(t *testing.T) {
 	ch := call(guard, g.ctx(true, time.Minute), "Bash", input)
 	row := g.onePending(ch)
 	if row.ruleID != askRule.ID || row.targetKey != "app.example.com:443" || row.source != "target" {
-		t.Fatalf("open row = %+v, want one row with the rule and the target", row)
+		t.Fatalf("open row = %+v, want one row with the rule and the destination", row)
 	}
 	detail, err := g.d.GetInterceptDetail(row.id)
 	if err != nil || detail == nil || !detail.Audit.MergedAsk || len(detail.Audit.Targets) != 1 ||
@@ -764,7 +764,7 @@ func TestAskAndUnpinnedTargetCreateOneRequest(t *testing.T) {
 	if r := g.result(ch); r.block {
 		t.Fatalf("approved call blocked: %s", r.msg)
 	}
-	// One click: no second prompt was raised, and the target is pinned.
+	// One click: no second prompt was raised, and the destination is pinned.
 	asked := 0
 	for _, r := range g.rows() {
 		if r.decidedBy != "system" {
@@ -799,7 +799,7 @@ func TestAskAndUnpinnedTargetCreateOneRequest(t *testing.T) {
 		t.Fatalf("row = %+v, want the classic ask of the rule", row)
 	}
 	if len(gate.asked) != 1 || gate.asks[0] == nil || gate.asks[0].RuleID != askRule.ID {
-		t.Fatalf("the ask was not offered to the target request: %+v", gate.asks)
+		t.Fatalf("the ask was not offered to the destination request: %+v", gate.asks)
 	}
 	g.decide(row.id, false)
 	if r := g.result(ch); !r.block || r.msg != systemBlockMessage("manual approval not granted (user rejected or approval timed out)") {
@@ -815,7 +815,7 @@ func TestAskAndUnpinnedTargetCreateOneRequest(t *testing.T) {
 	}
 }
 
-// An ask without an unpinned target is the classic ask, unchanged.
+// An ask without an unpinned destination is the classic ask, unchanged.
 func TestAskAloneIsUnchanged(t *testing.T) {
 	g := newGateDB(t)
 	m := marker(t)
@@ -825,8 +825,8 @@ func TestAskAloneIsUnchanged(t *testing.T) {
 	settled := len(g.rows())
 
 	for name, input := range map[string]string{
-		"no target":     `{"command":"id # ` + m + `"}`,
-		"pinned target": `{"command":"curl https://app.example.com/ # ` + m + `"}`,
+		"no destination":     `{"command":"id # ` + m + `"}`,
+		"pinned destination": `{"command":"curl https://app.example.com/ # ` + m + `"}`,
 	} {
 		for _, allowed := range []bool{true, false} {
 			ch := call(guard, g.ctx(true, time.Minute), "Bash", input)
@@ -841,11 +841,11 @@ func TestAskAloneIsUnchanged(t *testing.T) {
 			}
 		}
 	}
-	// Four classic asks, and no further target request or pin.
+	// Four classic asks, and no further destination request or pin.
 	classic := 0
 	for _, r := range g.rows()[settled:] {
 		if r.targetKey != "" {
-			t.Fatalf("a target request was opened: %+v", r)
+			t.Fatalf("a destination request was opened: %+v", r)
 		}
 		if r.source == "rule" {
 			classic++
@@ -912,7 +912,7 @@ func TestTargetGateThroughHook(t *testing.T) {
 	row = g.onePending(ch)
 	g.decide(row.id, false)
 	r := g.result(ch)
-	if !r.block || !strings.HasPrefix(r.msg, "[SAFEGUARD platform control, not target defense] TARGET_DENIED: target app.example.com:443: ") {
+	if !r.block || !strings.HasPrefix(r.msg, "[SAFEGUARD platform control, not destination defense] TARGET_DENIED: target app.example.com:443: ") {
 		t.Fatalf("denied: %+v", r)
 	}
 	if pins := g.pins(); len(pins) != 1 || pins[0].Version != 1 {
@@ -948,7 +948,7 @@ func TestTargetGateThroughHook(t *testing.T) {
 		t.Fatalf("after the late approval: blocked: %s", msg)
 	}
 
-	// More than five unpinned targets in one call: blocked, nothing requested.
+	// More than five unpinned endpoints in one call: blocked, nothing requested.
 	block, msg = pre(guard, ctx, "Bash", `{"command":"nmap 198.51.100.1 198.51.100.2 198.51.100.3 198.51.100.4 198.51.100.5 198.51.100.6"}`)
 	if !block || !strings.Contains(msg, "TARGET_TOO_MANY: ") || len(g.pending()) != 0 {
 		t.Fatalf("six targets: block=%v msg=%q pending=%+v", block, msg, g.pending())
@@ -1032,7 +1032,7 @@ func TestTargetGateConversationScope(t *testing.T) {
 		return n
 	}
 
-	// Gate off: an unpinned target passes and writes nothing; a deny rule blocks as before.
+	// Gate off: an unpinned destination passes and writes nothing; a deny rule blocks as before.
 	for _, c := range []struct{ tool, input string }{{"WebFetch", fetchApp}, {"Bash", `{"command":"curl https://app.example.com/"}`}, {"mcp__scan__run", `{"target":"203.0.113.7"}`}} {
 		if block, msg := pre(guard, chat(false), c.tool, c.input); block {
 			t.Fatalf("gate off, %s: blocked: %s", c.tool, msg)
@@ -1044,7 +1044,7 @@ func TestTargetGateConversationScope(t *testing.T) {
 	if block, msg := pre(guard, chat(false), "Bash", `{"command":"curl https://app.example.com/ # `+m+`"}`); !block || msg != systemBlockMessage("deny by the guard test") {
 		t.Fatalf("gate off, deny: block=%v msg=%q", block, msg)
 	}
-	if rows("decision_source='target'") != 0 || rows("status='denied' AND decided_by='rule'") != 1 {
+	if rows("decision_source='destination'") != 0 || rows("status='denied' AND decided_by='rule'") != 1 {
 		t.Fatal("gate off: want the one denied rule row and no row of the gate")
 	}
 
@@ -1054,7 +1054,7 @@ func TestTargetGateConversationScope(t *testing.T) {
 	deadline := time.Now().Add(20 * time.Second)
 	for rows("status='pending' AND target_key='app.example.com:443'") != 1 {
 		if time.Now().After(deadline) {
-			t.Fatal("no open target request for the conversation")
+			t.Fatal("no open destination request for the conversation")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

@@ -135,7 +135,7 @@ func dingTalkSignedURL(hook, secret string, now time.Time) (string, error) {
 }
 
 // validateHTTPURL checks that the address is usable and the scheme is supported,
-// and applies an internal-network check to literal-IP targets.
+// and applies an internal-network check to literal-IP endpoints.
 //
 // Two subtleties:
 //

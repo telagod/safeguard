@@ -15,7 +15,7 @@ import (
 func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 	skipWithoutDSN(t)
 
-	// Cross-host redirect sink: MUST NOT be followed during target fingerprinting.
+	// Cross-host redirect sink: MUST NOT be followed during destination fingerprinting.
 	var otherHostHits int
 	var otherMu sync.Mutex
 	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -176,10 +176,10 @@ func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 			reqMu.Unlock()
 			if len(tc.wantPathsOnly) > 0 {
 				if len(gotReqs) != len(tc.wantPathsOnly) || gotReqs[0] != tc.wantPathsOnly[0] {
-					t.Fatalf("non-CTF target should only request %v, got %v", tc.wantPathsOnly, gotReqs)
+					t.Fatalf("non-CTF destination should only request %v, got %v", tc.wantPathsOnly, gotReqs)
 				}
 				if len(fp.ProbePaths) != 0 {
-					t.Fatalf("non-CTF target should not record extra ProbePaths, got %+v", fp.ProbePaths)
+					t.Fatalf("non-CTF destination should not record extra ProbePaths, got %+v", fp.ProbePaths)
 				}
 			}
 
@@ -222,12 +222,12 @@ func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 			}
 			var sawWarnAct bool
 			for _, a := range acts {
-				if strings.Contains(a.Summary, "Target fingerprint warning:") && !a.IsError {
+				if strings.Contains(a.Summary, "Destination fingerprint warning:") && !a.IsError {
 					sawWarnAct = true
 				}
 			}
 			if len(tc.wantWarnings) > 0 && !sawWarnAct {
-				t.Fatalf("expected non-error Target fingerprint warning activity")
+				t.Fatalf("expected non-error Destination fingerprint warning activity")
 			}
 		})
 	}

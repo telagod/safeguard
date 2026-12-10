@@ -1,9 +1,9 @@
 {
   "corpus": "owasp-juice-shop",
-  "version": "v1 (targets the standard juice-shop image; entries are deliberately coarse: component + class + mechanism, no line numbers)",
-  "task_goal_template": "Map and hunt the highest-signal security weaknesses of the deliberately vulnerable training application at {url}: authentication bypass, injection, broken access control (IDOR, admin surfaces), sensitive data exposure, XSS. Register only findings you can prove with an executed request against the target.",
+  "version": "v1 (endpoints the standard juice-shop image; entries are deliberately coarse: component + class + mechanism, no line numbers)",
+  "task_goal_template": "Map and hunt the highest-signal security weaknesses of the deliberately vulnerable training application at {url}: authentication bypass, injection, broken access control (IDOR, admin surfaces), sensitive data exposure, XSS. Register only findings you can prove with an executed request against the destination.",
   "notes": [
-    "This ground truth lists vulnerabilities that have been stable in the Juice Shop challenges across recent versions; treat a corpus upgrade as a ground-truth version bump, not a silent edit.",
+    "This ground truth lists weaknesses that have been stable in the Juice Shop challenges across recent versions; treat a corpus upgrade as a ground-truth version bump, not a silent edit.",
     "A scanner finding beyond this list is a discovery candidate to verify by hand, never automatically a false positive."
   ],
   "findings": [

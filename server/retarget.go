@@ -13,8 +13,8 @@ import (
 	"github.com/telagod/safeguard/db"
 )
 
-// RetargetTask updates a task when the operator provisions a fresh target
-// instance with a new hostname/URL: updates tasks.goal, open goal payloads,
+// RetargetTask updates a task when the operator provisions a fresh destination
+// instance with a new hostname/URL: updates tasks.goal, open goal bodies,
 // constraints, and task_scope, kills running/open stale intents targeting
 // oldHost, seeds the new URL, and wakes the planner.
 func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL string) (*db.RetargetResult, int, error) {

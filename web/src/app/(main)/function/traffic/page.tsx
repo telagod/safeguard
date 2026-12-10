@@ -239,8 +239,8 @@ export default function TrafficPage() {
   const deleteTitle = deleteMode
     ? {
         all: t("Purge all traffic records?"),
-        selected: t("Delete all traffic for the {count} selected targets?", { count: selectedHosts.length }),
-        filter: t("Delete all traffic for this target?"),
+        selected: t("Delete all traffic for the {count} selected endpoints?", { count: selectedHosts.length }),
+        filter: t("Delete all traffic for this destination?"),
       }[deleteMode]
     : "";
 
@@ -518,8 +518,8 @@ export default function TrafficPage() {
                 <Button variant="outline" size="sm" className="h-8">
                   <ListChecksIcon className="size-3.5" />
                   {selectedHosts.length > 0
-                    ? t("Select targets ({count})", { count: selectedHosts.length })
-                    : t("Select targets…")}
+                    ? t("Select endpoints ({count})", { count: selectedHosts.length })
+                    : t("Select endpoints…")}
                 </Button>
               </PopoverTrigger>
               <PopoverContent
@@ -528,7 +528,7 @@ export default function TrafficPage() {
                 collisionPadding={16}
               >
                 <div className="flex items-center justify-between border-b px-3 py-2">
-                  <span className="text-xs font-medium text-muted-foreground">{t("Batch delete by target")}</span>
+                  <span className="text-xs font-medium text-muted-foreground">{t("Batch delete by destination")}</span>
                   <div className="flex items-center gap-1">
                     {hosts.length > 0 && (
                       <Tooltip>
@@ -624,14 +624,14 @@ export default function TrafficPage() {
               size="sm"
               className="h-8"
               disabled={!applied.host || deleting}
-              title={applied.host ? undefined : t("Select a target on the left or enter a host first")}
+              title={applied.host ? undefined : t("Select a destination on the left or enter a host first")}
               onClick={() => dispatch({ type: "deleteRequested", mode: "filter" })}
             >
               <Trash2Icon className="size-3.5" />
-              {t("Delete this target")}
+              {t("Delete this destination")}
             </Button>
             {/* Outline rather than a second destructive button: this one ignores every
-            filter, so it must not look one mis-click away from "Delete this target". */}
+            filter, so it must not look one mis-click away from "Delete this destination". */}
             <Button
               variant="outline"
               size="sm"
@@ -1061,7 +1061,7 @@ export default function TrafficPage() {
                   {deleteMode === "selected" && (
                     <>
                       {t(
-                        "This will permanently delete all traffic records for {count} targets ({hosts}), including raw requests/responses. This action cannot be undone.",
+                        "This will permanently delete all traffic records for {count} endpoints ({hosts}), including raw requests/responses. This action cannot be undone.",
                         {
                           count: selectedHosts.length,
                           hosts: `${selectedHosts.slice(0, 3).join(", ")}${selectedHosts.length > 3 ? "…" : ""}`,

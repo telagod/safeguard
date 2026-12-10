@@ -14,7 +14,7 @@ func TestParseTargetURLFollowedByPunctuation(t *testing.T) {
 		{"Scope: http://juiceshop:3000; nothing else", "http", "juiceshop", 3000},
 		{"The lab (http://juiceshop:3000) is ours", "http", "juiceshop", 3000},
 		{"Test https://app.example.com:8080, only the API", "https", "app.example.com", 8080},
-		{"Target is https://example.com.", "https", "example.com", 443},
+		{"Destination is https://example.com.", "https", "example.com", 443},
 		{"Start at https://example.com/login?next=/a, then pivot", "https", "example.com", 443},
 		{"http://juiceshop:3000", "http", "juiceshop", 3000},
 		{"Assess http://juiceshop.", "http", "juiceshop", 80},

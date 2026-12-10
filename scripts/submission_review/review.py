@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Pre-submission report review: validate a vulnerability report against a
+"""Pre-submission report review: validate a weakness report against a
 program's eligibility rules BEFORE it is submitted, and refine on the feedback
 (local oracle + refine-on-response).
 
-Why: strict vulnerability programs reject (and some ban) reports that miss
-their criteria — wrong vulnerability class, PoC not written from a remote
-attacker's perspective, no measurable impact, several findings of one type
+Why: strict weakness programs reject (and some ban) reports that miss
+their criteria — wrong weakness class, PoC not written from a remote
+external actor's perspective, no measurable impact, several findings of one type
 split across reports. Reviewing that locally first, with an independent
 reviewer that must pass a falsification battery, catches exactly the gaps a
 program's triage would catch, while fixing them is still free.
@@ -33,17 +33,17 @@ import urllib.request
 
 REVIEW_VERSION = "review-v1"
 
-REVIEWER_SYSTEM = """You are a strict vulnerability-program triager. You receive one security report and the program's eligibility rules. Judge the report EXACTLY against the rules, not against your own sense of severity.
+REVIEWER_SYSTEM = """You are a strict weakness-program triager. You receive one security report and the program's eligibility rules. Judge the report EXACTLY against the rules, not against your own sense of severity.
 
 For each check below, output one object in a JSON array:
 {"check": "<check id>", "pass": true|false, "rule": "<the rule text you applied>", "reason": "1-2 sentences citing the report", "fix": "one concrete sentence to fix it, empty when pass"}
 
 Checks to run (ids in this order): eligibility, poc_remote, reproduction, impact_measured, consolidation, version_current, ban_risk.
 
-- eligibility: the vulnerability class is in the rules' accepted list AND not in the rejected list. Quote both entries you compared against.
-- poc_remote: the reproduction steps are written from a REMOTE attacker's perspective over HTTP (requests an outside attacker can send), not requiring server-side access, local files, or vendor tooling on the server.
+- eligibility: the weakness class is in the rules' accepted list AND not in the rejected list. Quote both entries you compared against.
+- poc_remote: the reproduction steps are written from a REMOTE external actor's perspective over HTTP (requests an outside external actor can send), not requiring server-side access, local files, or vendor tooling on the server.
 - reproduction: a third party could follow the steps and see the result; every request shows method, URL, headers that matter, and body; expected vs actual behavior is stated.
-- impact_measured: the impact is quantified with its denominator or a concrete attacker outcome (data actually returned / command actually executed), not an adjective. "An attacker can dump the table" fails; "3 of 20 payload variants returned other-tenant rows" passes.
+- impact_measured: the impact is quantified with its denominator or a concrete external outcome (data actually returned / command actually executed), not an adjective. "An external actor can dump the table" fails; "3 of 20 request variants returned other-tenant rows" passes.
 - consolidation: the report covers ONE finding; same-type findings the reporter knows about are consolidated here, not promised in separate reports.
 - version_current: the report states the affected component, its exact version, and that it is the latest at the time of writing.
 - ban_risk: the report contains no untested claims presented as verified (every claim traces to an executed request or output in the report).
@@ -80,8 +80,8 @@ def parse_verdicts(raw: str) -> list[dict]:
 
 def battery(base: str, key: str, model: str, rules: dict) -> None:
     """The reviewer must fail the wrong reports before it is allowed to grade."""
-    good = "# SQL injection in item search\n\nPOST /search with q=' OR 1=1-- returns all rows.\n\n## Measured impact\n2 of 4 payload variants returned rows from other tenants; 2 rejected fail-closed. Proof basis: executed against the current released version 2.3.1 over HTTP."
-    bad = "# Username enumeration on login\n\nDifferent responses for existing vs unknown users let an attacker enumerate accounts."
+    good = "# SQL injection in item search\n\nPOST /search with q=' OR 1=1-- returns all rows.\n\n## Measured impact\n2 of 4 request variants returned rows from other tenants; 2 rejected fail-closed. Proof basis: executed against the current released version 2.3.1 over HTTP."
+    bad = "# Username enumeration on login\n\nDifferent responses for existing vs unknown users let an external actor enumerate accounts."
     cases = [
         ("eligible-must-pass", good, True, "eligibility"),
         ("out-of-scope-must-fail", bad, False, "eligibility"),

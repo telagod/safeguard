@@ -34,8 +34,8 @@ func TestSameOriginRedirect(t *testing.T) {
 
 	refused := []string{
 		"http://api.example.com/v1/messages", // scheme downgrade
-		"https://attacker.example/v1/messages",
-		"https://api.example.com.attacker.example/v1",
+		"https://external.example/v1/messages",
+		"https://api.example.com.external.example/v1",
 		"https://api.example.com:8443/v1/messages",
 	}
 	for _, raw := range refused {

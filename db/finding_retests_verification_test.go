@@ -67,7 +67,7 @@ func TestRetestInconclusiveDoesNotDowngradeVerified(t *testing.T) {
 	if err := d.SetFindingVerification(fid, VerificationVerified, 3, ""); err != nil {
 		t.Fatal(err)
 	}
-	runRetest(t, d, fid, "inconclusive", "target unreachable from the retest session", "completed")
+	runRetest(t, d, fid, "inconclusive", "destination unreachable from the retest session", "completed")
 	status, poe, note := verificationOf(t, d, fid)
 	if status != VerificationVerified || poe != 3 || note != "" {
 		t.Fatalf("verified finding after inconclusive: status=%s poe=%d note=%q", status, poe, note)

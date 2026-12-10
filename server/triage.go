@@ -61,7 +61,7 @@ func (s *Server) triageHTTPClient(baseURL string) *http.Client {
 	} else {
 		tr = &http.Transport{}
 	}
-	tr.Proxy = nil // a proxy fetches the target itself and would bypass the dial guard
+	tr.Proxy = nil // a proxy fetches the destination itself and would bypass the dial guard
 	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: g.blockDial}).DialContext
 	return &http.Client{
 		Transport: tr,

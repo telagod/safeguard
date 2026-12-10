@@ -108,7 +108,7 @@ func TestSpillDirAsRoot(t *testing.T) {
 
 	// Nothing went through the planted link, and it is still a link.
 	if entries, err := os.ReadDir(trap); err != nil || len(entries) != 0 {
-		t.Fatalf("the symlinked cmd-output target holds %v (%v), want it empty", entries, err)
+		t.Fatalf("the symlinked cmd-output destination holds %v (%v), want it empty", entries, err)
 	}
 	checkDir(t, trap, 0, 0o700)
 	if fi, err := os.Lstat(planted); err != nil || fi.Mode()&os.ModeSymlink == 0 {

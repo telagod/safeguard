@@ -8,7 +8,7 @@ import (
 	"github.com/telagod/safeguard/db"
 )
 
-// Gate on: the tool's own proxy is a target. An approved target URL does not
+// Gate on: the tool's own proxy is a target. An approved destination URL does not
 // let the call reach an unapproved proxy: the proxy is not dialled and a
 // request opens on its host:port, recorded without the proxy credentials.
 func TestCustomHTTPGatedOwnProxyNotDialed(t *testing.T) {
@@ -35,7 +35,7 @@ func TestCustomHTTPGatedOwnProxyNotDialed(t *testing.T) {
 		t.Fatalf("unapproved proxy received %d request(s)", n)
 	}
 	if n := targetHits.Load(); n != 1 {
-		t.Fatalf("target received %d request(s), want only the direct one", n)
+		t.Fatalf("destination received %d request(s), want only the direct one", n)
 	}
 	_, toolName, input, ok := openTargetRequest(t, g.m.pg, task.ID, proxyKey)
 	if !ok || toolName != "probe_own_proxy" || strings.Contains(input, "pw-secret") || strings.Contains(input, "user") {
@@ -86,7 +86,7 @@ func TestCustomHTTPOwnProxyHostnameRebindingRefused(t *testing.T) {
 		t.Fatalf("rebound proxy: error=%v out=%q", isErr, out)
 	}
 	if proxyHits.Load() != beforeProxy || targetHits.Load() != beforeTarget {
-		t.Fatalf("rebound proxy was reached: proxy=%d target=%d",
+		t.Fatalf("rebound proxy was reached: proxy=%d destination=%d",
 			proxyHits.Load()-beforeProxy, targetHits.Load()-beforeTarget)
 	}
 	if got := len(dialer.calls()); got != beforeCalls {
@@ -130,10 +130,10 @@ func TestSandboxHTTPToolOutOfScopeOwnProxyOpensNoRequest(t *testing.T) {
 		}
 	}
 	if n := targetRowCount(t, g.m.pg, task.ID); n != 0 {
-		t.Fatalf("out-of-scope proxy opened %d target request(s)", n)
+		t.Fatalf("out-of-scope proxy opened %d destination request(s)", n)
 	}
 	if targetHits.Load() != 0 {
-		t.Fatalf("target reached: hits=%d", targetHits.Load())
+		t.Fatalf("destination reached: hits=%d", targetHits.Load())
 	}
 }
 
@@ -162,7 +162,7 @@ func TestSandboxHTTPToolInScopeSOCKSOwnProxyGated(t *testing.T) {
 	}
 }
 
-// SAFEGUARD_SANDBOX=required with the gate on: an in-scope proxy still needs target
+// SAFEGUARD_SANDBOX=required with the gate on: an in-scope proxy still needs destination
 // approval. Once approved, the sandbox and target-gate checks both permit it.
 func TestSandboxHTTPToolGatesOwnProxy(t *testing.T) {
 	g := newGateServer(t)
@@ -190,7 +190,7 @@ func TestSandboxHTTPToolGatesOwnProxy(t *testing.T) {
 		t.Fatalf("required mode, unapproved in-scope proxy: error=%v out=%q", isErr, out)
 	}
 	if proxyHits.Load() != 0 || targetHits.Load() != before {
-		t.Fatalf("unapproved proxy was reached: proxy hits=%d target hits=%d", proxyHits.Load(), targetHits.Load()-before)
+		t.Fatalf("unapproved proxy was reached: proxy hits=%d destination hits=%d", proxyHits.Load(), targetHits.Load()-before)
 	}
 	if _, toolName, input, ok := openTargetRequest(t, g.m.pg, task.ID, proxyKey); !ok || toolName != "probe_sb_proxy" || !strings.Contains(input, proxyKey) {
 		t.Fatalf("request on the proxy: ok=%v tool=%q input=%s", ok, toolName, input)

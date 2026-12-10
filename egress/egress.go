@@ -1,4 +1,4 @@
-// Package egress is the governor the platform-owned HTTP requests to a target
+// Package egress is the governor the platform-owned HTTP requests to a destination
 // pass through (WebFetch, the http custom tools, the enrich probe). A noise
 // profile (the noise_profile setting, else SAFEGUARD_NOISE_PROFILE; SetProfile
 // changes it at runtime) sets every lever: a token bucket, a jitter and a

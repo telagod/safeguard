@@ -1,6 +1,6 @@
 ---
 name: ghidra
-description: "Static reverse engineering of native binaries through a self-hosted Ghidra sidecar: decompile functions, rank attack surface, extract strings and imports. Invoke when a task has a compiled artifact (ELF, PE, Mach-O, .so/.dll inside an APK or JAR) and needs to know what it does, which functions parse untrusted input, or where secrets and endpoints are embedded."
+description: "Static reverse engineering of native binaries through a self-hosted Ghidra sidecar: decompile functions, rank surface area, extract strings and imports. Invoke when a task has a compiled artifact (ELF, PE, Mach-O, .so/.dll inside an APK or JAR) and needs to know what it does, which functions parse untrusted input, or where secrets and endpoints are embedded."
 ---
 
 # ghidra: static binary analysis through the sidecar
@@ -13,9 +13,9 @@ If `ghidra_status` reports that the service is not configured, do not retry and 
 
 - A client artifact you already fetched from an in-scope target: an APK's `lib/*/lib*.so`, an IPA or macOS Mach-O, an Electron/desktop binary, a firmware component, a `.dll` shipped with a Windows agent.
 - You need to answer "what does this code do", "which function handles this request/header/file format", "where is the key or endpoint", "is there a memory-safety or command-injection sink reachable from input".
-- You do NOT need it for source you already have (read the source), for JavaScript bundles (deobfuscate the text), or for a hash-only fingerprint (use the other recon tools).
+- You do NOT need it for source you already have (read the source), for JavaScript bundles (deobfuscate the text), or for a hash-only fingerprint (use the other enumeration tools).
 
-Authorized targets only: the artifact must come from the engagement scope.
+Authorized endpoints only: the artifact must come from the engagement scope.
 
 ## 2. Lifecycle
 
@@ -34,7 +34,7 @@ Authorized targets only: the artifact must come from the engagement scope.
 | `ghidra_strings` | printable strings; raise `min_length` instead of dumping everything |
 | `ghidra_attack_surface` | functions ranked by the sidecar's deterministic score (parsing, memory safety, command execution, crypto, indirect calls, JNI), filterable by `band`, `category`, `min_score` |
 
-`ghidra_attack_surface` is a review prior, not a verdict. It tells you which functions to read first; it never proves a vulnerability. Confirm every candidate in `ghidra_decompile` (and, where it matters, in the disassembly or with a PoC) before it becomes a finding.
+`ghidra_attack_surface` is a review prior, not a verdict. It tells you which functions to read first; it never proves a weakness. Confirm every candidate in `ghidra_decompile` (and, where it matters, in the disassembly or with a PoC) before it becomes a finding.
 
 ## 4. Reading order that pays off
 

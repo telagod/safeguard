@@ -73,7 +73,7 @@ VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$
 // interrupted runs, since every call (success or error) is metered.
 func (d *DB) TokenByModel(taskID string) ([]ModelTokenStat, error) {
 	// Keep the predicate sargable for non-empty task IDs so PostgreSQL can use
-	// idx_llm_usage_model(task_id, model) instead of sequentially scanning the
+	// idx_llm_usage_model(task_id, model) instead of sequentially enumeration the
 	// table via COALESCE(task_id, '').
 	var (
 		rows *sql.Rows

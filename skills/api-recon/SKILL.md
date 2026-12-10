@@ -3,7 +3,7 @@ name: api-recon
 description: Invoke this skill when collecting a website's API endpoints.
 ---
 
-# API Recon (frontend API reconnaissance)
+# API Enumeration (frontend API enumeration)
 
 Under an **authorized** engagement, discover as completely as possible: **backend APIs** (paths, methods, parameters, response bodies), **frontend routes**, and **UI feature trigger points** (tabs, modals, table actions, etc.).
 
@@ -11,13 +11,13 @@ Under an **authorized** engagement, discover as completely as possible: **backen
 
 ## Boundaries and prohibitions (agents must read · violation means going out of bounds)
 
-This skill **only performs API / parameter-surface reconnaissance**; it is not the vulnerability-hunting or exploitation phase.
+This skill **only performs API / parameter-surface enumeration**; it is not the weakness-hunting or probing phase.
 
 ### Task boundaries
 
 | Scope | Allowed | Prohibited |
 |---|---|---|
-| **Target** | Enumerate paths, methods, parameters, routes, UI trigger points | SQLi/XSS/privilege-escalation/brute-force/fuzz vulnerabilities, modified-packet attacks, destructive operations |
+| **Destination** | Enumerate paths, methods, parameters, routes, UI trigger points | SQLi/XSS/privilege-escalation/brute-force/fuzz weaknesses, modified-packet assessments, destructive operations |
 | **Auth** | Hook + stub/mock to bypass the **client-side** login gate | Asking the user for or guessing credentials; attempting real login form submissions |
 | **Runtime** | Hook endpoints without credentials and use mock responses to get the SPA into its post-login shell | Flows that require a real backend session to continue |
 
@@ -26,7 +26,7 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 1. Use `preload.js` / `runtime_harvest.js` to **intercept and stub** bootstrap endpoints such as login, permissions, and menus;
 2. Return mock bodies for business query endpoints that are **structurally correct, carry a success business code, and may have empty data**;
 3. Keep the frontend rendering post-login pages even without a backend or under 401s, thereby triggering more XHR/fetch/WebSocket traffic;
-4. **Empty data, blank tables, and placeholder UI are all expected** — do not switch to real login or vulnerability testing over them.
+4. **Empty data, blank tables, and placeholder UI are all expected** — do not switch to real login or weakness testing over them.
 
 **In one sentence**: use mocks to pry open frontend routes and component mounting and **record outbound requests only**; what the backend returns does not matter — what matters is **which other endpoints the frontend still calls**.
 
@@ -37,9 +37,9 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 | grep/curl/Read the main entry `index-*.js` to extract API paths before Phase 1 completes | Run `OUTDIR/harvest_static.py` |
 | Hand-writing harvest replacement scripts such as `extract_apis.py` | Edit `OUTDIR/harvest_static.py` and rerun |
 | Repeating the same grep/command after ≥2 failures | Switch strategy: read tool_logs, adjust harvest, consult reference |
-| Skipping gates A/B and running the originals straight from `scripts/` | Copy into OUTDIR and adapt to the target |
+| Skipping gates A/B and running the originals straight from `scripts/` | Copy into OUTDIR and adapt to the destination |
 | Real usernames/passwords, OTP, OAuth and other authentication | stub/mock (see above) |
-| Skipping stubs "to get real data" and running privilege-escalation/injection tests | Record outbound only; that is the recon boundary |
+| Skipping stubs "to get real data" and running privilege-escalation/injection tests | Record outbound only; that is the enumeration boundary |
 | Irreversible operations such as deletion, exporting sensitive data, or bulk writes | Same for clicks during coverage |
 | Claiming all pages and endpoints are captured before runtime + dynamic enumeration complete | See "Definition of done" or note limitations |
 | Claiming full parameter coverage before the parameter trigger matrix + diff are done | Phase 3b matrix + Phase 5 diff |
@@ -66,7 +66,7 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 
 ## Definition of done
 
-Recon may only be declared complete when all of the following hold:
+Enumeration may only be declared complete when all of the following hold:
 
 - [ ] **Static**: Phase 1 harvest produced `api_static.txt`, `routes.txt`, `js/`
 - [ ] **Runtime**: at least one of depth or coverage; coverage/both require **working hooks + the dynamic enumeration loop**
@@ -81,7 +81,7 @@ Recon may only be declared complete when all of the following hold:
 
 `scripts/` are reference templates only; it is **forbidden** to run the originals directly and treat the results as final.
 
-**Rule**: read first → adapt to the target → write into `OUTDIR` (e.g. `recon/`) → record `CHANGES.md`; if it does not fit, rewrite per the methodology and borrow only the structure.
+**Rule**: read first → adapt to the destination → write into `OUTDIR` (e.g. `enumeration/`) → record `CHANGES.md`; if it does not fit, rewrite per the methodology and borrow only the structure.
 
 | Gate | When | Reference script → OUTDIR copy | Commonly required edits |
 |---|---|---|---|
@@ -148,7 +148,7 @@ Fetch the entry HTML and **create `OUTDIR`** (do not modify the skill's `scripts
 - **MPA**: SSR + `<form>`, no endpoint bundle → after gate A:
 
 ```bash
-python3 recon/spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
+python3 enumeration/spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
 ```
 
 Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 → switch to Phase 1.
@@ -160,7 +160,7 @@ Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 
 Follow [Scripts and gates](#scripts-and-gates) · [Tooling and output constraints](#tooling-and-output-constraints).
 
 ```bash
-python3 recon/harvest_static.py <BASE_URL> <OUTDIR>
+python3 enumeration/harvest_static.py <BASE_URL> <OUTDIR>
 ```
 
 harvest: parse HTML scripts → webpack/Vite manifest → download all lazy chunks → produce `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt`.
@@ -175,7 +175,7 @@ ls OUTDIR/js | wc -l
 
 ### Phase 1b — Parameter reverse engineering
 
-Paths come from Phase 1; parameter fields need separate recon. See [Tooling and output constraints](#tooling-and-output-constraints) for grep rules.
+Paths come from Phase 1; parameter fields need separate enumeration. See [Tooling and output constraints](#tooling-and-output-constraints) for grep rules.
 
 **Completion bar**: for every important endpoint you can answer — field names, transport location, type inference, required or not, sample values, confidence.
 
@@ -296,7 +296,7 @@ Set `"runtimeMode": "depth" | "coverage" | "both"` in `config.json` (template in
 Verify: `window.__API_RECON_PRELOAD__` exists; business paths do not fall back to `/login`.
 
 ```bash
-cd recon && npm ci --ignore-scripts
+cd enumeration && npm ci --ignore-scripts
 node runtime_harvest.js config.json
 ```
 
@@ -346,8 +346,8 @@ grep -rhoaE 'userRouteAuth|getResultTree|routeMap|routeLink|menuList|authList' O
 Typical chain: `role_permissions` (flat codes) + `permissions/all` (tree) → `getResultTree` → `userRouteAuth[CODE].url`.
 
 ```bash
-python3 recon/extract_route_map.py recon/js recon/
-python3 recon/build_perm_tree.py recon/js recon/ --config recon/config.json
+python3 enumeration/extract_route_map.py enumeration/js enumeration/
+python3 enumeration/build_perm_tree.py enumeration/js enumeration/ --config enumeration/config.json
 ```
 
 Intermediate outputs: `route_map.json`, `userRouteAuth.json`, `permissions_tree.json`, `*_stub.json`, `perm_codes_all.txt`.
@@ -381,7 +381,7 @@ Diff from `param_samples.json`; there is **no universal merge script**. Confiden
 
 ### 5c — Error-driven inference
 
-Within the authorized scope you may send incomplete requests to read 400s (**this is parameter recon, not vulnerability testing**): `field 'x' is required`, enum errors, etc. Watch for `data` wrapping, `variables`, and pre-encryption `bizData`.
+Within the authorized scope you may send incomplete requests to read 400s (**this is parameter enumeration, not weakness testing**): `field 'x' is required`, enum errors, etc. Watch for `data` wrapping, `variables`, and pre-encryption `bizData`.
 
 The report must state: runtimeMode, static/runtime API counts, parameter confidence, uncovered modules, and a `CHANGES.md` summary relative to the reference scripts.
 

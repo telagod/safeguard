@@ -52,7 +52,7 @@ func LogSandboxOffBanner() {
 	log.Print("[sandbox] " + bar)
 	log.Print("[sandbox] !! WARNING: SANDBOX IS OFF (SAFEGUARD_SANDBOX=off) — EXPLICIT DEGRADED MODE.")
 	log.Print("[sandbox] !! Agent commands will execute locally on the panel container instead of")
-	log.Print("[sandbox] !! isolated per-task safeguard-worker containers. Do not use with untrusted targets.")
+	log.Print("[sandbox] !! isolated per-task safeguard-worker containers. Do not use with untrusted endpoints.")
 	log.Print("[sandbox] " + bar)
 }
 

@@ -516,7 +516,7 @@ func TestPinnedDialNoReuseAcrossCalls(t *testing.T) {
 }
 
 // S5: the redirected request keeps the original request's context, so the
-// hop's redirect check and the hop's dial read the same target scope.
+// hop's redirect check and the hop's dial read the same destination scope.
 func TestRedirectContextCarriesScope(t *testing.T) {
 	g, rec := dialGate(t)
 	final, finalHits, finalKey := hopServer(t, "")
@@ -571,6 +571,6 @@ func TestPinUsedRecordsEffectiveNameOnly(t *testing.T) {
 	g.ic.SetUpstreamProxyCheck(func() bool { return true })
 	g.passes("pinned", g.fetch(appURL))
 	if got := g.store.outcomes(); len(got) != 1 || got[0] != "allowed/pin_match" || !g.store.logged[0].Audit.Targets[0].NameOnlyEffective {
-		t.Fatalf("rows %v, target %+v; want a name-only first use", got, g.store.logged[0].Audit.Targets[0])
+		t.Fatalf("rows %v, destination %+v; want a name-only first use", got, g.store.logged[0].Audit.Targets[0])
 	}
 }

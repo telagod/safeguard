@@ -55,7 +55,7 @@ func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
 	got := append([]string{}, seen...)
 	mu.Unlock()
 	if len(got) != 0 {
-		t.Fatalf("target saw nonce header values %v", got)
+		t.Fatalf("destination saw nonce header values %v", got)
 	}
 	if resp.Header.Get("X-Rule-Resp") != "applied" {
 		t.Fatalf("duplicate forged nonce bypassed the response rule: %v", resp.Header)
@@ -146,7 +146,7 @@ func TestAdversarialReplayForgedNonceHeaderCannotSteerReplay(t *testing.T) {
 	}
 	mu.Lock()
 	if rule != "" || len(seen) != 0 {
-		t.Fatalf("default replay: target saw X-Rule=%q nonce=%v", rule, seen)
+		t.Fatalf("default replay: destination saw X-Rule=%q nonce=%v", rule, seen)
 	}
 	mu.Unlock()
 	if advHeaderValue(res.Headers, "X-Seen-Rule") != "" {
@@ -164,7 +164,7 @@ func TestAdversarialReplayForgedNonceHeaderCannotSteerReplay(t *testing.T) {
 	}
 	mu.Lock()
 	if rule != "applied" || len(seen) != 0 {
-		t.Fatalf("apply replay: target saw X-Rule=%q nonce=%v", rule, seen)
+		t.Fatalf("apply replay: destination saw X-Rule=%q nonce=%v", rule, seen)
 	}
 	mu.Unlock()
 	if advHeaderValue(res2.Headers, "X-Seen-Rule") != "applied" {
@@ -175,7 +175,7 @@ func TestAdversarialReplayForgedNonceHeaderCannotSteerReplay(t *testing.T) {
 	}
 }
 
-// A bypassing replay and an applying replay to the same target at the same
+// A bypassing replay and an applying replay to the same destination at the same
 // time must not share state, and a normal request after a bypass must still be
 // rewritten.
 func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
@@ -237,7 +237,7 @@ func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if seen["/conc-off"] != "" || seen["/conc-on"] != "applied" || seen["/after"] != "applied" {
-		t.Fatalf("target saw %v", seen)
+		t.Fatalf("destination saw %v", seen)
 	}
 }
 

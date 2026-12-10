@@ -358,7 +358,7 @@ type FindingDTO struct {
 	ID          string `json:"id"`
 	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
 	VulnClass   string `json:"vulnclass"`
-	Name        string `json:"name,omitempty"` // vulnerability name; the frontend falls back to displaying vulnclass when empty
+	Name        string `json:"name,omitempty"` // weakness name; the frontend falls back to displaying vulnclass when empty
 	Severity    string `json:"severity"`       // critical | high | medium | low
 	Status      string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
 	ReportState string `json:"report_state"`   // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict

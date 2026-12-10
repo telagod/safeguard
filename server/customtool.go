@@ -424,7 +424,7 @@ func unmaskToolExec(storedKind string, stored json.RawMessage, kind string, in j
 			return nil, fmt.Errorf("destination or recording proxy changed while a stored secret was kept: re-enter the masked header/proxy/body or clear it; stored secrets are not sent to a new destination")
 		}
 		// Clearing the configured proxy sends the request to the tool's fixed
-		// destination, not to a third party. Switching to another proxy does not
+		// target, not to a third party. Switching to another proxy does not
 		// have that guarantee.
 		if newProxy != "" && newProxy != oldProxy {
 			return nil, fmt.Errorf("proxy changed while a stored secret was kept: re-enter the masked header/body or clear it; stored secrets are not sent to a new proxy")
@@ -599,9 +599,9 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	if strings.TrimSpace(spec.Code) == "" {
 		return actool.Errorf("script code is empty"), nil
 	}
-	// The script's code can name a target (a URL or an IP literal in it); the hook
+	// The script's code can name a destination (a URL or an IP literal in it); the hook
 	// read only the call's parameters. The target gate reads the script here, as
-	// the command tool's rendered command is read, and refuses a target the task
+	// the command tool's rendered command is read, and refuses a destination the task
 	// has not approved before any of the script runs.
 	if res := intercept.GateRenderedCommand(ctx, key, spec.Code); res.Code != "" {
 		return actool.Errorf(guard.TargetBlockMessage(res)), nil
@@ -754,7 +754,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		if err := sbPolicy.CheckURL(ctx, rawURL); err != nil {
 			return actool.Errorf("sandbox http tool blocked: " + err.Error()), nil
 		}
-		// With the gate on, the tool's own proxy is a target too (below). It
+		// With the gate on, the tool's own proxy is a destination too (below). It
 		// must be in the egress scope first, so a proxy the sandbox would refuse
 		// at the dial opens no approval request. CheckURL reads the host and
 		// accepts web schemes only, so a socks5 proxy is checked as http.
@@ -778,7 +778,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// required mode). Gate off, it is not checked, like the tool URL itself,
 	// which may name a loopback or private address in that mode. In required
 	// mode too: the sandbox scope says where the panel may connect, not which
-	// targets the operator approved.
+	// endpoints the operator approved.
 	if proxy := toolProxy.own; proxy != "" {
 		// The proxy is a direct hop: SAFEGUARD dials it itself, so its pin binds
 		// the addresses the approval resolved, not the name alone.
@@ -823,7 +823,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		httpToolTransportHook()
 	}
 	if sbPolicy != nil {
-		// The gate is not read here: in a call with a target scope the tool's
+		// The gate is not read here: in a call with a destination scope the tool's
 		// own proxy is always dialled through the pinned dialer, which reads the
 		// gate at the dial and, with the gate off there, dials the address the
 		// sandbox allowed. A gate switched off now and back on before the
@@ -1007,7 +1007,7 @@ func sandboxRedirectCheck(policy func(context.Context) *sandbox.EgressPolicy, ch
 // resolved on every dial, like the redirect check, so a scope change while the
 // call is in flight is enforced on the next connection.
 //
-// proxyDial is set for the tool's own proxy in a call with a target scope,
+// proxyDial is set for the tool's own proxy in a call with a destination scope,
 // whatever the gate state when the transport is built
 // (intercept.PinnedDialerDirectAt): it opens each connection in place of tr's
 // dialer, given the proxy name and the address the sandbox dialer allowed. It

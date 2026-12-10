@@ -113,7 +113,7 @@ func TestSandboxHTTPToolRefusesRedirectOutOfScope(t *testing.T) {
 		t.Fatalf("in-scope server hits = %d, want 1", n)
 	}
 	if n := outsideHits.Load(); n != 0 {
-		t.Fatalf("out-of-scope redirect target received %d request(s)", n)
+		t.Fatalf("out-of-scope redirect destination received %d request(s)", n)
 	}
 }
 
@@ -133,7 +133,7 @@ func TestSandboxHTTPToolRefusesOutOfScopeProxy(t *testing.T) {
 		t.Fatalf("out-of-scope proxy received %d request(s)", n)
 	}
 	if n := targetHits.Load(); n != 0 {
-		t.Fatalf("target received %d request(s) around the proxy", n)
+		t.Fatalf("destination received %d request(s) around the proxy", n)
 	}
 }
 
@@ -237,7 +237,7 @@ func TestCustomHTTPToolNotResolvedForPlanner(t *testing.T) {
 }
 
 // End to end, as the worker gets it: the tool the worker resolves refuses a URL
-// outside the task scope under the sandbox, and the target is never reached.
+// outside the task scope under the sandbox, and the destination is never reached.
 func TestCustomHTTPToolWorkerSandboxRefusesOutOfScope(t *testing.T) {
 	pg := openToolsPG(t)
 	t.Setenv("AGENT_CORE_DISABLE_INTERACTIVE_SHELL", "1")

@@ -20,7 +20,7 @@ import {
   Settings2,
   ShieldAlert,
   Sparkles,
-  Target,
+  Destination,
   Terminal,
   Wrench,
 } from "lucide-react";
@@ -78,7 +78,7 @@ export const sidebarItems: NavGroup[] = [
     id: 2,
     label: t("Engagements"),
     items: [
-      { id: "tasks", title: t("Tasks"), url: "/function/tasks", icon: Target },
+      { id: "tasks", title: t("Tasks"), url: "/function/tasks", icon: Destination },
       { id: "findings", title: t("Findings"), url: "/function/findings", icon: Bug },
       { id: "assets", title: t("Assets"), url: "/function/assets", icon: Network },
       { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync },

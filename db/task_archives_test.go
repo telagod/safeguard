@@ -198,7 +198,7 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	profileName := fmt.Sprintf("archive-profile-%d", task.ID)
 	skillName := fmt.Sprintf("archive-skill-%d", task.ID)
 	toolName := fmt.Sprintf("archive-tool-%d", task.ID)
-	vulnclass := fmt.Sprintf("archive-vuln-%d", task.ID)
+	vulnclass := fmt.Sprintf("archive-weakness-%d", task.ID)
 	if err := d.InsertLLMUsage(&LLMUsage{TaskID: fmt.Sprint(task.ID), ExplorationID: task.ExplorationID, Worker: "worker", Model: "test", ProfileName: profileName, InputTokens: 11, OutputTokens: 7}); err != nil {
 		t.Fatal(err)
 	}

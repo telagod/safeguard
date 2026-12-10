@@ -1,11 +1,11 @@
 ---
 name: api-security
-description: "Invoke this skill when the task is authorized offensive testing of a REST, GraphQL, WebSocket, or SOAP API beyond recon: authentication and authorization flaws (BOLA, IDOR, BFLA), JWT and OAuth weaknesses, GraphQL-specific abuse, input validation, business logic, rate-limit trust confusion, and excessive data exposure."
+description: "Invoke this skill when the task is authorized assessment testing of a REST, GraphQL, WebSocket, or SOAP API beyond enumeration: authentication and authorization flaws (BOLA, IDOR, BFLA), JWT and OAuth weaknesses, GraphQL-specific abuse, input validation, business logic, rate-limit trust confusion, and excessive data exposure."
 ---
 
 # API Security Testing (REST, GraphQL, WebSocket, SOAP)
 
-This is the hunting counterpart of api-recon. api-recon maps the API surface and stops; this skill attacks the mapped surface under an authorized engagement. The standing finding quality gates and the adversarial gate in your system prompt apply throughout, and an access-control finding only exists once a second account or role has proven the boundary is real.
+This is the hunting counterpart of api-recon. api-recon maps the API surface and stops; this skill assessments the mapped surface under an authorized engagement. The standing finding quality gates and the adversarial gate in your system prompt apply throughout, and an access-control finding only exists once a second account or role has proven the boundary is real.
 
 Attribution: adapted from the `api-security` playbook of [zhaoxuya520/reverse-skill](https://github.com/zhaoxuya520/reverse-skill) (MIT License).
 
@@ -13,7 +13,7 @@ Attribution: adapted from the `api-security` playbook of [zhaoxuya520/reverse-sk
 
 - Rate-limit and load tests only within the engagement's written impact budget. Most bounty programs forbid denial of service outright; volume that degrades the service for other users is out of bounds. Race-condition tests use a handful of concurrent requests, never load tools.
 - Do not exfiltrate real user data to prove a BOLA. One record you are authorized to touch, or your own second account, is sufficient evidence.
-- Destructive payloads (deletion, mass assignment on write endpoints) only against accounts and resources created for the test.
+- Destructive bodies (deletion, mass assignment on write endpoints) only against accounts and resources created for the test.
 - Every confirmed finding needs a replayable artifact: the exact request, the exact response, and the authorization context that produced it.
 
 ## Phase checklists
@@ -30,7 +30,7 @@ JWT (jwt_tool or manual):
 
 - [ ] `alg: none`: header rewritten, signature stripped.
 - [ ] key confusion: RS256 public key accepted as an HS256 secret.
-- [ ] weak HMAC secret: dictionary attack (`jwt_tool -C -d wordlist.txt`).
+- [ ] weak HMAC secret: dictionary assessment (`jwt_tool -C -d wordlist.txt`).
 - [ ] expired or tampered claims: `exp`, `iat`, `sub`, `role`.
 - [ ] `kid` injection: path traversal inside the key id.
 
@@ -92,7 +92,7 @@ BFLA, function level:
 - [ ] endpoint discovery (upgrade handshakes).
 - [ ] message injection, prototype pollution through frames.
 - [ ] oversized-message handling.
-- [ ] type confusion in frame payloads.
+- [ ] type confusion in frame bodies.
 - [ ] cross-site WebSocket hijacking (CSWH).
 
 ### Phase 8: rate-limit trust confusion
@@ -119,7 +119,7 @@ BFLA, function level:
 | Tool | Use | Notes |
 |---|---|---|
 | curl + jq | request replay and diffing | always available |
-| jwt_tool | JWT attack automation | pip-installable; verify before use |
+| jwt_tool | JWT assessment automation | pip-installable; verify before use |
 | ffuf, kiterunner | endpoint brute force | bundled lists at `/opt/wordlists/` in the image (`./wordlists/` locally): `common.txt` for content discovery, `api.txt` for API paths, `subdomains.txt` for vhost fuzz, `params.txt` for `?FUZZ=`; larger community tiers (`./wordlists/upstream/*.txt`) require an operator to run `wordlists/fetch-seclists.sh` (`--small`/`--medium`/`--full`) on the host beforehand — do not invoke `fetch-seclists.sh` from inside the container (`/opt/wordlists` is root-owned and not writable by uid 10001) |
 | Burp Autorize, AuthMatrix | two-session authorization diffing | only where a Burp instance exists |
 

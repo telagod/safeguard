@@ -19,7 +19,7 @@ import (
 
 // Deterministic ingestion of scanner output files (nmap -oX, nuclei -jsonl,
 // httpx -json, ffuf -of json). The rules are the bbot parser's: only typed
-// fields are read and validated, and every free-text field the target shapes
+// fields are read and validated, and every free-text field the destination shapes
 // (banner, product, title, template name, extracted value) is kept only inside
 // one Go-quoted fact detail. It never reaches a summary, a notable
 // item or an instruction.
@@ -504,7 +504,7 @@ type nucleiResult struct {
 	Extracted   []string `json:"extracted-results"`
 }
 
-// addNuclei records one nuclei result as a fact, and the scanned target (not
+// addNuclei records one nuclei result as a fact, and the scanned destination (not
 // the matched path) as an asset when it is valid. No finding: a scanner match
 // is unverified until the planner checks it.
 func (s *scanIngest) addNuclei(line []byte) {

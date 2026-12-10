@@ -66,12 +66,12 @@ func targetTestDB(t *testing.T) *db.DB {
 	return d
 }
 
-// taskScope creates a task and returns its target scope on ic, with the gate
+// taskScope creates a task and returns its destination scope on ic, with the gate
 // on and the given wait bound.
 func taskScope(t *testing.T, d *db.DB, ic *Interceptor, wait time.Duration) TargetScope {
 	t.Helper()
 	gateOn := true
-	task, err := d.CreateTaskWithOptions("target requests", "request, wait, decide", db.TaskCreateOptions{TargetGate: &gateOn})
+	task, err := d.CreateTaskWithOptions("destination requests", "request, wait, decide", db.TaskCreateOptions{TargetGate: &gateOn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// openRows returns the ids of the open target requests of scope, oldest first.
+// openRows returns the ids of the open destination requests of scope, oldest first.
 func openRows(t *testing.T, d *db.DB, scope TargetScope) []int64 {
 	t.Helper()
 	rows, err := d.Query(`SELECT id FROM intercept_pending
@@ -180,12 +180,12 @@ WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2 AND target_key 
 	return n
 }
 
-// onlyTargetRow returns the id of the scope's only target request, regardless
+// onlyTargetRow returns the id of the scope's only destination request, regardless
 // of whether it is still pending or has already been decided.
 func onlyTargetRow(t *testing.T, d *db.DB, scope TargetScope) int64 {
 	t.Helper()
 	if n := allRows(t, d, scope); n != 1 {
-		t.Fatalf("%d target request rows, want one", n)
+		t.Fatalf("%d destination request rows, want one", n)
 	}
 	var id int64
 	if err := d.QueryRow(`SELECT id FROM intercept_pending
@@ -207,7 +207,7 @@ func waiters(ic *Interceptor, id int64) int {
 func oneOpenRow(t *testing.T, d *db.DB, scope TargetScope) int64 {
 	t.Helper()
 	var ids []int64
-	eventually(t, "one open target request", func() bool {
+	eventually(t, "one open destination request", func() bool {
 		ids = openRows(t, d, scope)
 		return len(ids) == 1
 	})
@@ -354,7 +354,7 @@ func TestWaitBoundReturnsPendingCode(t *testing.T) {
 
 func askRule(t *testing.T, d *db.DB, timeoutEnabled bool, seconds int, action string) Decision {
 	t.Helper()
-	rule, err := d.CreateInterceptRule(fmt.Sprintf("target merge %d", time.Now().UnixNano()), "tool_name", "string",
+	rule, err := d.CreateInterceptRule(fmt.Sprintf("destination merge %d", time.Now().UnixNano()), "tool_name", "string",
 		"NoSuchToolForTargetMerge", "ask", "", 0, false, timeoutEnabled, seconds, action)
 	if err != nil {
 		t.Fatal(err)
@@ -377,7 +377,7 @@ func TestMergedRequestSettledWhenCreatorLeaves(t *testing.T) {
 	detail, err := d.GetInterceptDetail(id)
 	if err != nil || detail == nil || detail.RuleID == nil || *detail.RuleID != ask.RuleID || detail.DecisionSource != "target" ||
 		detail.Audit == nil || !detail.Audit.MergedAsk || detail.Audit.RuleName != ask.RuleName || len(detail.Audit.Targets) != 1 {
-		t.Fatalf("merged row = %+v, %v; want the rule and the target on one row", detail, err)
+		t.Fatalf("merged row = %+v, %v; want the rule and the destination on one row", detail, err)
 	}
 	if !strings.Contains(detail.Reason, "rule requires approval") || !strings.Contains(detail.Reason, "app.example.com:443") ||
 		!strings.Contains(detail.Reason, "203.0.113.7") || !strings.Contains(detail.Reason, "Approving pins these addresses for task "+scope.TaskID+" until revoked.") {
@@ -410,11 +410,11 @@ func TestTargetGateSwitchOffReleasesPlainRequest(t *testing.T) {
 		target("a.example.com", 443, "203.0.113.1"),
 		target("b.example.com", 443, "203.0.113.2"))
 	var ids []int64
-	eventually(t, "both target requests", func() bool {
+	eventually(t, "both destination requests", func() bool {
 		ids = openRows(t, d, scope)
 		return len(ids) == 2
 	})
-	eventually(t, "the first target wait", func() bool { return waiters(ic, ids[0]) == 1 })
+	eventually(t, "the first destination wait", func() bool { return waiters(ic, ids[0]) == 1 })
 
 	enabled.Store(false)
 	if res := promptResult(t, call); res.Code != "" {
@@ -425,7 +425,7 @@ func TestTargetGateSwitchOffReleasesPlainRequest(t *testing.T) {
 		if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" ||
 			row.Audit == nil || row.Audit.EffectiveAction != "deny" || row.Audit.ExecutionStatus != "not_executed" ||
 			row.Audit.DecisionReason != "the target gate was switched off while the call waited; nothing was pinned" {
-			t.Fatalf("closed target row %d = %+v, %v", id, row, err)
+			t.Fatalf("closed destination row %d = %+v, %v", id, row, err)
 		}
 		if err := ic.Decide(id, true, "SAFEGUARD", "198.51.100.9"); !errors.Is(err, ErrAlreadyDecided) {
 			t.Fatalf("late approval of %d = %v, want ErrAlreadyDecided", id, err)
@@ -449,7 +449,7 @@ func TestDecideLateApprovalUsesGateOffRelease(t *testing.T) {
 	scope.Enabled = enabled.Load
 	call := request(context.Background(), ic, scope, nil, target("late-click.example.com", 443, "203.0.113.79"))
 	id := oneOpenRow(t, d, scope)
-	eventually(t, "the target waiter", func() bool { return waiters(ic, id) == 1 })
+	eventually(t, "the destination waiter", func() bool { return waiters(ic, id) == 1 })
 	probe := ic.pending.add(id)
 	defer ic.pending.remove(id, probe)
 
@@ -501,7 +501,7 @@ func TestTargetGateSwitchOffClosesMergedRequest(t *testing.T) {
 	ask := askRule(t, d, false, 0, "deny")
 	call := request(context.Background(), ic, scope, &ask, target("app.example.com", 443, "203.0.113.7"))
 	id := oneOpenRow(t, d, scope)
-	eventually(t, "the merged target wait", func() bool { return waiters(ic, id) == 1 })
+	eventually(t, "the merged destination wait", func() bool { return waiters(ic, id) == 1 })
 
 	enabled.Store(false)
 	res := promptResult(t, call)
@@ -571,7 +571,7 @@ func TestTargetGateSwitchedOffWhileOpeningClosesRows(t *testing.T) {
 	}
 	rows.Close()
 	if len(ids) != 1 {
-		t.Fatalf("target rows = %v, want the one the call opened", ids)
+		t.Fatalf("destination rows = %v, want the one the call opened", ids)
 	}
 	row, err := d.GetInterceptDetail(ids[0])
 	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" {
@@ -646,7 +646,7 @@ func TestHumanTargetApprovalWinsGateSwitchOff(t *testing.T) {
 	scope.Enabled = enabled.Load
 	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))
 	id := oneOpenRow(t, d, scope)
-	eventually(t, "the target call to wait", func() bool { return waiters(ic, id) == 1 })
+	eventually(t, "the destination call to wait", func() bool { return waiters(ic, id) == 1 })
 
 	if err := ic.Decide(id, true, "SAFEGUARD", "198.51.100.9"); err != nil {
 		t.Fatal(err)
@@ -666,7 +666,7 @@ func TestHumanTargetApprovalWinsGateSwitchOff(t *testing.T) {
 		t.Fatalf("human-approved row after gate switch-off = %+v, %v", row, err)
 	}
 	if got := pins(t, d, scope); len(got) != 1 || got[0].Host != "app.example.com" {
-		t.Fatalf("pins after the human approval = %+v, want the approved target", got)
+		t.Fatalf("pins after the human approval = %+v, want the approved destination", got)
 	}
 }
 
@@ -676,9 +676,9 @@ func TestCloseTargetRequestsWakesWaiter(t *testing.T) {
 	scope := taskScope(t, d, ic, 30*time.Second)
 	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))
 	id := oneOpenRow(t, d, scope)
-	eventually(t, "the target wait", func() bool { return waiters(ic, id) == 1 })
+	eventually(t, "the destination wait", func() bool { return waiters(ic, id) == 1 })
 
-	if err := ic.CloseTargetRequests(scope.dbRef(t), "target requests closed by test"); err != nil {
+	if err := ic.CloseTargetRequests(scope.dbRef(t), "destination requests closed by test"); err != nil {
 		t.Fatal(err)
 	}
 	if res := promptResult(t, call); res.Code != TargetDenied || res.PendingID != id {
@@ -693,7 +693,7 @@ func TestCloseTargetRequestsGateOffReasonBeatsLaggingFlag(t *testing.T) {
 	scope.Enabled = func() bool { return true }
 	call := request(context.Background(), ic, scope, nil, target("lagging-flag.example.com", 443, "203.0.113.8"))
 	id := oneOpenRow(t, d, scope)
-	eventually(t, "the target wait", func() bool { return waiters(ic, id) == 1 })
+	eventually(t, "the destination wait", func() bool { return waiters(ic, id) == 1 })
 
 	if err := ic.CloseTargetRequests(scope.dbRef(t), db.TargetGateDisabledReason); err != nil {
 		t.Fatal(err)
@@ -821,7 +821,7 @@ func TestAttachedWaiterRequeuesAfterMergedDenial(t *testing.T) {
 			})
 			plain, err := d.GetInterceptDetail(retry)
 			if err != nil || plain == nil || plain.RuleID != nil || plain.Audit.MergedAsk {
-				t.Fatalf("retry row = %+v, %v; want a plain target request", plain, err)
+				t.Fatalf("retry row = %+v, %v; want a plain destination request", plain, err)
 			}
 			stillWaiting(t, attached)
 			if err := ic.Decide(retry, approveRetry, "SAFEGUARD", ""); err != nil {
@@ -847,7 +847,7 @@ func TestAttachedWaiterRequeuesAfterMergedDenial(t *testing.T) {
 func TestWaiterStopsWhenRowDeleted(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
-	conv, err := d.CreateConversation("assistant", fmt.Sprintf("target wait %d", time.Now().UnixNano()), nil)
+	conv, err := d.CreateConversation("assistant", fmt.Sprintf("destination wait %d", time.Now().UnixNano()), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -873,7 +873,7 @@ func TestWaiterStopsWhenRowDeleted(t *testing.T) {
 }
 
 // Every human decision records who took it and from where: on the pin and in
-// the audit of a target row, in the audit of a classic ask. decided_by on the
+// the audit of a destination row, in the audit of a classic ask. decided_by on the
 // row stays the actor class.
 func TestDecideRecordsApproverAndAddress(t *testing.T) {
 	d := targetTestDB(t)
@@ -893,7 +893,7 @@ func TestDecideRecordsApproverAndAddress(t *testing.T) {
 	}
 	row, err := d.GetInterceptDetail(id)
 	if err != nil || row == nil || row.DecidedBy != "human" || row.Audit.Approver != "SAFEGUARD" || row.Audit.ApproverAddr != "198.51.100.9" {
-		t.Fatalf("target row = %+v, %v", row, err)
+		t.Fatalf("destination row = %+v, %v", row, err)
 	}
 
 	// A classic ask goes through the same Decide and records the same.
@@ -1030,7 +1030,7 @@ func TestNewIPRequestShowsOldAndNewAddresses(t *testing.T) {
 		t.Fatalf("new_ip request = %+v, %v; want the old version, the pinned and the new addresses", row, err)
 	}
 	if got := row.Audit.Targets[0]; got.Reason != "new_ip" || got.PinID != v1.ID || got.PinVersion != 1 || !slices.Equal(got.PinnedIPs, []string{"203.0.113.7"}) {
-		t.Fatalf("recorded target = %+v", got)
+		t.Fatalf("recorded destination = %+v", got)
 	}
 	if err := ic.Decide(id, true, "SAFEGUARD", ""); err != nil {
 		t.Fatal(err)
@@ -1074,7 +1074,7 @@ func TestSeveralTargetsNeedEveryApproval(t *testing.T) {
 	}
 	res := result(t, call)
 	if res.Code != TargetDenied || res.Host != "b.example.com" || !res.AskMerged {
-		t.Fatalf("call with one target denied: %+v, want %s on b.example.com", res, TargetDenied)
+		t.Fatalf("call with one destination denied: %+v, want %s on b.example.com", res, TargetDenied)
 	}
 	if got := pins(t, d, scope); len(got) != 1 || got[0].Host != "a.example.com" {
 		t.Fatalf("pins = %+v, want only the approved host", got)

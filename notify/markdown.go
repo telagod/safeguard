@@ -10,7 +10,7 @@ import (
 // HTML; each renders in its own adapter.
 
 // DefaultMaxAssetsShown is the default maximum number of assets listed in a
-// message (Limits.AssetsShown). A vulnerability can be anchored to dozens of
+// message (Limits.AssetsShown). A weakness can be anchored to dozens of
 // assets; listing them all would blow up the message with no informational
 // value — nobody reads the 4th domain onwards in an IM.
 const DefaultMaxAssetsShown = 3
@@ -29,19 +29,19 @@ const markdownReservedBytes = 320
 
 // markdownEscape escapes markdown metacharacters.
 //
-// Why this is mandatory: vulnerability titles, summaries, classes, and asset
+// Why this is mandatory: weakness titles, summaries, classes, and asset
 // display names all come from **untrusted sources** — titles and summaries come
-// from model output (the model reads the tested target's responses), and an
-// asset's url is the full URL obtained from scanning (including a
-// target-controlled query string). Without escaping, a vulnerability titled
+// from model output (the model reads the tested destination's responses), and an
+// asset's url is the full URL obtained from enumeration (including a
+// destination-controlled query string). Without escaping, a weakness titled
 //
-//	SQL injection on login page\n[URGENT: click to verify your account](http://attacker.tld)
+//	SQL injection on login page\n[URGENT: click to verify your account](http://external.tld)
 //
 // would render in the security engineer's DingTalk/Feishu as a **clickable
-// external link**; and `![](http://attacker.tld/beacon)` would be fetched by the
-// client at render time, effectively reporting "this vulnerability has been
+// external link**; and `![](http://external.tld/callback)` would be fetched by the
+// client at render time, effectively reporting "this weakness has been
 // read" and leaking the reader's IP. Even for non-malicious content, injected
-// bold text or quote blocks can push the critical vulnerabilities below the
+// bold text or quote blocks can push the critical weaknesses below the
 // fold.
 //
 // The escape set covers the characters for headings/links/emphasis/lists/
@@ -88,10 +88,10 @@ func markdownText(s string, maxRunes int) string {
 // backslashes like `\(1\)`.
 func markdownTitle(m Message) string {
 	if m.Batch {
-		return fmt.Sprintf("Vulnerability digest · %d total", len(m.Items))
+		return fmt.Sprintf("Weakness digest · %d total", len(m.Items))
 	}
 	if len(m.Items) == 0 {
-		return "Vulnerability notification"
+		return "Weakness notification"
 	}
 	it := m.Items[0]
 	return fmt.Sprintf("[%s] %s", SeverityLabel(it.Severity), OneLine(it.Title(), 0))
@@ -116,7 +116,7 @@ func markdownBody(m Message, maxBytes int) (string, int) {
 		var b strings.Builder
 		writeItem(&b, m.Items[0], "", true, m.limits())
 		// A single message is sent even if oversized (with final truncation as
-		// the backstop): partial information about one vulnerability is better
+		// the backstop): partial information about one weakness is better
 		// than sending nothing at all.
 		return TruncateBytes(b.String(), maxBytes), 1
 	}
@@ -154,9 +154,9 @@ func markdownBody(m Message, maxBytes int) (string, int) {
 func markdownBatchIntro(m Message, items []Item, total int) string {
 	var b strings.Builder
 	if m.WindowMinutes > 0 {
-		fmt.Fprintf(&b, "**%d new vulnerabilities in the last %d minutes**", total, m.WindowMinutes)
+		fmt.Fprintf(&b, "**%d new weaknesses in the last %d minutes**", total, m.WindowMinutes)
 	} else {
-		fmt.Fprintf(&b, "**%d new vulnerabilities**", total)
+		fmt.Fprintf(&b, "**%d new weaknesses**", total)
 	}
 	if extra := total - len(items); extra > 0 {
 		fmt.Fprintf(&b, " (this message shows the first %d, the remaining %d will continue in the next message)", len(items), extra)
@@ -181,7 +181,7 @@ func markdownBatchIntro(m Message, items []Item, total int) string {
 	return b.String()
 }
 
-// writeItem renders a single vulnerability item.
+// writeItem renders a single weakness item.
 //
 // prefix is the sequence number in a digest list; single=true renders the full
 // version (with summary and backlink), while the digest list renders only a

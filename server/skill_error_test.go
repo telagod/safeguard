@@ -29,7 +29,7 @@ func TestSkillEndpointsHideDriverErrors(t *testing.T) {
 	}{
 		{
 			name: "usage",
-			req:  skillErrReq(http.MethodGet, "/api/skills/recon/usage", "name", "recon", ""),
+			req:  skillErrReq(http.MethodGet, "/api/skills/enumeration/usage", "name", "enumeration", ""),
 			h:    s.fsSkillUsage,
 			want: "failed to load skill usage",
 		},
@@ -41,13 +41,13 @@ func TestSkillEndpointsHideDriverErrors(t *testing.T) {
 		},
 		{
 			name: "visibility",
-			req:  skillErrReq(http.MethodGet, "/api/visibility/skill/recon", "name", "recon", ""),
+			req:  skillErrReq(http.MethodGet, "/api/visibility/skill/enumeration", "name", "enumeration", ""),
 			h:    s.pgSkillVisibility,
 			want: "failed to load skill visibility",
 		},
 		{
 			name: "toggle",
-			req:  skillErrReq(http.MethodPost, "/api/visibility/skill/toggle", "", "", `{"agent_id":"1","skill_name":"recon","visible":true}`),
+			req:  skillErrReq(http.MethodPost, "/api/visibility/skill/toggle", "", "", `{"agent_id":"1","skill_name":"enumeration","visible":true}`),
 			h:    s.pgToggleSkillVisibility,
 			want: "failed to update skill visibility",
 		},

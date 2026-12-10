@@ -16,12 +16,12 @@ var errPathEscape = errors.New("invalid path")
 // relative path inside a root directory.
 type confinedPath struct {
 	realRoot  string // canonical root directory after symlink evaluation
-	realPath  string // resolved target path (deepest existing ancestor resolved + non-existent remainder)
+	realPath  string // resolved destination path (deepest existing ancestor resolved + non-existent remainder)
 	entryPath string // resolved parent + final segment (differs from realPath when final segment is a symlink)
-	exists    bool   // whether the target itself exists on disk (and, if a symlink, its target exists)
+	exists    bool   // whether the destination itself exists on disk (and, if a symlink, its destination exists)
 }
 
-// isWithinRoot reports whether target is equal to or strictly beneath realRoot.
+// isWithinRoot reports whether destination is equal to or strictly beneath realRoot.
 // Both paths must be cleaned and canonicalized in the same coordinate space.
 func isWithinRoot(realRoot, target string) bool {
 	realRoot = filepath.Clean(realRoot)
@@ -102,8 +102,8 @@ func isNotDirErr(err error) bool {
 // ancestor is resolved via Lstat + EvalSymlinks, then the remaining non-existent
 // components are re-joined and checked against realRoot.
 //
-// Broken symlinks, symlink loops, ".." segments, and any symlink whose target
-// escapes root return errPathEscape. Symlinks whose resolved target stays inside
+// Broken symlinks, symlink loops, ".." segments, and any symlink whose destination
+// escapes root return errPathEscape. Symlinks whose resolved destination stays inside
 // root are permitted.
 func resolveWithinRoot(root, rel string, trimLeadingSlash bool) (confinedPath, error) {
 	realRoot, err := resolveRealRoot(root)
@@ -220,7 +220,7 @@ func resolveSkillFile(skillDir, name, relFile string) (skillExists bool, cp conf
 }
 
 // loadSkillsConfined loads skills from dir using skill.LoadDir while refusing
-// to follow symlinks whose real target leaves dir (or leaves its skill
+// to follow symlinks whose real destination leaves dir (or leaves its skill
 // subdirectory for <dir>/<name>/SKILL.md).
 func loadSkillsConfined(dir string) (*skill.Registry, error) {
 	realRoot, err := resolveRealRoot(dir)

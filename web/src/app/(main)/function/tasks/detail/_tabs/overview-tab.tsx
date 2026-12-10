@@ -405,7 +405,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardContent>
       </Card>
       {/* Goal management: view/add/edit/delete this task's exploration goals. Adds and edits notify the planner and revive the task;
-          deletes only notify the planner (no revival). A goal = a final deliverable/verifiable outcome, not an attack step or recon action. */}
+          deletes only notify the planner (no revival). A goal = a final deliverable/verifiable outcome, not an assessment step or enumeration action. */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
@@ -432,7 +432,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             />
             <Input
               className="h-7 w-32 text-sm"
-              placeholder={t("Vulnerability class (optional)")}
+              placeholder={t("Weakness class (optional)")}
               value={goalVuln}
               onChange={(e) => dispatch({ type: "goalFormChanged", patch: { vulnclass: e.target.value } })}
               onKeyDown={(e) => {
@@ -464,7 +464,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     />
                     <Input
                       className="h-7 w-32 text-sm"
-                      placeholder={t("Vulnerability class (optional)")}
+                      placeholder={t("Weakness class (optional)")}
                       value={editVuln}
                       onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { vulnclass: e.target.value } })}
                       onKeyDown={(e) => {
@@ -970,7 +970,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           <CardContent className="grid grid-cols-2 gap-3 text-sm">
             <div>
               <div className="text-2xl font-semibold tabular-nums text-red-600">{taskFindings.length}</div>
-              <div className="text-xs text-muted-foreground">{t("Confirmed vulnerabilities")}</div>
+              <div className="text-xs text-muted-foreground">{t("Confirmed weaknesses")}</div>
             </div>
             <div>
               <div className="text-2xl font-semibold tabular-nums text-blue-600">{running.length}</div>
@@ -1372,7 +1372,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {/* Target gate: the switch that decides whether the block rules below are matched against outbound
-            network targets at all. It is editable mid-run; the next tool call reads the new value. */}
+            network endpoints at all. It is editable mid-run; the next tool call reads the new value. */}
         <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
           <Switch
             id={`task-target-gate-${taskId}`}
@@ -1382,7 +1382,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             onCheckedChange={(checked) => void toggleTargetGate(checked)}
           />
           <label htmlFor={`task-target-gate-${taskId}`} className="cursor-pointer font-medium">
-            {t("Target gate (approve outbound network targets)")}
+            {t("Target gate (approve outbound network endpoints)")}
           </label>
           <span
             id={`task-target-gate-note-${taskId}`}
@@ -1398,11 +1398,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                 : t("Reading the gate state…")
               : targetGate
                 ? t(
-                    "On: a block rule stops the call before it runs. A target that no approval pin covers waits about five minutes for your decision, then the call is refused.",
+                    "On: a block rule stops the call before it runs. A destination that no approval pin covers waits about five minutes for your decision, then the call is refused.",
                   )
                 : blockRuleCount > 0
                   ? t(
-                      "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network targets. Turn the gate on to enforce them.",
+                      "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network endpoints. Turn the gate on to enforce them.",
                     )
                   : t("Off: outbound connections are not checked against these rules.")}
           </span>
@@ -1420,7 +1420,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
         </div>
         <p className="text-muted-foreground text-xs">
           {t(
-            "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.",
+            "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every destination until an approval pins it.",
           )}
         </p>
         {/* Add form */}

@@ -67,7 +67,7 @@ export function LinkTrafficDialog({
         trafficIds.map((traffic_id) => ({ traffic_id })),
       );
       toast.success(
-        t("Linked {count} traffic records to vulnerability #{id}", {
+        t("Linked {count} traffic records to weakness #{id}", {
           count: trafficIds.length,
           id: selected.finding_id,
         }),
@@ -89,19 +89,19 @@ export function LinkTrafficDialog({
     >
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{t("Link to vulnerability")}</DialogTitle>
+          <DialogTitle>{t("Link to weakness")}</DialogTitle>
           <DialogDescription>
-            {t("Save the {count} selected traffic records as evidence of an existing vulnerability.", {
+            {t("Save the {count} selected traffic records as evidence of an existing weakness.", {
               count: trafficIds.length,
             })}
           </DialogDescription>
         </DialogHeader>
         <FieldGroup>
           <Field>
-            <FieldLabel htmlFor="link-finding-query">{t("Find vulnerability")}</FieldLabel>
+            <FieldLabel htmlFor="link-finding-query">{t("Find weakness")}</FieldLabel>
             <Input
               id="link-finding-query"
-              placeholder={t("Name / summary / vulnerability class")}
+              placeholder={t("Name / summary / weakness class")}
               value={query}
               onChange={(e) => dispatch({ type: "queryChanged", query: e.target.value })}
             />
@@ -132,7 +132,7 @@ export function LinkTrafficDialog({
           ))}
           {!items.length ? (
             <p className="py-6 text-center text-sm text-muted-foreground">
-              {loading ? t("Loading…") : t("No matching vulnerabilities; register one first")}
+              {loading ? t("Loading…") : t("No matching weaknesses; register one first")}
             </p>
           ) : null}
         </div>
@@ -158,7 +158,7 @@ export function LinkTrafficDialog({
         <p className="text-sm">
           {selected
             ? t("Selected: #{id} {name}", { id: selected.finding_id ?? "", name: selected.name || selected.vulnclass })
-            : t("Select a vulnerability")}
+            : t("Select a weakness")}
         </p>
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>

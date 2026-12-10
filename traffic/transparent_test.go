@@ -385,12 +385,12 @@ func TestTransparentTCPDeniedTargetAndGovernorRefusedBeforeDial(t *testing.T) {
 		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
 		buf := make([]byte, 1)
 		if _, rerr := c.Read(buf); rerr == nil {
-			t.Fatal("expected blocked target connection to close immediately")
+			t.Fatal("expected blocked destination connection to close immediately")
 		}
 		_ = c.Close()
 
 		if accepted.Load() != 0 {
-			t.Fatalf("target accepted %d connections despite target gate refusal, want 0", accepted.Load())
+			t.Fatalf("destination accepted %d connections despite target gate refusal, want 0", accepted.Load())
 		}
 		n, err := tr.CountRawTCPStreams("")
 		if err != nil || n != 0 {

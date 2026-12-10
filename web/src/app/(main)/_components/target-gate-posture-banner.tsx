@@ -60,9 +60,9 @@ export function TargetGatePostureBanner() {
     >
       <span>
         {posture.kind === "unavailable"
-          ? t("Target-gate status is unavailable. Check task settings before proceeding.")
+          ? t("Destination-gate status is unavailable. Check task settings before proceeding.")
           : t(
-              "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.",
+              "Destination approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.",
               {
                 count: posture.ungated,
                 optOut: posture.optedOut,

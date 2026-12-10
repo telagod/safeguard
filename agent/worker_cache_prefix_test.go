@@ -74,7 +74,7 @@ func TestAssembleWorkerSystemFlagOffAndOnByteExact(t *testing.T) {
 				dynamicTail += "\n\n## Prior evidence\n- lesson A"
 				dynamicTail += "\n\n[Constraints]\n- do not touch prod"
 				dynamicTail += renderIntentTask(&db.Node{ID: 7, Payload: json.RawMessage(`{"summary":"` + intentSummary + `"}`)})
-				dynamicTail += "\n\nThe target assets corresponding to this intent's asset_ids:\n[{\"domain\":\"" + assetDomain + "\"}]"
+				dynamicTail += "\n\nThe destination assets corresponding to this intent's asset_ids:\n[{\"domain\":\"" + assetDomain + "\"}]"
 				dynamicTail += "\n\nStart executing the intent above: do only it, produce only facts, assets, findings, stop when done."
 				return staticPart, dynamicTail
 			}
@@ -257,10 +257,10 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 				t.Errorf("%s static segment unexpectedly contains %q", pair.name, needle)
 			}
 		}
-		// Intent assets moved to the framed launch user message (#124 P4.3) so target-controlled
+		// Intent assets moved to the framed launch user message (#124 P4.3) so destination-controlled
 		// fields never appear unframed in the worker system prompt.
 		if strings.Contains(pair.req.System[0], pair.domain) || strings.Contains(pair.req.System[1], pair.domain) {
-			t.Errorf("%s system prompt unexpectedly contains target asset domain %q", pair.name, pair.domain)
+			t.Errorf("%s system prompt unexpectedly contains destination asset domain %q", pair.name, pair.domain)
 		}
 		rawMsgs, _ := json.Marshal(pair.req.Messages)
 		userMsg := string(rawMsgs)

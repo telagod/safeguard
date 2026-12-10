@@ -21,7 +21,7 @@ import (
 // is ungated, and a hook that cannot see the scope cannot decide.
 
 // recordingHooks blocks every tool call (so nothing executes) and records the
-// tool name and the target scope carried by the hook's context.
+// tool name and the destination scope carried by the hook's context.
 type recordingHooks struct {
 	mu    sync.Mutex
 	calls []recordedHookCall

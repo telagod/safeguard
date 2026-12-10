@@ -13,7 +13,7 @@ test("pathExpanded opens the skill and every folder on the path, keeping others"
   assert.equal(skillsPageReducer(s, { type: "pathExpanded", skill: "sk", dirPath: "a" }), s);
 });
 
-test("inlineCreateStarted expands the target folder and resets the name", () => {
+test("inlineCreateStarted expands the destination folder and resets the name", () => {
   const s = reduce([
     { type: "inlineCreateNameChanged", name: "old" },
     { type: "inlineCreateStarted", skill: "sk", inDir: "scripts", kind: "file" },

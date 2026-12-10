@@ -130,7 +130,7 @@ func (l *EgressLogger) Log(e EgressLogEntry) {
 // EgressPolicy enforces per-task domain/CIDR allowlists with DNS pinning.
 
 // egressScopeHint makes sandbox egress denials non-silent regarding target-gate approvals.
-const egressScopeHint = " (approve target in Task Scope; target-gate approval only clears the tool gate and does not widen worker egress)"
+const egressScopeHint = " (approve destination in Task Scope; target-gate approval only clears the tool gate and does not widen worker egress)"
 
 type EgressPolicy struct {
 	TaskID   string

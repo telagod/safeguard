@@ -1,7 +1,7 @@
 // Helpers for the Traffic > Hooks panel (P4.2 PR2):
 // - Parse raw recorded HTTP responses and turn a recorded exchange into dry-run I/O
 // - Parse/format header maps, header matchers, and CSV lists
-// - Decode trace line After payloads and detect HMAC-masked fields
+// - Decode trace line After bodies and detect HMAC-masked fields
 
 import { parseRawRequest } from "./replay";
 import type { TamperDryRunIO, TamperHookHeaderMatcher, TamperHookMatchers, TamperTraceLine } from "./types";
@@ -93,12 +93,12 @@ export function exchangeDetailToDryRunIO(
 
   let url = fallbackUrl?.trim() || "";
   if (!url) {
-    const target = req.target || "/";
-    if (/^https?:\/\//i.test(target)) {
-      url = target;
+    const destination = req.target || "/";
+    if (/^https?:\/\//i.test(destination)) {
+      url = destination;
     } else {
       const host = hostHeader || "example.test";
-      const path = target.startsWith("/") ? target : `/${target}`;
+      const path = destination.startsWith("/") ? target : `/${destination}`;
       url = `https://${host}${path}`;
     }
   }

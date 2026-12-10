@@ -147,7 +147,7 @@ func newRuntimeScriptFixture(t *testing.T) (*companyEgressFixture, context.Conte
 	f := newCompanyEgressFixture(t)
 	disableRuntimeGlobalRules(t, f.pg)
 	on := true
-	task, err := f.pg.CreateTaskWithOptions("runtime target gates", "test", db.TaskCreateOptions{TargetGate: &on})
+	task, err := f.pg.CreateTaskWithOptions("runtime destination gates", "test", db.TaskCreateOptions{TargetGate: &on})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,7 @@ func (g *gateFixture) ctx() context.Context {
 }
 
 // With the gate off, or without a scope (the operator's test endpoint), the
-// rendered target is not even parsed: nothing is read, resolved or logged, and
+// rendered destination is not even parsed: nothing is read, resolved or logged, and
 // a URL the gate could not read passes too, as it did before the gate.
 func TestRenderedGateOffTouchesNothing(t *testing.T) {
 	g := newGate(t)
@@ -44,7 +44,7 @@ func TestRenderedGateOffTouchesNothing(t *testing.T) {
 	}
 }
 
-// The target of a rendered URL is read as net/http dials it: the host of the
+// The destination of a rendered URL is read as net/http dials it: the host of the
 // parsed URL, the explicit port, else the default of the scheme.
 func TestRenderedURLTarget(t *testing.T) {
 	for _, c := range []struct {
@@ -74,12 +74,12 @@ func TestRenderedURLTarget(t *testing.T) {
 		"http://app.example.com:99999/x", // no valid port
 	} {
 		if got, err := urlTarget(raw); err == nil {
-			t.Errorf("%q: %+v, want no target", raw, got)
+			t.Errorf("%q: %+v, want no destination", raw, got)
 		}
 	}
 }
 
-// A rendered URL whose target cannot be read is blocked: no lookup, no
+// A rendered URL whose destination cannot be read is blocked: no lookup, no
 // request, one decided row that records the URL.
 func TestRenderedURLWithoutTargetFailsClosed(t *testing.T) {
 	g := newGate(t)
@@ -116,14 +116,14 @@ func TestRenderedGateWithoutInterceptorFailsClosed(t *testing.T) {
 			t.Errorf("%s: %+v, want %s", name, res, TargetGateUnavailable)
 		}
 	}
-	// A command that names no target needs no gate.
+	// A command that names no destination needs no gate.
 	if res := GateRenderedCommand(ctx, "probe", "ls -la"); res != (TargetResult{}) {
 		t.Errorf("no target: %+v, want nothing", res)
 	}
 }
 
-// The rendered target goes through the same decision as a target at the hook:
-// block rules, resolution, pins. A pinned target passes, a blocked one is
+// The rendered destination goes through the same decision as a destination at the hook:
+// block rules, resolution, pins. A pinned destination passes, a blocked one is
 // blocked without a request.
 func TestRenderedTargetUsesTheGateDecision(t *testing.T) {
 	g := newGate(t)
@@ -135,7 +135,7 @@ func TestRenderedTargetUsesTheGateDecision(t *testing.T) {
 		"url":                 GateRenderedURL(g.ctx(), "probe", appURL),
 		"url, ip and port":    GateRenderedURL(g.ctx(), "probe", "http://198.51.100.9:8080/x"),
 		"command":             GateRenderedCommand(g.ctx(), "probe", "curl -s '"+appURL+"'"),
-		"command, no target":  GateRenderedCommand(g.ctx(), "probe", "nmap -sV app.example.com"),
+		"command, no destination":  GateRenderedCommand(g.ctx(), "probe", "nmap -sV app.example.com"),
 		"command, ip literal": GateRenderedCommand(g.ctx(), "probe", "nc 198.51.100.9:8080"),
 	} {
 		if res != (TargetResult{}) {

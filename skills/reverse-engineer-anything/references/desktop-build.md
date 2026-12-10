@@ -495,7 +495,7 @@ per task, each with its own name.
   `/root/children/[name=g][@inkscape:label=Layer 1]/children/[name=text][@id=headline]/children/[name=tspan]/children/0`,
   or an ODF paragraph by style,
   `/entries/[name=content.xml]/view/root/children/[name=office:body]/children/[name=office:text]/children/[name=text:p][@text:style-name=Title]/children/0`.
-  A selector must match exactly one element, so give the target a unique id
+  A selector must match exactly one element, so give the destination a unique id
   or style in the seed. The draft's pointers already do this: a name-like
   attribute such as Scribus's `ANNAME` before a coordinate, and two
   attributes together where one is not enough, as a spreadsheet cell's

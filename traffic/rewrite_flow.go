@@ -22,7 +22,7 @@ import (
 // original is kept in a per-flow request snapshot until the Response hook
 // records the exchange. The response phase runs at the start of the Response
 // hook (status and headers only at SSEStart), and the exchange records the
-// response as the target sent it. The trace of both phases is written in the
+// response as the destination sent it. The trace of both phases is written in the
 // exchange's own transaction (exchange_rewrites).
 //
 // A request is rewritten only once its snapshot slot is reserved, and a slot
@@ -497,7 +497,7 @@ func (s *sink) Request(f *mproxy.Flow) {
 }
 
 // Response records the exchange and runs the response phase: the exchange
-// keeps the client's request and the target's response, the client gets the
+// keeps the client's request and the destination's response, the client gets the
 // rewritten response. Without a slot and without response rules/hooks this is
 // the plain record.
 func (s *sink) Response(f *mproxy.Flow) {
@@ -522,7 +522,7 @@ func (s *sink) Response(f *mproxy.Flow) {
 	rq, lines := originalRequest(f, snap)
 	rs := flowResponseView(f.Response)
 	res := s.applyResponse(f, set, hooks, rewrite.Input{
-		Request:  engineRequest(f.Request), // as sent to the target
+		Request:  engineRequest(f.Request), // as sent to the destination
 		Response: rewrite.Response{Status: rs.status, Header: rs.header, Body: rs.body},
 		IsBinary: rulesIsBinary,
 	})
@@ -559,7 +559,7 @@ func (s *sink) applyResponse(f *mproxy.Flow, set *rewrite.Set, hooks *HookSet, i
 }
 
 // rewriteStream prepares the exchange of a stream at SSEStart or
-// WebSocketStart: the client's request, the target's status and headers (SSE),
+// WebSocketStart: the client's request, the destination's status and headers (SSE),
 // and the trace. For SSE, the response phase runs in stream mode: status and
 // header actions apply (res, put on the flow by applyStreamResponse), rules
 // that read or write the response body are traced "not rewritten: stream".
@@ -635,7 +635,7 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 
 // RequestError fires when a request through an established MITM tunnel fails. If
 // the failure looks proxy/protocol-caused (h2 quirks, HEAD-with-body, protocol
-// errors) and not a plain target-unreachable error, the host is tunneled for
+// errors) and not a plain destination-unreachable error, the host is tunneled for
 // passthroughTTL: this request has already failed, later requests in the window
 // connect straight through, and the first one after the window tries
 // interception again. A request a rule rewrote never flags its host: the rule,

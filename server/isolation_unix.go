@@ -272,7 +272,7 @@ const skillTreeMaxFailures = 20
 // update_skill_file need (intercept/persistence.go). It decides from the owners and
 // mode bits, without writing anything: an entry owned by the executor uid, or
 // writable by the executor gid or by others, is reported. A symlink is judged by its
-// target and not descended. The probe checks the directory itself for writes and
+// destination and not descended. The probe checks the directory itself for writes and
 // replaceableDirFailures its parent.
 func skillTreeFailures(root string, execUID, execGID uint32) []string {
 	if root == "" {

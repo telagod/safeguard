@@ -55,7 +55,7 @@ func ValidateExemptionHost(host string) error {
 		}
 	}
 	if kind != "" {
-		return fmt.Errorf("%s is %s address and can never be exempt from target approval", host, kind)
+		return fmt.Errorf("%s is %s address and can never be exempt from destination approval", host, kind)
 	}
 	return nil
 }

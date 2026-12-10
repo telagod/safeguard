@@ -39,7 +39,7 @@ func (t *Traffic) newRawUDPDatagramID(ts time.Time) string {
 
 // RecordRawUDPDatagram persists one forwarded UDP datagram into
 // raw_udp_datagrams and registers any spilled payload blob in blob_refs.
-// Payloads above previewBytes are spilled atomically via spillRawDir.
+// Bodies above previewBytes are spilled atomically via spillRawDir.
 // It never writes to the HTTP exchanges table.
 func (t *Traffic) RecordRawUDPDatagram(rec RawUDPCapture, previewBytes int) (string, error) {
 	if t == nil || t.db == nil {

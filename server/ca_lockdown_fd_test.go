@@ -304,7 +304,7 @@ func TestLockDownCAKeyHardlinkUnlinkRace(t *testing.T) {
 				return
 			default:
 			}
-			// The key name: a file of the attacker's own, then a hard link to the host
+			// The key name: a file of the external actor's own, then a hard link to the host
 			// file renamed over it, then nothing.
 			_ = os.WriteFile(own, []byte("own"), 0o644)
 			_ = os.Rename(own, key)
@@ -335,7 +335,7 @@ func TestLockDownCAKeyHardlinkUnlinkRace(t *testing.T) {
 	close(stop)
 	<-done
 	wantMode(t, victim, 0o644)
-	t.Logf("%d iterations in %v, %d accepted (the attacker's own file or no key), host file still 0644", iter, time.Since(start).Round(time.Millisecond), accepted)
+	t.Logf("%d iterations in %v, %d accepted (the external actor's own file or no key), host file still 0644", iter, time.Since(start).Round(time.Millisecond), accepted)
 }
 
 // A key directory that is a symlink to a directory elsewhere is refused (the start

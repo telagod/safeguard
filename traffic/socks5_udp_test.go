@@ -502,10 +502,10 @@ func TestSOCKS5UDPPolicyPerDestinationTargetGateAndGovernor(t *testing.T) {
 		}
 
 		if deniedCount.Load() != 0 {
-			t.Fatalf("denied target received %d datagrams, want 0", deniedCount.Load())
+			t.Fatalf("denied destination received %d datagrams, want 0", deniedCount.Load())
 		}
 		if allowedCount.Load() != 1 {
-			t.Fatalf("allowed target received %d datagrams, want 1", allowedCount.Load())
+			t.Fatalf("allowed destination received %d datagrams, want 1", allowedCount.Load())
 		}
 
 		rows := waitForUDPDatagrams(t, tr, 2)
@@ -564,7 +564,7 @@ func TestSOCKS5UDPPolicyPerDestinationTargetGateAndGovernor(t *testing.T) {
 			t.Fatal("expected gated datagram to be dropped")
 		}
 		if count.Load() != 0 {
-			t.Fatalf("gated target received %d datagrams, want 0", count.Load())
+			t.Fatalf("gated destination received %d datagrams, want 0", count.Load())
 		}
 	})
 

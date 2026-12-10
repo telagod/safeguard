@@ -28,13 +28,13 @@ what this revision replaces and what remains an acceptance requirement.
 | --- | --- | --- |
 | Isolated command execution and no silent host fallback | **Main: implemented with Docker** | [agent/sandbox.go](../agent/sandbox.go), [server/sandbox.go](../server/sandbox.go), [sandbox/docker.go](../sandbox/docker.go). `SAFEGUARD_SANDBOX=required` is the default; `off` explicitly degrades isolation. One worker container per task, not per logical worker/run. |
 | Private execution network and final-dial scope checks | **Main: implemented for enrolled paths** | [sandbox/policy.go](../sandbox/policy.go), [sandbox/proxy.go](../sandbox/proxy.go), [docker-compose.yml](../docker-compose.yml). Per-task internal network and domain/CIDR proxy; panel HTTP/WebFetch have separate scope checks. This is not the entire proposed policy gateway. |
-| Operator scope cannot be widened by agent-discovered assets | **Main: implemented with regression coverage** | [server/sandbox.go](../server/sandbox.go), [scope-drift tests](../server/sandbox_scope_drift_test.go), [company-grant tests](../server/sandbox_company_egress_test.go). Operator-approved scope and approved company snapshots; task intercept allow rules also enter the egress scope. Target-gate approval alone does not widen task egress. |
+| Operator scope cannot be widened by agent-discovered assets | **Main: implemented with regression coverage** | [server/sandbox.go](../server/sandbox.go), [scope-drift tests](../server/sandbox_scope_drift_test.go), [company-grant tests](../server/sandbox_company_egress_test.go). Operator-approved scope and approved company snapshots; task intercept allow rules also enter the egress scope. Destination-gate approval alone does not widen task egress. |
 | Execution failure/timeout cleanup and deletion | **Main: hardened by merged #764** | [PR #764](https://github.com/telagod/safeguard/pull/764), [exec cleanup tests](../sandbox/exec_cleanup_test.go), [concurrency tests](../sandbox/exec_concurrency_test.go). Unprovable completion/timeouts remove the captured worker; Delete removes worker before network and retains failed cleanup state. This does not prove all policy-revocation/tunnel semantics. |
 | Process and resource containment | **Main: baseline limits implemented** | Non-root worker, read-only rootfs, dropped capabilities, no-new-privileges, Docker CPU/memory/PID limits and bounded exec output. Whole-task network quotas, accounting across panel/MCP/proxy paths and a complete capability matrix remain open. |
 | Connection metadata outside worker control | **Main: implemented** | Proxy-only `egress.jsonl` contains task, host/port, resolved address, decision/protocol and bytes. Main's CONNECT/SOCKS are opaque; these logs are not a full URL index. |
 | Capture-independent HTTP(S) URL/time search | **Pending PR #596: implemented, not merged** | [#596](https://github.com/telagod/safeguard/pull/596), reviewed head `203185f`. Includes existing producers, Docker HTTPS inspection, task proxy authentication, trusted collection and SQLite search/UI. Read the limitations below before calling audit complete. |
 | Exact task/run/tool/action/policy/approval provenance | **Partial / open** | #596 has trusted identities where available; Docker observations identify a task, not an exact worker/run/Bash invocation. A common policy-revision/approval/evidence graph is not implemented. |
-| Recognizable secondary destinations and SSRF/RCE investigation | **Open** | Submitted-target and command/artifact indexing, exact triggering-action links and independently correlated receipts are missing. A remote second hop is outside Docker's network boundary. |
+| Recognizable secondary destinations and SSRF/RCE investigation | **Open** | Submitted-destination and command/artifact indexing, exact triggering-action links and independently correlated receipts are missing. A remote second hop is outside Docker's network boundary. |
 | One authoritative action/policy/budget contract for every executor | **Partial / open** | Scope checks, target gate, judge and scheduler budgets already exist. Typed deny/port/protocol/method/path rules, independent indirect-action authorization, cross-path consistency and bounded revocation need further implementation/qualification. |
 | Remote-content prompt-injection protection | **Existing layers; end-to-end qualification incomplete** | Code-owned prompt tails, nonce framing and judge warnings exist. Docker bounds some resulting actions; neither Docker nor successful boundary unit tests proves model immunity or complete summary/handoff provenance. |
 | Strict audit durability and complete coverage intervals | **Open** | #596 uses bounded best-effort queues/spools and reports detected loss. It does not stop all work on audit loss or implement a durable, complete coverage-interval ledger. |
@@ -43,7 +43,7 @@ what this revision replaces and what remains an acceptance requirement.
 ## Current architecture and trust boundaries
 
 ```text
-trusted panel: scheduler, model calls, judge, target approval, task scope
+trusted panel: scheduler, model calls, judge, destination approval, task scope
     |
     +-- authenticated runner API --> Docker daemon (trusted host control)
     |                                  |
@@ -52,18 +52,18 @@ trusted panel: scheduler, model calls, judge, target approval, task scope
     |                                  |
     |                         per-task internal network
     |                                  |
-    |                         task egress proxy --> egress network --> target A
+    |                         task egress proxy --> egress network --> destination A
     |                         scope + pinned final dial
     |                         private connection log
     |
     +-- panel HTTP/WebFetch: separately enforced task scope
     +-- browser/MCP/file services: explicit coverage inventory required
 
-remote target A --> target B is outside this execution boundary
+remote destination A --> destination B is outside this execution boundary
 ```
 
 The Docker socket belongs to the runner, not the worker. The runner is a privileged
-control-plane service, not a sandbox for attacker code. The logical agent/model
+control-plane service, not a sandbox for external actor code. The logical agent/model
 loop remains in the panel. A task's logical workers and overlapping Bash calls
 share its container and writable workspace; this is **task separation**, not
 mutually distrusting per-agent/per-run isolation. A timeout destroying that worker
@@ -89,7 +89,7 @@ See [agent/sandbox.go](../agent/sandbox.go),
 
 ## Scope enforcement already in main
 
-The execution boundary has default-deny target permissions when no approved
+The execution boundary has default-deny destination permissions when no approved
 scope is available. Main's `EgressPolicy` authorizes domain suffixes and explicit
 IP/CIDR entries, resolves a destination and dials a selected permitted address.
 Private/metadata/IPv6 destinations are denied by default; explicit CIDR grants
@@ -107,12 +107,12 @@ inherit a blanket support claim.
 The task gate/judge and the proxy are distinct enforcement layers. Scope lowering
 currently carries domains/CIDRs and supported task allow rules; it is not a
 versioned translation of every intercept deny rule or exact-host/port/path rule.
-Approval of a tool operation does not by itself approve a new network target.
-Conversely, an allowed target does not authorize every operation on that target.
+Approval of a tool operation does not by itself approve a new network destination.
+Conversely, an allowed destination does not authorize every operation on that destination.
 
 Scope changes cause proxy reconciliation through task execution/scope snapshots.
 This is not a demonstrated immediate revocation channel for every in-flight
-request, pooled connection and existing tunnel. Pause/Kill targets worker
+request, pooled connection and existing tunnel. Pause/Kill endpoints worker
 processes and may preserve the proxy; Delete removes the proxy/network. Publish
 and test revocation semantics separately rather than inferring them from Delete.
 
@@ -136,7 +136,7 @@ including #764, before merge; branch test results do not certify a future rebase
   borrowing proxy attribution merely because a broad CIDR includes both proxies.
 - The runner exposes authenticated, bounded, task-confined spool reads. The panel
   imports observations, deduplication keys and cursors transactionally. Docker
-  task identity is supplied by the trusted collector, never by target headers.
+  task identity is supplied by the trusted collector, never by destination headers.
   Unknown worker/run/tool-call identity stays unknown.
 - The chosen store is SQLite `traffic/_index/access.sqlite`, not the earlier
   proposed PostgreSQL metadata schema. There is no new PostgreSQL migration;
@@ -171,7 +171,7 @@ workers; it must not silently set `SAFEGUARD_SANDBOX=off` or erase retained audi
 ## Remaining policy and authorization contract
 
 Extend the existing scope/target-gate/judge and task budget mechanisms rather than
-creating a competing gateway or scheduler. The following are **acceptance targets**,
+creating a competing gateway or scheduler. The following are **acceptance endpoints**,
 not claims about current Docker behavior:
 
 | Area | Remaining contract |
@@ -211,34 +211,34 @@ says. Boundary unit tests are valuable, not a proof of model-level immunity.
 **Allowed-channel callbacks remain possible.** An injected command can use an
 allowed HTTP(S)/SOCKS destination for data transfer or command exchange. Task
 isolation, TLS inspection and audit do not make reverse shells universally
-impossible. Stronger restrictions require explicit action/protocol/target policies
+impossible. Stronger restrictions require explicit action/protocol/destination policies
 and a corresponding compatibility decision.
 
-A request from SAFEGUARD to allowed target A can induce A to contact B. Neither Docker
+A request from SAFEGUARD to allowed destination A can induce A to contact B. Neither Docker
 nor a local proxy controls A's network. The original #553 investigation requirement
 therefore remains open even if every direct request to A is collected:
 
 1. Index candidate command/script/artifact references and destinations actually
-   submitted in supported query/form/JSON payloads, before general redaction.
-   Keep bounded, versioned extraction, safe target structure, artifact digests and
+   submitted in supported query/form/JSON bodies, before general redaction.
+   Keep bounded, versioned extraction, safe destination structure, artifact digests and
    exact trusted action IDs; do not retain arbitrary raw bodies/queries by default.
 2. Distinguish `command_reference`, `submitted_target`, `network_observation` and
    independently sourced `correlated_receipt`. A URL merely quoted in a returned
    document is not an action or a visit. Extraction grants no authority and must
    not fetch the extracted URL or execute an artifact.
-3. Accept independently obtained callback/OAST or target receipts with real
+3. Accept independently obtained callback/OAST or destination receipts with real
    correlation. Host/time proximity alone does not establish a causal edge.
    Dynamic/opaque code can remain unresolved; Docker cannot prove a remote negative.
 4. Starting with only a reported destination/time window, expose the triggering
-   task and exact action/artifact in the UI/API without live agent disk scanning.
+   task and exact action/artifact in the UI/API without live agent disk enumeration.
    Concurrent tasks cannot borrow each other's evidence; archive references and
    unknown attribution remain explicit.
 
-These are basic investigation requirements, not a new automatic honeypot detector.
-Keep target claims, observations, operator/judge assessments and corroboration
+These are basic investigation requirements, not a new automatic trap-environment detector.
+Keep destination claims, observations, operator/judge assessments and corroboration
 separate. Do not turn a fabricated success response into a verified finding or use
 suspected honeytokens automatically. The existing
-[advisory review guide](operator-advisory-review.md) helps check vulnerability
+[advisory review guide](operator-advisory-review.md) helps check weakness
 claims; it does not implement an automated deception/evidence engine.
 
 ## Audit contract still to complete
@@ -272,7 +272,7 @@ bwrap dependency. Preserve the explicitly degraded local mode and its warnings.
 
 Keep all five controller release targets: Linux amd64/arm64, macOS amd64/arm64 and
 Windows amd64. See [release workflow](../.github/workflows/release.yml). Container
-build targets are Linux amd64/arm64; image publication is not equivalent to runtime
+build endpoints are Linux amd64/arm64; image publication is not equivalent to runtime
 qualification on every architecture/host. A controller ZIP does not bundle a
 Docker daemon or establish native macOS/Windows tool isolation. Docker Desktop,
 Linux guests and separately hosted runners require their own mount/network/trust
@@ -315,7 +315,7 @@ itself is already implemented upstream.
 
 The earlier cc01 Linux run for #596 head `203185f` passed 48 focused Docker/security
 tests and skipped 3 PostgreSQL-dependent tests in that focused invocation. It
-covered owned HTTP/TLS targets, curl/Python, task-proxy impersonation across an
+covered owned HTTP/TLS endpoints, curl/Python, task-proxy impersonation across an
 allowed CIDR, read-only public CA, private-key separation, collection and cleanup.
 Broad regression/race runs had the known root/local-executor
 `TestPrepareExecPrivilegeOwnsKeysAndConfigAsRoot` failure, independently reproduced

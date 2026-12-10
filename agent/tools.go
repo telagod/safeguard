@@ -19,7 +19,7 @@ import (
 // compactIntents distills intents to {id, summary, state, asset_ids, parents,
 // yields} so the planner sees both the direction and its LINEAGE — parents (the
 // upstream nodes it derived from: facts/intents/findings) and yields (the facts/
-// findings it produced) — without pulling full payloads. parentsOf/yieldsOf are
+// findings it produced) — without pulling full bodies. parentsOf/yieldsOf are
 // built from the exploration edges in graph_overview.
 // normalizeDirection fingerprints an intent summary for stagnation detection:
 // case-folded, all digits collapsed to '#', whitespace collapsed. Two intents
@@ -278,7 +278,7 @@ func (t *ToolSet) SetFactTraffic(FactTrafficLookup) {}
 // dual-write to the standalone findings table (which survives task deletion).
 func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
 
-// SetStatefulGuard wires the per-engine stateful target guard so graph_overview
+// SetStatefulGuard wires the per-engine stateful destination guard so graph_overview
 // and lease_status can inspect live per-host mutation leases for this task.
 func (t *ToolSet) SetStatefulGuard(g *intercept.StatefulTargetGuard) { t.statefulGuard = g }
 
@@ -454,7 +454,7 @@ func buildWriteTool(name, desc string, schema map[string]any, raw bool, run func
 // task-bound ExplorationStore. Two ToolSets carry a nil store: the catalog's
 // seed-only shell (never called) and the server-level one behind buildDomainReg,
 // which the tools table can bind to ANY agent — including ones that never run
-// inside a task (auto/pentest/reporter/custom agents/side questions). Refusing
+// inside a task (auto/assessment/reporter/custom agents/side questions). Refusing
 // there keeps a mis-bound tool a bad tool call; without the guard it was a nil
 // deref, and tool handlers run on the harness's own goroutine, so the panic is out
 // of reach of every recover() in the server and kills the whole process.
@@ -497,7 +497,7 @@ func jsonResult(v any) (actool.Result, error) {
 
 func (t *ToolSet) graphOverview() actool.CoreTool {
 	return t.readExpTool("graph_overview",
-		"(Exploration graph) distilled situational summary: asset counts, sites without endpoints, frontier, findings, hints (strategic hints from the human/main agent - must be incorporated when generating intents). Planner rounds already receive this snapshot in the user message; call it on demand when you need a fresh mid-round view or from mainagent/chat.",
+		"(Exploration graph) distilled situational summary: asset counts, sites without targets, frontier, findings, hints (strategic hints from the human/main agent - must be incorporated when generating intents). Planner rounds already receive this snapshot in the user message; call it on demand when you need a fresh mid-round view or from mainagent/chat.",
 		obj(map[string]any{}),
 		func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
 			return jsonResult(t.graphOverviewDataFor(ctx, true))
@@ -625,7 +625,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	} else {
 		out["frontier_open"] = len(fr)
 	}
-	// findings (confirmed vulns) and facts (worker exploration results) are
+	// findings (confirmed weaknesses) and facts (worker exploration results) are
 	// now distinct node kinds. recent_facts surfaces fact summaries (esp.
 	// negative results) so the planner sees them in one call; full content
 	// via node_detail(id).
@@ -770,7 +770,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// type). To see the concrete untested assets, the agent calls list_untested_assets
 	// on demand and judges itself. Only available in a task context.
 	// When the asset-coverage feature is off (coverageDisabled): keep only host_count
-	// (awareness of the target host count) and drop the coverage metrics
+	// (awareness of the destination host count) and drop the coverage metrics
 	// denominator/tested/pct/by_type/note — avoids polluting the context and doesn't
 	// invite the hidden add_task_scope/list_untested_assets.
 	if t.as != nil && t.ts != nil && t.taskID > 0 {
@@ -802,7 +802,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			}
 		}
 	}
-	// Task credentials (#3): test accounts for this target — user-declared (e.g. a
+	// Task credentials (#3): test accounts for this destination — user-declared (e.g. a
 	// program alias) plus accounts recorded by earlier runs. Surfaced every round so
 	// authenticated testing reuses them instead of re-registering, and so accounts
 	// this run registers get saved back (see save_task_credential).
@@ -1154,7 +1154,7 @@ func compactNode(n *db.Node) map[string]any {
 	return m
 }
 
-// compactFinding is compactNode plus the vuln-specific vulnclass/severity and
+// compactFinding is compactNode plus the weakness-specific vulnclass/severity and
 // the triage status mirrored onto the node payload by SetFindingStatus.
 func compactFinding(n *db.Node) map[string]any {
 	var p map[string]any
@@ -1183,7 +1183,7 @@ func findingPayloadStatus(n *db.Node) string {
 }
 
 // findingTriageBlocksGoal is true when the finding's triage label says it is
-// not a vulnerability to close a goal on. Delegates to db.FindingStatusInvalidatesGoal
+// not a weakness to close a goal on. Delegates to db.FindingStatusInvalidatesGoal
 // so prove_goal and DB goal-reopen logic share one list and cannot drift (#269).
 func findingTriageBlocksGoal(status string) bool {
 	return db.FindingStatusInvalidatesGoal(status)
@@ -1477,15 +1477,15 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 }
 
 func (t *ToolSet) addIntent() actool.CoreTool {
-	return t.writeExpTool("add_intent", "Generate [exploration directions] into the frontier and link them into the exploration graph. An intent is an open exploration direction, not a fixed type — describe freely in one summary sentence what to explore/verify/exploit.\n"+
+	return t.writeExpTool("add_intent", "Generate [exploration directions] into the frontier and link them into the exploration graph. An intent is an open exploration direction, not a fixed type — describe freely in one summary sentence what to explore/verify/probe.\n"+
 		"★Batch preferred: put multiple new directions filtered in one round into the intents array in a single submission (saves round trips vs. one call per item). Returns an ids array, same length and order as intents (failed items get id=0, details in errors). For a single intent, omit intents and pass the top-level summary.\n"+
 		"Stateful targets: check mutation_leases / lease_status before dispatching a competing mutating intent on an already-leased host (prefer read-only work, wait, or kill_work if stale).",
 		obj(map[string]any{
 			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
 			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
-			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
+			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [destination asset ids] this direction tests/assessments (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction endpoints. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which endpoints this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global enumeration with truly no concrete destination assets."},
 			"not_before":     str("Optional RFC3339 time; do not execute this intent before it is due."),
-			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new recon direction (it is automatically attached to the task's origin fact)."},
+			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new enumeration direction (it is automatically attached to the task's origin fact)."},
 			"priority":       intp("priority 0-10, default 5"),
 			"hypothesis_id":  idp("optional: hypothesis node id this intent tests"),
 			"new_evidence":   str("required when reopening a closed hypothesis"),
@@ -1664,8 +1664,8 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 				}
 				sourceRaw, _ := fp["source"].(string)
 				source := strings.ToLower(strings.TrimSpace(sourceRaw))
-				// A fact whose declared source is the target's own response is not
-				// authoritative (#124, F4): the target could have planted it.
+				// A fact whose declared source is the destination's own response is not
+				// authoritative (#124, F4): the destination could have planted it.
 				if source == factSourceTargetResponse {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused: fact %d has source \"target_response\" (its content comes from the target, which could have planted it), and such a fact never proves a goal. Goal %d stays open: prove it with a finding backed by verified bound traffic or with a verified task-scoped tool_output/operator_input fact.", ev, goal)), nil
 				}
@@ -1795,11 +1795,11 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). A finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message).", obj(map[string]any{
-		"vulnclass": str("vulnerability class"), "name": str("vulnerability name"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
+		"vulnclass": str("weakness class"), "name": str("weakness name"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
 		"intent_id": idp("the current task's intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "affected asset ids"},
 		"evidence":         str("evidence/PoC text"),
 		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
-		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
+		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = weakness proof / verification = supplementary verification / supporting = auxiliary evidence.",
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
@@ -1944,7 +1944,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 	})
 }
 
-// recordFact writes a general exploration RESULT/conclusion (not a vuln, not a
+// recordFact writes a general exploration RESULT/conclusion (not a weakness, not a
 // new asset) into the EXPLORATION graph, chained to the intent that produced it.
 // This is the home for observations and — importantly — negative results
 // ("port closed", "param not injectable", "no login found"). Such conclusions
@@ -1969,8 +1969,8 @@ type factItem struct {
 // agent that recorded it. The writer itself is the node's origin column, set by
 // the server, never by this field.
 const (
-	factSourceTargetResponse  = "target_response"   // content the target itself returned (pages, headers, error bodies)
-	factSourceToolOutput      = "tool_output"       // a tool's own result about the target (port states, scanner verdicts)
+	factSourceTargetResponse  = "target_response"   // content the destination itself returned (pages, headers, error bodies)
+	factSourceToolOutput      = "tool_output"       // a tool's own result about the destination (port states, scanner verdicts)
 	factSourceThirdPartyIntel = "third_party_intel" // external sources: OSINT, CVE databases, public reports
 	factSourceOperatorInput   = "operator_input"    // given by the human operator
 	factSourceInference       = "inference"         // the agent's own reasoning; the default
@@ -2180,7 +2180,7 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if provNote != "" {
 		payload["provenance_note"] = provNote
 	}
-	// a fact is its OWN node kind (distinct from a vuln finding).
+	// a fact is its OWN node kind (distinct from a weakness finding).
 	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
 	if err != nil {
 		return 0, err
@@ -2213,8 +2213,8 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"⚠️Write only conclusions you [actually saw] in tool output — don't extrapolate. evidence and confidence keep inaccurate conclusions from polluting the graph:\n"+
 		"  · evidence = [one line] of key evidence supporting this conclusion: the one or two most proving output lines, copied verbatim from one tool output, **keep it brief**; the command and other details belong in detail, and large output blocks do not belong here.\n"+
 		"  · confidence = observed (seen directly in output) | inferred (inferred from phenomena).\n"+
-		"  · source = where the content came from: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
-		"  · **evidence is checked against this intent's recorded activity**: every evidence line must appear verbatim in the one tool output it quotes (a line under 12 characters must be a whole output line), and text you wrote into a tool's input does not count. Shell and other free-text tool output can relay a target's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
+		"  · source = where the content came from: target_response (content the destination itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
+		"  · **evidence is checked against this intent's recorded activity**: every evidence line must appear verbatim in the one tool output it quotes (a line under 12 characters must be a whole output line), and text you wrote into a tool's input does not count. Shell and other free-text tool output can relay a destination's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
 		"  · **Negative conclusions** (not injectable / port closed / no entry found, etc.) state only \"observation + tentative reading\" — state what you actually saw; whether to abandon the direction is for the planner to decide globally; always provide evidence, mark inferred when the means weren't exhausted or the evidence is weak (including probed only once, looks-like), and mark observed only when truly exhausted and directly seen."+
 		recordFactContractNote,
 		recordFactSchema(),
@@ -2344,14 +2344,14 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 // bindable per agent.
 func (t *ToolSet) setGoals() actool.CoreTool {
 	return writeTool("set_goals",
-		"Add exploration goals (goals) to [this task]. A goal = a final deliverable/verifiable result, not an attack step or recon action.\n"+
+		"Add exploration goals (goals) to [this task]. A goal = a final deliverable/verifiable result, not an assessment step or enumeration action.\n"+
 			"★Batch preferred: put multiple goals in the goals array in a single submission; the returned ids match it in length and order (failed items get id=0, details in errors). For a single goal, omit goals and pass the top-level text.\n"+
-			"vulnclass is optional: the corresponding vulnerability class (e.g. SQLi/IDOR); leave empty for business-logic goals. Whether a goal is met is judged and marked met by the system; this tool only adds.",
+			"vulnclass is optional: the corresponding weakness class (e.g. SQLi/IDOR); leave empty for business-logic goals. Whether a goal is met is judged and marked met by the system; this tool only adds.",
 		obj(map[string]any{
-			"task_id":   str("optional: target task id (required when called from a task-less chat agent such as Auto)"),
+			"task_id":   str("optional: destination task id (required when called from a task-less chat agent such as Auto)"),
 			"goals":     map[string]any{"type": "array", "description": "[Prefer this] array of goals to add, processed in order. Each element: text (required, an independently verifiable final goal) + vulnclass (optional). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
 			"text":      str("[single] one independently verifiable final goal"),
-			"vulnclass": str("[single] the corresponding vulnerability class (if clear), e.g. SQLi/IDOR; may be empty for business-logic goals"),
+			"vulnclass": str("[single] the corresponding weakness class (if clear), e.g. SQLi/IDOR; may be empty for business-logic goals"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {
@@ -2446,11 +2446,11 @@ func (t *ToolSet) addOneConstraint(it constraintItem) (int64, error) {
 func (t *ToolSet) setConstraints() actool.CoreTool {
 	return writeTool("set_constraints",
 		"Add operation constraints to [this task] to bound exploration: type=allow (operations permitted) or deny (operations forbidden).\n"+
-			"A constraint = a rule about 'which operations may/may not be performed' (e.g. 'test only the current port, don't scan others' / 'no write operations on the production database' / 'passive reconnaissance only') — not a goal, not an attack step.\n"+
+			"A constraint = a rule about 'which operations may/may not be performed' (e.g. 'test only the current port, don't scan others' / 'no write operations on the production database' / 'passive enumeration only') — not a goal, not an assessment step.\n"+
 			"★Batch preferred: put multiple constraints in the constraints array in a single submission; the returned ids match it in length and order (failed items get id=0, details in errors). For a single constraint, omit constraints and pass the top-level text/type.\n"+
 			"Register only constraints [explicitly stated] in the task goal/description — don't invent any; when unsure about the type, use deny (more conservative).",
 		obj(map[string]any{
-			"task_id":     str("optional: target task id (required when called from a task-less chat agent such as Auto)"),
+			"task_id":     str("optional: destination task id (required when called from a task-less chat agent such as Auto)"),
 			"constraints": map[string]any{"type": "array", "description": "[Prefer this] array of constraints to add, processed in order. Each element: text (required, one constraint) + type (allow|deny). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
 			"text":        str("[single] the content of one operation constraint"),
 			"type":        str("[single] allow or deny; defaults to deny when omitted"),
@@ -2944,7 +2944,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 // SAFEGUARD_STATEFUL_LEASE_TTL_S). Read-only; shared by planner and workers.
 func (t *ToolSet) leaseStatus() actool.CoreTool {
 	return readTool("lease_status",
-		"Inspect live per-host mutation leases for stateful targets in this task. Shows, per host, the holder intent id, acquired_at, age_seconds, last_heartbeat, last_heartbeat_age_seconds, ttl_seconds, and stale status. Read-only: if another intent holds the lease on a host you need to mutate, do read-only work, wait for it to finish, or ask the planner to kill_work the holder if stale.",
+		"Inspect live per-host mutation leases for stateful endpoints in this task. Shows, per host, the holder intent id, acquired_at, age_seconds, last_heartbeat, last_heartbeat_age_seconds, ttl_seconds, and stale status. Read-only: if another intent holds the lease on a host you need to mutate, do read-only work, wait for it to finish, or ask the planner to kill_work the holder if stale.",
 		obj(map[string]any{
 			"host": str("optional hostname to filter to (omit to list all active host leases in this task)"),
 		}),
@@ -2990,7 +2990,7 @@ func (t *ToolSet) waitForLease() actool.CoreTool {
 	return readTool("wait_for_lease",
 		"Wait server-side (without Bash sleep) for a host's per-task mutation lease to become free, be released, or become stale per SAFEGUARD_STATEFUL_LEASE_TTL_S. Default max_wait_s=120, cap 300. When a worker calls this, it acquires the lease immediately upon availability.",
 		obj(map[string]any{
-			"host":       str("target hostname whose mutation lease to wait for"),
+			"host":       str("destination hostname whose mutation lease to wait for"),
 			"max_wait_s": intp("maximum seconds to wait (default 120, max 300)"),
 		}, "host"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {

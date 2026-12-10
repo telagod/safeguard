@@ -85,7 +85,7 @@ jobs:
           files=$(gofmt -l $(git ls-files '*.go'))
           if [ -n "$files" ]; then echo "gofmt required:"; echo "$files"; exit 1; fi
       - run: go build ./...
-      - name: cross-compile the release targets
+      - name: cross-compile the release endpoints
         # release.yml builds darwin and windows binaries. A Linux-only build left
         # a Linux-only syscall in a //go:build unix file, which broke the v0.7.1
         # release after the tag was pushed.
@@ -179,7 +179,7 @@ jobs:
       contents: read
     steps:
       # The official action uses the Go version declared by go.mod and reports
-      # only vulnerabilities reachable from this module's packages.
+      # only weaknesses reachable from this module's packages.
       - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:
           go-version-file: go.mod

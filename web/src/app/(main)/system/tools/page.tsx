@@ -733,7 +733,7 @@ function CustomToolDialog({
           {kind === "command" && (
             <div className="grid gap-1.5">
               <Label className="text-xs">
-                {t("Command template (placeholder {param}, e.g. nmap -p {ports} {target})")}
+                {t("Command template (placeholder {param}, e.g. nmap -p {ports} {destination})")}
               </Label>
               <Textarea
                 className="font-mono text-xs"

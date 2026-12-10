@@ -80,7 +80,7 @@ services:
       # disables it. Cost: about 154 bytes per tool result plus one system note.
       SAFEGUARD_UNTRUSTED_BOUNDARY: ${SAFEGUARD_UNTRUSTED_BOUNDARY:-}
       SAFEGUARD_UPDATE_CHECK: ${SAFEGUARD_UPDATE_CHECK:-}
-      # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
+      # Noise profile for destination requests: off (default) | quiet | balanced | aggressive.
       SAFEGUARD_NOISE_PROFILE: ${SAFEGUARD_NOISE_PROFILE:-}
       SAFEGUARD_TARGET_USER_AGENT: ${SAFEGUARD_TARGET_USER_AGENT:-}
       # Hierarchical run budgets: unset or 0 = unlimited (no change). See README.

@@ -14,6 +14,6 @@ description: Workspace disk and repository clone discipline to prevent redundant
    - Store shared clones under `/workspace/_cache/<repo>` and read from them across intents instead of cloning the same multi-GB repository repeatedly per intent.
 3. **Avoid full container rootfs extractions**:
    - For Docker/OCI images, inspect the manifest and config JSON first; only download layers that require inspection.
-   - When extracting from a layer tarball, extract only the target application paths (for example `tar -xf layer.tar app/ etc/`) instead of unpacking full OS directories such as `usr/share/zoneinfo`, and pass `--no-same-owner` to avoid preserving hardlinks or extraneous ownership metadata.
+   - When extracting from a layer tarball, extract only the destination application paths (for example `tar -xf layer.tar app/ etc/`) instead of unpacking full OS directories such as `usr/share/zoneinfo`, and pass `--no-same-owner` to avoid preserving hardlinks or extraneous ownership metadata.
 4. **Clean up immediately after distilling facts**:
    - Immediately delete temporary cloned repositories, unpacked layers, and large `tmp*` blobs once distilled results, scripts, and evidence have been written to compact `.txt`/`.json` artifacts and persisted with `record_fact`.

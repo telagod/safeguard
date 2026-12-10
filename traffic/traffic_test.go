@@ -88,11 +88,11 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 	}
 	c = 0
 	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges`).Scan(&c); err == nil && c != 0 {
-		t.Fatalf("rows=%d, want 0 after full sweep", c)
+		t.Fatalf("rows=%d, want 0 after a full matching pass", c)
 	}
 }
 
-// TestHosts verifies the target picker contract: distinct hosts with counts,
+// TestHosts verifies the destination picker contract: distinct hosts with counts,
 // most recent activity first.
 func TestHosts(t *testing.T) {
 	dir := t.TempDir()
@@ -372,7 +372,7 @@ func TestStageDeleteHostsExactRollbackReportsRestoreFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an out-of-band conflicting destination. Rollback must surface the
+	// Simulate an out-of-band conflicting target. Rollback must surface the
 	// failed rename instead of claiming the external data was restored.
 	if err := os.WriteFile(hostDir, []byte("conflict"), 0o644); err != nil {
 		t.Fatal(err)

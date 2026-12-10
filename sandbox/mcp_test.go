@@ -45,7 +45,7 @@ func TestMCPRouteRejectsRuntimeOverrides(t *testing.T) {
 	b := NewDockerBackend(DockerConfig{})
 	rs, _ := NewRunnerServer("token", "test", b)
 	base := `{"server":"rea","method":"list","timeout_ms":1000`
-	for _, extra := range []string{`,"image":"attacker:latest"`, `,"command":"/bin/sh"`, `,"env":{"PATH":"/workspace"}`, `,"mounts":["/:/host"]`, `,"memory_mib":32768`} {
+	for _, extra := range []string{`,"image":"external:latest"`, `,"command":"/bin/sh"`, `,"env":{"PATH":"/workspace"}`, `,"mounts":["/:/host"]`, `,"memory_mib":32768`} {
 		r := httptest.NewRequest("POST", "/v1/tasks/task/mcp", strings.NewReader(base+extra+`}`))
 		r.Header.Set("Authorization", "Bearer token")
 		w := httptest.NewRecorder()
@@ -520,7 +520,7 @@ func TestDockerMCPIsolation(t *testing.T) {
 	if len(seen) != 4 {
 		t.Fatal("concurrent calls lost session state")
 	}
-	// Payloads above Linux's per-argument limit still reach the stdio server.
+	// Bodies above Linux's per-argument limit still reach the stdio server.
 	large, _ := json.Marshal(map[string]string{"text": strings.Repeat("x", 180<<10)})
 	if out, err := b.MCP(t.Context(), task, MCPRequest{Server: "fixture", Method: "call", Name: "mcp__fixture__step", Input: large, TimeoutMS: 5000}); err != nil || out.Error != "" {
 		t.Fatalf("large request: %+v %v", out, err)

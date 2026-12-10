@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-build_perm_tree.py <JSDIR> <OUTDIR> [--config recon/config.json]
+build_perm_tree.py <JSDIR> <OUTDIR> [--config enumeration/config.json]
 
 Rebuild a permissive permission/menu stub from frontend auth modules.
 
@@ -18,7 +18,7 @@ This script:
      role_permissions_stub.json, userRouteAuth.json
   5. Optionally patches config.json stubs (permissions/all + role_permissions)
 
-Adjust ROOTS / PREFIX_PARENT / EXTRA_PARENT per target if heuristics miss nodes.
+Adjust ROOTS / PREFIX_PARENT / EXTRA_PARENT per destination if heuristics miss nodes.
 """
 import re, json, os, sys, glob, argparse
 

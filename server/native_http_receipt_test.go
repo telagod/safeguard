@@ -137,7 +137,7 @@ func TestNativeHTTPReceiptRealSends(t *testing.T) {
 }
 
 // The observer must see only responses that passed the required sandbox
-// transport. A task may allow the target but still forbid the recorder proxy.
+// transport. A task may allow the destination but still forbid the recorder proxy.
 func TestNativeHTTPReceiptRequiredSandbox(t *testing.T) {
 	sandboxRequired(t)
 	previous := egress.CurrentProfile()

@@ -52,7 +52,7 @@ func TestTransparentTCPLinuxRealIptablesRedirect(t *testing.T) {
 	t.Cleanup(func() { egress.SetProfile(prev) })
 	egress.SetProfile(egress.Profile{Name: "off"})
 
-	// Upstream target echo server listening on 127.0.0.2:<echoPort>.
+	// Upstream destination echo server listening on 127.0.0.2:<echoPort>.
 	echoLn, err := net.Listen("tcp4", "127.0.0.2:0")
 	if err != nil {
 		t.Fatalf("listen echo on 127.0.0.2:0: %v", err)

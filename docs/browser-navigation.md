@@ -18,10 +18,10 @@ parameters and the hash. A stable server snapshot supports the static export.
 `context_task` retains its existing meaning for inherited finding access. The new
 return parameter does not change which finding data the API supplies.
 
-Inspector payloads remain in memory (at most 100 visited rows). Back/forward can
+Inspector bodies remain in memory (at most 100 visited rows). Back/forward can
 restore visited rows across client navigations; after a full reload, the selected
 record must be in the loaded list. They are not arbitrary-record permalink APIs.
-Payloads, credentials, and form contents are not written into the URL or browser
+Bodies, credentials, and form contents are not written into the URL or browser
 storage. Creation/edit dialogs and filters remain ordinary form state.
 
 ## Regression checks

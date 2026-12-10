@@ -590,7 +590,7 @@ export default function NotifyPage() {
                     </Select>
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="n-inc">{t("Only these vulnerability types")}</Label>
+                    <Label htmlFor="n-inc">{t("Only these weakness types")}</Label>
                     <Textarea
                       id="n-inc"
                       placeholder={"SQL injection\ncommand execution"}
@@ -602,7 +602,7 @@ export default function NotifyPage() {
                     </p>
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="n-exc">{t("Exclude these vulnerability types")}</Label>
+                    <Label htmlFor="n-exc">{t("Exclude these weakness types")}</Label>
                     <Textarea
                       id="n-exc"
                       placeholder={"Information disclosure"}

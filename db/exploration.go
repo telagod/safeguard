@@ -123,7 +123,7 @@ type Activity struct {
 	ToolUseID string          `json:"tool_use_id,omitempty"`
 	IsError   bool            `json:"is_error"`
 	Summary   string          `json:"summary,omitempty"`
-	Detail    string          `json:"-"` // full blob; lazy-loaded, omitted from list payloads
+	Detail    string          `json:"-"` // full blob; lazy-loaded, omitted from list bodies
 	Metadata  json.RawMessage `json:"metadata,omitempty"`
 	CreatedAt time.Time       `json:"created_at"`
 	// Token usage — set only on the terminal kind='result' record; nil elsewhere.
@@ -1630,7 +1630,7 @@ type TaskListMetrics struct {
 	LastActivity   int64
 	Goals          GoalCounts
 	RunningIntents int                   // number of rows with kind='intent' and state='running', i.e. the number of running Workers
-	Findings       FindingSeverityCounts // this task's vulnerability count in the findings table (bucketed by severity)
+	Findings       FindingSeverityCounts // this task's weakness count in the findings table (bucketed by severity)
 }
 
 // taskListMetricsQuery is the select shared by TaskListMetricsAll and

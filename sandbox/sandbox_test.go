@@ -187,9 +187,9 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	logger := NewEgressLogger("task-7", logFile, &stdoutBuf)
 	defer logger.Close()
 
-	// Target backend on local loopback (explicitly allowlisted via CIDR ONLY for the positive test).
+	// Destination backend on local loopback (explicitly allowlisted via CIDR ONLY for the positive test).
 	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "hello-allowed-target")
+		_, _ = io.WriteString(w, "hello-allowed-destination")
 	}))
 	defer targetSrv.Close()
 	tu, _ := url.Parse(targetSrv.URL)
@@ -279,7 +279,7 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || string(body) != "hello-allowed-target" {
+	if resp.StatusCode != 200 || string(body) != "hello-allowed-destination" {
 		t.Fatalf("HTTP proxy response = %d %q", resp.StatusCode, body)
 	}
 

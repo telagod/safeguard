@@ -77,7 +77,7 @@ func TestRuntimeEgressRetainsBlockRulesAndReadFailures(t *testing.T) {
 	if res := GateRenderedCommand(ctx, "local_python", "echo https://unknown.invalid"); res.Code != "" {
 		t.Fatal(res)
 	}
-	// A newly enabled rule on the same context restores scanning immediately.
+	// A newly enabled rule on the same context restores enumeration immediately.
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "unknown.invalid"}}
 	if res := GateRenderedCommand(ctx, "local_python", "echo https://unknown.invalid"); res.Code != TargetRuleBlocked {
 		t.Fatal(res)
@@ -120,6 +120,6 @@ func TestRuntimeEgressConversationUsesClassicScan(t *testing.T) {
 	}
 	requests, res := g.ic.CheckTargets(ctx, g.scope, "Bash", []byte(`{"command":"curl http://198.51.100.7/"}`))
 	if res.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
-		t.Fatalf("conversation skipped target scan: %+v %+v", requests, res)
+		t.Fatalf("conversation skipped destination scan: %+v %+v", requests, res)
 	}
 }

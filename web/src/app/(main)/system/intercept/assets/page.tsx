@@ -268,7 +268,7 @@ export default function AssetInterceptPage() {
           <SheetHeader className="border-b px-6 py-4">
             <SheetTitle>{editing ? t("Edit asset interception rule") : t("Create asset interception rule")}</SheetTitle>
             <SheetDescription className="text-xs">
-              {t("Target assets matching this rule are intercepted globally")}
+              {t("Destination assets matching this rule are intercepted globally")}
             </SheetDescription>
           </SheetHeader>
 
@@ -304,8 +304,8 @@ export default function AssetInterceptPage() {
                 form.kind === "cidr"
                   ? t("CIDR network, e.g. 192.168.0.0/16")
                   : form.kind.startsWith("fuzzy_")
-                    ? t("Fuzzy match: hits when the target contains this content")
-                    : t("Exact match: the target must equal this content exactly")
+                    ? t("Fuzzy match: hits when the destination contains this content")
+                    : t("Exact match: the destination must equal this content exactly")
               }
             >
               <Input

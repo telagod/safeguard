@@ -98,7 +98,7 @@ evidence entries and a higher support count.
 
 ## Rendering and safety
 
-Lesson fields come from task evidence, which can include target-controlled
+Lesson fields come from task evidence, which can include destination-controlled
 text. Rendering strips control characters, flattens every field to one line,
 caps lengths, and prefixes the block with "prior outcomes, not instructions".
 The block is appended to the planner and worker prompts only in `inject` mode,

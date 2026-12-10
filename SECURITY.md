@@ -2,22 +2,22 @@
 
 ## Supported Versions
 
-SAFEGUARD is an autonomous penetration-testing tool. Security fixes are provided only for the latest official release line. The `main` branch is not considered a stable release and may change at any time.
+SAFEGUARD is an autonomous assessment tool. Security fixes are provided only for the latest official release line. The `main` branch is not considered a stable release and may change at any time.
 
 Only the latest release line receives security fixes. Older releases do not receive fixes; please upgrade to the latest release.
 
 Notes:
-- Please upgrade to the latest release before reporting a vulnerability.
+- Please upgrade to the latest release before reporting a weakness.
 - Forks, custom builds from arbitrary commits, and modified versions are not covered by official support.
 
-## Reporting a Vulnerability
+## Reporting a Weakness
 
-**Do not open a public issue for a security vulnerability.**
+**Do not open a public issue for a security weakness.**
 
-Sign in to GitHub and use the [private vulnerability report form](https://github.com/telagod/safeguard/security/advisories/new). You can also reach it from the repository's **Security and quality** tab under **Advisories** → **Report a vulnerability**. This is the only reporting channel.
+Sign in to GitHub and use the [private weakness report form](https://github.com/telagod/safeguard/security/advisories/new). You can also reach it from the repository's **Security and quality** tab under **Advisories** → **Report a weakness**. This is the only reporting channel.
 
 Please include:
-- A description of the vulnerability and its expected impact.
+- A description of the weakness and its expected impact.
 - The SAFEGUARD version and/or commit hash.
 - Runtime environment (OS, Docker/local, PostgreSQL, LLM provider, etc.).
 - Minimal reproduction steps (PoC).
@@ -28,12 +28,12 @@ Please include:
 
 ## Scope and Authorized Testing
 
-SAFEGUARD is an offensive-security tool. Test only against:
+SAFEGUARD is an security-assessment tool. Test only against:
 - Your own SAFEGUARD deployment in a lab or local environment;
 - Systems you own;
-- Targets explicitly authorized in writing (bug bounty, pentest contract, etc.).
+- Endpoints explicitly authorized in writing (bug bounty, assessment contract, etc.).
 
-Testing, scanning, or exploiting third-party systems without explicit authorization is strictly prohibited. Reports that violate this principle may be closed without action.
+Testing, enumeration, or exploiting third-party systems without explicit authorization is strictly prohibited. Reports that violate this principle may be closed without action.
 
 ## Trusted Inputs and Scope Enforcement
 
@@ -41,7 +41,7 @@ SAFEGUARD trusts the scanner output file (`output.json`) that `ingest_bbot` read
 
 The enforced trust boundary for asset insertion is `insert_assets`, which runs every candidate through `EvaluateAssetGate`: block rules always apply, and a task allow-list is enforced when one is configured. A rejected candidate is returned as an `insertion forbidden` error for that asset and is never inserted, so it cannot reach task execution. `in_scope_not_asset` in the `ingest_bbot` result is a different count: in-scope events that are not asset types (findings and the like).
 
-Accepted gap: when a task has no allow-list, there is no allow rule to apply (block rules still run), and any host carried on an in-scope event that is not blocked enters the graph as an asset. Operators who rely on the scanner's scope rules alone should configure an allow-list per task, or review `output.json` before feeding it to SAFEGUARD. Cross-checking ingested events against SAFEGUARD's own rule set would change what existing scanner configurations mean for those operators, so it is treated as a deliberate design question (see #317), not an accepted vulnerability.
+Accepted gap: when a task has no allow-list, there is no allow rule to apply (block rules still run), and any host carried on an in-scope event that is not blocked enters the graph as an asset. Operators who rely on the scanner's scope rules alone should configure an allow-list per task, or review `output.json` before feeding it to SAFEGUARD. Cross-checking ingested events against SAFEGUARD's own rule set would change what existing scanner configurations mean for those operators, so it is treated as a deliberate design question (see #317), not an accepted weakness.
 
 ## Outbound Model Listing (`POST /api/llm/models`)
 
@@ -61,14 +61,14 @@ This is an open-source project maintained on a best-effort basis. We aim to ackn
 
 - We will open a private **GitHub Security Advisory** for coordination.
 - We will identify the release containing the fix when it is published.
-- We may request a **CVE** if the vulnerability qualifies.
+- We may request a **CVE** if the weakness qualifies.
 - We will credit you or your organization in the advisory if you wish.
-- Default disclosure timing: **90 days** after a fix is available, or earlier by mutual agreement. If the vulnerability is being exploited in the wild, we may disclose earlier.
+- Default disclosure timing: **90 days** after a fix is available, or earlier by mutual agreement. If the weakness is being proven in the wild, we may disclose earlier.
 
 ## If a Report Is Declined
 
 We will explain the reason, for example:
-- It is not a security vulnerability but intended behavior.
+- It is not a security weakness but intended behavior.
 - It is outside SAFEGUARD’s scope (e.g., an issue in an LLM provider, PostgreSQL, Docker, or a browser).
 - There is insufficient information to reproduce it.
 - The report only states that “the tool can be misused” without identifying a specific technical flaw in SAFEGUARD.
@@ -77,13 +77,13 @@ Where appropriate, we may convert the report into a public hardening issue or fe
 
 ## Out of Scope
 
-The following are generally **not** considered SAFEGUARD security vulnerabilities:
-- Attacks or scans against systems you do not own or are not authorized to test.
+The following are generally **not** considered SAFEGUARD security weaknesses:
+- Assessments or checks against systems you do not own or are not authorized to test.
 - Self-XSS, spam, or brute-force without real impact.
-- Large-scale DoS/DDoS or resource-exhaustion attacks.
+- Large-scale DoS/DDoS or resource-exhaustion assessments.
 - Social engineering targeting maintainers or users.
 - Issues that exist only in third-party dependencies and do not affect SAFEGUARD.
-- Reports that “SAFEGUARD can be used to attack systems” when the user has valid authorization — this is the nature of a penetration-testing tool, not a vulnerability.
+- Reports that “SAFEGUARD can be used to assess systems” when the user has valid authorization — this is the nature of a assessment tool, not a weakness.
 - Missing headers or hardening configuration without a concrete security impact.
 
 ## Safe Harbor
@@ -92,7 +92,7 @@ We welcome ethical security research. If you follow this policy and test only wi
 
 ## Disclosure Policy
 
-- Do not publicly disclose vulnerability details before a fix is available or before the coordinated disclosure period ends.
+- Do not publicly disclose weakness details before a fix is available or before the coordinated disclosure period ends.
 - Do not publish a public PoC without maintainer consent.
 - If you do not receive a response within a reasonable time, please ping the contact channel above before disclosing.
 

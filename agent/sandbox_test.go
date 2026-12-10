@@ -15,7 +15,7 @@ import (
 
 // TestSandboxWebFetchBlocksNonScopeIP verifies that in SAFEGUARD_SANDBOX=required
 // mode WebFetch blocks requests to non-scope IPs (IMDS, arbitrary public IP,
-// and un-scoped loopback servers) while allowing explicitly scoped targets.
+// and un-scoped loopback servers) while allowing explicitly scoped endpoints.
 func TestSandboxWebFetchBlocksNonScopeIP(t *testing.T) {
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
 	t.Cleanup(func() { SetSandboxExecutor(nil) })

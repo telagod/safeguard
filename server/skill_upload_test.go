@@ -18,9 +18,9 @@ import (
 )
 
 func TestValidSkillName(t *testing.T) {
-	ok := []string{"web-recon", "a", "nuclei2", "chinese-skill", "port-scan-x", "japanese-skill"}
+	ok := []string{"web-enumeration", "a", "nuclei2", "chinese-skill", "port-scan-x", "japanese-skill"}
 	bad := []string{
-		"", "Web-Recon", "-lead", "trail-", "dou--ble", "has space", "chinese skill",
+		"", "Web-Enumeration", "-lead", "trail-", "dou--ble", "has space", "chinese skill",
 		"dot.name", "a/b", `a\b`, "..", ".", "chinese/skill", "sk\x00ill", "ba‮d",
 		strings.Repeat("a", 65), "1abc", "chinese-skill!",
 	}

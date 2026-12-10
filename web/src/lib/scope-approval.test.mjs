@@ -28,7 +28,7 @@ test("approved rows are excluded", () => {
   );
 });
 
-test("only kinds that can open egress map to an approval target", () => {
+test("only kinds that can open egress map to an approval destination", () => {
   const cases = [
     [
       { kind: "company", company_id: 42 },

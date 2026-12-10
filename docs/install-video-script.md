@@ -10,7 +10,7 @@ script in the same pull request.
 - Use a clean terminal, dark theme, font size 16 or larger, and a neutral prompt such as
   `~/safeguard-demo`.
 - Use the placeholder password `change-me-please`. Never show a real setup token, API key, cookie
-  or target data. Replace the token with `SETUP-TOKEN` in post if needed.
+  or destination data. Replace the token with `SETUP-TOKEN` in post if needed.
 - Pre-pull the base images so the build does not dominate the video.
 - Keep the cursor movements deliberate. Cut dead time; do not speed up text the viewer must read.
 
@@ -60,5 +60,5 @@ docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ## What not to show
 
 - A real setup token, database password, API key or JWT.
-- Real target names or captured traffic.
+- Real destination names or captured traffic.
 - A terminal history or shell prompt containing a username you do not want published.

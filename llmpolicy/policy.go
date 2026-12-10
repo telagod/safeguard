@@ -79,7 +79,7 @@ type endpoint struct {
 
 // Entries describe confirmed protocol/product combinations, not entire vendors.
 // See docs/maas-cache-affinity.md for evidence and intentionally deferred cases.
-var endpoints = []endpoint{
+var targets = []endpoint{
 	{"tokenhub", "tokenhub.tencentmaas.com", "/v1", "openai", "X-Session-ID", true, true},
 	{"openrouter", "openrouter.ai", "/api", "openai|openai-responses|anthropic", "x-session-id", false, false},
 	{"fireworks", "api.fireworks.ai", "/inference/v1", "openai", "x-session-affinity", false, false},
@@ -110,7 +110,7 @@ func Resolve(rawURL, format, header string, options Options) (Policy, error) {
 	}
 	best := -1
 	var matched endpoint
-	for _, e := range endpoints {
+	for _, e := range targets {
 		path := strings.TrimRight(u.EscapedPath(), "/")
 		if u.Scheme != "https" || !strings.EqualFold(u.Hostname(), e.host) || (u.Port() != "" && u.Port() != "443") {
 			continue

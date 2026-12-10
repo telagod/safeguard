@@ -492,7 +492,7 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "invalid llm_profile_id format")
 			return
 		}
-		if id != nil { // bind: validate the target profile
+		if id != nil { // bind: validate the destination profile
 			if _, ok := s.loadProfileConfig(*id); !ok {
 				writeErr(w, 400, "the specified LLM profile does not exist or is invalid")
 				return
@@ -1771,7 +1771,7 @@ func (s *Server) fsDeleteSkill(w http.ResponseWriter, r *http.Request) {
 
 // skillPathBlocked lists the ASCII characters a skill-relative path may not contain.
 // '\' is a Windows separator; '%' keeps double-URL-encoding tricks from surviving
-// (Go's net/http URL-decodes PathValue once — %2F→/ %2e→. — so an attacker sending
+// (Go's net/http URL-decodes PathValue once — %2F→/ %2e→. — so an external actor sending
 // %252e%252e arrives here as the literal "%2e%2e" and is rejected on the '%'); '#'
 // and '?' would truncate the path when it travels back through a URL; the rest are
 // reserved on Windows filesystems.
@@ -2640,20 +2640,20 @@ func (g *modelURLGuard) isAllowedDialAddr(addr netip.Addr, port string) bool {
 func (g *modelURLGuard) blockDial(_, address string, _ syscall.RawConn) error {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
-		return &modelURLRefusalError{msg: "target address is not allowed"}
+		return &modelURLRefusalError{msg: "destination address is not allowed"}
 	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
-		return &modelURLRefusalError{msg: "target address is not allowed"}
+		return &modelURLRefusalError{msg: "destination address is not allowed"}
 	}
 	allowPrivate := g.isAllowedDialAddr(addr, port)
 	if g.s.isBlockedModelAddr(addr, allowPrivate) {
-		return &modelURLRefusalError{msg: "target address is not allowed"}
+		return &modelURLRefusalError{msg: "destination address is not allowed"}
 	}
 	return nil
 }
 
-// validateURL validates a base_url candidate, proxy URL, or redirect target for
+// validateURL validates a base_url candidate, proxy URL, or redirect destination for
 // POST /api/llm/models. Only http and https URLs are permitted; hosts must
 // resolve strictly to public addresses unless their exact host:port is listed
 // in SAFEGUARD_LLM_PRIVATE_ENDPOINTS. Errors never include resolved IP addresses.
@@ -2724,8 +2724,8 @@ func (g *modelURLGuard) allowDefaultOllama() {
 }
 
 // CheckRedirect is the CheckRedirect of a client dialing through the guard:
-// each redirect target is validated like the original URL. With an HTTP proxy
-// the proxy fetches the target itself, so the dial guard alone would not see it.
+// each redirect destination is validated like the original URL. With an HTTP proxy
+// the proxy fetches the destination itself, so the dial guard alone would not see it.
 func (g *modelURLGuard) CheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxModelRedirects {
 		return &modelURLRefusalError{msg: "too many redirects"}
@@ -2747,7 +2747,7 @@ func (g *modelURLGuard) CheckRedirect(req *http.Request, via []*http.Request) er
 }
 
 // modelTransport returns a transport that dials through the guard (every
-// connection, to the target or to the proxy, is checked on the address it
+// connection, to the destination or to the proxy, is checked on the address it
 // connects to), never reads the *_PROXY environment, and uses proxyURL when
 // non-nil. Shared by POST /api/llm/models and POST /api/llm/test.
 func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.Transport {
@@ -2989,7 +2989,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 
 	// Validate proxy and every candidate URL before sending any request.
 	// Pre-request validation is required in addition to the dial-time guard
-	// because a caller-supplied HTTP proxy fetches the target URL itself.
+	// because a caller-supplied HTTP proxy fetches the destination URL itself.
 	guard := newModelURLGuard(s)
 	var proxyURL *url.URL
 	if p := strings.TrimSpace(req.Proxy); p != "" {

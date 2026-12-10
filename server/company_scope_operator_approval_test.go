@@ -149,7 +149,7 @@ func TestAgentCompanyScopeNotPromotedOnOperatorReapproval(t *testing.T) {
 	companyID := f.operatorCreateCompany(name, []map[string]string{{"kind": "domain", "value": opDom}})
 	taskID := f.newTask("agent-scope-"+sfx, companyID)
 
-	agentDom := "attacker-a-" + sfx + ".test"
+	agentDom := "external actor-a-" + sfx + ".test"
 	agentIP := "203.0.113.71"
 	out := f.agentTool("planner", "add_company_scope", taskID, map[string]any{
 		"company": name,
@@ -243,13 +243,13 @@ func TestInsertAssetsHostsNotPromotedOnOperatorSelection(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Errors) != 0 || len(res.Results) != 4 {
 		t.Fatalf("insert_assets: err=%v out=%s", err, out)
 	}
-	// The attack precondition: every attacker host is attributed to the company.
+	// The assessment precondition: every external actor host is attributed to the company.
 	var attributed int
 	if err := f.pg.QueryRow(`
 SELECT count(*) FROM assets
 WHERE company_id=$1 AND (ip IN ($2,$3) OR domain IN ($4,$5))`,
 		companyID, attackerIPv4, attackerIPv6, attackerRoot, attackerSub).Scan(&attributed); err != nil || attributed < 4 {
-		t.Fatalf("attacker assets not attributed to the company (precondition): n=%d err=%v", attributed, err)
+		t.Fatalf("external actor assets not attributed to the company (precondition): n=%d err=%v", attributed, err)
 	}
 
 	bad := []string{

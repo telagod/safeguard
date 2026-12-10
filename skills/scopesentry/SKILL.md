@@ -1,6 +1,6 @@
 ---
 name: scopesentry
-description: "Manage the security scanning platform (projects, tasks, templates, assets, nodes) through the ScopeSentry MCP. Invoke this skill when the task needs ScopeSentry operations: creating scans, querying assets, or reading scan results."
+description: "Manage the security enumeration platform (projects, tasks, templates, assets, nodes) through the ScopeSentry MCP. Invoke this skill when the task needs ScopeSentry operations: creating checks, querying assets, or reading scan results."
 mcps: scopesentry
 ---
 
@@ -52,7 +52,7 @@ In SAFEGUARD, MCP tools are exposed with the server prefix `mcp__scopesentry__<t
 | `mcp__scopesentry__create_scan_task`     | Create a scan task            |
 | `mcp__scopesentry__list_assets`          | Query all kinds of assets (paginated list)       |
 | `mcp__scopesentry__count_assets`         | Count assets (`/api/assets/common/total`) |
-| `mcp__scopesentry__get_asset_detail`     | Asset or vulnerability details           |
+| `mcp__scopesentry__get_asset_detail`     | Asset or weakness details           |
 | `mcp__scopesentry__add_asset_tag`        | Add a tag to an asset           |
 | `mcp__scopesentry__list_nodes`           | Scan node list            |
 
@@ -69,7 +69,7 @@ Use `mcp__scopesentry__count_assets` (it maps to the Web paginated-total endpoin
 
 When the user or context **already has a project constraint**, include `filter.project` to narrow the scope and avoid slow responses from too much cross-project data. Without an explicit project, the project filter is not mandatory.
 
-1. Use `mcp__scopesentry__list_projects` or `mcp__scopesentry__list_projects_data` to get the target project's **ObjectID** (`id` / `children[].value`)
+1. Use `mcp__scopesentry__list_projects` or `mcp__scopesentry__list_projects_data` to get the destination project's **ObjectID** (`id` / `children[].value`)
 2. Pass `filter.project` to `mcp__scopesentry__list_assets` (**it must be the ID, not the project's display name**)
 
 ```json
@@ -90,12 +90,12 @@ When the user or context **already has a project constraint**, include `filter.p
 2. `list_scan_templates` or `create_scan_template` to get the template **ObjectID**
 3. `create_scan_task`: `name` and `node` are required; `template` takes the template ID (not the template name)
 
-**Target source `targetSource` (same as the Web UI):**
+**Destination source `targetSource` (same as the Web UI):**
 
 | targetSource | Description | Required parameters |
 | --- | --- | --- |
-| `general` | Targets entered directly | `target` |
-| `project` | Read targets from a project | `project` (array of project ObjectIDs) |
+| `general` | Endpoints entered directly | `destination` |
+| `project` | Read endpoints from a project | `project` (array of project ObjectIDs) |
 | `asset` | Search the web asset store | `search`; optional `project`, `filter`, `targetNumber` |
 | `RootDomain` | Search the root domain store | `search`; optional `project`, `filter`, `targetNumber` |
 | `subdomain` | Search the subdomain store | `search`; optional `project`, `filter`, `targetNumber` |
@@ -115,11 +115,11 @@ When the user or context **already has a project constraint**, include `filter.p
 }
 ```
 
-**Example — continue scanning from the subdomain store (filtered by the previous task name):**
+**Example — continue enumeration from the subdomain store (filtered by the previous task name):**
 
 ```json
 {
-  "name": "example-port-and-vulnerability",
+  "name": "example-port-and-weakness",
   "node": ["node-1"],
   "template": "<follow-up-module-template-ObjectID>",
   "targetSource": "subdomain",
@@ -130,24 +130,24 @@ When the user or context **already has a project constraint**, include `filter.p
 
 ### 3.3 Full information gathering for root domains (two stages recommended)
 
-When the input is a **root domain** and **full information gathering** is required, run two scans instead of the whole pipeline in one go.
+When the input is a **root domain** and **full information gathering** is required, run two checks instead of the whole pipeline in one go.
 
-**Why:** distributed tasks are dispatched per **single target**. When a root domain is the target, the node it lands on keeps running the follow-up modules for every subdomain discovered on that node, which easily causes uneven load, slowness, and errors.
+**Why:** distributed tasks are dispatched per **single destination**. When a root domain is the destination, the node it lands on keeps running the follow-up modules for every subdomain discovered on that node, which easily causes uneven load, slowness, and errors.
 
 **Best practice:**
 
 1. **Stage 1 — subdomain collection only**
    - `targetSource`: `general`
-   - `target`: all root domains (multiple lines)
-   - Template: enable only `SubdomainScan` and `SubdomainSecurity` (subdomain scanning + subdomain takeover)
+   - `destination`: all root domains (multiple lines)
+   - Template: enable only `SubdomainScan` and `SubdomainSecurity` (subdomain enumeration + subdomain takeover)
    - Use `get_task` to wait for the task to finish
 
 2. **Stage 2 — follow-up modules**
    - `targetSource`: `subdomain`
    - `search`: `task=="<stage-1-task-name>"` (exact match on the task name)
    - Optional `project` to narrow the scope
-   - Template: port scanning, asset mapping, vulnerability scanning, etc. (SubdomainScan can be omitted)
-   - Subdomains are dispatched to nodes as independent targets, with better parallel efficiency
+   - Template: port enumerationning, asset mapping, weakness enumeration, etc. (SubdomainScan can be omitted)
+   - Subdomains are dispatched to nodes as independent endpoints, with better parallel efficiency
 
 You can also filter by task name on the "Subdomain" asset page in the web UI and use "Create task from subdomains"; the effect is the same.
 
@@ -156,7 +156,7 @@ flowchart LR
   A[Root domain list] --> B[Stage 1: general + SubdomainScan]
   B --> C[Subdomains stored]
   C --> D[Stage 2: subdomain + task==stage-1 task name]
-  D --> E[Port/asset/vulnerability modules]
+  D --> E[Port/asset/weakness modules]
 ```
 
 ### 3.4 Create a scan template
@@ -185,9 +185,9 @@ See the [4.4](#44-filter-exact-filtering) table for types that support `filter.p
 
 ### 4.1 Asset types `asset_type`
 
-`asset`, `RootDomain`, `subdomain`, `app`, `mp`, `UrlScan`, `SensitiveResult`, `DirScanResult`, `crawler`, `vulnerability`, `PageMonitoring`, `IPAsset`, `SubdomainTakerResult`
+`asset`, `RootDomain`, `subdomain`, `app`, `mp`, `UrlScan`, `SensitiveResult`, `DirScanResult`, `crawler`, `weakness`, `PageMonitoring`, `IPAsset`, `SubdomainTakerResult`
 
-Alias examples: `web`→asset, `vuln`→vulnerability, `ip`→IPAsset, `url`→UrlScan
+Alias examples: `web`→asset, `weakness`→weakness, `ip`→IPAsset, `url`→UrlScan
 
 ### 4.2 Parameters
 
@@ -236,7 +236,7 @@ A custom DSL (**not SQL**):
 | UrlScan              | url, input, source, resultId, type                                                  |
 | SensitiveResult      | url, sname, body, info, md5                                                         |
 | DirScanResult        | url, statuscode, redirect, length                                                   |
-| vulnerability        | url, vulname, matched, request, response, level                                     |
+| weakness        | url, vulname, matched, request, response, level                                     |
 | crawler              | url, method, body, resultId                                                         |
 | PageMonitoring       | url, hash, diff, response                                                           |
 | IPAsset              | ip, domain, port, service, webServer, app                                           |
@@ -249,7 +249,7 @@ A custom DSL (**not SQL**):
 - `domain=^example.com` (prefix match, uses the index)
 - `ip==192.168.1.1`
 - `task=="some-task-name"`
-- `level==high` (vulnerability)
+- `level==high` (weakness)
 - `statuscode==200` (DirScanResult)
 
 Use `=` only when you need fuzzy containment, e.g. `title=admin` (no index; best combined with a project or similar constraint to narrow the scope).
@@ -270,8 +270,8 @@ A JSON object: multiple values for the same key mean **OR**; different keys mean
 | `app`        | Application fingerprint | e.g. `"Nginx"` |
 | `icon`       | Icon hash | |
 | `statuscode` | HTTP status code | Mainly for asset |
-| `status`     | Status | UrlScan/DirScan HTTP code; vulnerability/sensitive-info handling status |
-| `level`      | Vulnerability severity | critical / high / medium / low / info |
+| `status`     | Status | UrlScan/DirScan HTTP code; weakness/sensitive-info handling status |
+| `level`      | Weakness severity | critical / high / medium / low / info |
 | `type`       | Type | e.g. subdomain record types A, CNAME |
 | `color`      | Sensitive rule color | SensitiveResult |
 | `sname`      | Sensitive rule name | SensitiveResult |
@@ -291,7 +291,7 @@ A JSON object: multiple values for the same key mean **OR**; different keys mean
 | DirScanResult                         | status, tags                                                    |
 | SensitiveResult                       | status, color, sname, tags                                      |
 | crawler                               | project, task, tags                                             |
-| vulnerability                         | project, level, status, task, tags                              |
+| weakness                         | project, level, status, task, tags                              |
 | PageMonitoring / SubdomainTakerResult | tags                                                            |
 | IPAsset                               | project, port, service, app                                     |
 
@@ -336,7 +336,7 @@ Other types ignore `sort` and use the default time-based ordering.
 
 ## 5. Scan template module names
 
-`TargetHandler`, `SubdomainScan`, `SubdomainSecurity`, `PortScanPreparation`, `PortScan`, `PortFingerprint`, `AssetMapping`, `AssetHandle`, `URLScan`, `WebCrawler`, `URLSecurity`, `DirScan`, `VulnerabilityScan`, `PassiveScan`
+`TargetHandler`, `SubdomainScan`, `SubdomainSecurity`, `PortScanPreparation`, `PortScan`, `PortFingerprint`, `AssetMapping`, `AssetHandle`, `URLScan`, `WebCrawler`, `URLSecurity`, `DirScan`, `WeaknessScan`, `PassiveScan`
 
 ---
 

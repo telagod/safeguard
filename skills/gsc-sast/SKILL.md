@@ -1,13 +1,13 @@
 ---
 name: gsc-sast
-description: When target source code, Git repos, dependency manifests, or build artifacts are exposed, call GSC MCP for SAST/SCA/secret scanning producing verifiable code-level findings with PoC verification.
+description: When destination source code, Git repos, dependency manifests, or build artifacts are exposed, call GSC MCP for SAST/SCA/secret enumeration producing verifiable code-level findings with PoC verification.
 ---
 
-# GSC SAST — Static Code Scanning
+# GSC SAST — Static Code Enumeration
 
 For users with a **deployed GSC instance**. Connect GSC via MCP so SAFEGUARD agents
-can run static security scans on **code assets** discovered during penetration testing,
-closing the gap between external surface (recon/DAST) and code-internal issues.
+can run static security checks on **code assets** discovered during assessment,
+closing the gap between external surface (enumeration/DAST) and code-internal issues.
 
 `GSC_ALLOWED_ROOTS` limits scannable paths; `scan_repo` only accepts directories
 under it. When unset GSC applies its default policy. Set explicitly in production.
@@ -32,7 +32,7 @@ Deploy via image — no source checkout or extra sandbox images needed.
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined
   ```
   Without them the kernel denies user namespaces and `verify_finding` returns
-  `status: "unavailable"` — meaning "PoC did not execute", NOT "no vulnerability found".
+  `status: "unavailable"` — meaning "PoC did not execute", NOT "no weakness found".
 
 `unavailable` = PoC **was not run**. Only `verified` / `not_reproducible` are
 findings on the code. Never use `GSC_ALLOW_HOST_POC=1` — that executes PoCs on the
@@ -96,7 +96,7 @@ Save and reload. Confirm the tool list includes `mcp__gsc__scan_repo`,
 | `mcp__gsc__get_finding` | Fetch full details for one finding (rule, location, fix, confidence) |
 | `mcp__gsc__list_detectors` | List available scan engine detectors (rule ID + language) |
 
-All tools are read-only: they do not modify target code, auto-fix, or open PRs.
+All tools are read-only: they do not modify destination code, auto-fix, or open PRs.
 Findings are for human confirmation. Also available: `mcp__gsc__verify_findings`
 (batch verification), `mcp__gsc__verify_fix`, `mcp__gsc__get_poc`, `mcp__gsc__doctor`
 (self-check: sandbox, volumes, root downgrades).
@@ -107,7 +107,7 @@ Findings are for human confirmation. Also available: `mcp__gsc__verify_findings`
 
 ### 3.1 Discover source / repo → static scan
 
-When recon finds exposed source (`.git` leak, public repo, source tarball,
+When enumeration finds exposed source (`.git` leak, public repo, source tarball,
 front-end bundle `.map` files, dependency manifests like `package.json` /
 `requirements.txt`):
 
@@ -118,25 +118,25 @@ front-end bundle `.map` files, dependency manifests like `package.json` /
 ### 3.2 Use discovered secrets / credentials for next steps
 
 GSC findings of hardcoded keys, DB connection strings, JWT secrets, cloud
-provider keys, internal addresses — treat these as **attack-surface leads**
+provider keys, internal addresses — treat these as **surface-area leads**
 (auth bypass, privilege escalation, SSRF into internal networks), not as
-vulnerabilities in themselves. Always `mcp__gsc__verify_finding` first.
+weaknesses in themselves. Always `mcp__gsc__verify_finding` first.
 
 ### 3.3 Verify whether a finding is exploitable
 
 `mcp__gsc__verify_finding(repo_path=<path>, finding_key=<key>)` executes the
 PoC in the sandbox, returning `verified` / `not_reproducible`. Only `verified`
-findings go into the report — static rule hits are not confirmed vulnerabilities.
+findings go into the report — static rule hits are not confirmed weaknesses.
 
 ---
 
 ## 4. Limits & Notes
 
-- **Read-only**: GSC MCP never writes to targets, auto-fixes, or opens PRs.
+- **Read-only**: GSC MCP never writes to endpoints, auto-fixes, or opens PRs.
   Findings are for human confirmation only.
-- **Authorization**: Only scan authorized targets. Respect project scope and
+- **Authorization**: Only scan authorized endpoints. Respect project scope and
   rate limits.
 - **Paths**: `scan_repo` rejects paths outside `GSC_ALLOWED_ROOTS`.
-- **Semantics**: GSC is **static** (source-level) scanning, complementary to
-  SAFEGUARD's dynamic surface (recon/DAST/traffic). Use findings for cross-validation,
+- **Semantics**: GSC is **static** (source-level) enumeration, complementary to
+  SAFEGUARD's dynamic surface (enumeration/DAST/traffic). Use findings for cross-validation,
   not as a replacement for dynamic confirmation.

@@ -57,7 +57,7 @@ const (
 	// split them across multiple companies. The request body size
 	// (server-side maxCompanyMutationBodyBytes) remains the backstop.
 	//
-	// Raw and normalized textual scope payloads are bounded by Unicode rune
+	// Raw and normalized textual scope bodies are bounded by Unicode rune
 	// count so multi-byte input is treated consistently by the API and DB layer.
 	MaxCompanyScopeRawRunes   = 1024
 	MaxCompanyScopeValueRunes = 1024

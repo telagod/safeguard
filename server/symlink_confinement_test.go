@@ -322,7 +322,7 @@ func TestWorkspaceWriteSymlinkConfinement(t *testing.T) {
 		}
 	}
 
-	// Symlink inside root staying inside must still work (existing file + nonexistent target under symlinked parent).
+	// Symlink inside root staying inside must still work (existing file + nonexistent destination under symlinked parent).
 	t.Run("allow_inside_file_symlink", func(t *testing.T) {
 		rr := doJSONReq(t, http.MethodPost, "/api/workspace/write",
 			map[string]string{"path": "in-file-rel", "content": "UPDATED"}, s.wsWrite)
@@ -449,7 +449,7 @@ func TestWorkspaceDeleteSymlinkConfinement(t *testing.T) {
 			t.Fatalf("in-file-rel symlink should have been removed")
 		}
 		if _, err := os.Stat(filepath.Join(f.root, "inside.txt")); err != nil {
-			t.Fatalf("inside.txt target should still exist: %v", err)
+			t.Fatalf("inside.txt destination should still exist: %v", err)
 		}
 	})
 
@@ -530,13 +530,13 @@ func TestWorkspaceUploadSymlinkConfinement(t *testing.T) {
 		filename string
 	}{
 		{"filename is symlink to outside file", "", "out-file"},
-		{"target dir is symlink to outside dir (new file)", "out-dir", "newfile.txt"},
-		{"target dir is nonexistent under outside symlink", "out-dir/missing", "newfile.txt"},
+		{"destination dir is symlink to outside dir (new file)", "out-dir", "newfile.txt"},
+		{"destination dir is nonexistent under outside symlink", "out-dir/missing", "newfile.txt"},
 		{"filename is symlink to outside dir", "", "out-dir"},
 		{"filename is broken symlink outside", "", "broken-out"},
 		{"filename is broken symlink inside", "", "broken-in"},
-		{"target dir is broken symlink", "broken-out", "newfile.txt"},
-		{"target dir is symlink loop", "loop-a", "newfile.txt"},
+		{"destination dir is broken symlink", "broken-out", "newfile.txt"},
+		{"destination dir is symlink loop", "loop-a", "newfile.txt"},
 		{"filename is symlink loop", "", "loop-a"},
 		{"dotdot plus outside symlink dir", "subdir/../out-dir", "newfile.txt"},
 		{"inside symlink dir plus dotdot escape", "in-dir-rel/../../outside", "newfile.txt"},
@@ -565,7 +565,7 @@ func TestWorkspaceUploadSymlinkConfinement(t *testing.T) {
 		}
 	}
 
-	// Non-existent target under inside symlinked parent must succeed.
+	// Non-existent destination under inside symlinked parent must succeed.
 	t.Run("allow_new_file_under_inside_symlink_dir", func(t *testing.T) {
 		rr := doUploadReq(t, s, "in-dir-rel", "fresh-upload.txt", "HELLO_UPLOAD")
 		if rr.Code != http.StatusOK {
@@ -895,7 +895,7 @@ func TestSkillDeleteAndMetaAndListSymlinkConfinement(t *testing.T) {
 			t.Fatalf("in-file-rel.md should be removed")
 		}
 		if _, err := os.Stat(filepath.Join(f.skillRoot, "SKILL.md")); err != nil {
-			t.Fatalf("SKILL.md target should be preserved: %v", err)
+			t.Fatalf("SKILL.md destination should be preserved: %v", err)
 		}
 	})
 

@@ -44,7 +44,7 @@ func TestFindingFingerprintDeterminismAndDistinctness(t *testing.T) {
 		t.Fatalf("different parameter must yield different fingerprint: fp1=%q fp4=%q", fp1, fp4)
 	}
 
-	// Distinct vulnerability class on same endpoint must produce a different fingerprint.
+	// Distinct weakness class on same endpoint must produce a different fingerprint.
 	diffClass := base
 	diffClass.VulnClass = "XSS"
 	if fp5 := FindingFingerprint(diffClass); fp5 == "" || fp5 == fp1 {

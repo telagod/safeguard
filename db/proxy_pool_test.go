@@ -106,7 +106,7 @@ func TestProxyPoolCRUDSealed(t *testing.T) {
 	}
 }
 
-// A never-checked entry scans its NULL check columns as nil; a checked one
+// A never-checked entry checks its NULL check columns as nil; a checked one
 // reads them back.
 func TestProxyPoolNullCheckColumnsScan(t *testing.T) {
 	d := openProxyPool(t)

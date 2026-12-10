@@ -73,7 +73,7 @@ func toolNameSet(tools []actool.CoreTool) map[string]bool {
 // TestOrchestratorAgentsExcludeExecutionTools pins issue #544:
 //   - auto receives only its orchestration/domain tools (no DefaultTools, no WebFetch, no Skill);
 //   - mainagent receives MainAgentTools only (no DefaultTools, no WebFetch);
-//   - solo pentest, custom chat assistants, and workers keep Bash and WebFetch.
+//   - solo assessment, custom chat assistants, and workers keep Bash and WebFetch.
 func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
 	oldAug, oldRes := ToolAugment(), ToolResolve()
 	t.Cleanup(func() {
@@ -100,7 +100,7 @@ func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
 	t.Run("auto chat gets orchestration tools only", func(t *testing.T) {
 		prov := &captureToolNamesProvider{}
 		c := NewChatAgent(prov, "test-model", workDir, nil, 100000)
-		if _, err := c.Chat(t.Context(), "auto", "conv-auto-544", "recon https://example.com", 1, 0, false, nil); err != nil {
+		if _, err := c.Chat(t.Context(), "auto", "conv-auto-544", "enumeration https://example.com", 1, 0, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := prov.seen()
@@ -116,16 +116,16 @@ func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
 		}
 	})
 
-	t.Run("pentest solo chat keeps Bash and WebFetch", func(t *testing.T) {
+	t.Run("assessment solo chat keeps Bash and WebFetch", func(t *testing.T) {
 		prov := &captureToolNamesProvider{}
 		c := NewChatAgent(prov, "test-model", workDir, nil, 100000)
-		if _, err := c.Chat(t.Context(), "pentest", "conv-pentest-544", "hello", 1, 0, false, nil); err != nil {
+		if _, err := c.Chat(t.Context(), "pentest", "conv-assessment-544", "hello", 1, 0, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := prov.seen()
 		for _, want := range []string{"Bash", "Read", "Write", "Edit", "WebFetch"} {
 			if !got[want] {
-				t.Errorf("pentest missing expected tool %q", want)
+				t.Errorf("assessment missing expected tool %q", want)
 			}
 		}
 	})

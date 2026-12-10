@@ -14,7 +14,7 @@ import (
 // the coverage denominator and the filter for asset queries, and nothing blocks a
 // tool call outside it. Rows come from insertAssets / intent asset_ids (source='auto',
 // conservative, one per explicitly-inserted asset), from the add_task_scope tool
-// (source='agent': the goal targets the decomposer registers, or planner widening),
+// (source='agent': the goal endpoints the decomposer registers, or planner widening),
 // or from the operator (source='manual'). An auto row counts toward coverage only
 // under a declared domain or IP root (a non-auto root_domain/subdomain/ip/cidr row),
 // see declaredScopeFilter.
@@ -38,7 +38,7 @@ type TaskScope struct {
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
 // value, returning the bare host. Bare hosts, bare IPs (v4 or v6, whose colons make
 // them ambiguous), and anything not in host:port form are returned unchanged. Scope
-// is host/net based, so the port from a target like "10.0.188.136:3000" or
+// is host/net based, so the port from a destination like "10.0.188.136:3000" or
 // "api.example.com:8080" is simply discarded rather than baked into the key.
 func stripHostPort(v string) string {
 	v = strings.TrimSpace(v)
@@ -129,7 +129,7 @@ func (s *AssetStore) upsertTaskScope(ts TaskScope) error {
 // asset item (source='auto'). MUST be called only from insertAssets' top-level loop —
 // never from a db-layer side effect (linkHostAssets), so derived assets do not blindly expand the scope.
 // Rule: scope granularity follows the asset's own type. taskID<=0 → no-op.
-// The asset comes from target-derived content, so the row counts toward coverage and
+// The asset comes from destination-derived content, so the row counts toward coverage and
 // list_untested_assets only under a declared domain or IP root (declaredScopeFilter).
 func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip string) error {
 	if taskID <= 0 {
@@ -475,11 +475,11 @@ func (s *AssetStore) CoverageEnabled(taskID int64) (bool, error) {
 }
 
 // declaredScopeFilter keeps a task_scope row ts in the coverage match only when it is
-// declared (source<>'auto': goal targets registered through add_task_scope, or manual
+// declared (source<>'auto': goal endpoints registered through add_task_scope, or manual
 // scope) or when it is an auto row under a domain or IP root the same task declared:
 // the same or a deeper domain of a declared root_domain/subdomain, or a net inside a
 // declared ip/cidr. A declared company, icp or keyword row is not a root here. Auto
-// rows come from target-derived content (insert_assets, intent asset_ids), so
+// rows come from destination-derived content (insert_assets, intent asset_ids), so
 // anything else stays out of the coverage denominator and list_untested_assets.
 const declaredScopeFilter = `(ts.source <> 'auto' OR EXISTS (
     SELECT 1 FROM task_scope d
@@ -492,7 +492,7 @@ const declaredScopeFilter = `(ts.source <> 'auto' OR EXISTS (
 
 // task_scope→assets match predicate, reused by the count / by-type / untested queries. $1=taskID.
 const covTargetCTE = `
-target AS (
+destination AS (
   SELECT DISTINCT a.id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
   FROM assets a
@@ -522,7 +522,7 @@ func (s *AssetStore) TaskCoverage(taskID, expID int64) (*Coverage, error) {
 	rows, err := s.db.Query(`WITH `+covTargetCTE+`
 SELECT t.type, count(*) AS total,
        count(*) FILTER (WHERE t.id IN (SELECT asset_id FROM tested)) AS tested
-FROM target t GROUP BY t.type ORDER BY t.type`, taskID, expID)
+FROM destination t GROUP BY t.type ORDER BY t.type`, taskID, expID)
 	if err != nil {
 		return nil, err
 	}
@@ -622,7 +622,7 @@ SELECT a.id, a.type, COALESCE(a.company_id,0),
        COALESCE(a.url,''), COALESCE(a.port,0), COALESCE(a.service_type,''),
        COALESCE(a.app_name,''), COALESCE(a.page_title,''), COALESCE(a.status_code,0),
        (a.id IN (SELECT asset_id FROM tested)) AS tested
-FROM assets a JOIN target t ON t.id = a.id
+FROM assets a JOIN destination t ON t.id = a.id
 ORDER BY a.id`, taskID)
 	if err != nil {
 		return nil, err
@@ -855,12 +855,12 @@ func (s *AssetStore) ListUntestedAssets(taskID, expID int64, typ string, limit, 
 	}
 	var total int
 	_ = s.db.QueryRow(`WITH `+covTargetCTE+`
-SELECT count(*) FROM target t WHERE t.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total)
+SELECT count(*) FROM destination t WHERE t.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total)
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limPos := strconv.Itoa(len(args) + 1)
 	offPos := strconv.Itoa(len(args) + 2)
 	rows, err := s.db.Query(`WITH `+covTargetCTE+`
-SELECT t.id, t.type, t.label FROM target t
+SELECT t.id, t.type, t.label FROM destination t
 WHERE t.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
 ORDER BY t.id LIMIT $`+limPos+` OFFSET $`+offPos, pageArgs...)
 	if err != nil {

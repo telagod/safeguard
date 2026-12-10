@@ -125,7 +125,7 @@ func (s *fakeStore) active(host string, port int) *db.TargetPin {
 	return nil
 }
 
-// outcomes returns the outcome of the first target of every logged row.
+// outcomes returns the outcome of the first destination of every logged row.
 func (s *fakeStore) outcomes() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -291,8 +291,8 @@ func TestGateOffTouchesNothing(t *testing.T) {
 	if g.store.reads != 0 || len(g.store.logged) != 0 || g.res.total() != 0 {
 		t.Errorf("gate off: %d store reads, %d rows, %d lookups, want none", g.store.reads, len(g.store.logged), g.res.total())
 	}
-	// A gated call without a target stops after the extraction.
-	g.passes("no target", g.check("Bash", `{"command":"ls -la"}`))
+	// A gated call without a destination stops after the extraction.
+	g.passes("no destination", g.check("Bash", `{"command":"ls -la"}`))
 	if g.store.reads != 0 || g.res.total() != 0 {
 		t.Errorf("call without a target: %d store reads, %d lookups, want none", g.store.reads, g.res.total())
 	}
@@ -625,7 +625,7 @@ func TestBlockRuleBeatsExemptionAndPin(t *testing.T) {
 }
 
 // Port precedence. A (host, 0) pin covers every port. A (host, 443) pin covers
-// port 443 only, and never a target whose port is not declared. The address
+// port 443 only, and never a destination whose port is not declared. The address
 // sets of two pins are never merged.
 func TestPinPortPrecedence(t *testing.T) {
 	const a, b = "203.0.113.7", "203.0.113.8"
@@ -651,10 +651,10 @@ func TestPinPortPrecedence(t *testing.T) {
 		for _, port := range []int{0, 80, 8443} {
 			req := g.requests(fmt.Sprintf("port %d", port), g.fetch(urls[port]))
 			if req.Host != "app.example.com" || req.Port != port || req.Reason != "no_pin" || req.Pin != nil {
-				t.Fatalf("port %d: request = %+v, want it keyed on the target's own port with no pin to extend", port, req)
+				t.Fatalf("port %d: request = %+v, want it keyed on the destination's own port with no pin to extend", port, req)
 			}
 		}
-		// The request of the (host, 0) target is keyed (host, 0); approving it
+		// The request of the (host, 0) destination is keyed (host, 0); approving it
 		// leaves the (host, 443) pin active and untouched.
 		req := g.requests("port 0", g.fetch(urls[0]))
 		pin0 := g.store.approve(req)
@@ -689,7 +689,7 @@ func TestPinPortPrecedence(t *testing.T) {
 		if req.Port != 0 || req.Reason != "new_ip" || req.Pin != pin0 {
 			t.Fatalf("request = %+v, want it on the (host, 0) pin", req)
 		}
-		// A port-0 target never looks at the (host, 443) pin.
+		// A port-0 destination never looks at the (host, 443) pin.
 		g.res.set("app.example.com", a)
 		g.expire()
 		req = g.requests("port 0", g.fetch(urls[0]))
@@ -713,14 +713,14 @@ func TestTooManyTargetsBlocked(t *testing.T) {
 	if res.Code != "" || len(reqs) != maxUnpinnedTargets {
 		t.Fatalf("%d targets: requests=%d result=%+v, want %d requests", maxUnpinnedTargets, len(reqs), res, maxUnpinnedTargets)
 	}
-	res = g.blocked("six targets", TargetTooMany, g.check("Bash", ips(maxUnpinnedTargets+1)))
-	if !strings.Contains(res.Reason, "6 targets") || !strings.Contains(res.Reason, "198.51.100.6") {
+	res = g.blocked("six endpoints", TargetTooMany, g.check("Bash", ips(maxUnpinnedTargets+1)))
+	if !strings.Contains(res.Reason, "6 endpoints") || !strings.Contains(res.Reason, "198.51.100.6") {
 		t.Fatalf("reason = %q", res.Reason)
 	}
 	if got := g.store.outcomes(); !slices.Equal(got, []string{"denied/too_many"}) || len(g.store.logged[0].Audit.Targets) != 6 {
 		t.Fatalf("logged rows = %v", got)
 	}
-	// Only the targets no pin covers count, and each key counts once.
+	// Only the endpoints no pin covers count, and each key counts once.
 	g.store.approve(TargetRequest{Host: "198.51.100.1", Port: 0, ResolvedIPs: []string{"198.51.100.1"}})
 	v = g.check("Bash", `{"command":"nmap 198.51.100.1 198.51.100.2 198.51.100.3 198.51.100.4 198.51.100.5 198.51.100.2:80 198.51.100.2:80"}`)
 	reqs, res = v.reqs, v.res
@@ -766,7 +766,7 @@ func TestDerivedExemptionsFollowConfig(t *testing.T) {
 		t.Fatalf("logged rows = %v, want one first-use row per endpoint", got)
 	}
 
-	// The configuration changes: the old gateway is a target like any other.
+	// The configuration changes: the old gateway is a destination like any other.
 	config = []string{"https://llm.other.example/v1"}
 	g.res.set("llm.example.net", "203.0.113.20")
 	g.requests("old gateway", g.check("Bash", `{"command":"curl https://llm.example.net/v1/models"}`))
@@ -835,7 +835,7 @@ func TestStoredExemptionVoidOnPrivateOrLoopback(t *testing.T) {
 	g.res.errs["pypi.org"] = errors.New("no such host")
 	g.blocked("unresolvable", TargetResolveFailed, g.fetch("https://pypi.org/simple/"))
 	if t0 := g.store.logged[0].Audit.Targets[0]; !t0.ExemptVoid {
-		t.Errorf("unresolvable exempt name: audit target = %+v, want exempt_void", t0)
+		t.Errorf("unresolvable exempt name: audit destination = %+v, want exempt_void", t0)
 	}
 }
 
@@ -918,7 +918,7 @@ func TestDerivedExemptionNotVoidedByPrivateAddress(t *testing.T) {
 	}
 }
 
-// A void exemption is not a block: the target asks for approval like any other
+// A void exemption is not a block: the destination asks for approval like any other
 // and passes once it is pinned.
 func TestVoidExemptionFallsThroughToRequest(t *testing.T) {
 	g := newGate(t)
@@ -1044,7 +1044,7 @@ func TestToolProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
 	proxied = true
 	g.passes("changed address, proxied tool", g.check(tool, input))
 	if got := g.store.outcomes(); len(got) != 1 || got[0] != "allowed/pin_match" || !g.store.logged[0].Audit.Targets[0].NameOnlyEffective {
-		t.Fatalf("rows %v, target %+v; want a name-only first use", got, g.store.logged[0].Audit.Targets[0])
+		t.Fatalf("rows %v, destination %+v; want a name-only first use", got, g.store.logged[0].Audit.Targets[0])
 	}
 }
 
@@ -1060,7 +1060,7 @@ func TestPinFirstUseLoggedOncePerVersion(t *testing.T) {
 		t.Fatalf("logged rows = %v, want one pin_match row", got)
 	}
 	if t0 := g.store.logged[0].Audit.Targets[0]; t0.PinVersion != 1 || !slices.Equal(t0.PinnedIPs, []string{"203.0.113.7"}) {
-		t.Fatalf("pin_match target = %+v", t0)
+		t.Fatalf("pin_match destination = %+v", t0)
 	}
 	g.res.set("app.example.com", "203.0.113.7", "203.0.113.8")
 	g.expire()
@@ -1082,7 +1082,7 @@ func TestPinFirstUseLoggedOncePerVersion(t *testing.T) {
 // one: A and AAAA, one lookup bounded to 3 s, positive answers kept 10 s.
 func TestSystemResolverAndLimits(t *testing.T) {
 	if resolveTimeout != 3*time.Second || resolveCacheTTL != 10*time.Second || maxUnpinnedTargets != 5 {
-		t.Fatalf("limits: lookup timeout %s, cache %s, %d targets per call; want 3s, 10s and 5", resolveTimeout, resolveCacheTTL, maxUnpinnedTargets)
+		t.Fatalf("limits: lookup timeout %s, cache %s, %d endpoints per call; want 3s, 10s and 5", resolveTimeout, resolveCacheTTL, maxUnpinnedTargets)
 	}
 	if DefaultTargetWaitBound != 300*time.Second {
 		t.Fatalf("wait bound = %s, want 300s", DefaultTargetWaitBound)
@@ -1116,7 +1116,7 @@ func TestSystemResolverAndLimits(t *testing.T) {
 }
 
 // TestTargetGateScopeGrants checks that an operator-approved egress grant
-// covers the targets it grants, exactly as far as the sandbox proxy allows
+// covers the endpoints it grants, exactly as far as the sandbox proxy allows
 // them: every port of a granted CIDR, a granted host alone, a granted domain
 // and its subdomains, and only ranges fully inside a grant. Outside a grant
 // the old pin behaviour stands: the request is raised as before.
@@ -1141,17 +1141,17 @@ func TestTargetGateScopeGrants(t *testing.T) {
 	}
 	g.requests("domain outside every grant", g.fetch("https://other.test/"))
 	g.requests("range wider than the grant", g.check("Bash", `{"command":"nmap 192.0.2.0/20"}`))
-	// Each covered scope/target key is logged once as a system-decided row.
+	// Each covered scope/destination key is logged once as a system-decided row.
 	outs := g.store.outcomes()
 	if len(outs) != 6 {
-		t.Fatalf("logged %d decisions %v, want one per covered target", len(outs), outs)
+		t.Fatalf("logged %d decisions %v, want one per covered destination", len(outs), outs)
 	}
 	for _, o := range outs {
 		if o != "allowed/scope_grant" {
 			t.Errorf("decision %q, want allowed/scope_grant", o)
 		}
 	}
-	// A second call over the same targets adds no rows.
+	// A second call over the same endpoints adds no rows.
 	g.check("Bash", `{"command":"curl http://192.0.2.5:8095/api && nc -zv 192.0.2.5"}`)
 	if n := len(g.store.outcomes()); n != 6 {
 		t.Errorf("second call logged %d rows, want the first-use rows only", n)
@@ -1176,7 +1176,7 @@ func TestTargetGateGrantDoesNotMaskResolveFailure(t *testing.T) {
 }
 
 // TestTargetGateGrantChangeReaudits is the reviewer's dedupe probe: grant a
-// /32, revoke it, grant a /24. The second use of the same target reflects a
+// /32, revoke it, grant a /24. The second use of the same destination reflects a
 // different operator decision and is recorded again; repeats under one grant
 // set still record once.
 func TestTargetGateGrantChangeReaudits(t *testing.T) {
@@ -1199,7 +1199,7 @@ func TestTargetGateGrantChangeReaudits(t *testing.T) {
 }
 
 // TestTargetGateNoGrantsKeepsPinBehaviour checks that an empty grant set (the
-// default, and every conversation scope) changes nothing: targets need pins.
+// default, and every conversation scope) changes nothing: endpoints need pins.
 func TestTargetGateNoGrantsKeepsPinBehaviour(t *testing.T) {
 	g := newGate(t)
 	g.requests("no grants, no pins", g.check("Bash", `{"command":"curl http://192.0.2.5:8095/api"}`))

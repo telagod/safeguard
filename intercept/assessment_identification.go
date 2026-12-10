@@ -2,7 +2,7 @@ package intercept
 
 import "net/http"
 
-// ApplyAssessmentUserAgent adds the task's configured identifier to a target
+// ApplyAssessmentUserAgent adds the task's configured identifier to a destination
 // request. An explicitly supplied User-Agent, including an empty one, takes
 // precedence. It reports whether it inserted the identifier.
 func ApplyAssessmentUserAgent(req *http.Request) bool {

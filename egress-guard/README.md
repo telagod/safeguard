@@ -1,7 +1,7 @@
 # egress-guard
 
 DNS-driven egress allowlist for the SAFEGUARD container. It blocks data from leaving
-to arbitrary hosts (e.g. a malicious PoC sending the keys to an attacker) without
+to arbitrary hosts (e.g. a malicious PoC sending the keys to an external actor) without
 breaking asset discovery: any subdomain of an in-scope domain is allowed
 automatically the moment it resolves.
 
@@ -95,6 +95,6 @@ docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress
   everything from the subnet to the gateway except DNS (off by default — it edits
   the host `INPUT` chain).
 - Exfiltration through an allowed destination (a GitHub gist, OAST servers, an
-  in-scope host the attacker controls).
+  in-scope host the external actor controls).
 - Data hidden in DNS queries (slow; visible in `logs/dnsmasq.log`).
 - CDN-shared IPs: allowing one name allows the IP for other sites on the same IP.

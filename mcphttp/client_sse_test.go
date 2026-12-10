@@ -250,7 +250,7 @@ func TestMCPClientRefusesCrossOriginRedirect(t *testing.T) {
 		t.Fatal("cross-origin redirect accepted")
 	}
 	if hits != 0 {
-		t.Fatalf("redirect target was reached %d times", hits)
+		t.Fatalf("redirect destination was reached %d times", hits)
 	}
 }
 

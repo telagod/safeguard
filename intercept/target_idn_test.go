@@ -6,7 +6,7 @@ import (
 	"github.com/telagod/safeguard/db"
 )
 
-// The target side (NormalizeTarget) and the rule side
+// The destination side (NormalizeTarget) and the rule side
 // (db.CanonicalInterceptDomain) canonicalize a name the same way, including the
 // ASCII names the IDNA profile refuses and leaves lower-cased as written.
 func TestTargetAndRuleCanonicalizationMatch(t *testing.T) {
@@ -24,12 +24,12 @@ func TestTargetAndRuleCanonicalizationMatch(t *testing.T) {
 			continue
 		}
 		if want := db.CanonicalInterceptDomain(n); tg.Host != want {
-			t.Errorf("%q: target host %q, rule canonical %q", n, tg.Host, want)
+			t.Errorf("%q: destination host %q, rule canonical %q", n, tg.Host, want)
 		}
 	}
 }
 
-// A rule stored in any spelling of a valid name blocks the target written in
+// A rule stored in any spelling of a valid name blocks the destination written in
 // any other spelling of it.
 func TestRuleAndTargetSpellingsMeet(t *testing.T) {
 	groups := [][]string{
@@ -46,7 +46,7 @@ func TestRuleAndTargetSpellingsMeet(t *testing.T) {
 					t.Fatalf("NormalizeTarget(%q) = %+v, %v", targetSpelling, tg, ok)
 				}
 				if _, hit := blockRule(rules, &checkedTarget{Target: tg}); !hit {
-					t.Errorf("rule %q (stored %q) misses target %q (normalised %q)", ruleSpelling, rules[0].Pattern, targetSpelling, tg.Host)
+					t.Errorf("rule %q (stored %q) misses destination %q (normalised %q)", ruleSpelling, rules[0].Pattern, targetSpelling, tg.Host)
 				}
 			}
 		}

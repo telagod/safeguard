@@ -457,7 +457,7 @@ func TestUnknownSeveritySortsAfterLow(t *testing.T) {
 }
 
 // A finding the operator triaged as false positive, duplicate or ignored is not
-// a vulnerability of the task: the report neither counts nor lists it, whether
+// a weakness of the task: the report neither counts nor lists it, whether
 // the label is read from the node payload or only from the standalone row.
 func TestMarkdownLeavesOutTriagedFindings(t *testing.T) {
 	triaged := func(id int64, name, status string) *db.Node {
@@ -490,7 +490,7 @@ func TestMarkdownLeavesOutTriagedFindings(t *testing.T) {
 
 	// Every finding triaged away: the report says nothing was confirmed.
 	md = Markdown(Input{Title: "t", Findings: []*db.Node{triaged(2, "fp-sqli", db.FindingFalsePositive)}})
-	if !strings.Contains(md, "Confirmed findings: **0**") || !strings.Contains(md, "_No vulnerabilities confirmed this time._") {
+	if !strings.Contains(md, "Confirmed findings: **0**") || !strings.Contains(md, "_No weaknesses confirmed this time._") {
 		t.Errorf("all-triaged report still claims findings:\n%s", md)
 	}
 }

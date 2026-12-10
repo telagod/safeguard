@@ -17,7 +17,7 @@ test("workspacePreviewKind picks the view from the extension, case-insensitively
   assert.equal(workspacePreviewKind("transcripts/run.jsonl"), "json");
   assert.equal(workspacePreviewKind("nmap/out.xml"), "markup");
   assert.equal(workspacePreviewKind("response.html"), "markup");
-  assert.equal(workspacePreviewKind("exploit.py"), "text");
+  assert.equal(workspacePreviewKind("probe.py"), "text");
   assert.equal(workspacePreviewKind("worker.log"), "text");
 });
 

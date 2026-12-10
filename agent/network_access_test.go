@@ -338,7 +338,7 @@ func TestNetworkAccessReviewerDecisions(t *testing.T) {
 	} {
 		opStore.rows = nil
 		decision = verdict
-		res, err = declareNetworkAccess(ctx, 7, opStore, []byte(`{"host":"unknown.invalid","reason":"check target"}`))
+		res, err = declareNetworkAccess(ctx, 7, opStore, []byte(`{"host":"unknown.invalid","reason":"check destination"}`))
 		if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"approval_pending"`) {
 			t.Fatalf("fallback verdict %+v: err=%v out=%s", verdict, err, res.Flatten())
 		}

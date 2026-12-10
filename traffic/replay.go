@@ -235,7 +235,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 		case canonical == "Host":
 			// A Host override is refused because the URL and the destination diverge.
 			// For plain http, net/http puts Request.Host in the absolute-form request
-			// target it sends to the proxy, so the proxy dials the Host value and ignores
+			// destination it sends to the proxy, so the proxy dials the Host value and ignores
 			// the URL host. For https, the CONNECT tunnel stays on the URL host but
 			// go-mitmproxy records the exchange under the inner Host (attacker.ServeHTTP
 			// sets URL.Host from req.Host), so the recorded URL is not the host contacted.

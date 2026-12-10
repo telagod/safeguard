@@ -26,7 +26,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// Step 1.8: the targets the custom tools render. The hook reads the parameters
+// Step 1.8: the endpoints the custom tools render. The hook reads the parameters
 // of a custom tool, not the URL or the command they produce: the tool runs the
 // gate on what it is about to run. Plus the end-to-end run of a gated worker
 // and the run of a task with the gate off.
@@ -79,7 +79,7 @@ func callTool(t *testing.T, tool actool.CoreTool, ctx context.Context, input str
 	return res.Flatten(), res.IsError
 }
 
-// openTargetRequest returns the open target request of the task on key.
+// openTargetRequest returns the open destination request of the task on key.
 func openTargetRequest(t *testing.T, pg *db.DB, taskID, key string) (id int64, toolName, toolInput string, ok bool) {
 	t.Helper()
 	err := pg.QueryRow(`SELECT id, tool_name, tool_input::text FROM intercept_pending
@@ -93,15 +93,15 @@ WHERE task_id=$1 AND status='pending' AND target_key=$2`, taskID, key).Scan(&id,
 func targetRowCount(t *testing.T, pg *db.DB, taskID string) int {
 	t.Helper()
 	var n int
-	if err := pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND (decision_source='target' OR target_key IS NOT NULL)`, taskID).Scan(&n); err != nil {
+	if err := pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND (decision_source='destination' OR target_key IS NOT NULL)`, taskID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
 }
 
-// A custom http tool is gated on the URL it renders, whether the target comes
+// A custom http tool is gated on the URL it renders, whether the destination comes
 // from a parameter (here split over two parameters, so the hook reads no
-// target in them) or is written in the template. Nothing is sent before an
+// destination in them) or is written in the template. Nothing is sent before an
 // approval; an approval lets both through; a revoked pin asks again.
 func TestCustomHTTPRenderedTargetGated(t *testing.T) {
 	g := newGateServer(t)
@@ -121,7 +121,7 @@ func TestCustomHTTPRenderedTargetGated(t *testing.T) {
 	// The hook cannot see either target: neither input names one.
 	for _, in := range []struct{ tool, input string }{{"probe_http", params}, {"probe_fixed", `{}`}} {
 		if got := intercept.ExtractTargets(in.tool, []byte(in.input)); len(got) != 0 {
-			t.Fatalf("%s: the hook reads %+v; the test needs a target only the rendering shows", in.tool, got)
+			t.Fatalf("%s: the hook reads %+v; the test needs a destination only the rendering shows", in.tool, got)
 		}
 	}
 
@@ -156,7 +156,7 @@ func TestCustomHTTPRenderedTargetGated(t *testing.T) {
 		t.Fatal("the rendered URL was fetched before the approval")
 	}
 	if n := targetRowCount(t, pg, task.ID); n != 1 {
-		t.Fatalf("%d target rows, want the one request", n)
+		t.Fatalf("%d destination rows, want the one request", n)
 	}
 	if code, body := g.do(t, "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", id), `{"decision":"allowed"}`); code != 200 {
 		t.Fatalf("decide: %d %v", code, body)
@@ -178,7 +178,7 @@ func TestCustomHTTPRenderedTargetGated(t *testing.T) {
 	if err != nil || len(pins) != 1 || pins[0].Host != host || fmt.Sprint(pins[0].Port) != port {
 		t.Fatalf("pins = %+v, %v", pins, err)
 	}
-	if code, _ := g.do(t, "POST", fmt.Sprintf("/api/tasks/%s/target-pins/%d/revoke", task.ID, pins[0].ID), ""); code != 200 {
+	if code, _ := g.do(t, "POST", fmt.Sprintf("/api/tasks/%s/destination-pins/%d/revoke", task.ID, pins[0].ID), ""); code != 200 {
 		t.Fatalf("revoke: %d", code)
 	}
 	out, isErr = callTool(t, rendered, gatedCtx(task, 0), params, nil)
@@ -189,7 +189,7 @@ func TestCustomHTTPRenderedTargetGated(t *testing.T) {
 		t.Fatalf("after the revoke: open request %d (ok=%v, tool %q), want a new one", again, ok, toolName)
 	}
 
-	// A URL whose target cannot be read is blocked, never sent.
+	// A URL whose destination cannot be read is blocked, never sent.
 	broken := g.s.buildCustomTool(&db.Tool{Key: "probe_broken", Kind: "http",
 		Schema: json.RawMessage(`{"type":"object","properties":{"host":{"type":"string"}}}`),
 		Exec:   execJSON(t, map[string]any{"url": "http://{host}/x"})})
@@ -199,7 +199,7 @@ func TestCustomHTTPRenderedTargetGated(t *testing.T) {
 	}
 }
 
-// A custom command tool is gated on the command it renders, with a target
+// A custom command tool is gated on the command it renders, with a destination
 // written in the template or formed by a parameter inside a host name. The
 // command does not run before an approval.
 func TestCustomCommandRenderedTargetGated(t *testing.T) {
@@ -222,7 +222,7 @@ func TestCustomCommandRenderedTargetGated(t *testing.T) {
 		Schema: json.RawMessage(`{"type":"object","properties":{"sub":{"type":"string"}}}`),
 		Exec:   execJSON(t, map[string]any{"command": "echo reached > '" + marker + "' && : http://{sub}.example.com:8080/"})})
 	if got := intercept.ExtractTargets("probe_cmd", []byte(`{"sub":"api"}`)); len(got) != 0 {
-		t.Fatalf("the hook reads %+v; the test needs a target only the rendering shows", got)
+		t.Fatalf("the hook reads %+v; the test needs a destination only the rendering shows", got)
 	}
 	tc := &actool.ToolContext{WorkingDir: dir}
 
@@ -264,7 +264,7 @@ func TestCustomToolTestEndpointUngated(t *testing.T) {
 	g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	_, hits, host, port := countingServer(t)
 	before := 0
-	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&before); err != nil {
+	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='destination' OR target_key IS NOT NULL`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	body := fmt.Sprintf(`{"kind":"http","exec":{"url":"http://%s:{port}/test"},"params":{"port":%q}}`, host, port)
@@ -277,11 +277,11 @@ func TestCustomToolTestEndpointUngated(t *testing.T) {
 		t.Fatalf("command: %d %v", code, out)
 	}
 	after := 0
-	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&after); err != nil {
+	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='destination' OR target_key IS NOT NULL`).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
 	if after != before {
-		t.Fatalf("the test endpoint wrote %d target rows", after-before)
+		t.Fatalf("the test endpoint wrote %d destination rows", after-before)
 	}
 }
 
@@ -467,7 +467,7 @@ func TestTargetGateEndToEnd(t *testing.T) {
 		t.Fatalf("%d requests, %v; want the one that was approved", requests, err)
 	}
 
-	code, body := g.do(t, "GET", "/api/tasks/"+task.ID+"/target-pins", "")
+	code, body := g.do(t, "GET", "/api/tasks/"+task.ID+"/destination-pins", "")
 	pins, _ := body["pins"].([]any)
 	if code != 200 || len(pins) != 1 {
 		t.Fatalf("pins: %d %v", code, body)
@@ -477,7 +477,7 @@ func TestTargetGateEndToEnd(t *testing.T) {
 		t.Fatalf("listed pin = %v", pin)
 	}
 	pinID, _ := pin["id"].(float64)
-	if code, _ := g.do(t, "POST", fmt.Sprintf("/api/tasks/%s/target-pins/%d/revoke", task.ID, int64(pinID)), ""); code != 200 {
+	if code, _ := g.do(t, "POST", fmt.Sprintf("/api/tasks/%s/destination-pins/%d/revoke", task.ID, int64(pinID)), ""); code != 200 {
 		t.Fatalf("revoke: %d", code)
 	}
 	close(p.hold[3])
@@ -502,7 +502,7 @@ func TestTargetGateEndToEnd(t *testing.T) {
 }
 
 // A custom tool in a gated worker session. A deny rule on the call decides
-// first, at the hook: the tool never runs, so its rendered target is never
+// first, at the hook: the tool never runs, so its rendered destination is never
 // read, resolved or requested. The next call, which no rule refuses, is gated
 // inside the tool on the URL it renders.
 func TestDenyRuleWinsBeforeRenderedTarget(t *testing.T) {
@@ -546,13 +546,13 @@ func TestDenyRuleWinsBeforeRenderedTarget(t *testing.T) {
 		t.Fatalf("call refused by the rule: %q", r)
 	}
 	if n, rows := res.lookups(), targetRowCount(t, pg, task.ID); n != 0 || rows != 0 || hits.Load() != 0 {
-		t.Fatalf("after the deny: %d lookups, %d target rows, %d requests sent; want none", n, rows, hits.Load())
+		t.Fatalf("after the deny: %d lookups, %d destination rows, %d requests sent; want none", n, rows, hits.Load())
 	}
 	close(p.hold[2])
 
 	key := "api.example.com:" + port
 	var id int64
-	waitUntil(t, "the request for the rendered target", func() bool {
+	waitUntil(t, "the request for the rendered destination", func() bool {
 		var ok bool
 		var tool string
 		id, tool, _, ok = openTargetRequest(t, pg, task.ID, key)
@@ -575,7 +575,7 @@ func TestDenyRuleWinsBeforeRenderedTarget(t *testing.T) {
 
 // A script tool's code can name a target, and the hook read only the call's
 // parameters. In a gated task the script text is gated like the command tool's
-// rendered command: an unapproved target refuses the call before the script
+// rendered command: an unapproved destination refuses the call before the script
 // runs. With the gate off the same script runs as before (GHSA-8g8c part 3).
 func TestCustomScriptRenderedTargetGated(t *testing.T) {
 	if detectPython() == "" {
@@ -592,9 +592,9 @@ func TestCustomScriptRenderedTargetGated(t *testing.T) {
 		"opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n" +
 		"print(opener.open('http://" + key + "/script', timeout=20).read().decode())\n"
 	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_script", Kind: "script", Exec: execJSON(t, map[string]any{"code": code})})
-	// The gate sees no target in the call: only the parameters reach the hook.
+	// The gate sees no destination in the call: only the parameters reach the hook.
 	if got := intercept.ExtractTargets("probe_script", []byte(`{}`)); len(got) != 0 {
-		t.Fatalf("the hook reads %+v; the test needs a target only the stored code names", got)
+		t.Fatalf("the hook reads %+v; the test needs a destination only the stored code names", got)
 	}
 
 	out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil)
@@ -602,7 +602,7 @@ func TestCustomScriptRenderedTargetGated(t *testing.T) {
 		t.Fatalf("gated script: error=%v out=%q hits=%d, want a refusal before the script runs", isErr, out, hits.Load())
 	}
 	if _, _, _, ok := openTargetRequest(t, g.m.pg, task.ID, key); !ok {
-		t.Fatal("the gate did not open a request for the target the script names")
+		t.Fatal("the gate did not open a request for the destination the script names")
 	}
 
 	// Gate off: the same script reaches its target, with no row and no block.
@@ -611,7 +611,7 @@ func TestCustomScriptRenderedTargetGated(t *testing.T) {
 		t.Fatalf("gate-off script: error=%v out=%q hits=%d, want the request sent", isErr, out, hits.Load())
 	}
 	if n := targetRowCount(t, g.m.pg, off.ID); n != 0 {
-		t.Fatalf("%d target rows for the gate-off task, want none", n)
+		t.Fatalf("%d destination rows for the gate-off task, want none", n)
 	}
 }
 
@@ -655,7 +655,7 @@ func TestGateOffTaskIsUnchanged(t *testing.T) {
 		t.Fatalf("%d requests reached the server, want 3", hits.Load())
 	}
 	if n := targetRowCount(t, g.m.pg, task.ID); n != 0 {
-		t.Fatalf("%d target rows, want none", n)
+		t.Fatalf("%d destination rows, want none", n)
 	}
 	if n := res.lookups(); n != 0 {
 		t.Fatalf("%d lookups, want none", n)

@@ -18,13 +18,13 @@ import (
 )
 
 // This file covers the end-to-end behavior of the notification delivery feature:
-// vulnerability persisted → event → fan-out → real HTTP send.
+// weakness persisted → event → fan-out → real HTTP send.
 //
 // One safety note: these cases do **not** call the global Notifier.step(); they
 // only call stepRealtime/stepDigest on channels they created themselves. The
 // reason is that step() iterates over all enabled channels in the database — on
 // a development database with real DingTalk/WeCom bots configured, a global step
-// would push the vulnerabilities produced during the test into those groups for
+// would push the weaknesses produced during the test into those groups for
 // real. Per-channel calls strictly confine the blast radius to the fake receivers
 // created by the tests.
 //
@@ -42,7 +42,7 @@ type notifyFixture struct {
 	pg      *db.DB
 	request func(method, path, body string) *httptest.ResponseRecorder
 	n       *Notifier
-	// Self-created task/exploration: cases record vulnerabilities here, isolated
+	// Self-created task/exploration: cases record weaknesses here, isolated
 	// from other cases' data.
 	taskID int64
 	expID  int64
@@ -63,7 +63,7 @@ func newNotifyFixture(t *testing.T) *notifyFixture {
 
 	// Create our own task: the task made by the shared fixture
 	// trafficEvidenceServer has no exploration id available, which recording a
-	// vulnerability requires.
+	// weakness requires.
 	task, err := s.m.CreateTask("notification delivery test", "delivery behavior verification", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func newNotifyFixture(t *testing.T) *notifyFixture {
 	//
 	// Why this is necessary: FanOutPendingEvents is **global** and expands every
 	// unfanned event in the database onto all matching channels. The shared
-	// fixture trafficEvidenceServer itself records one vulnerability (exactly the
+	// fixture trafficEvidenceServer itself records one weakness (exactly the
 	// initial finding it returns), and other cases may have leftovers too. Without
 	// isolation, these stray events would be fanned out onto this case's channels,
 	// making assertions like "there should be N deliveries" intermittently wrong —
@@ -109,7 +109,7 @@ func newNotifyFixture(t *testing.T) *notifyFixture {
 	return f
 }
 
-// record persists one vulnerability via the real evidence write path and returns
+// record persists one weakness via the real evidence write path and returns
 // the finding id. That path registers the notification event in the **same
 // transaction** — which is exactly the hook point of this feature.
 func (f *notifyFixture) record(t *testing.T, vulnclass, severity string) int64 {
@@ -412,11 +412,11 @@ func TestNotifyFilterBlocksBelowThreshold(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n != 0 {
-		t.Fatalf("vulnerabilities below the threshold should not produce deliveries, got %d", n)
+		t.Fatalf("weaknesses below the threshold should not produce deliveries, got %d", n)
 	}
 	f.n.stepRealtime(context.Background(), f.channel(t, chID), 50, "")
 	if hook.count() != 0 {
-		t.Fatal("filtered vulnerabilities should not send messages")
+		t.Fatal("filtered weaknesses should not send messages")
 	}
 }
 
@@ -430,7 +430,7 @@ func TestNotifyDigestBatchesMultipleFindingsIntoOneMessage(t *testing.T) {
 		"config": map[string]any{"webhook": hook.URL},
 	})
 	for i := range 3 {
-		f.record(t, fmt.Sprintf("digest vuln %d", i+1), "high")
+		f.record(t, fmt.Sprintf("digest weakness %d", i+1), "high")
 	}
 	ctx := context.Background()
 	if _, _, err := f.pg.FanOutPendingEvents(ctx, 500); err != nil {
@@ -451,11 +451,11 @@ func TestNotifyDigestBatchesMultipleFindingsIntoOneMessage(t *testing.T) {
 		t.Fatalf("three findings should be digested into one message, actually sent %d", got)
 	}
 	text := markdownText(t, hook.last(t))
-	if !strings.Contains(text, "in the last 30 minutes") || !strings.Contains(text, "3 new vulnerabilities") {
+	if !strings.Contains(text, "in the last 30 minutes") || !strings.Contains(text, "3 new weaknesses") {
 		t.Fatalf("digest message is missing the count/time-window wording:\n%s", text)
 	}
 	for i := 1; i <= 3; i++ {
-		if !strings.Contains(text, fmt.Sprintf("digest vuln %d", i)) {
+		if !strings.Contains(text, fmt.Sprintf("digest weakness %d", i)) {
 			t.Fatalf("digest message is missing entry %d:\n%s", i, text)
 		}
 	}
@@ -478,7 +478,7 @@ func TestNotifyDisabledChannelDoesNotSend(t *testing.T) {
 		"enabled": false,
 		"config":  map[string]any{"webhook": hook.URL},
 	})
-	f.record(t, "vulnerability while disabled", "critical")
+	f.record(t, "weakness while disabled", "critical")
 	if _, _, err := f.pg.FanOutPendingEvents(context.Background(), 500); err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +563,7 @@ func TestNotifyTestMessageEndpoint(t *testing.T) {
 		t.Fatalf("fake receiver should have received 1 test message, got %d", hook.count())
 	}
 	// The test message must be recognizable as a test at a glance; it must not be
-	// mistaken for a real vulnerability.
+	// mistaken for a real weakness.
 	if text := markdownText(t, hook.last(t)); !strings.Contains(text, "Test") {
 		t.Fatalf("the test message should identify itself as a test: %s", text)
 	}
@@ -635,7 +635,7 @@ func TestNotifyDeliveriesHistoryAndRetry(t *testing.T) {
 		t.Fatalf("the attempt count should be recorded, got %d", hist.Deliveries[0].Attempts)
 	}
 	if hist.Deliveries[0].Title != "delivery that fails" {
-		t.Fatalf("the history should include the vulnerability title, got %q", hist.Deliveries[0].Title)
+		t.Fatalf("the history should include the weakness title, got %q", hist.Deliveries[0].Title)
 	}
 
 	// Manual resend: it should go back to pending with the counter reset.
@@ -807,7 +807,7 @@ func TestNotifySummaryLimitReachesDelivery(t *testing.T) {
 
 // TestNotifyDeepLinkUsesPublicBaseURL covers back-link building: when
 // public_base_url is configured, single messages must use the ActionCard with a
-// button, and the link must point to the vulnerability detail page.
+// button, and the link must point to the weakness detail page.
 func TestNotifyDeepLinkUsesPublicBaseURL(t *testing.T) {
 	f := newNotifyFixture(t)
 	hook := newFakeWebhook(t)
@@ -816,7 +816,7 @@ func TestNotifyDeepLinkUsesPublicBaseURL(t *testing.T) {
 		"kind":   notify.KindDingTalk,
 		"config": map[string]any{"webhook": hook.URL},
 	})
-	finding := f.record(t, "vulnerability with deep link", "high")
+	finding := f.record(t, "weakness with deep link", "high")
 	f.deliver(t, chID, "https://safeguard.example.com")
 
 	body := hook.last(t)
@@ -841,7 +841,7 @@ func TestNotifyNoDeepLinkWithoutBaseURL(t *testing.T) {
 		"kind":   notify.KindDingTalk,
 		"config": map[string]any{"webhook": hook.URL},
 	})
-	f.record(t, "vulnerability without deep link", "high")
+	f.record(t, "weakness without deep link", "high")
 	f.deliver(t, chID, "")
 
 	body := hook.last(t)
@@ -861,7 +861,7 @@ func TestNotifyNoDeepLinkWithoutBaseURL(t *testing.T) {
 // fit in this message are marked sent, and the rest go back to the queue for the
 // next message. A previous implementation marked the entire batch as succeeded —
 // the truncated entries were neither in the message nor in the failure list,
-// while the delivery history still showed success; the vulnerabilities were just
+// while the delivery history still showed success; the weaknesses were just
 // gone.
 //
 // Four things are asserted: ① only the number of entries actually included is
@@ -880,7 +880,7 @@ func TestNotifyDigestSegmentsAndDefersRemainder(t *testing.T) {
 	const total = 60
 	// Make the titles long, so 60 entries far exceed 4096 bytes and segmentation
 	// is guaranteed.
-	longName := strings.Repeat("very long vulnerability name", 6)
+	longName := strings.Repeat("very long weakness name", 6)
 	for i := range total {
 		f.record(t, longName+strconv.Itoa(i+1), "high")
 	}
@@ -956,7 +956,7 @@ WHERE channel_id=$1 AND state <> $2 AND state <> $3`, chID, db.NotifyStateSent, 
 		}
 	}
 	if rounds < 2 {
-		t.Fatalf("one 4096-byte message cannot hold %d long-titled vulnerabilities; it should take multiple rounds, but only %d were used", total, rounds)
+		t.Fatalf("one 4096-byte message cannot hold %d long-titled weaknesses; it should take multiple rounds, but only %d were used", total, rounds)
 	}
 	// Every round after the first should be a **pure continuation**, with no entry
 	// rejected by the channel.
@@ -1067,8 +1067,8 @@ func TestNotifyTakeTokensKeepsUnusedTokens(t *testing.T) {
 //
 // Once the digest batch size is coupled to the per-tick request budget, a channel
 // with rate_per_min=20 can only refill 1 token per 3-second tick, so every digest
-// message carries just 1 vulnerability — functionally equivalent to having no
-// digest at all, while the message header still says "1 new vulnerability in the
+// message carries just 1 weakness — functionally equivalent to having no
+// digest at all, while the message header still says "1 new weakness in the
 // last 30 minutes". This regression does not error, and the existing end-to-end
 // cases cannot see it either (they pass a large enough limit to stepDigest
 // manually, bypassing the allowance calculation in step), so the decision itself
@@ -1076,7 +1076,7 @@ func TestNotifyTakeTokensKeepsUnusedTokens(t *testing.T) {
 func TestDigestTickPlanDecouplesBatchSizeFromSendBudget(t *testing.T) {
 	tokens, claimLimit := digestTickPlan()
 	// One batch = one message = one request = one token. Tokens are metered in
-	// messages, not vulnerabilities.
+	// messages, not weaknesses.
 	if tokens != 1 {
 		t.Fatalf("a digest batch sends only one message, so it should consume exactly 1 token, got %d", tokens)
 	}
@@ -1086,11 +1086,11 @@ func TestDigestTickPlanDecouplesBatchSizeFromSendBudget(t *testing.T) {
 	}
 	// The key relationship: the batch size must be far larger than the per-tick
 	// request budget. If the two end up on the same scale, "how many messages to
-	// send" and "how many vulnerabilities a batch holds" have been conflated into
+	// send" and "how many weaknesses a batch holds" have been conflated into
 	// one number again.
 	if claimLimit <= notifyMaxSendsPerChannelPerTick {
 		t.Fatalf("digest batch size %d must not be bound by the per-tick request budget %d — "+
-			"the request budget is \"how many requests to send\", derived backwards from the lease, a different dimension from \"how many vulnerabilities a batch holds\"",
+			"the request budget is \"how many requests to send\", derived backwards from the lease, a different dimension from \"how many weaknesses a batch holds\"",
 			claimLimit, notifyMaxSendsPerChannelPerTick)
 	}
 }

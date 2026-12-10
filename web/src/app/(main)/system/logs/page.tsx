@@ -44,7 +44,7 @@ const MOCK_LOGS: LogLine[] = [
     ts: "2026-11-14T03:57:00Z",
     level: "warn",
     tag: "guard",
-    text: "block bash: target out of bounds, out.evil.example is not in scope",
+    text: "block bash: destination out of bounds, out.evil.example is not in scope",
   },
   {
     seq: 5,

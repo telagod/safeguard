@@ -1,11 +1,11 @@
 /**
  * api-recon coverage-mode preload script — reference template
  *
- * ⚠ Not a turnkey product: adjust for the target site before injecting.
+ * ⚠ Not a turnkey product: adjust for the destination site before injecting.
  * Common edits: loginPathRe, stubs, neutralize.fields/success, apiPattern, mockTier, forward
  *
  * document-start injection (CDP addScriptToEvaluateOnNewDocument or a userscript)
- * CONFIG fields should be kept in sync with recon/config.json
+ * CONFIG fields should be kept in sync with enumeration/config.json
  */
 (function () {
   'use strict';

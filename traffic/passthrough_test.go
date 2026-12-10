@@ -28,7 +28,7 @@ func TestProxyCausedErr(t *testing.T) {
 		"http2: server sent GOAWAY",
 		"malformed HTTP response",
 	}
-	target := []string{ // target-side failures must NOT trigger passthrough
+	target := []string{ // destination-side failures must NOT trigger passthrough
 		"dial tcp 1.2.3.4:443: connect: connection refused",
 		"read: connection reset by peer",
 		"context deadline exceeded",
@@ -49,10 +49,10 @@ func TestMaybePassthroughFlagsHostOnce(t *testing.T) {
 	tr := &Traffic{}
 	f := &mproxy.Flow{Request: &mproxy.Request{URL: &url.URL{Host: "target.test:443"}}}
 
-	// Target-caused error → do NOT flag (keep MITM + recording).
+	// Destination-caused error → do NOT flag (keep MITM + recording).
 	tr.maybePassthrough(f, errors.New("connection refused"))
 	if _, ok := tr.pass.Load("target.test"); ok {
-		t.Fatal("target-caused error must not flag passthrough")
+		t.Fatal("destination-caused error must not flag passthrough")
 	}
 
 	// Proxy-caused error → flag the host for transparent passthrough.

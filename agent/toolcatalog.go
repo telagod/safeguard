@@ -39,7 +39,7 @@ type ToolSeed struct {
 //
 // Deliberately EXCLUDES the SDK general tools actool.DefaultTools() (Read/Write/
 // Edit/MultiEdit/LS/Glob/Grep/Bash): whether an agent receives them is decided
-// by its role in code (execution agents — planner/worker/pentest/custom — get
+// by its role in code (execution agents — planner/worker/assessment/custom — get
 // them; pure orchestration agents — auto and mainagent — do not), and most of
 // their documentation lives in Prompt() (this table only covers Description(),
 // which would create misleading half-coverage). Not seeded → no DB row →
@@ -61,7 +61,7 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		// New databases are seeded from here; old databases are migrated by seedAutoDefaultBindings
 		// and seedAutoGoalConstraintBindings.
 		"auto": {ts.addFinding(), ts.insertAssets(), ts.addCompanyScope(), ts.listAssets(), ts.listCompanies(), ts.setGoals(), ts.setConstraints()},
-		// pentest (solo pentest agent) binds by default: list assets / insert assets /
+		// assessment (solo assessment agent) binds by default: list assets / insert assets /
 		// report finding / list findings / list companies.
 		// New databases are seeded from here; old databases are migrated by seedPentestDefaultBindings.
 		"pentest": {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.saveTaskCredential(), ts.listTaskCredentials()},

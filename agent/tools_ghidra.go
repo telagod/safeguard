@@ -276,7 +276,7 @@ func (t *ToolSet) ghidraFunctions() actool.CoreTool {
 func (t *ToolSet) ghidraDecompile() actool.CoreTool {
 	return readTool(
 		"ghidra_decompile",
-		"Decompile one function of a finished Ghidra job to C-like pseudocode. Addresses may be padded or unpadded (0x401000 and 0x00401000 resolve to the same function). Decompilation is evidence for your reasoning, not proof of a vulnerability.",
+		"Decompile one function of a finished Ghidra job to C-like pseudocode. Addresses may be padded or unpadded (0x401000 and 0x00401000 resolve to the same function). Decompilation is evidence for your reasoning, not proof of a weakness.",
 		obj(map[string]any{
 			"job_id": str("job id of a finished analysis"),
 			"addr":   str("function address, hex, for example 0x401000"),
@@ -302,7 +302,7 @@ func (t *ToolSet) ghidraDecompile() actool.CoreTool {
 func (t *ToolSet) ghidraStrings() actool.CoreTool {
 	return readTool(
 		"ghidra_strings",
-		"List printable strings extracted from a finished Ghidra job. Use it for embedded endpoints, keys, debug flags and test accounts; filter by minimum length rather than dumping everything.",
+		"List printable strings extracted from a finished Ghidra job. Use it for embedded targets, keys, debug flags and test accounts; filter by minimum length rather than dumping everything.",
 		obj(map[string]any{
 			"job_id":     str("job id of a finished analysis"),
 			"min_length": intp("minimum string length, default 4"),
@@ -330,7 +330,7 @@ func (t *ToolSet) ghidraStrings() actool.CoreTool {
 func (t *ToolSet) ghidraAttackSurface() actool.CoreTool {
 	return readTool(
 		"ghidra_attack_surface",
-		"Rank functions of a finished Ghidra job by the sidecar's deterministic attack-surface score (parsing, memory safety, command execution, crypto, indirect calls, JNI). Use it to choose what to review first. The score is a review prior, not a vulnerability verdict: confirm anything you report with the decompiled code and a fact.",
+		"Rank functions of a finished Ghidra job by the sidecar's deterministic surface-area score (parsing, memory safety, command execution, crypto, indirect calls, JNI). Use it to choose what to review first. The score is a review prior, not a weakness verdict: confirm anything you report with the decompiled code and a fact.",
 		obj(map[string]any{
 			"job_id":    str("job id of a finished analysis"),
 			"band":      str("optional severity band: critical, high, medium or low"),

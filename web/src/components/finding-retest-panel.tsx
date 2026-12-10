@@ -85,7 +85,7 @@ export function FindingRetestPanel({
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1.5">
-          <CardTitle>{t("Vulnerability retest")}</CardTitle>
+          <CardTitle>{t("Weakness retest")}</CardTitle>
           <CardDescription>
             {t("Verifies the current state in a separate session, keeping each retest's verdict and evidence.")}
           </CardDescription>

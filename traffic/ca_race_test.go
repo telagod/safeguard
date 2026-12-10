@@ -162,7 +162,7 @@ func runCARace(t *testing.T, a caRaceAttack, delay time.Duration) caRaceRun {
 // key, spent 200 to 350 ms generating one, then wrote the three CA files with
 // os.Create, by path, so a link planted meanwhile led the writes out of the
 // traffic directory, and no check before the call could see it. A racer plants
-// each attack at 150 to 400 ms into the first Open of an empty traffic
+// each racing write at 150 to 400 ms into the first Open of an empty traffic
 // directory; whatever lands, nothing outside it is created or changed.
 func TestOpenCalibratedCARace(t *testing.T) {
 	if testing.Short() {

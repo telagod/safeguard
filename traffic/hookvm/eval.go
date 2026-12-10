@@ -425,7 +425,7 @@ func (e *vm) execAssign(s *ast.AssignStmt, sc *env) {
 		case token.DEFINE:
 			id, ok := lhs.(*ast.Ident)
 			if !ok {
-				e.failf("short declaration target must be identifier")
+				e.failf("short declaration destination must be identifier")
 			}
 			sc.define(id.Name, v)
 		case token.ASSIGN:
@@ -453,7 +453,7 @@ func (e *vm) assignTarget(lhs ast.Expr, v any, sc *env) {
 	case *ast.IndexExpr:
 		e.setIndex(e.eval(t.X, sc), e.eval(t.Index, sc), v)
 	default:
-		e.failf("unsupported assignment target %T", lhs)
+		e.failf("unsupported assignment destination %T", lhs)
 	}
 }
 
@@ -784,7 +784,7 @@ func (e *vm) evalCall(x *ast.CallExpr, sc *env) any {
 		}
 		return e.callMethod(e.eval(fn.X, sc), fn.Sel.Name, args)
 	}
-	e.failf("unsupported call target %T", x.Fun)
+	e.failf("unsupported call destination %T", x.Fun)
 	return nil
 }
 

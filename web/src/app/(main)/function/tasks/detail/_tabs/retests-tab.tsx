@@ -69,7 +69,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
       {error ? (
         <Alert variant="destructive">
           <AlertDescription>
-            {t("Failed to load task vulnerabilities: {error}", { error })}
+            {t("Failed to load task weaknesses: {error}", { error })}
             <Button variant="outline" size="sm" onClick={refresh}>
               {t("Retry")}
             </Button>
@@ -80,11 +80,11 @@ export function RetestsTab({ taskId }: { taskId: string }) {
         <Card className="min-w-0">
           <CardHeader>
             <CardTitle>
-              {t("Select a vulnerability")}
+              {t("Select a weakness")}
               {data ? ` · ${data.total}` : ""}
             </CardTitle>
             <CardDescription>
-              {t("View retest history for this task's vulnerabilities, or start a new retest.")}
+              {t("View retest history for this task's weaknesses, or start a new retest.")}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex max-h-[32rem] flex-col overflow-y-auto">
@@ -95,7 +95,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
                 <Button
                   variant={finding.id === selectedId ? "secondary" : "ghost"}
                   className="h-auto w-full shrink-0 flex-col items-start gap-2 whitespace-normal py-3 text-left"
-                  aria-label={t("Select vulnerability: {name}", { name: findingLabel(finding) })}
+                  aria-label={t("Select weakness: {name}", { name: findingLabel(finding) })}
                   aria-pressed={finding.id === selectedId}
                   onClick={() => dispatch({ type: "findingSelected", id: finding.id })}
                 >
@@ -110,9 +110,9 @@ export function RetestsTab({ taskId }: { taskId: string }) {
             {loaded && findings.length === 0 ? (
               <Empty>
                 <EmptyHeader>
-                  <EmptyTitle>{t("No vulnerabilities to retest")}</EmptyTitle>
+                  <EmptyTitle>{t("No weaknesses to retest")}</EmptyTitle>
                   <EmptyDescription>
-                    {t("Once this task discovers vulnerabilities, you can manually start a retest here.")}
+                    {t("Once this task discovers weaknesses, you can manually start a retest here.")}
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
@@ -123,7 +123,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               <Button
                 variant="outline"
                 size="icon-sm"
-                aria-label={t("Previous page of vulnerabilities")}
+                aria-label={t("Previous page of weaknesses")}
                 disabled={page === 1}
                 onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
               >
@@ -135,7 +135,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               <Button
                 variant="outline"
                 size="icon-sm"
-                aria-label={t("Next page of vulnerabilities")}
+                aria-label={t("Next page of weaknesses")}
                 disabled={page * PAGE_SIZE >= data.total}
                 onClick={() => dispatch({ type: "pagination/pageChanged", page: page + 1 })}
               >
@@ -151,7 +151,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
                 <h2 className="min-w-0 flex-1 break-words font-medium">{findingLabel(selected)}</h2>
                 <Button asChild variant="ghost" size="sm">
                   <Link href={`/function/findings/detail?id=${selected.finding_id || selected.id}`}>
-                    {t("Vulnerability details")} <ArrowUpRightIcon data-icon="inline-end" />
+                    {t("Weakness details")} <ArrowUpRightIcon data-icon="inline-end" />
                   </Link>
                 </Button>
               </div>

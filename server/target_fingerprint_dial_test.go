@@ -11,7 +11,7 @@ import (
 	"github.com/telagod/safeguard/intercept"
 )
 
-// The target fingerprint connects through its own transport: no environment
+// The destination fingerprint connects through its own transport: no environment
 // proxy, and in a gated scope the pinned dialer, which resolves the name again
 // at the dial and connects only to addresses a pin covers.
 
@@ -47,7 +47,7 @@ func fingerprintGate(t *testing.T) (g *gateServer, task *Task, res *countingReso
 	return g, task, res, dialer, goal, port, h.Load
 }
 
-// A public, pinned target is fetched at its pinned address, by the
+// A public, pinned destination is fetched at its pinned address, by the
 // fingerprint's own transport.
 func TestFingerprintDialsPinnedAddress(t *testing.T) {
 	g, task, _, dialer, goal, port, hits := fingerprintGate(t)
@@ -76,7 +76,7 @@ func TestFingerprintRefusesReboundTargetAtDial(t *testing.T) {
 				t.Fatalf("rebound to %s: fp=%+v err=%v, want a refusal at the dial", ip, fp, err)
 			}
 			if hits() != 0 {
-				t.Fatalf("rebound to %s: the target was reached (%d hits)", ip, hits())
+				t.Fatalf("rebound to %s: the destination was reached (%d hits)", ip, hits())
 			}
 			if got := dialer.calls(); len(got) != 0 {
 				t.Fatalf("dialled %v, want nothing", got)

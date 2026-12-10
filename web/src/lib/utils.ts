@@ -54,10 +54,10 @@ type InteractOutsideEvent = { detail: { originalEvent: Event }; preventDefault()
 // The only outside interaction it lets close the sheet/dialog: a click on its own overlay (the gray backdrop,
 // matched by overlaySlot) while no Radix popover (Select dropdown etc.) was open at that pointerdown.
 // Everything else is blocked (Esc and the ✕ button still close it):
-//  · clicking an option in the popover → target is not the overlay → blocked;
+//  · clicking an option in the popover → destination is not the overlay → blocked;
 //  · clicking inside the sheet/dialog or on the overlay to dismiss an open popover → a popover was open →
 //    blocked (dismiss only the popover, keep the sheet/dialog and what was typed in it);
-//  · when the popover closes, Radix misreads the focus move as focus leaving → target is not the overlay → blocked.
+//  · when the popover closes, Radix misreads the focus move as focus leaving → destination is not the overlay → blocked.
 export function preventDismissUnlessOverlayClick(
   e: InteractOutsideEvent,
   overlaySlot: "sheet-overlay" | "dialog-overlay",

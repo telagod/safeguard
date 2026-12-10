@@ -37,7 +37,7 @@ type sandboxIdentityKey struct{}
 // WithSandboxIdentity records that the sandbox egress policy already resolved
 // host to ip and approved that address for this dial. ip must be the exact
 // address the connection this ctx carries is about to be made to. host is
-// canonicalized the same way a target or an asset rule is (normalizeHost,
+// canonicalized the same way a destination or an asset rule is (normalizeHost,
 // numeric forms included) and ip is unmapped, so later comparisons never fail
 // solely over case, whitespace, a trailing FQDN dot, a non-dotted-decimal
 // IPv4 form, IDN, or an IPv4-mapped-IPv6 (::ffff:a.b.c.d) representation of

@@ -59,7 +59,7 @@ func TestRequestheadersSeparatesPlainHTTPHostChange(t *testing.T) {
 // End to end through the real recording proxy: a keep-alive client sends a
 // plain-HTTP request to one host, then a request carrying a Cookie and an
 // Authorization header to another host. Go's transport reuses one proxy
-// connection for plain-HTTP targets on different hosts. The second request
+// connection for plain-HTTP endpoints on different hosts. The second request
 // must reach its own host, never the first one.
 func TestPlainHTTPKeepAliveDoesNotCrossHosts(t *testing.T) {
 	prev := egress.CurrentProfile()

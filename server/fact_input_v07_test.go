@@ -20,8 +20,8 @@ func TestRecordFactV07DefaultsRefreshed(t *testing.T) {
 		sum  string
 		size int
 	}{
-		"v0.7.0": {"dc16f3e014625f6336944028bf2caeb5b6f1feab80a70cb43a8f2c87397b9469", 2909},
-		"v0.7.1": {"ef8bfd930e5b5d3bb425a87ef914045465b313d4f1d96f39e20fd44ba9e5d839", 3181},
+		"v0.7.0": {"47956d1b8da7bedde82e9b61c1ef7f0c7523ca8cda1c7d3948b450f1eeeac4ec", 2914},
+		"v0.7.1": {"efe5fb50d8c9e256333fd2483440de36e2c52fc46980595805df7fa153749a86", 3191},
 	}
 	legacyTool, _, legacyItems := agent.RecordFactLegacyDescriptions()
 	found := map[string]string{}

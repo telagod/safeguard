@@ -41,7 +41,7 @@ func TestTargetScopeRef(t *testing.T) {
 	}
 }
 
-// openNoWaitRequest opens one target request for host in scope and returns its
+// openNoWaitRequest opens one destination request for host in scope and returns its
 // id. The call does not wait, so nobody is attached to the row.
 func openNoWaitRequest(t *testing.T, ic *Interceptor, scope TargetScope, host string) int64 {
 	t.Helper()
@@ -83,7 +83,7 @@ func TestDecideLateClickAfterTimeoutIsRefused(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
 
-	t.Run("merged target request", func(t *testing.T) {
+	t.Run("merged destination request", func(t *testing.T) {
 		scope := taskScope(t, d, ic, time.Minute)
 		ask := askRule(t, d, true, 1, "allow")
 		res := result(t, request(context.Background(), ic, scope, &ask, target("late-timeout.example.com", 443, "203.0.113.7")))

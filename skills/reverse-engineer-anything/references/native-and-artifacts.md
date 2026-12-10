@@ -1,7 +1,7 @@
 # Native, managed, and packaged artifacts
 
 For release comparisons on one MCP connection, retain `list_procedures` Evidence
-from each target and reuse its exact IDs after target switches or `close_binary`.
+from each destination and reuse its exact IDs after destination switches or `close_binary`.
 For a handoff or new process, export the complete bundle and import it there,
 including its source closure. `reset_investigation` explicitly clears retained
 records; optional `save_path` checkpoints them before clearing.
@@ -83,7 +83,7 @@ NUL terminators. Pass `include_string_literals: true`
 `--max-string-literals`) to recover bounded inferred word-aligned `(ptr, len)`
 UTF-8 string slices from read-only data and page them through `go`
 `string_literals` views. No `open_binary`, Go installation or
-target execution is required. The CLI equivalent is `inspect-go-binary PATH`.
+destination execution is required. The CLI equivalent is `inspect-go-binary PATH`.
 Preserve artifact SHA-256, original file ranges, framed module bytes and every
 unparsed module-text line. A missing record is an unknown, not proof of a
 non-Go binary; observed metadata does not authenticate its claims, and static
@@ -91,7 +91,7 @@ non-Go binary; observed metadata does not authenticate its claims, and static
 without proving runtime reachability. Function,
 source and type recovery remain a separate native-analysis question. For a
 scanner, project the retained parent with `inspect_analysis_view` kind
-`cyclonedx`. That document is CycloneDX 1.6, reads no target bytes, and states
+`cyclonedx`. That document is CycloneDX 1.6, reads no destination bytes, and states
 `compositions` as incomplete or unknown. See
 [CycloneDX dependencies](https://github.com/morluto/rea/blob/main/docs/guides/native/cyclonedx-view.md).
 
@@ -109,7 +109,7 @@ stay explicit. See [model files](https://github.com/morluto/rea/blob/main/docs/m
 
 Use `inspect_il2cpp_metadata` for an explicit local Unity `global-metadata.dat`
 (versions 24, 27, 29, 31 and 39) when the question concerns assembly images,
-names, member owners, string literals, namespaces or index ranges. No `open_binary`, Unity installation or target
+names, member owners, string literals, namespaces or index ranges. No `open_binary`, Unity installation or destination
 execution is required. The CLI equivalent is `inspect-il2cpp-metadata PATH`.
 MCP defaults to counts with complete retained Evidence. Query `sections`,
 `images`, `types`, `methods`, `fields`, `properties`, `events`, `parameters` or
@@ -129,7 +129,7 @@ Use `inspect_rust_binary` for an explicit local ELF, PE, Mach-O (universal
 files need `architecture`), or WebAssembly core module when the question
 concerns the cargo-auditable crate list embedded in `.dep-v0` (Mach-O:
 `__DATA,.dep-v0`; WebAssembly: a custom section). No `open_binary`, Rust
-installation, or target execution is required. The CLI equivalent is
+installation, or destination execution is required. The CLI equivalent is
 `inspect-rust-binary PATH`. Preserve artifact SHA-256, package order,
 dependency indices, and the section file range. A missing section is null
 metadata, not proof the binary has no dependencies. An omitted package kind
@@ -160,7 +160,7 @@ resolved BOM selection. See
 Use `inspect_pe_certificates` for an explicit local PE32/PE32+ image when the
 question concerns the Authenticode certificate table, WIN_CERTIFICATE types, or
 embedded PKCS#7 signer and X.509 identity fields. No `open_binary`, Windows SDK,
-or target execution is required. The CLI equivalent is
+or destination execution is required. The CLI equivalent is
 `inspect-pe-certificates PATH`. Preserve artifact SHA-256, table file ranges,
 payload hashes, original validity-time spellings, and
 `subject_key_identifier_hex` when the signer uses that form. A missing
@@ -174,7 +174,7 @@ chains, timestamps, and Authenticode digest coverage remain unobserved. See
 Use `inspect_pe_imports` for an explicit local PE32/PE32+ image when the
 question concerns imported DLL and function names, ordinals, delay-load
 descriptors, or the pefile import hash. No `open_binary`, Windows SDK, or
-target execution is required. The CLI equivalent is `inspect-pe-imports PATH`.
+destination execution is required. The CLI equivalent is `inspect-pe-imports PATH`.
 Preserve artifact SHA-256, directory file ranges, original DLL spellings, and
 ILT/IAT RVAs. A missing `IMAGE_DIRECTORY_ENTRY_IMPORT` directory is observed
 absence of that table, not proof the image never imported APIs through another
@@ -185,9 +185,9 @@ resolution remain unobserved. See
 ## Windows Shell Link shortcuts
 
 Use `inspect_windows_shortcut` for an explicit local `.lnk` file when the
-question concerns the recorded target path, arguments, working directory, icon
+question concerns the recorded destination path, arguments, working directory, icon
 location, volume serial, network share names, ExtraData blocks, or Tracker
-droid identifiers. No `open_binary`, Windows SDK, COM, or target execution is
+droid identifiers. No `open_binary`, Windows SDK, COM, or destination execution is
 required. The CLI equivalent is `inspect-windows-shortcut PATH`. Preserve
 artifact SHA-256, FILETIME raw decimals, IDList type bytes, and ExtraData
 signatures. Unknown IDList items and ExtraData signatures remain raw with
@@ -201,7 +201,7 @@ structure. See
 Use `inspect_pe_load_config` for an explicit local PE32/PE32+ image when the
 question concerns code that runs before the entry point through TLS callbacks,
 or the security cookie, SafeSEH, CFG, EH-continuation and XFG declarations in
-the load configuration. No `open_binary`, Windows SDK, or target execution is
+the load configuration. No `open_binary`, Windows SDK, or destination execution is
 required. The CLI equivalent is `inspect-pe-load-config PATH`. Preserve artifact
 SHA-256, directory and callback-array file ranges, and callback VAs as
 hexadecimal strings. Fields outside the declared `Size` are `null`. Guard-flag
@@ -214,7 +214,7 @@ See
 Use `inspect_binary_hardening` for an explicit local ELF, PE, or Mach-O file
 when the question concerns PIE or ASLR, NX, RELRO, stack-protector or FORTIFY
 signs, control-flow flags, or stripped state. No `open_binary`, pwntools, or
-target execution is required. The CLI equivalent is
+destination execution is required. The CLI equivalent is
 `inspect-binary-hardening PATH`. Universal Mach-O files return one image per
 slice. A missing import is `unknown`, not proof the protection was omitted.
 Authenticode and Mach-O code-signature rows report presence, not validity.
@@ -225,7 +225,7 @@ Authenticode and Mach-O code-signature rows report presence, not validity.
 
 Use `inspect_elf_notes` for an explicit local ELF32/ELF64 image when the
 question concerns PT_NOTE/SHT_NOTE owners or supported note metadata. Treat
-FDO package and dlopen fields as producer declarations. No `open_binary` or target execution is required. The CLI equivalent
+FDO package and dlopen fields as producer declarations. No `open_binary` or destination execution is required. The CLI equivalent
 is `inspect-elf-notes PATH`. Preserve artifact SHA-256, table file ranges,
 descriptor hashes, and original owner spellings. A missing table is observed
 absence of those declarations, not proof the image never carried notes in
@@ -236,7 +236,7 @@ another container. See
 
 Use `inspect_dwarf_units` for an explicit local ELF, Mach-O, or PE image when
 the question concerns compile-unit source file, compilation directory,
-producer, language, or split-DWARF `dwo_name`. No `open_binary` or target
+producer, language, or split-DWARF `dwo_name`. No `open_binary` or destination
 execution is required. The CLI equivalent is `inspect-dwarf-units PATH`. For a
 `.dSYM` bundle, pass the DWARF file inside the bundle; the bundle itself is
 not opened. Universal Mach-O requires `architecture`. Preserve artifact
@@ -251,7 +251,7 @@ types, line tables, and location expressions are not read. See
 
 Use `inspect_elf_debug_link` for an explicit local ELF32/ELF64 image when the
 question concerns `.gnu_debuglink`, `.gnu_debugaltlink`, the GNU build-id, or
-whether one selected file matches that linkage. No `open_binary` or target
+whether one selected file matches that linkage. No `open_binary` or destination
 execution is required. The CLI equivalent is `inspect-elf-debug-link PATH`,
 with optional `--candidate-path`. Preserve artifact SHA-256, debuglink CRC32,
 build-id hex, and the returned lookup path strings. Those strings are not
@@ -297,7 +297,7 @@ not established, and `unresolved_import` names an external symbol. Page with
 Use `inspect_elf_unwind_ranges` for an explicit local ELF32/ELF64 image when
 the question concerns function starts and lengths that survive `strip`, which
 functions have an LSDA, or which ranges have no exact symbol. No
-`open_binary` or target execution is required. The CLI equivalent is
+`open_binary` or destination execution is required. The CLI equivalent is
 `inspect-elf-unwind-ranges PATH`. Preserve artifact SHA-256, FDE start and
 end, containing section, exact symbol name, CIE index, LSDA, and personality.
 Page later ranges with `offset` and `limit`. A missing `.eh_frame` is
@@ -313,7 +313,7 @@ are not dereferenced. See
 Use `inspect_apple_ips` for an explicit local Apple `.ips` file when the
 question concerns crash metadata, exception and termination facts, threads,
 usedImages, lossless registers, or documented crash classes. No `open_binary`,
-Xcode, atos, or target execution is required. The CLI equivalent is
+Xcode, atos, or destination execution is required. The CLI equivalent is
 `inspect-apple-ips PATH`. Preserve artifact SHA-256, `bug_type` as a string,
 uppercase image UUIDs, and integer literals that exceed IEEE-754 range. Only
 `bug_type` `"309"` yields a crash body; other DiagnosticReports types return
@@ -357,9 +357,9 @@ and `IKCFG_ED`, so an ordinary `IKCFG_ST` string is not a config. Offsets with
 `space: "inflated_payload"` are positions in an inflated bzImage payload, not
 file offsets. An absent config describes only the searched bytes; the kernel
 may have been built without `CONFIG_IKCONFIG` or with it as a module. Truncated
-payloads are incomplete, not absent. A framed blob that does not decode, has a
+bodies are incomplete, not absent. A framed blob that does not decode, has a
 bad CRC, or holds non-config text is `malformed`, not absent. xz, lz4, lzma, zstd, bzip2, and lzo
-payloads are unsupported and name `external_decompression`: decompress with an
+bodies are unsupported and name `external_decompression`: decompress with an
 external utility, then call `inspect_kernel_build_config` on the result. See
 [Linux kernel build config](https://github.com/morluto/rea/blob/main/docs/guides/native/kernel-build-config.md).
 
@@ -368,7 +368,7 @@ external utility, then call `inspect_kernel_build_config` on the result. See
 Use `inspect_python_pyc` for an explicit local CPython 3.7–3.15 `.pyc` when the
 question concerns the header magic, PEP 552 source hash or timestamp, nested
 code-object names, or bytecode identity. No `open_binary`, Python installation,
-or target execution is required. The CLI equivalent is `inspect-python-pyc PATH`.
+or destination execution is required. The CLI equivalent is `inspect-python-pyc PATH`.
 Preserve artifact SHA-256, the 16-byte header fields, nested code names, and
 bytecode SHA-256. Bytecode is not decompiled. A decoded header does not prove
 the matching `.py` is present. See [CPython pyc inspection](https://github.com/morluto/rea/blob/main/docs/python-pyc.md).
@@ -391,7 +391,7 @@ exports retain every arity and original atom index. CLI summary delivery require
 
 Use `inspect_nuget_nupkg` for an explicit local `.nupkg` when the question
 concerns package identity, license, repository, dependency groups, or the ZIP
-contents inventory. No `open_binary`, restore, feed access, or target execution
+contents inventory. No `open_binary`, restore, feed access, or destination execution
 is required. The CLI equivalent is `inspect-nuget-nupkg PATH`. Preserve artifact
 SHA-256, `.nuspec` fields as present, dependency version ranges as spelled, and
 path-derived member roles (`lib`, `ref`, `runtimes`, and the other NuGet folder
@@ -411,7 +411,7 @@ schema and samples 20 rows. Select `columns` to avoid irrelevant or large cells,
 and request `schema_scope: "database"` only for complete schema details.
 Choose `row_limit` when a finite sample is useful and keep truncation and
 unspecified row order explicit. Virtual tables, shadow tables and views are
-schema facts, not row-read targets. REA inspects private copies and leaves
+schema facts, not row-read endpoints. REA inspects private copies and leaves
 the source files untouched; obtain a coherent quiescent database/WAL snapshot
 before inspection. See [SQLite snapshots](https://github.com/morluto/rea/blob/main/docs/guides/data/sqlite-databases.md).
 
@@ -419,7 +419,7 @@ before inspection. See [SQLite snapshots](https://github.com/morluto/rea/blob/ma
 
 Use `inspect_recorded_crash` with an explicit Linux x86-64 ELF core path to
 inspect historical thread registers, signals, raw notes and original file
-ranges. It is independent of the active disassembler target. Source-bound
+ranges. It is independent of the active disassembler destination. Source-bound
 register values and note bytes are observations; missing notes, signal-thread
 association and current executable/library identity remain unknown. PIDs are
 historical metadata and never authorize live attach or control.
@@ -435,7 +435,7 @@ for exact upstream profiles, bounds and verification coverage.
 
 Use `inspect_binary_layout` with an explicit local ELF path for file-backed
 sections, symbols, relocations, linkage names, and static mitigation inferences
-without opening a disassembler target. When that complete record is already
+without opening a disassembler destination. When that complete record is already
 retained, call `inspect_analysis_view` for a summary, mitigations or linkage
 facet, one section or symbol, or a stable page. Do not re-run the decoder to
 read a single object.
@@ -451,7 +451,7 @@ For a completed result, use `inspect_analysis_view` with its reported retained
 reference for a summary or `view: {kind: "wasm", facet: "exports", offset: 0, limit: 32}`.
 Facets also include sections, imports, candidates, glue, WAT, headers, details
 and tool profile. Text offsets count UTF-16 code units; follow `next_offset`.
-The complete source remains retained after an oversized MCP reply. No target
+The complete source remains retained after an oversized MCP reply. No destination
 execution or network acquisition is implied, and WAT is decoded representation.
 
 ## Offline APK signatures
@@ -478,10 +478,10 @@ lineage, and the strongest scheme.
 It never claims authenticity: no signature or lineage is cryptographically
 verified.
 
-## Native targets
+## Native endpoints
 
 After `open_binary`, use focused search, procedure, or function tools directly.
-Use `binary_overview` when target metadata or inventory context helps answer the
+Use `binary_overview` when destination metadata or inventory context helps answer the
 question. Prefer literal search, names, decompilation, callers, callees, and
 cross-references. Addresses and recovered pseudocode are analysis observations,
 not original source. Provider unavailability and unsupported metadata remain
@@ -521,8 +521,8 @@ may exist.
 
 To see which functions or Objective-C methods a Mach-O actually calls in one
 run, use `observe_native_calls` with explicit breakpoints and a bounded
-`duration_ms`/`max_events`. It launches a new process under LLDB, so the target
-runs and may change files or use the network. Hardened-runtime targets need the
+`duration_ms`/`max_events`. It launches a new process under LLDB, so the destination
+runs and may change files or use the network. Hardened-runtime endpoints need the
 `get-task-allow` entitlement.
 Function breakpoints use exact LLDB runtime names: pass an `inspect_macho` export
 or import `runtime_name` (`main`), not its symbol-table `name` (`_main`). REA does
@@ -530,18 +530,18 @@ not translate breakpoint names. Set `module` to the image
 file name when selecting that image only; otherwise loaded system images also
 match. Inspect retained locations and module paths before attributing a call.
 
-Use `binary_session` with no arguments to check the open target, selected
+Use `binary_session` with no arguments to check the open destination, selected
 provider, and alignment. Its default summary `result.tool_availability` carries
 the complete tool inventory grouped by current status. Expand each group's
 `names` and inherit the inventory-level client requirements unless a group
 overrides them; availability, reasons, remediation, and modes remain inline.
-Provider candidates keep availability and target-support status, code, and
+Provider candidates keep availability and destination-support status, code, and
 reason. `omitted_fields` names what the summary leaves out; `{"detail":
 "complete"}` adds each unavailable candidate's `remediation`, provider
 diagnostics, candidate capability sets, and tool surface, `effects`, and
 `annotations`. Those arrays name true flags from fixed
 vocabularies, so an omitted known flag is false. `tools/list` remains the
-canonical source for full tool schemas when target or provider state changes.
+canonical source for full tool schemas when destination or provider state changes.
 
 Provider capability groups carry provider identity and ordered limitations.
 Prepend each set's `shared_limitations` to a group's `limitations` to recover the
@@ -580,7 +580,7 @@ REA opens only a fingerprint-bound owned copy with `-process -noanalysis -readOn
 original project files are not opened by the engine or saved. Database edits,
 import overrides and repair scripts are unavailable in this mode. Treat original
 analysis completeness/settings as unknown and prior edits as caller-project state.
-The program's recorded import digest must match the target; changed project content
+The program's recorded import digest must match the destination; changed project content
 requires reopening for a fresh profile. See the
 [setup and preparation guide](https://github.com/morluto/rea/blob/main/docs/getting-started/installation.md#reuse-an-existing-ghidra-project).
 
@@ -595,7 +595,7 @@ When the error names `ghidra.startup_timeout_ms`, call
 reported bounds. Resolve retained cleanup before the next startup attempt.
 No REA restart is needed; an already accepted startup keeps its original
 budget. Follow the error's session-specific restart guidance, and preserve useful Evidence before closing
-and reopening the target when remediation requires that lifecycle step.
+and reopening the destination when remediation requires that lifecycle step.
 
 For a per-function timeout, update `ghidra.decompile_timeout_seconds` and retry
 the same function on the existing Program. Explicit `null` removes that
@@ -683,7 +683,7 @@ resource is absent without the necessary initialization evidence.
 
 ## DOS MZ with Ghidra
 
-For an admitted DOS MZ target, use `inspect_native_load_image` to check measured
+For an admitted DOS MZ destination, use `inspect_native_load_image` to check measured
 loaded bytes, file mappings, relocations and the entry against the immutable
 snapshot. Keep `mismatch` and `unsupported` explicit. Verified import covers the
 reported static image, not runtime DOS or PC-98 hardware behavior.
@@ -700,7 +700,7 @@ For Ghidra decompilation, `procedure_pseudo_code` also accepts `procedure: "file
 
 Complete function body ranges use inclusive ends and can contain gaps. Do not
 treat the enclosing span as code.
-For packed targets, retain the original and separately derived artifact identities;
+For packed endpoints, retain the original and separately derived artifact identities;
 decompiling an unpacking stub does not recover the unpacked program.
 
 When reading Objective-C dispatch metadata, distinguish class implementation
@@ -761,7 +761,7 @@ them. For packaged apps, inventory/extract with REA's artifact tools and retain
 the exact contained image identity. PDB, ELF debug, or dSYM sidecars are
 additional evidence only when the provider accepts and matches them.
 
-REA has a built-in read-only snapshot parser for x64 PE targets with .NET 8 RTR
+REA has a built-in read-only snapshot parser for x64 PE endpoints with .NET 8 RTR
 9.1 metadata. An optional headless Ghidra adapter adds database annotations and
 broader metadata recovery on Linux; it requires an explicitly configured
 NativeAOT JAR. These are separate routes. The built-in parser also runs on
@@ -796,7 +796,7 @@ every executable in the bundle. It also lists missing or weak loads and earlier
 provides them.
 
 Use `extract_artifact` when materialized files from a supported format are needed.
-It extracts the active target and accepts optional `integrity_policy`; see the [MCP contracts](https://github.com/morluto/rea/blob/main/docs/reference/mcp-contracts.md).
+It extracts the active destination and accepts optional `integrity_policy`; see the [MCP contracts](https://github.com/morluto/rea/blob/main/docs/reference/mcp-contracts.md).
 It materializes all regular files into a fresh temporary directory chosen by
 REA. Symlinks and encrypted entries are inventory facts, not extractable files.
 The result reports the materialized directory; callers do not choose the
@@ -810,7 +810,7 @@ whole-file digest. Extraction includes the original header, optional trainer,
 NES 2.0 miscellaneous ROM bytes and uninterpreted trailing bytes. These file
 units are not mapper/CPU bank maps; NES 2.0 RAM, timing and console values are
 header declarations. UNIF, dirty legacy headers, malformed NES 2.0 declarations
-and truncated payloads are explicitly refused. No emulator or 6502 analysis is
+and truncated bodies are explicitly refused. No emulator or 6502 analysis is
 performed. See the
 [iNES guide](https://github.com/morluto/rea/blob/main/docs/ines-containers.md).
 
@@ -824,7 +824,7 @@ and detach the mount you created when finished. REA's inspection mount is
 temporary, not a retained export of the image's contents.
 
 For headerless DOS COM, explicitly open with `format: "dos-com"` (CLI
-`--target-format dos-com`). Do not pass a loader or base. Inspect the load
+`--destination-format dos-com`). Do not pass a loader or base. Inspect the load
 image before trusting function analysis. A Ghidra ComLoader import records
 `loader: "ComLoader"` and `load_address: "0000:0100"` (linear entry `0x100`,
 file offset zero) plus a zero-filled PSP placeholder at `0000:0000`. An image
@@ -858,8 +858,8 @@ numbering gaps leave coverage unknown; a DfuSe suffix CRC mismatch follows
 Fresh-import sessions admit annotations; existing-project reuse is read-only.
 Use `annotate_native_function` for one function name and/or entry comments, with at least one explicit change. Review its annotation readback and refreshed dossier inline. Changes are atomic; empty comments clear them, omitted fields preserve them. Later MCP calls observe edits. Normal close saves them when owned Program checkpoint mode is enabled; ephemeral mode discards them. CLI `annotate-native-function` follows the same setting when closing after its updated result. Select the [checkpoint workflow](#continue-editable-ghidra-analysis-across-processes) before edits that must survive a later process. Original executable bytes are unchanged; edits invalidate immutable snapshots. Windows P0 does not admit database mutations. For naming only, `set_address_name` / `set_addresses_names` also work with Ghidra: they name function entries or data addresses (primary labels) and return compact per-address success booleans instead of a dossier. Ghidra rejects batch addresses that request the same name or a name another selected address holds; `raw_result.failures` gives each failure's reason.
 
-A provider switch or different target can retire the active Ghidra database and discard
-its edits, even if the new provider fails on a later call. Same-target,
+A provider switch or different destination can retire the active Ghidra database and discard
+its edits, even if the new provider fails on a later call. Same-destination,
 same-profile reopen keeps the active database. Retained annotation Evidence
 records what happened; it does not restore the edits.
 
@@ -877,11 +877,11 @@ source Evidence and coverage when the match remains ambiguous.
 
 Use `inspect_pe_resources` with an absolute `path`, or
 `rea inspect-pe-resources ./selected.exe --json`, for portable PE32/PE32+
-resource inspection without opening a native target. Preserve returned Evidence:
+resource inspection without opening a native destination. Preserve returned Evidence:
 type/name/language IDs and UTF-16 names, original directory/data/payload ranges,
 code pages, payload hashes and static icon-group references. Same-language icon
 resolution is explicit; missing references and size mismatch remain visible.
-Other payloads are opaque, and this operation does not decode images or simulate
+Other bodies are opaque, and this operation does not decode images or simulate
 Windows resource loading. Consult the budgets and supported tree profile in
 [offline binary diagnostics](https://github.com/morluto/rea/blob/main/docs/guides/native/binary-diagnostics.md).
 
@@ -890,7 +890,7 @@ Windows resource loading. Consult the budgets and supported tree profile in
 Use `inspect_native_exports` with an absolute `path`, or
 `rea inspect-native-exports ./libexample.so --json`, to read a PE export
 directory or ELF dynamic symbol table on any host without opening a native
-target. Ordinal-only, forwarded and hidden-version exports stay distinct;
+destination. Ordinal-only, forwarded and hidden-version exports stay distinct;
 partial or unsupported coverage means the inventory is incomplete, not that
 exports are absent. Use `inspect_macho` for Mach-O. See
 [offline binary diagnostics](https://github.com/morluto/rea/blob/main/docs/guides/native/binary-diagnostics.md).
@@ -919,7 +919,7 @@ Distinguish declared MD5 from observed SHA-256 and graph/page completeness from
 coverage; encrypted members have unknown content identity. An empty filtered
 page cannot prove absence in unknown coverage. Retained views are historical,
 not fresh filesystem checks. No decryption, Godot resource decoding, GDScript
-decompilation or target execution is provided. See
+decompilation or destination execution is provided. See
 [Godot PCK](https://github.com/morluto/rea/blob/main/docs/godot-pck.md).
 
 UnityFS AssetBundle containers (`.bundle`, `.ab`, YooAsset packages and other
@@ -941,7 +941,7 @@ attempted. See
 
 U-Boot legacy uImages use the same inspection/extraction workflows. Prefer a
 retained summary and selected inventory views for header facts or component
-IDs. Header addresses/CPU/OS are declarations; payloads remain as stored.
+IDs. Header addresses/CPU/OS are declarations; bodies remain as stored.
 Multi-file components retain their aligned physical ranges; the full payload
 is also materialized. Unknown name text retains its original 32 bytes. See
 [U-Boot uImage](https://github.com/morluto/rea/blob/main/docs/uimage.md).
@@ -950,7 +950,7 @@ Android boot, init_boot, recovery, and vendor_boot images use the same
 inspection and extraction workflows. `ANDROID!` versions 0-4 and `VNDRBOOT`
 versions 3-4 expose header facts and stored component bytes. The header does
 not record whether an `ANDROID!` image is boot, init_boot, or recovery.
-Command lines and names are target-derived. gzip, lz4, and zstd payloads stay
+Command lines and names are destination-derived. gzip, lz4, and zstd bodies stay
 stored. The v4 signature and any AVB footer are reported with sizes and are
 not verified. Extract `dtb` and pass that file to `inspect_devicetree`. See
 [Android boot images](https://github.com/morluto/rea/blob/main/docs/android-boot-image.md).
@@ -960,7 +960,7 @@ inspection/extraction workflows. Prefer a retained summary for header,
 partition table, dynamic groups and signature counts. Signatures are not
 verified. Reconstruct REPLACE, ZERO and REPLACE_ZSTD images only; delta
 operations stay inventoried with unavailable content. See
-[Android OTA update payloads](https://github.com/morluto/rea/blob/main/docs/guides/firmware/android-ota-payload.md).
+[Android OTA update bodies](https://github.com/morluto/rea/blob/main/docs/guides/firmware/android-ota-payload.md).
 
 ## ESP images
 
@@ -1036,7 +1036,7 @@ with the carrier, entry point, recorded options, and one occurrence per virtual
 file, including size and SHA-256. Transpiled output, CJS export analysis, and
 source maps are separate occurrences with the file's `index` and their own
 `role`. They normally use a `.deno-*` suffix on the file path and move to an
-indexed path on a collision, so use the reported `logical_path`. Symlink targets
+indexed path on a collision, so use the reported `logical_path`. Symlink endpoints
 stay recorded path parts. A virtual filesystem that cannot be listed leaves
 coverage unknown.
 Environment-file values and CA certificate bytes are retained in local Evidence

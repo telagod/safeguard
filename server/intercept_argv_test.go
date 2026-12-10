@@ -12,7 +12,7 @@ func TestValidateArgvRuleReq(t *testing.T) {
 		t.Fatalf("valid argv rule refused: %v", err)
 	}
 	for name, mut := range map[string]func(*interceptRuleReq){
-		"tool_name target": func(r *interceptRuleReq) { r.MatchTarget = "tool_name" },
+		"tool_name destination": func(r *interceptRuleReq) { r.MatchTarget = "tool_name" },
 		"empty pattern":    func(r *interceptRuleReq) { r.Pattern = "" },
 		"empty token":      func(r *interceptRuleReq) { r.Pattern = `["git",""]` },
 		"flag token":       func(r *interceptRuleReq) { r.Pattern = `["whois","-C"]` },

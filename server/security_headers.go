@@ -21,7 +21,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		// The API is JSON, but a proxied error page must still not be framed.
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		// img-src keeps the browser from fetching images off-origin: Markdown from agent
-		// and target text could otherwise beacon data out with an image URL.
+		// and destination text could otherwise send data out with an image URL.
 		h.Set("Content-Security-Policy", "frame-ancestors 'self'; img-src 'self' data: blob:")
 		if s.isHTTPS(r) {
 			// Ignored by browsers over plain HTTP, so it only takes effect behind

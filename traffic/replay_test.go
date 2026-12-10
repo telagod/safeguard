@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// echoed is what the echo target saw.
+// echoed is what the echo destination saw.
 type echoed struct {
 	Method        string `json:"method"`
 	Path          string `json:"path"`
@@ -99,7 +99,7 @@ func TestReplayThroughProxy(t *testing.T) {
 			}
 			got := replayBody(t, res)
 			if got.Method != "PATCH" || got.Path != "/edited/path" || got.Query != "q=1&r=two" || got.Custom != "edited" || got.Body != "edited body" {
-				t.Fatalf("target received %+v", got)
+				t.Fatalf("destination received %+v", got)
 			}
 			waitFor(t, "replayed exchange recorded", func() bool { return recordedExchanges(t, tr, "PATCH", target) == 1 })
 		})
@@ -128,13 +128,13 @@ func TestReplayDropsHopByHopHeaders(t *testing.T) {
 	}
 	got := replayBody(t, res)
 	if got.Connection != "" || got.ContentLength != 3 || got.Body != "abc" {
-		t.Fatalf("target received connection=%q content_length=%d body=%q, want no Connection and a recomputed length", got.Connection, got.ContentLength, got.Body)
+		t.Fatalf("destination received connection=%q content_length=%d body=%q, want no Connection and a recomputed length", got.Connection, got.ContentLength, got.Body)
 	}
 	if got.XHop != "" || got.ProxyAuth != "" {
-		t.Fatalf("target received X-Hop=%q Proxy-Authorization=%q, want neither", got.XHop, got.ProxyAuth)
+		t.Fatalf("destination received X-Hop=%q Proxy-Authorization=%q, want neither", got.XHop, got.ProxyAuth)
 	}
 	if got.Host != strings.TrimPrefix(srv.URL, "http://") {
-		t.Fatalf("target saw Host %q", got.Host)
+		t.Fatalf("destination saw Host %q", got.Host)
 	}
 }
 
@@ -192,7 +192,7 @@ func TestReplayTimeoutIsRecognizable(t *testing.T) {
 	}
 }
 
-// A passthrough host is tunneled, not intercepted: the client sees the target's
+// A passthrough host is tunneled, not intercepted: the client sees the destination's
 // own certificate (here an untrusted httptest one, so the TLS handshake fails)
 // and nothing is recorded. Pins the documented limitation.
 func TestReplayPassthroughHostIsNotIntercepted(t *testing.T) {
@@ -206,7 +206,7 @@ func TestReplayPassthroughHostIsNotIntercepted(t *testing.T) {
 	target := localhostURL(srv.URL) + "/tunneled"
 	_, err := tr.Replay(t.Context(), ReplayRequest{Method: "GET", URL: target})
 	if err == nil || !strings.Contains(err.Error(), "certificate") {
-		t.Fatalf("err = %v, want the target's own certificate to be rejected", err)
+		t.Fatalf("err = %v, want the destination's own certificate to be rejected", err)
 	}
 	if n := recordedExchanges(t, tr, "GET", target); n != 0 {
 		t.Fatalf("%d exchanges recorded for a passthrough host", n)

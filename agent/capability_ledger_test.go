@@ -227,6 +227,6 @@ func TestPlannerTwoStepChainFromCapabilityGap(t *testing.T) {
 		t.Fatalf("expected 2 chained intents, got %d", len(intents))
 	}
 	if !strings.Contains(string(intents[0].Payload), "consumes") && !strings.Contains(string(intents[1].Payload), "consumes") {
-		t.Fatalf("expected Step 2 intent to declare consumes, got payloads: %s / %s", intents[0].Payload, intents[1].Payload)
+		t.Fatalf("expected Step 2 intent to declare consumes, got bodies: %s / %s", intents[0].Payload, intents[1].Payload)
 	}
 }

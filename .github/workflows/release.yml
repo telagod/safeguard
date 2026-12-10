@@ -65,7 +65,7 @@ jobs:
           SAFEGUARD_PACKAGE: "1"
           SAFEGUARD_PACKAGE_DIR: dist
         run: |
-          ./build.sh --target "${SAFEGUARD_TARGET_OS}/${SAFEGUARD_TARGET_ARCH}"
+          ./build.sh --destination "${SAFEGUARD_TARGET_OS}/${SAFEGUARD_TARGET_ARCH}"
       - name: Smoke test Linux amd64 binary
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: dist/safeguard-linux-amd64/safeguard -h

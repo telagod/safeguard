@@ -46,8 +46,8 @@ Each forwarded datagram writes one row to the `raw_udp_datagrams` table in the S
 - Columns: `id` (`udp-<ms>-<seq>`), `association_id` (`udpa-<ms>-<seq>`), `protocol` (`'udp'`), `host`, `port`, `direction` (`'c2s'` | `'s2c'`), `ts` (unix milliseconds), `size`, `preview`, `blob`.
 - **No HTTP exchange row**: raw UDP datagrams never insert into `exchanges`.
 - **Preview & atomic blob spilling**:
-  - Payloads up to `UDPPreviewBytes` (default `8 KiB`) stay inline in `preview`.
-  - Payloads above `UDPPreviewBytes` keep the leading `UDPPreviewBytes` inline and spill the full datagram payload atomically (temp file + rename) into `_blobs/sha256/` with a reference registered in `blob_refs` under the datagram's `udp-*` ID.
+  - Bodies up to `UDPPreviewBytes` (default `8 KiB`) stay inline in `preview`.
+  - Bodies above `UDPPreviewBytes` keep the leading `UDPPreviewBytes` inline and spill the full datagram payload atomically (temp file + rename) into `_blobs/sha256/` with a reference registered in `blob_refs` under the datagram's `udp-*` ID.
 
 ## Operational Bounds
 

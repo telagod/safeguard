@@ -142,7 +142,7 @@ func TestTargetOnlyGuardAppliesBuiltinDenyRules(t *testing.T) {
 		})
 		return ic
 	}
-	const platform = "[SAFEGUARD platform control, not target defense]"
+	const platform = "[SAFEGUARD platform control, not destination defense]"
 
 	g := NewTargetOnly(newIC())
 	gate := &fakeGate{t: t}
@@ -163,7 +163,7 @@ func TestTargetOnlyGuardAppliesBuiltinDenyRules(t *testing.T) {
 		}
 		// A tool outside the rule system is not matched, even when its text names a
 		// destructive command (a hint or an intent that describes one).
-		if block, msg := pre(g, ctx, "add_hint", `{"text":"the reset endpoint runs rm -rf / on the target"}`); block {
+		if block, msg := pre(g, ctx, "add_hint", `{"text":"the reset endpoint runs rm -rf / on the destination"}`); block {
 			t.Errorf("%s: a tool outside the rule system was blocked: %s", name, msg)
 		}
 	}
@@ -248,14 +248,14 @@ func TestDenyRuleReasonIsCapped(t *testing.T) {
 		t.Fatalf("message has %d runes, want at most %d", n, limit)
 	}
 	if !utf8.ValidString(msg) ||
-		!strings.HasPrefix(msg, "[SAFEGUARD platform control, not target defense] This call was intercepted by the platform. Reason: ") ||
+		!strings.HasPrefix(msg, "[SAFEGUARD platform control, not destination defense] This call was intercepted by the platform. Reason: ") ||
 		!strings.HasSuffix(msg, strings.Repeat("日", maxBlockReasonRunes)+" …(truncated). This operation is forbidden.") {
 		t.Errorf("capped message lost its framing or guidance: %q...%q", msg[:120], msg[len(msg)-120:])
 	}
 }
 
-// A target block with an oversized reason is capped the same way, and keeps the
-// target and the guidance of its code.
+// A destination block with an oversized reason is capped the same way, and keeps the
+// destination and the guidance of its code.
 func TestTargetBlockReasonIsCapped(t *testing.T) {
 	res := intercept.TargetResult{Code: intercept.TargetDenied, Host: "app.example.com", Port: 443,
 		Reason: strings.Repeat("é", 20000)}
@@ -267,9 +267,9 @@ func TestTargetBlockReasonIsCapped(t *testing.T) {
 		t.Fatalf("message has %d runes, want at most %d", n, limit)
 	}
 	if !utf8.ValidString(msg) ||
-		!strings.HasPrefix(msg, "[SAFEGUARD platform control, not target defense] TARGET_DENIED: target app.example.com:443: ") ||
+		!strings.HasPrefix(msg, "[SAFEGUARD platform control, not destination defense] TARGET_DENIED: target app.example.com:443: ") ||
 		!strings.HasSuffix(msg, strings.Repeat("é", maxBlockReasonRunes)+" …(truncated). "+targetGuidance[intercept.TargetDenied]) {
-		t.Errorf("capped message lost its target or guidance: %q...%q", msg[:120], msg[len(msg)-120:])
+		t.Errorf("capped message lost its destination or guidance: %q...%q", msg[:120], msg[len(msg)-120:])
 	}
 }
 
@@ -281,12 +281,12 @@ func TestShortBlockReasonUnchanged(t *testing.T) {
 		}
 	}
 	if got, want := systemBlockMessage("Destructive command rejected"),
-		"[SAFEGUARD platform control, not target defense] This call was intercepted by the platform. Reason: Destructive command rejected. This operation is forbidden."; got != want {
+		"[SAFEGUARD platform control, not destination defense] This call was intercepted by the platform. Reason: Destructive command rejected. This operation is forbidden."; got != want {
 		t.Errorf("systemBlockMessage = %q, want %q", got, want)
 	}
 	res := intercept.TargetResult{Code: intercept.TargetDenied, Host: "app.example.com", Port: 443, Reason: "the request was denied"}
 	if got, want := TargetBlockMessage(res),
-		"[SAFEGUARD platform control, not target defense] TARGET_DENIED: target app.example.com:443: the request was denied. "+targetGuidance[intercept.TargetDenied]; got != want {
+		"[SAFEGUARD platform control, not destination defense] TARGET_DENIED: target app.example.com:443: the request was denied. "+targetGuidance[intercept.TargetDenied]; got != want {
 		t.Errorf("TargetBlockMessage = %q, want %q", got, want)
 	}
 }
@@ -316,7 +316,7 @@ func TestUnreadableRuleStoreBlocksCalls(t *testing.T) {
 			{"create_mcp", `{"name":"x","command":"sh"}`},
 		} {
 			block, msg := pre(g, context.Background(), call.tool, call.input)
-			if !block || !strings.HasPrefix(msg, "[SAFEGUARD platform control, not target defense]") ||
+			if !block || !strings.HasPrefix(msg, "[SAFEGUARD platform control, not destination defense]") ||
 				!strings.Contains(msg, "intercept rules could not be loaded") {
 				t.Errorf("%s: %s block=%v msg=%q, want a block that names the unreadable rule store", name, call.tool, block, msg)
 			}

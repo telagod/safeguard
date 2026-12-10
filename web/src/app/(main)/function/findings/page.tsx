@@ -757,7 +757,7 @@ export default function FindingsPage() {
     [edit, refreshAfterMutation, setFindings, company],
   );
 
-  // deleteFinding deletes one vulnerability (with confirmation): on success it removes it from the list, collapses the row, and refreshes stats.
+  // deleteFinding deletes one weakness (with confirmation): on success it removes it from the list, collapses the row, and refreshes stats.
   const deleteFinding = React.useCallback(
     async (f: Finding) => {
       if (!f.finding_id) return;
@@ -766,7 +766,7 @@ export default function FindingsPage() {
         setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
         const rowKey = findingRowKey(f);
         dispatch({ type: "findingDeleted", findingId: f.finding_id as string, rowKey });
-        toast.success(t("Vulnerability deleted"));
+        toast.success(t("Weakness deleted"));
         api
           .findingStats(company)
           .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
@@ -882,7 +882,7 @@ export default function FindingsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{t("Findings")}</h1>
-          <p className="text-muted-foreground text-sm">{t("Cross-task vulnerability overview")}</p>
+          <p className="text-muted-foreground text-sm">{t("Cross-task weakness overview")}</p>
         </div>
         <Tabs
           value={view}
@@ -1013,7 +1013,7 @@ export default function FindingsPage() {
 
           <Select value={vulnclass} onValueChange={(v) => dispatch({ type: "filterChanged", patch: { vulnclass: v } })}>
             <SelectTrigger size="sm" className="w-40">
-              <SelectValue placeholder={t("Vulnerability type")} />
+              <SelectValue placeholder={t("Weakness type")} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t("All types")}</SelectItem>
@@ -1327,10 +1327,10 @@ export default function FindingsPage() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t("Deepen exploitation")}</DialogTitle>
+            <DialogTitle>{t("Deepen probing")}</DialogTitle>
             <DialogDescription className="break-words">
               {t(
-                "A priority-10 worker intent will be created in the original task #{id} to run secondary verification based on this vulnerability:",
+                "A priority-10 worker intent will be created in the original task #{id} to run secondary verification based on this weakness:",
                 { id: deepenFinding?.task_id ?? "" },
               )}{" "}
               {deepenFinding?.name || deepenFinding?.vulnclass || deepenFinding?.summary}
@@ -1338,19 +1338,19 @@ export default function FindingsPage() {
           </DialogHeader>
           <FieldGroup>
             <Field>
-              <FieldLabel htmlFor="finding-deepen-description">{t("Exploitation description")}</FieldLabel>
+              <FieldLabel htmlFor="finding-deepen-description">{t("Probing description")}</FieldLabel>
               <Textarea
                 id="finding-deepen-description"
                 value={deepen.description}
                 onChange={(event) => dispatch({ type: "deepenDescriptionChanged", description: event.target.value })}
                 maxLength={4000}
                 placeholder={t(
-                  "Describe the exploitation path to verify, boundary conditions, targets, or expected evidence",
+                  "Describe the probing path to verify, boundary conditions, endpoints, or expected evidence",
                 )}
                 disabled={deepening}
               />
               <FieldDescription className="flex justify-between gap-3">
-                <span>{t("The new intent inherits this vulnerability's asset anchors.")}</span>
+                <span>{t("The new intent inherits this weakness's asset anchors.")}</span>
                 <span className="shrink-0 tabular-nums">{deepen.description.length} / 4000</span>
               </FieldDescription>
             </Field>
@@ -1421,7 +1421,7 @@ export default function FindingsPage() {
                 </label>
                 <label htmlFor="export-format-md-zip" className="flex items-center gap-2 text-sm">
                   <RadioGroupItem id="export-format-md-zip" value="md-zip" />{" "}
-                  {t("Markdown per finding (one .md per vulnerability, packaged as .zip)")}
+                  {t("Markdown per finding (one .md per weakness, packaged as .zip)")}
                 </label>
                 <label htmlFor="export-format-csv" className="flex items-center gap-2 text-sm">
                   <RadioGroupItem id="export-format-csv" value="csv" /> {t("CSV table (.csv)")}

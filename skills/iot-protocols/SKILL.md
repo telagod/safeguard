@@ -5,7 +5,7 @@ description: 遇到 Web/HTTP 之外的 IoT/OT 协议端口或设备时调用—�
 
 # IoT / OT 协议测试速查
 
-Web 之外，IoT/OT 设备暴露大量非 HTTP 协议。本 skill 按协议给出**授权测试**下的发现与评估方法。MQTT 单列在 `mqtt-iov`；卫星在 `satcom-recon`。
+Web 之外，IoT/OT 设备暴露大量非 HTTP 协议。本 skill 按协议给出**授权测试**下的发现与评估方法。MQTT 单列在 `mqtt-iov`；卫星在 `satcom-enumeration`。
 
 ---
 

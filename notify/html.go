@@ -56,9 +56,9 @@ func htmlBody(m Message, maxRunes int) string {
 func htmlBatchIntro(m Message) string {
 	var b strings.Builder
 	if m.WindowMinutes > 0 {
-		fmt.Fprintf(&b, `<h2 style="font-size:16px;margin:0 0 4px;">%d new vulnerabilities in the last %d minutes</h2>`, len(m.Items), m.WindowMinutes)
+		fmt.Fprintf(&b, `<h2 style="font-size:16px;margin:0 0 4px;">%d new weaknesses in the last %d minutes</h2>`, len(m.Items), m.WindowMinutes)
 	} else {
-		fmt.Fprintf(&b, `<h2 style="font-size:16px;margin:0 0 4px;">%d new vulnerabilities</h2>`, len(m.Items))
+		fmt.Fprintf(&b, `<h2 style="font-size:16px;margin:0 0 4px;">%d new weaknesses</h2>`, len(m.Items))
 	}
 	counts := map[string]int{}
 	for _, it := range m.Items {
@@ -77,7 +77,7 @@ func htmlBatchIntro(m Message) string {
 	return b.String()
 }
 
-// htmlItem renders a single vulnerability. full=true includes the summary and
+// htmlItem renders a single weakness. full=true includes the summary and
 // backlink (single push); false compresses it into one line (digest list).
 func htmlItem(it Item, full bool, lim Limits) string {
 	color := htmlSeverityColor(it.Severity)
@@ -125,8 +125,8 @@ func htmlItem(it Item, full bool, lim Limits) string {
 	return b.String()
 }
 
-// htmlEscape escapes HTML text content. Vulnerability titles and summaries come
-// from the tested target and model output — untrusted content. Not escaping them
+// htmlEscape escapes HTML text content. Weakness titles and summaries come
+// from the tested destination and model output — untrusted content. Not escaping them
 // amounts to allowing arbitrary HTML (including external images) to be injected
 // into the email.
 func htmlEscape(s string) string {

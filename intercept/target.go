@@ -16,7 +16,7 @@ const (
 	TargetCIDR   = "cidr"
 )
 
-// Target is one network target a tool call declares, in normalised form. With
+// Destination is one network destination a tool call declares, in normalised form. With
 // its scope, Host and Port are the key of a pin and of an approval request;
 // path, query and scheme are never part of it.
 type Target struct {
@@ -25,18 +25,18 @@ type Target struct {
 	Port int    // 0 = port not declared
 }
 
-// schemePorts are the default ports of the schemes a target is usually written
+// schemePorts are the default ports of the schemes a destination is usually written
 // with. A URL of another scheme without an explicit port has port 0.
 var schemePorts = map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
 
 // hostProfile maps a name the way a lookup does (case, width, punycode). It is
 // idna.Lookup, the profile db.CanonicalInterceptDomain applies to asset rules,
-// so a target and a rule written the same way canonicalize the same way. It
+// so a destination and a rule written the same way canonicalize the same way. It
 // applies the STD3 rules: a label with an underscore is refused, and
 // normalizeHost then keeps the name lower-cased as written.
 var hostProfile = idna.Lookup
 
-// NormalizeTarget parses one target written as a URL with a scheme, or as a
+// NormalizeTarget parses one destination written as a URL with a scheme, or as a
 // host, host:port, [IPv6]:port, IP literal or CIDR. The name is lower-cased, its
 // trailing dots, userinfo and IPv6 brackets are removed, the host of a URL is
 // percent-decoded, an IPv4-mapped IPv6 address is unmapped, the decimal, hex, octal and short forms of an IPv4

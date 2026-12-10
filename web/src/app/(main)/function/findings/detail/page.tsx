@@ -281,8 +281,8 @@ function FindingDetailInner() {
                 <CardTitle className="text-sm">{t("Status")}</CardTitle>
               </CardHeader>
               <CardContent className="divide-y">
-                {/* Vulnerability ID */}
-                <FieldRow label={t("Vulnerability ID")}>
+                {/* Weakness ID */}
+                <FieldRow label={t("Weakness ID")}>
                   <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                     #{finding.id}
                   </code>
@@ -368,8 +368,8 @@ function FindingDetailInner() {
                   </FieldRow>
                 )}
 
-                {/* Vulnerability type */}
-                <FieldRow label={t("Vulnerability type")}>
+                {/* Weakness type */}
+                <FieldRow label={t("Weakness type")}>
                   {finding.vulnclass ? (
                     <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{finding.vulnclass}</code>
                   ) : (
@@ -421,7 +421,7 @@ function FindingDetailInner() {
           </div>
         </TabsContent>
 
-        {/* Exploration graph: the attack chain traced back from the task's initial node to this finding's node */}
+        {/* Exploration graph: the probe chain traced back from the task's initial node to this finding's node */}
         <TabsContent value="lineage" className="mt-0">
           <FindingLineageView findingId={finding.id} />
         </TabsContent>

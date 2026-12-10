@@ -43,7 +43,7 @@ func TestStartTaskEngineFailsTaskOnPlainTextDecomposer(t *testing.T) {
 					"index": 0,
 					"message": map[string]any{
 						"role":    "assistant",
-						"content": `set_goals({"goals":[{"text":"Audit lab target"}]})`,
+						"content": `set_goals({"goals":[{"text":"Audit lab destination"}]})`,
 					},
 					"finish_reason": "stop",
 				},
@@ -80,7 +80,7 @@ func TestStartTaskEngineFailsTaskOnPlainTextDecomposer(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.pg.DeleteProfile(pid) })
 
-	task, err := m.CreateTaskWithOptions("planning-only lab check", "Audit lab target 10.10.52.1", db.TaskCreateOptions{
+	task, err := m.CreateTaskWithOptions("planning-only lab check", "Audit lab destination 10.10.52.1", db.TaskCreateOptions{
 		LLMProfileIDs: []int64{pid},
 	})
 	if err != nil {

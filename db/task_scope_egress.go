@@ -80,7 +80,7 @@ ORDER BY kind, value`, taskID, companyID)
 // Unapproved rows (agent-written, expanded) grant nothing, and task allow
 // interception rules play no role here either: they satisfy neither the
 // network nor the gate (TestAllowRuleDoesNotSatisfyGate). The target gate
-// consults this set so it cannot demand an approval for a target whose
+// consults this set so it cannot demand an approval for a destination whose
 // address space the operator already granted.
 func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 	if taskID <= 0 {

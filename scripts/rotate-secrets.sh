@@ -74,7 +74,7 @@ gen_secret_key() {
   fi
 }
 
-# Stage new keys in the same directory as targets so rename(2) is atomic.
+# Stage new keys in the same directory as endpoints so rename(2) is atomic.
 gen_jwt_key > "$TMP_JWT"
 chmod 0600 "$TMP_JWT"
 

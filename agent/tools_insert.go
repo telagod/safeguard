@@ -139,7 +139,7 @@ func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
 // service has nothing to resolve or probe on its own.
 //
 // The trigger is best-effort by design: the engine dedups by cooldown, drops the
-// job when its queue is full, and gates both jobs on the target scope carried by
+// job when its queue is full, and gates both jobs on the destination scope carried by
 // ctx: a lookup without a scope resolves nothing, and under a gated scope only a
 // name the scope approves when the job runs is resolved; a probe without a scope
 // dials nothing. A nil
@@ -258,7 +258,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 			// task_id is authoritatively assigned by the program (worker: SetTaskID) and
 			// not accepted from the model — prevents assets going unattributed or
 			// misattributed due to a missing/wrong model-supplied value. Callers without
-			// a task context (auto/pentest/chat) have t.taskID=0.
+			// a task context (auto/assessment/chat) have t.taskID=0.
 			taskID := t.taskID
 
 			type result struct {
@@ -412,7 +412,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				// inserted by the worker at top level, adding a conservative scope per its
 				// type; side-effect-derived assets don't go through here, so the scope
 				// doesn't widen blindly. No-op when taskID=0.
-				// The item may come from target content, so this auto row counts toward
+				// The item may come from destination content, so this auto row counts toward
 				// coverage and list_untested_assets only under a declared domain or IP
 				// root (a non-auto root_domain/subdomain/ip/cidr row: goal target,
 				// add_task_scope or manual scope, see db.declaredScopeFilter). task_scope is
@@ -507,7 +507,7 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 		"add_task_scope",
 		"Add test scope to [this task] — "+taskScopeLabel+": it is the denominator of asset test coverage; this tool does not grant network access. In Docker mode the proxy enforces operator-approved scope; use network_access for a network approval request.\n"+
 			"Supported kinds: company (all assets under the company) / root_domain (a whole root domain, including all subdomains) / subdomain (a single precise subdomain) / ip / cidr / icp / keyword.\n"+
-			"Note: hosts a worker touches one by one are [automatically] added to the scope by the system (precise subdomains), but they count toward coverage and list_untested_assets only under a declared domain or IP root (a root_domain/subdomain/ip/cidr goal target or scope added here or manually; a company/icp/keyword entry is not such a root); this tool is for [deliberate widening] — pulling in a whole root domain / whole company, or adding a specific subdomain/IP.\n"+
+			"Note: hosts a worker touches one by one are [automatically] added to the scope by the system (precise subdomains), but they count toward coverage and list_untested_assets only under a declared domain or IP root (a root_domain/subdomain/ip/cidr goal destination or scope added here or manually; a company/icp/keyword entry is not such a root); this tool is for [deliberate widening] — pulling in a whole root domain / whole company, or adding a specific subdomain/IP.\n"+
 			"value: for company pass the company name or id (the company must already exist); for root_domain/subdomain pass a domain; for ip/cidr pass an IP or range; for icp/keyword pass an ICP number or company keyword.\n"+
 			"Always give reason explaining the basis (auditable). Use the entries array for multiple entries.",
 		obj(map[string]any{

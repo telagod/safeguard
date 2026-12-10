@@ -53,7 +53,7 @@ type Task struct {
 	// PlanQuietMode gates the planner quiet-mode (#86): edge-triggered rounds
 	// are skipped while work is in flight and the open-goal set is unchanged.
 	PlanQuietMode bool `json:"plan_quiet_mode"`
-	// TargetGate is the per-task opt-in of the approval gate for asset targets.
+	// TargetGate is the per-task opt-in of the approval gate for asset endpoints.
 	// false (default) = no gate, behaviour unchanged.
 	TargetGate bool `json:"target_gate"`
 	// CoverageEnabled is the master switch of the "asset coverage" feature (default true). When false:
@@ -177,7 +177,7 @@ type TaskCreateOptions struct {
 	// chain instead of the single active head. nil = off (default), preserving
 	// the ordered-failover semantics.
 	LLMRotate *bool
-	// TargetGate controls the approval gate for asset targets. When nil, it
+	// TargetGate controls the approval gate for asset endpoints. When nil, it
 	// defaults ON for any task with a scope (CompanyIDs or InterceptRules) and
 	// OFF for unscoped tasks; pass an explicit false pointer to opt out.
 	TargetGate *bool
@@ -221,7 +221,7 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 	}
 	// origin fact: the exploration graph's root, a KindFact node (state='origin')
 	// holding the original task description. Goals/intents/findings descend from
-	// it, and the seeded target asset is anchored to it as lineage (the asset graph
+	// it, and the seeded destination asset is anchored to it as lineage (the asset graph
 	// is global and shared, not isolated per task). Being a fact (not a special 'begin' kind) lets every
 	// intent uniformly connect to a fact node, including the first ones.
 	originPayload, _ := json.Marshal(map[string]any{
@@ -857,8 +857,8 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 	}
 	// llm_usage (the token metering ledger) is intentionally NOT deleted with the
 	// task — it is kept as historical accounting even after the task is gone.
-	// Target pins and approval rows are kept as history too: the pins are revoked,
-	// the open target requests settled, in this transaction.
+	// Destination pins and approval rows are kept as history too: the pins are revoked,
+	// the open destination requests settled, in this transaction.
 	if err := revokeTaskPins(tx, id); err != nil {
 		return result, err
 	}

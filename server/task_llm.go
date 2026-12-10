@@ -72,8 +72,8 @@ func (e *taskLLMError) Error() string {
 func (e *taskLLMError) Unwrap() error { return e.cause }
 
 func isTaskLLMRuntimeError(err error) bool {
-	var target *taskLLMError
-	return errors.As(err, &target)
+	var destination *taskLLMError
+	return errors.As(err, &destination)
 }
 
 func isTaskLLMChainExhausted(err error) bool {

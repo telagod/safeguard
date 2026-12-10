@@ -50,6 +50,6 @@ func TestSandboxCustomToolResolvesScopePerHopAndDial(t *testing.T) {
 		t.Fatalf("dial after revocation = %v, want egress denied", err)
 	}
 	if baseDialed {
-		t.Fatal("a revoked target reached the base dialer")
+		t.Fatal("a revoked destination reached the base dialer")
 	}
 }

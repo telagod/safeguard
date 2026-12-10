@@ -1490,7 +1490,7 @@ func scanTypeCounts(rows *sql.Rows) (map[string]int, error) {
 	return out, rows.Err()
 }
 
-// scanAssets scans the wide SELECT that covers all type columns.
+// scanAssets checks the wide SELECT that covers all type columns.
 func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 	var out []*Asset
 	for rows.Next() {

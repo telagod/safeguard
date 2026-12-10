@@ -60,7 +60,7 @@ type taskArchiveFileStage struct {
 
 type restoredArchivePath struct {
 	Source      string
-	Destination string
+	Target string
 }
 
 type taskArchiveRestoreFiles struct {
@@ -201,8 +201,8 @@ func (s *taskArchiveFileStage) applyMoves() error {
 	}
 	defer root.Close()
 	for _, move := range s.journal.Moves {
-		destination := filepath.Join(s.payload, move.Relative)
-		destinationRel, err := archiveRelUnder(dataDir, destination)
+		target := filepath.Join(s.payload, move.Relative)
+		destinationRel, err := archiveRelUnder(dataDir, target)
 		if err != nil {
 			return err
 		}
@@ -322,7 +322,7 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 	taskDir := filepath.Join(dataDir, "tasks", taskID)
 	hasWorkspace := false
 	if _, err := os.Lstat(workspace); err == nil {
-		sources = append(sources, restoredArchivePath{Source: workspace, Destination: taskDir})
+		sources = append(sources, restoredArchivePath{Source: workspace, Target: taskDir})
 		hasWorkspace = true
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -331,7 +331,7 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 	spillDir := agent.TaskSpillDir(dataDir, taskID)
 	hasSpill := false
 	if _, err := os.Lstat(spill); err == nil {
-		sources = append(sources, restoredArchivePath{Source: spill, Destination: spillDir})
+		sources = append(sources, restoredArchivePath{Source: spill, Target: spillDir})
 		hasSpill = true
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -343,12 +343,12 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 	}
 	for _, entry := range entries {
 		sources = append(sources, restoredArchivePath{
-			Source: filepath.Join(transcripts, entry.Name()), Destination: filepath.Join(dataDir, "transcripts", entry.Name()),
+			Source: filepath.Join(transcripts, entry.Name()), Target: filepath.Join(dataDir, "transcripts", entry.Name()),
 		})
 	}
 	for _, move := range sources {
-		if _, err := os.Lstat(move.Destination); err == nil {
-			return nil, fmt.Errorf("restore destination already exists: %s", move.Destination)
+		if _, err := os.Lstat(move.Target); err == nil {
+			return nil, fmt.Errorf("restore destination already exists: %s", move.Target)
 		} else if !os.IsNotExist(err) {
 			return nil, err
 		}
@@ -359,11 +359,11 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 		return nil, err
 	}
 	for _, move := range sources {
-		if err := os.MkdirAll(filepath.Dir(move.Destination), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(move.Target), 0o755); err != nil {
 			_ = stage.rollback()
 			return nil, err
 		}
-		if err := os.Rename(move.Source, move.Destination); err != nil {
+		if err := os.Rename(move.Source, move.Target); err != nil {
 			_ = stage.rollback()
 			return nil, err
 		}
@@ -389,7 +389,7 @@ func (s *taskArchiveRestoreFiles) rollback() error {
 	}
 	var errs []error
 	for _, move := range slices.Backward(s.moves) {
-		if _, err := os.Lstat(move.Destination); os.IsNotExist(err) {
+		if _, err := os.Lstat(move.Target); os.IsNotExist(err) {
 			continue
 		} else if err != nil {
 			errs = append(errs, err)
@@ -406,7 +406,7 @@ func (s *taskArchiveRestoreFiles) rollback() error {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.Rename(move.Destination, move.Source); err != nil {
+		if err := os.Rename(move.Target, move.Source); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -425,7 +425,7 @@ func (s *taskArchiveRestoreFiles) commit() error {
 // recoverTaskArchiveRestoreStages resolves file installs left by an interrupted
 // restore. If PostgreSQL committed, installed files are authoritative and only
 // the extraction directory is stale. Otherwise all completed renames are moved
-// back so the persistent restore job can retry from a clean destination.
+// back so the persistent restore job can retry from a clean target.
 func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 	parent := filepath.Join(taskArchiveRoot(dataDir), ".restore")
 	entries, err := os.ReadDir(parent)
@@ -738,7 +738,7 @@ func writeTaskArchivePackageWithReport(path, payloadDir string, snapshot *pgdb.T
 		if info.Mode()&os.ModeSymlink != 0 {
 			// The archive format supports only regular files and directories end to end (the
 			// unpacker errors out on other types), so symlinks cannot be restored. Skip rather
-			// than fail the whole package: the link target is not read (lstat, never leaves the tree) and no symlink entry is written; when a link points inside the tree, the target file itself is still walked and archived separately.
+			// than fail the whole package: the link destination is not read (lstat, never leaves the tree) and no symlink entry is written; when a link points inside the tree, the destination file itself is still walked and archived separately.
 			log.Printf("[task-archive] skipping symlink (unsupported by the archive, other files unaffected): %s", current)
 			return nil
 		}
@@ -873,7 +873,7 @@ func walkTaskArchiveRoot(root *os.Root, dir string, fn fs.WalkDirFunc) error {
 	return nil
 }
 
-func extractTaskArchivePackage(path, expectedSHA, destination string) error {
+func extractTaskArchivePackage(path, expectedSHA, target string) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -897,7 +897,7 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 	}
 	defer decoder.Close()
 	tarReader := tar.NewReader(decoder)
-	if err := os.MkdirAll(destination, archiveDirMode); err != nil {
+	if err := os.MkdirAll(target, archiveDirMode); err != nil {
 		return err
 	}
 	var entries int
@@ -919,9 +919,9 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 		if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("unsafe task archive path %q", header.Name)
 		}
-		target := filepath.Join(destination, clean)
-		if relative, err := filepath.Rel(destination, target); err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("unsafe task archive target %q", header.Name)
+		target := filepath.Join(target, clean)
+		if relative, err := filepath.Rel(target, target); err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("unsafe task archive destination %q", header.Name)
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
@@ -1051,11 +1051,11 @@ func validateArchiveRestoreJournal(dataDir, extractedRoot string, j archiveResto
 	transcriptsDstDir := filepath.Join(cleanDataDir, "transcripts")
 
 	for _, move := range j.Moves {
-		if move.Source == "" || move.Destination == "" || hasTraversalSegment(move.Source) || hasTraversalSegment(move.Destination) {
+		if move.Source == "" || move.Target == "" || hasTraversalSegment(move.Source) || hasTraversalSegment(move.Target) {
 			return fmt.Errorf("invalid restore journal move %+v", move)
 		}
 		cleanSrc := filepath.Clean(move.Source)
-		cleanDst := filepath.Clean(move.Destination)
+		cleanDst := filepath.Clean(move.Target)
 		switch {
 		case cleanSrc == allowedTaskSrc && cleanDst == allowedTaskDst:
 			continue
@@ -1068,7 +1068,7 @@ func validateArchiveRestoreJournal(dataDir, extractedRoot string, j archiveResto
 			}
 			continue
 		default:
-			return fmt.Errorf("restore journal move %q -> %q is not a server-derived path", move.Source, move.Destination)
+			return fmt.Errorf("restore journal move %q -> %q is not a server-derived path", move.Source, move.Target)
 		}
 	}
 	return nil

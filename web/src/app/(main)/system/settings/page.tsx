@@ -364,7 +364,7 @@ export default function SystemSettingsPage() {
             <CardDescription id="agent-traffic-binding-description">
               {rich(
                 t(
-                  "Off by default. When enabled, the report agent triggered on vulnerability creation reviews existing HTTP requests/responses and links the matching traffic before writing the report. <b>Reading packets and the extra tool calls increase token consumption.</b>",
+                  "Off by default. When enabled, the report agent triggered on weakness creation reviews existing HTTP requests/responses and links the matching traffic before writing the report. <b>Reading packets and the extra tool calls increase token consumption.</b>",
                 ),
               )}
               <br />
@@ -396,7 +396,7 @@ export default function SystemSettingsPage() {
             <CardDescription>
               {rich(
                 t(
-                  "All agents' <b>target traffic</b> egresses through this proxy (hide the source IP / use a jump host). Supports <b>http / https / socks5</b>, optionally with <code>user:pass</code> authentication. Empty = direct connection.",
+                  "All agents' <b>destination traffic</b> egresses through this proxy (hide the source IP / use a jump host). Supports <b>http / https / socks5</b>, optionally with <code>user:pass</code> authentication. Empty = direct connection.",
                 ),
               )}
               <br />
@@ -440,8 +440,8 @@ export default function SystemSettingsPage() {
             </div>
             <p className="text-muted-foreground text-xs">
               {globalProxyInput.trim()
-                ? t("Configured · all target traffic egresses through this proxy")
-                : t("Not configured · target traffic egresses directly")}
+                ? t("Configured · all destination traffic egresses through this proxy")
+                : t("Not configured · destination traffic egresses directly")}
             </p>
           </CardContent>
         </Card>

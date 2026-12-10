@@ -57,7 +57,7 @@ func TestValidateAssetInterceptRuleCanonicalizes(t *testing.T) {
 }
 
 // Malformed domain patterns are refused at the API instead of being stored in
-// a form no target has ("example.com.." used to be stored as "example.com.").
+// a form no destination has ("example.com.." used to be stored as "example.com.").
 func TestValidateAssetInterceptRuleRefusesMalformedDomains(t *testing.T) {
 	cases := []struct {
 		name    string

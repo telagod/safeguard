@@ -85,7 +85,7 @@ func hostLabelByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
 }
 
-// RetargetTask updates tasks.goal, explorations.goal, open goal node payloads,
+// RetargetTask updates tasks.goal, explorations.goal, open goal node bodies,
 // task_constraints, and task_scope from oldHost to newBaseURL in a single
 // transaction (no schema migration).
 func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL string) (*RetargetResult, error) {

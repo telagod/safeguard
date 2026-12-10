@@ -81,7 +81,7 @@ const KIND_META: Record<string, KindMeta> = {
     chip: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
   },
   finding: {
-    label: t("Vulnerability"),
+    label: t("Weakness"),
     icon: BugIcon,
     dot: "bg-rose-500",
     chip: "bg-rose-500/15 text-rose-600 dark:text-rose-400",

@@ -454,7 +454,7 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 		// name and retry the create exactly once. A second 409 after a
 		// successful reclaim is reported, not retried further.
 		//
-		// reclaimID is the inspected holder's ID: the removal targets that
+		// reclaimID is the inspected holder's ID: the removal endpoints that
 		// container by ID, never the name, so a foreign container that
 		// takes the name between the inspect and the remove cannot be
 		// deleted by mistake (TOCTOU). An empty reclaimID means the holder
@@ -571,13 +571,13 @@ func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
 				var info struct {
 					Mounts []struct {
 						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
+						Target string `json:"Destination"`
 					} `json:"Mounts"`
 				}
 				if json.NewDecoder(resp.Body).Decode(&info) == nil {
 					cleanWS := filepath.Clean(b.cfg.WorkspaceRoot)
 					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanWS && m.Source != "" {
+						if filepath.Clean(m.Target) == cleanWS && m.Source != "" {
 							b.cfg.HostWorkspaceRoot = m.Source
 							return m.Source
 						}
@@ -605,13 +605,13 @@ func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
 				var info struct {
 					Mounts []struct {
 						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
+						Target string `json:"Destination"`
 					} `json:"Mounts"`
 				}
 				if json.NewDecoder(resp.Body).Decode(&info) == nil {
 					cleanAudit := filepath.Clean(b.cfg.AuditRoot)
 					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanAudit && m.Source != "" {
+						if filepath.Clean(m.Target) == cleanAudit && m.Source != "" {
 							b.cfg.HostAuditRoot = m.Source
 							return m.Source
 						}
@@ -1012,7 +1012,7 @@ func (b *DockerBackend) removeExecWorker(ctx context.Context, tc *taskContainers
 }
 
 // Kill terminates EVERY uid-10001 process inside the task's worker container
-// (excluding PID 1) by running a root exec scanning /proc directly — never
+// (excluding PID 1) by running a root exec enumeration /proc directly — never
 // trusting any agent-writable state. If root exec fails or reports surviving
 // processes, Kill falls back to force-removing the worker container so no
 // process can ever survive Pause/Stop (preserving /workspace for the next exec).

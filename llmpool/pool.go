@@ -269,7 +269,7 @@ func isContentPolicyRefusal(err error) bool {
 	}
 	s := strings.ToLower(err.Error())
 	for _, code := range []string{
-		"cyber_policy",             // OpenAI offensive-security refusal
+		"cyber_policy",             // OpenAI security-domain refusal
 		"content_policy_violation", // OpenAI moderation refusal
 		"invalid_prompt",           // OpenAI flagged-prompt refusal
 		"content_filter",           // Azure OpenAI content filter (ResponsibleAIPolicyViolation)

@@ -37,7 +37,7 @@ func decide(t *testing.T, g *gateServer, id int64, decision string) {
 }
 
 // A custom http tool whose rendered URL is pinned, and which redirects to a
-// target no pin covers: the hop is not followed, one request is opened for its
+// destination no pin covers: the hop is not followed, one request is opened for its
 // target, and the call fails at once. After the approval the same call follows.
 func TestCustomHTTPRedirectTargetGated(t *testing.T) {
 	g := newGateServer(t)
@@ -70,7 +70,7 @@ func TestCustomHTTPRedirectTargetGated(t *testing.T) {
 		t.Fatalf("the hop waited %v", elapsed)
 	}
 	if startHits.Load() != 1 || finalHits.Load() != 0 {
-		t.Fatalf("hits origin=%d target=%d, want the target untouched", startHits.Load(), finalHits.Load())
+		t.Fatalf("hits origin=%d destination=%d, want the destination untouched", startHits.Load(), finalHits.Load())
 	}
 	hopID, toolName, toolInput, ok := openTargetRequest(t, pg, task.ID, finalKey)
 	if !ok || toolName != "probe_redirect" || !strings.Contains(toolInput, final.URL+"/final") || !strings.Contains(toolInput, start.URL+"/start") {
@@ -83,7 +83,7 @@ func TestCustomHTTPRedirectTargetGated(t *testing.T) {
 
 	decide(t, g, hopID, "allowed")
 	if out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil); isErr || !strings.Contains(out, "probe-reached") || finalHits.Load() != 1 {
-		t.Fatalf("after the approval: error=%v out=%q target hits=%d", isErr, out, finalHits.Load())
+		t.Fatalf("after the approval: error=%v out=%q destination hits=%d", isErr, out, finalHits.Load())
 	}
 }
 
@@ -97,7 +97,7 @@ func TestCustomToolTestEndpointRedirectUngated(t *testing.T) {
 	start, _, _ := redirectingServer(t, final.URL+"/final")
 	count := func() int {
 		var n int
-		if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&n); err != nil {
+		if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='destination' OR target_key IS NOT NULL`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -105,10 +105,10 @@ func TestCustomToolTestEndpointRedirectUngated(t *testing.T) {
 	before := count()
 	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"url":%q}}`, start.URL+"/start"))
 	if code != 200 || out["is_error"] != false || !strings.Contains(fmt.Sprint(out["output"]), "probe-reached") || finalHits.Load() != 1 {
-		t.Fatalf("test endpoint: %d %v target hits=%d", code, out, finalHits.Load())
+		t.Fatalf("test endpoint: %d %v destination hits=%d", code, out, finalHits.Load())
 	}
 	if after := count(); after != before {
-		t.Fatalf("the test endpoint wrote %d target rows", after-before)
+		t.Fatalf("the test endpoint wrote %d destination rows", after-before)
 	}
 }
 
@@ -138,7 +138,7 @@ func TestRedirectRequestSurvivesAndRetryPasses(t *testing.T) {
 		t.Fatalf("first call: %q", r)
 	}
 	if startHits.Load() != 1 || finalHits.Load() != 0 {
-		t.Fatalf("hits origin=%d target=%d, want the target untouched", startHits.Load(), finalHits.Load())
+		t.Fatalf("hits origin=%d destination=%d, want the destination untouched", startHits.Load(), finalHits.Load())
 	}
 	hopID, toolName, _, ok := openTargetRequest(t, pg, task.ID, finalKey)
 	if !ok || toolName != "WebFetch" {
@@ -152,7 +152,7 @@ func TestRedirectRequestSurvivesAndRetryPasses(t *testing.T) {
 	decide(t, g, hopID, "allowed")
 	close(p.hold[2])
 	if r := p.next(t); !strings.Contains(r, "probe-reached") || finalHits.Load() != 1 {
-		t.Fatalf("the same call after the approval: %q target hits=%d", r, finalHits.Load())
+		t.Fatalf("the same call after the approval: %q destination hits=%d", r, finalHits.Load())
 	}
 	select {
 	case <-done:

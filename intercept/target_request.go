@@ -12,7 +12,7 @@ import (
 	"github.com/telagod/safeguard/db"
 )
 
-// Block codes a target request can end with. They are carried in the
+// Block codes a destination request can end with. They are carried in the
 // model-facing text of the blocked call.
 const (
 	// TargetApprovalPending: no decision within the wait bound. The request
@@ -28,7 +28,7 @@ const (
 // covers a decision taken on another instance that shares the database.
 var targetPollInterval = 2 * time.Second
 
-// TargetRequest is one target of a gated call that no pin covers.
+// TargetRequest is one destination of a gated call that no pin covers.
 type TargetRequest struct {
 	Host string // normalised name, IP literal or CIDR; with Port the key of the request
 	Port int    // 0 = port not declared
@@ -40,9 +40,9 @@ type TargetRequest struct {
 	ResolvedAt  time.Time
 	Reason      string        // no_pin | new_ip | revoked
 	Pin         *db.TargetPin // the active pin an approval would extend (new_ip); nil otherwise
-	ExemptVoid  bool          // a stored exemption names the target and was void for this call
+	ExemptVoid  bool          // a stored exemption names the destination and was void for this call
 	// RedirectFrom is the origin (host:port) of the redirect that leads to the
-	// target; empty when the call names the target itself.
+	// destination; empty when the call names the destination itself.
 	RedirectFrom string
 	// NameOnly: the check that raised the request decides traffic a proxy
 	// carries, so the proxy chooses the address. Never set for a connection
@@ -52,7 +52,7 @@ type TargetRequest struct {
 
 // TargetResult is the outcome of RequestTargets. Code is empty when every
 // request the call waited on was approved (or was decided in between): the
-// caller then re-runs the pin lookup and executes only if every target is
+// caller then re-runs the pin lookup and executes only if every destination is
 // covered. Otherwise Code is the block code and Host, Port and PendingID name
 // the request that stopped the call.
 type TargetResult struct {
@@ -71,20 +71,20 @@ func (s TargetScope) ref() (db.TargetScopeRef, error) {
 	ref := db.TargetScopeRef{}
 	if s.TaskID != "" {
 		if s.ConversationID != 0 {
-			return ref, fmt.Errorf("target scope: task and conversation scopes cannot be combined")
+			return ref, fmt.Errorf("destination scope: task and conversation scopes cannot be combined")
 		}
 		id, err := strconv.ParseInt(s.TaskID, 10, 64)
 		if err != nil {
-			return ref, fmt.Errorf("target scope: task id %q: %w", s.TaskID, err)
+			return ref, fmt.Errorf("destination scope: task id %q: %w", s.TaskID, err)
 		}
 		if id <= 0 {
-			return ref, fmt.Errorf("target scope: task id must be positive")
+			return ref, fmt.Errorf("destination scope: task id must be positive")
 		}
 		ref.TaskID = id
 		return ref, nil
 	}
 	if s.ConversationID <= 0 {
-		return ref, fmt.Errorf("target scope: a positive task id or conversation id is required")
+		return ref, fmt.Errorf("destination scope: a positive task id or conversation id is required")
 	}
 	ref.ConversationID = s.ConversationID
 	return ref, nil
@@ -105,7 +105,7 @@ type targetWaiter struct {
 	created bool  // this call wrote the row
 }
 
-// RequestTargets asks a human to approve the targets of one gated call that no
+// RequestTargets asks a human to approve the endpoints of one gated call that no
 // pin covers, and waits for the decisions up to the scope's wait bound.
 //
 // There is one open request per (scope, host, port). The first call writes the
@@ -233,7 +233,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		case waitRuleTimeout:
 			status, reason = "timeout", "approval timed out"
 			if mergedAsk.TimeoutAction == "allow" {
-				reason += `; the timeout action "allow" was overridden, because a timeout cannot pin a target`
+				reason += `; the timeout action "allow" was overridden, because a timeout cannot pin a destination`
 			}
 		case waitElapsed:
 			status, reason = "timeout", "no approval within the wait bound"
@@ -343,7 +343,7 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	})
 	activity := db.Activity{
 		Kind:    "intercept_request",
-		Summary: fmt.Sprintf("tool %s requests approval for target %s (#%d)", toolName, targetName(t), id),
+		Summary: fmt.Sprintf("tool %s requests approval for destination %s (#%d)", toolName, targetName(t), id),
 		Detail:  string(detail),
 	}
 	if scope.ConversationID != 0 {
@@ -418,7 +418,7 @@ func (i *Interceptor) settleMerged(id int64, status, reason string) bool {
 	return resolved
 }
 
-// settleTargetRequest closes one target request on behalf of the system and
+// settleTargetRequest closes one destination request on behalf of the system and
 // wakes every local call waiting on it.
 func (i *Interceptor) settleTargetRequest(id int64, status, reason string) (bool, error) {
 	resolved, err := i.db.ResolveIntercept(id, status, "deny", reason, "system")
@@ -429,7 +429,7 @@ func (i *Interceptor) settleTargetRequest(id int64, status, reason string) (bool
 	return true, nil
 }
 
-// CloseTargetRequests closes every open target request in scope and wakes the
+// CloseTargetRequests closes every open destination request in scope and wakes the
 // local calls waiting on the rows. Calls on other instances wake on their poll.
 func (i *Interceptor) CloseTargetRequests(scope db.TargetScopeRef, reason string) error {
 	ids, err := i.db.CloseTargetRequests(scope, reason)
@@ -465,10 +465,10 @@ func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bo
 	var b strings.Builder
 	if ask != nil && ask.Message != "" {
 		b.WriteString(ask.Message)
-		b.WriteString("\nThis call also names a target that needs approval. ")
+		b.WriteString("\nThis call also names a destination that needs approval. ")
 	}
 	if t.RedirectFrom != "" {
-		fmt.Fprintf(&b, "A redirect from %s leads to this target; the redirect was not followed. ", t.RedirectFrom)
+		fmt.Fprintf(&b, "A redirect from %s leads to this destination; the redirect was not followed. ", t.RedirectFrom)
 	}
 	name, bound := targetName(t), scope.scopeName()
 	if t.Port == 0 {
@@ -477,14 +477,14 @@ func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bo
 	ips := strings.Join(t.ResolvedIPs, ", ")
 	switch {
 	case t.Pin != nil:
-		fmt.Fprintf(&b, "Target %s is pinned for %s (pin v%d: %s) and now resolves to %s (resolver: %s).",
+		fmt.Fprintf(&b, "Destination %s is pinned for %s (pin v%d: %s) and now resolves to %s (resolver: %s).",
 			name, bound, t.Pin.Version, strings.Join(t.Pin.PinnedIPs, ", "), ips, t.Resolver)
 		fmt.Fprintf(&b, " Approving pins these addresses for %s until revoked.", bound)
 	case len(t.ResolvedIPs) == 0:
-		fmt.Fprintf(&b, "Target %s is not approved for %s. The platform has not resolved it: a name nothing approved is not looked up.", name, bound)
+		fmt.Fprintf(&b, "Destination %s is not approved for %s. The platform has not resolved it: a name nothing approved is not looked up.", name, bound)
 		fmt.Fprintf(&b, " Approving resolves the name once and pins the addresses it answers then for %s until revoked.", bound)
 	default:
-		fmt.Fprintf(&b, "Target %s is not approved for %s. It resolves to %s (resolver: %s).", name, bound, ips, t.Resolver)
+		fmt.Fprintf(&b, "Destination %s is not approved for %s. It resolves to %s (resolver: %s).", name, bound, ips, t.Resolver)
 		fmt.Fprintf(&b, " Approving pins these addresses for %s until revoked.", bound)
 	}
 	if nameOnly {

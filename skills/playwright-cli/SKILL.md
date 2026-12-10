@@ -168,7 +168,7 @@ playwright-cli video-start video.webm
 playwright-cli video-chapter "Chapter Title" --description="Details" --duration=2000
 playwright-cli video-stop
 
-# annotate each subsequent action (click, type, ...) with a callout naming the action and highlighting the target
+# annotate each subsequent action (click, type, ...) with a callout naming the action and highlighting the destination
 playwright-cli video-show-actions --duration=600 --position=top-right
 playwright-cli video-hide-actions
 
@@ -181,7 +181,7 @@ playwright-cli generate-locator e5 --raw
 # show a persistent highlight overlay for an element, optionally with a custom style
 playwright-cli highlight e5
 playwright-cli highlight e5 --style="outline: 3px dashed red"
-# hide a single element highlight, or all page highlights when no target is given
+# hide a single element highlight, or all page highlights when no destination is given
 playwright-cli highlight e5 --hide
 playwright-cli highlight --hide
 ```

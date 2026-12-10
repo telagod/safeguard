@@ -17,7 +17,7 @@ const noiseProfileHeader = "[Noise profile: "
 // noiseProfileBlock returns the low-and-slow guidance for the current noise
 // profile (the noise_profile setting, else SAFEGUARD_NOISE_PROFILE), or "" when the
 // profile is off. It is read at each prompt build, so a changed setting shows in
-// the next prompt. The text is code-owned and carries no target data.
+// the next prompt. The text is code-owned and carries no destination data.
 func noiseProfileBlock() string { return renderNoiseProfile(egress.CurrentProfile()) }
 
 // renderNoiseProfile renders the block for one profile. It is pure: tests cover
@@ -47,7 +47,7 @@ func renderNoiseProfile(p egress.Profile) string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s%s. Operator setting, not a target fact.]\n", noiseProfileHeader, p.Name)
+	fmt.Fprintf(&b, "%s%s. Operator setting, not a destination fact.]\n", noiseProfileHeader, p.Name)
 	b.WriteString("Scan at a reduced rate. When you run one of these scanners, use the flags exactly:\n")
 	fmt.Fprintf(&b, "- nmap: %s --max-rate %d --max-retries %s\n", timing, rps, retries)
 	fmt.Fprintf(&b, "- nuclei: -rate-limit %d -c %d\n", rps, conc)

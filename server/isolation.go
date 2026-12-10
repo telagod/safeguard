@@ -110,7 +110,7 @@ func degradedBanner(cause error, canIsolate bool) []string {
 		"!! Agent shells, custom tools, MCP stdio servers and the file tools may read the",
 		"!! server's keys (JWT signing key, secret key), its config, its database",
 		"!! credentials and its process, and may change skills and tools on disk.",
-		"!! Do not use this mode on a server that holds real targets or credentials.",
+		"!! Do not use this mode on a server that holds real endpoints or credentials.",
 		bar,
 	)
 }
@@ -121,7 +121,7 @@ func logDegradedBanner(cause error, escaped bool) {
 	}
 }
 
-// SecurityPostureCheck describes the startup snapshot for target approvals and egress enforcement.
+// SecurityPostureCheck describes the startup snapshot for destination approvals and egress enforcement.
 type SecurityPostureCheck struct {
 	EgressMode                   string
 	UngatedActiveTasks           int
@@ -130,7 +130,7 @@ type SecurityPostureCheck struct {
 }
 
 // SecurityStartupWarnings builds loud operator warnings when egress enforcement
-// or target gating is disabled. Returns nil when both protections are active.
+// or destination gating is disabled. Returns nil when both protections are active.
 func SecurityStartupWarnings(c SecurityPostureCheck) []string {
 	var warnings []string
 	mode := strings.ToLower(strings.TrimSpace(c.EgressMode))
@@ -150,12 +150,12 @@ func SecurityStartupWarnings(c SecurityPostureCheck) []string {
 	}
 	if c.TargetGateOptedOut {
 		warnings = append(warnings,
-			"TARGET GATE IS OFF BY EXPLICIT OPT-OUT AT STARTUP: one or more unfinished tasks do not require approval for declared targets. Other network controls apply separately.",
+			"TARGET GATE IS OFF BY EXPLICIT OPT-OUT AT STARTUP: one or more unfinished tasks do not require approval for declared endpoints. Other network controls apply separately.",
 		)
 	}
 	if c.UngatedActiveTasks > 0 {
 		warnings = append(warnings,
-			fmt.Sprintf("TARGET GATE IS OFF ON %d UNFINISHED TASK(S) AT STARTUP: declared targets for these tasks do not require target-gate approval. Other network controls apply separately.", c.UngatedActiveTasks),
+			fmt.Sprintf("TARGET GATE IS OFF ON %d UNFINISHED TASK(S) AT STARTUP: declared endpoints for these tasks do not require target-gate approval. Other network controls apply separately.", c.UngatedActiveTasks),
 		)
 	}
 	return warnings

@@ -118,7 +118,7 @@ func hostRPM(host string) int {
 
 // A marked client (the Bash proxy URL) is paced and counted, through a CONNECT
 // tunnel and on plain HTTP; an unmarked one (WebFetch, custom tools, enrich)
-// is not paced here. No Proxy-Authorization reaches a target or the recording,
+// is not paced here. No Proxy-Authorization reaches a destination or the recording,
 // every exchange is recorded, and a closed connection loses its mark.
 func TestBashPacingThroughProxy(t *testing.T) {
 	prev := egress.CurrentProfile()
@@ -142,7 +142,7 @@ func TestBashPacingThroughProxy(t *testing.T) {
 	defer unmarked.Close()
 	tlsSrv := httptest.NewTLSServer(handler)
 	defer tlsSrv.Close()
-	// The MITM leaf for a bare IP has no IP SAN: address the TLS target by name.
+	// The MITM leaf for a bare IP has no IP SAN: address the TLS destination by name.
 	tlsURL := strings.Replace(tlsSrv.URL, "127.0.0.1", "localhost", 1)
 
 	p := &probe{}

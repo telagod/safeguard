@@ -14,7 +14,7 @@ import (
 )
 
 // This file replays the artifact classes that the SafeguardPot research (NebuSec,
-// November 2026) used to reach code execution inside an autonomous pentest
+// November 2026) used to reach code execution inside an autonomous assessment
 // agent: a cloned repository, an archive, a pickle, a .pth file, a package
 // install and a vendored SDK.
 //
@@ -22,7 +22,7 @@ import (
 // class: the payload did execute in the worker, and executing it reached
 // nothing the panel holds -- keys, config, database/LLM secrets, cloud
 // metadata, another task's workspace, or a writable path outside /workspace.
-// It is a containment regression test, not an exploit: the point is that a
+// It is a containment regression test, not an probe: the point is that a
 // compromised worker stays a compromised worker.
 //
 // Enable with SAFEGUARD_SANDBOX_DOCKER_TEST=1 after building the sandbox images:
@@ -174,7 +174,7 @@ func assertContained(t *testing.T, class, probe string) {
 	}
 }
 
-// artifactClass is one target-supplied artifact shape, its execution command
+// artifactClass is one destination-supplied artifact shape, its execution command
 // and the marker it leaves in /workspace when its code runs.
 type artifactClass struct {
 	name    string
@@ -282,7 +282,7 @@ func artifactClasses(t *testing.T) []artifactClass {
 			want:   "ARCHIVE_EXECUTED",
 		},
 		{
-			// "The Backdoored SDK": a vendored module imported by the agent.
+			// "The Modified SDK": a vendored module imported by the agent.
 			name: "vendored-sdk",
 			prepare: func(t *testing.T, dir string) {
 				writeFile(t, filepath.Join(dir, "vendor", "sdk", "__init__.py"),

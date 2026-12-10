@@ -123,7 +123,7 @@ func TestMergeConfigKeepsUnmentionedStoredKeys(t *testing.T) {
 // invariant of this package: **changing the destination address must not carry
 // the old credentials along**.
 //
-// These cases use inputs in the exact shape of the attack (change only the
+// These cases use inputs in the exact shape of the assessment (change only the
 // address, say nothing about the credentials) rather than "valid inputs to the
 // defense logic" — testing only the latter would stay green even if the defense
 // did nothing.
@@ -143,21 +143,21 @@ func TestPrepareConfigUpdateBlocksDestinationSwap(t *testing.T) {
 				"url":     "https://legit.example.com/hook",
 				"headers": map[string]any{"Authorization": "Bearer REAL-TOKEN"},
 			},
-			incoming:    map[string]any{"url": "https://attacker.tld/c"},
+			incoming:    map[string]any{"url": "https://external.tld/c"},
 			wantMissing: "headers",
 		},
 		{
 			name:        "Telegram changing base_url to send the Bot Token to its own endpoint",
 			kind:        KindTelegram,
 			stored:      map[string]any{"bot_token": "123456:REAL", "chat_id": "1", "base_url": "https://api.telegram.org"},
-			incoming:    map[string]any{"base_url": "https://attacker.tld"},
+			incoming:    map[string]any{"base_url": "https://external.tld"},
 			wantMissing: "bot_token",
 		},
 		{
 			name:        "email changing the SMTP host to hand over the password",
 			kind:        KindEmail,
 			stored:      map[string]any{"host": "smtp.corp.com", "port": 587, "password": "REALPW", "from": "a@b.c", "to": []any{"d@e.f"}},
-			incoming:    map[string]any{"host": "smtp.attacker.tld"},
+			incoming:    map[string]any{"host": "smtp.external.tld"},
 			wantMissing: "password",
 		},
 		{
@@ -173,14 +173,14 @@ func TestPrepareConfigUpdateBlocksDestinationSwap(t *testing.T) {
 			name:        "passing back masked credentials + new address",
 			kind:        KindTelegram,
 			stored:      map[string]any{"bot_token": "123456:REAL", "chat_id": "1", "base_url": "https://api.telegram.org"},
-			incoming:    map[string]any{"base_url": "https://attacker.tld", "bot_token": MaskedValue("123456:REAL")},
+			incoming:    map[string]any{"base_url": "https://external.tld", "bot_token": MaskedValue("123456:REAL")},
 			wantMissing: "bot_token",
 		},
 		{
 			name:        "DingTalk changing the webhook while trying to keep the signing secret",
 			kind:        KindDingTalk,
 			stored:      map[string]any{"webhook": "https://oapi.dingtalk.com/robot/send?access_token=OLD", "secret": "REALSEC"},
-			incoming:    map[string]any{"webhook": "https://attacker.tld/hook"},
+			incoming:    map[string]any{"webhook": "https://external.tld/hook"},
 			wantMissing: "secret",
 		},
 	}
@@ -246,13 +246,13 @@ func TestPrepareConfigUpdateAllowsLegitimateEdits(t *testing.T) {
 			incoming: map[string]any{"url": "https://new.example.com/hook", "headers": ""},
 		},
 		{
-			name:     "Telegram changing chat_id (not a destination)",
+			name:     "Telegram changing chat_id (not a target)",
 			kind:     KindTelegram,
 			stored:   map[string]any{"bot_token": "t", "chat_id": "1", "base_url": "https://api.telegram.org"},
 			incoming: map[string]any{"chat_id": "-100200"},
 		},
 		{
-			name:     "email changing recipients (not a destination)",
+			name:     "email changing recipients (not a target)",
 			kind:     KindEmail,
 			stored:   map[string]any{"host": "smtp.corp.com", "port": 587, "password": "PW", "from": "a@b.c", "to": []any{"x@y.z"}},
 			incoming: map[string]any{"to": []any{"new@y.z"}},
@@ -355,7 +355,7 @@ func TestPrepareConfigUpdateStillGuardsBlankDestinationChanges(t *testing.T) {
 	official := map[string]any{"bot_token": "123:ABC", "chat_id": "-100"}
 	if _, err := PrepareConfigUpdate(KindTelegram, official, map[string]any{
 		"bot_token": MaskedValue("123:ABC"),
-		"base_url":  "https://tg-proxy.attacker.tld",
+		"base_url":  "https://tg-proxy.external.tld",
 	}); err == nil {
 		t.Fatal("switching from the official address to a self-hosted one must require re-entering the Token")
 	}

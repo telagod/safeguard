@@ -22,10 +22,10 @@ import (
 // ChatAgent is the generic, task-independent conversational runner behind the chat
 // page. It generalizes MainAgent.Chat: any agent (built-in OR a custom one, by
 // key) can be chatted with, multi-turn history resumed from the transcript.
-// Execution chat agents (solo pentest, custom assistants) start with the SDK
+// Execution chat agents (solo assessment, custom assistants) start with the SDK
 // DefaultTools (Bash/Read/Write/Edit/LS/Glob/Grep) plus WebFetch and visible
 // skills/MCP. Orchestration chat agents (auto) get no DefaultTools and no
-// WebFetch — only their bound orchestration/platform/domain tools. NO pentest
+// WebFetch — only their bound orchestration/platform/domain tools. NO assessment
 // graph/task context is injected (that stays exclusive to MainAgent).
 type ChatAgent struct {
 	prov           llm.Provider
@@ -80,7 +80,7 @@ func (c *ChatAgent) SetWebSearch(o WebSearchOpts) { c.webSearch = o }
 func (c *ChatAgent) SetGuard(g *guard.Guard) { c.guard = g }
 
 // chatWorkDirSpec returns a working-directory notice appended to every chat
-// agent's system prompt. Mirrors artifactSpec but without pentest-specific
+// agent's system prompt. Mirrors artifactSpec but without assessment-specific
 // wording ("payload", "capture response bodies") that would be odd in a general assistant.
 func chatWorkDirSpec(workDir string) string {
 	return "\n\n**File output rules**: whenever you need to write a file, write it to the working directory " + workDir + " (this is the default CWD — relative paths land here, and you may also use this absolute path) — do not write to /tmp or other absolute paths."
@@ -95,7 +95,7 @@ func isOrchestrationChatAgent(agentKey string) bool {
 
 // chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
 // no per-key in-code default, so DefaultAssistantPrompt is the render fallback.
-// Every chat agent, built-in or custom, can read target-derived content (via
+// Every chat agent, built-in or custom, can read destination-derived content (via
 // WebFetch/Bash or task traces/findings), so all of them get the code-owned
 // untrusted-content tail after the editable body. Execution chat agents also get
 // the session working-directory notice and active noise profile guidance.

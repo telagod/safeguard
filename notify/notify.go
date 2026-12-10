@@ -1,4 +1,4 @@
-// Package notify implements the IM / email push channel adapters for vulnerability
+// Package notify implements the IM / email push channel adapters for weakness
 // findings.
 //
 // Layering: this package is a **leaf package** that depends only on the standard
@@ -38,7 +38,7 @@ const (
 // InitKind is the fallback value for an empty kind in config.
 const InitKind = KindDingTalk
 
-// severityRank maps vulnerability severity to comparable ordinals. Unknown
+// severityRank maps weakness severity to comparable ordinals. Unknown
 // severities return 0, so any min_severity setting keeps unknown severities
 // out — when in doubt, do not push, to avoid false-positive floods.
 var severityRank = map[string]int{

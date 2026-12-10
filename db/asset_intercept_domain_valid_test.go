@@ -3,7 +3,7 @@ package db
 import "testing"
 
 // Malformed exact_domain / domain_suffix patterns are refused before they are
-// stored instead of being kept in a form no target ever has.
+// stored instead of being kept in a form no destination ever has.
 func TestValidInterceptDomainRefuses(t *testing.T) {
 	cases := []struct {
 		name    string

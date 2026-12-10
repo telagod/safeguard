@@ -27,7 +27,7 @@ type Filter struct {
 	// misconfiguring a regex cannot silently disable the channel.
 	VulnClassInclude []string `json:"vulnclass_include"`
 	VulnClassExclude []string `json:"vulnclass_exclude"`
-	// OnStatusChange decides whether the channel receives vulnerability
+	// OnStatusChange decides whether the channel receives weakness
 	// status-change events (only meaningful in realtime mode).
 	OnStatusChange bool `json:"on_status_change"`
 }
@@ -36,7 +36,7 @@ type Filter struct {
 //
 // **It never returns an error.** This is a deliberate design choice: malformed
 // filter configuration always degrades to a zero-value Filter (= no filtering =
-// everything matches), because for a vulnerability notification system, **pushing
+// everything matches), because for a weakness notification system, **pushing
 // one extra message is far better than silently dropping a high-severity one**.
 // Turning a parse failure into "do not push" would hand the user a channel that
 // looks configured but pushes nothing — the worst failure mode of all.
@@ -68,7 +68,7 @@ func ValidMinSeverity(s string) bool {
 // ("hgih") makes the filter **silently degrade** into "push everything". This is
 // consistent with this package's "rather over-push than miss" trade-off (nothing
 // is missed), but the consequence is that the user believes they are doing
-// tiered pushing while actually flooding the group with every vulnerability, and
+// tiered pushing while actually flooding the group with every weakness, and
 // nothing hints at the misconfiguration. This kind of "silent degradation" is
 // exactly what should be blocked at the entry point.
 //
@@ -87,11 +87,11 @@ func (f Filter) Validate() error {
 //
 // **It never returns an error**, for the same reason as ParseFilter: any internal
 // anomaly is treated as "match". Order of checks: event kind → severity
-// threshold → task/asset scope → vulnerability class keywords.
+// threshold → task/asset scope → weakness class keywords.
 func Match(f Filter, s Snapshot) bool {
 	// Status-change events are only received by channels that explicitly opted
 	// in. Default is off, because the vast majority of users expect "push" to
-	// mean "a new vulnerability was found", not a running log of every status
+	// mean "a new weakness was found", not a running log of every status
 	// transition.
 	if s.Kind == EventFindingStatusChanged && !f.OnStatusChange {
 		return false

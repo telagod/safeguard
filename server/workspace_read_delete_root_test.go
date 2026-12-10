@@ -184,7 +184,7 @@ func TestWorkspaceDownloadRootConfined(t *testing.T) {
 
 // TestWorkspaceDeleteRootConfined covers the delete handler after the port to
 // root.RemoveAll. A swapped parent previously made RemoveAll delete the symlink
-// target outside the data dir.
+// destination outside the data dir.
 func TestWorkspaceDeleteRootConfined(t *testing.T) {
 	base := t.TempDir()
 	workDir := filepath.Join(base, "work")

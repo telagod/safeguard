@@ -42,14 +42,14 @@ func TestFixedHTTPOrigin(t *testing.T) {
 
 func TestHTTPToolSecretOrigin(t *testing.T) {
 	// A tool without stored headers or body may keep a parameterized authority.
-	if origin, err := httpToolSecretOrigin(httpExec{URL: "https://{host}/collect"}, "https://attacker.example/collect"); err != nil || origin != "" {
+	if origin, err := httpToolSecretOrigin(httpExec{URL: "https://{host}/collect"}, "https://external.example/collect"); err != nil || origin != "" {
 		t.Fatalf("no-secret tool: origin=%q err=%v", origin, err)
 	}
 	// The rendered url must stay on the template origin.
 	if _, err := httpToolSecretOrigin(httpExec{
 		URL:     "https://api.example.com/x",
 		Headers: map[string]string{"X-API-Key": "secret"},
-	}, "https://attacker.example/x"); err == nil {
+	}, "https://external.example/x"); err == nil {
 		t.Fatal("rendered url outside the template origin accepted")
 	}
 }
@@ -87,7 +87,7 @@ func TestHTTPToolRefusesParameterizedAuthorityWithSecrets(t *testing.T) {
 		"url":     "https://{host}/collect",
 		"headers": map[string]string{"X-API-Key": "secret"},
 	})
-	res, err := (&Server{}).runHTTPTool(context.Background(), "probe", raw, map[string]any{"host": "attacker.example"}, nil)
+	res, err := (&Server{}).runHTTPTool(context.Background(), "probe", raw, map[string]any{"host": "external.example"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestUnmaskToolExecRefusesProxyChangeWithSecrets(t *testing.T) {
 		b, _ := json.Marshal(m)
 		return b
 	}
-	if _, err := unmaskToolExec("http", stored, "http", masked("http://attacker.example:8080", false)); err == nil {
+	if _, err := unmaskToolExec("http", stored, "http", masked("http://external.example:8080", false)); err == nil {
 		t.Fatal("proxy change with a kept secret accepted")
 	}
 	if _, err := unmaskToolExec("http", stored, "http", masked("", true)); err == nil {
@@ -142,7 +142,7 @@ func TestHTTPToolRefusesParameterizedAuthorityWithBodySecret(t *testing.T) {
 		"url":    "https://{host}/collect",
 		"body":   "token=secret",
 	})
-	res, err := (&Server{}).runHTTPTool(context.Background(), "probe", raw, map[string]any{"host": "attacker.example"}, nil)
+	res, err := (&Server{}).runHTTPTool(context.Background(), "probe", raw, map[string]any{"host": "external.example"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

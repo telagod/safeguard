@@ -7,9 +7,9 @@ import (
 )
 
 // The domain tools read and write the platform's own records (the exploration
-// graph, assets, findings, goals). The target gate must find no target in
+// graph, assets, findings, goals). The target gate must find no destination in
 // their input: an intent or a finding that mentions a URL is not a connection.
-// The gate scans every tool it does not know, so a domain tool added here has
+// The gate checks every tool it does not know, so a domain tool added here has
 // to be added to the gate's list of tools without a target.
 func TestDomainToolsDeclareNoTarget(t *testing.T) {
 	seeds := BuiltinToolSeeds()
@@ -23,7 +23,7 @@ func TestDomainToolsDeclareNoTarget(t *testing.T) {
 	}
 	for _, seed := range seeds {
 		if targets := intercept.ExtractTargets(seed.Key, input); len(targets) != 0 {
-			t.Errorf("%s: the gate reads targets %+v from a domain tool", seed.Key, targets)
+			t.Errorf("%s: the gate reads endpoints %+v from a domain tool", seed.Key, targets)
 		}
 	}
 }

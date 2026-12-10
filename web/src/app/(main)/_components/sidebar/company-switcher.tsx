@@ -95,7 +95,7 @@ export function CompanySwitcher() {
                 <span className="truncate font-medium text-sm">{companyName || t("All companies")}</span>
                 <span className="truncate text-muted-foreground text-xs">
                   {companyId === null
-                    ? t("Every target in view")
+                    ? t("Every destination in view")
                     : active
                       ? t("{count} assets", { count: active.asset_count })
                       : t("Company")}

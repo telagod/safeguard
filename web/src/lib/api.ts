@@ -198,7 +198,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 // a reusable session token never becomes part of the URL.
 // mockReport returns a canned Markdown report for the demo.
 function mockReport(_task?: string): string {
-  return `# SAFEGUARD Penetration Test Report — Acme Corp
+  return `# SAFEGUARD Assessment Report — Acme Corp
 
 ## Overview
 - Scope: acme.com (incl. www / admin / api / shop / vpn subdomains)
@@ -454,8 +454,8 @@ export const api = {
   // ---- shared browser (Function → Browser) ----
   browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
   browserStart: () => post<SharedBrowserStatus>("/browser/start"),
-  browserControl: (action: SharedBrowserAction, target?: string) =>
-    post<SharedBrowserStatus>("/browser/control", { action, target: target ?? "" }),
+  browserControl: (action: SharedBrowserAction, destination?: string) =>
+    post<SharedBrowserStatus>("/browser/control", { action, target: destination ?? "" }),
   browserInput: (events: SharedBrowserInput[]) => post<void>("/browser/input", { events }),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
@@ -833,7 +833,7 @@ export const api = {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
-  // Vulnerability lineage: the subgraph (nodes + edges) from the vulnerability node back to the task's initial node.
+  // Weakness lineage: the subgraph (nodes + edges) from the weakness node back to the task's initial node.
   findingLineage: (id: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/findings/${id}/lineage`),
   setFindingStatus: (id: string, status: FindingStatus) => patch<Finding>(`/exploration/findings/${id}`, { status }),
   setFindingReportState: (id: string, report_state: FindingReportState) =>
@@ -851,7 +851,7 @@ export const api = {
       { ids: ids.map(Number), report_state },
     ),
   setFindingSeverity: (id: string, severity: Severity) => patch<Finding>(`/exploration/findings/${id}`, { severity }),
-  // Save a vulnerability's name/class/severity in one call (inline edit in the findings list); only present fields are sent.
+  // Save a weakness's name/class/severity in one call (inline edit in the findings list); only present fields are sent.
   updateFinding: (
     id: string,
     fields: {
@@ -862,7 +862,7 @@ export const api = {
       report_state?: FindingReportState;
     },
   ) => patch<Finding>(`/exploration/findings/${id}`, fields),
-  // Delete a vulnerability: removes the findings record + the source exploration node (gone from the findings list, the task findings tab, and the exploration graph together).
+  // Delete a weakness: removes the findings record + the source exploration node (gone from the findings list, the task findings tab, and the exploration graph together).
   deleteFinding: (id: string) => del<{ deleted: boolean; id: number }>(`/exploration/findings/${id}`),
   findingRetests: (id: string) =>
     get<{ retests: FindingRetest[] }>(`/exploration/findings/${encodeURIComponent(id)}/retests`).then((r) =>
@@ -1118,7 +1118,7 @@ export const api = {
       global_proxy,
     }),
 
-  // ---- Vulnerability IM push ----
+  // ---- Weakness IM push ----
   // Channels are multi-instance resources (several bots of the same kind, each with its own
   // filter rules), so they form their own group instead of the flat settings key/value store.
   notifyMeta: () => get<NotificationMeta>(`/notify/meta`),
@@ -1305,7 +1305,7 @@ export const api = {
     thinking_type?: string; // ""(not sent)|"disabled"|"enabled"
     reasoning_effort?: string; // ""(not sent)|"low"|"medium"|"high"|"xhigh"|"max"
     priority?: number; // pool order position; higher is used first
-    pool_exclude?: boolean; // true = not a failover target
+    pool_exclude?: boolean; // true = not a failover destination
     streaming?: boolean; // true (default) = streaming | false = non-streaming
     max_tokens?: number; // output cap per reply; 0 = not sent, the server default decides
     max_tokens_field?: string; // ""=max_tokens (default) | "max_completion_tokens" (openai format only)

@@ -305,7 +305,7 @@ func (s *Server) notifyUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	if stored == nil {
 		stored = map[string]any{}
 	}
-	// Use PrepareConfigUpdate rather than bare MergeConfig: when the target address
+	// Use PrepareConfigUpdate rather than bare MergeConfig: when the destination address
 	// changes, the operator must re-affirm the credential fields, otherwise
 	// "change the address only, keep the credentials" would send the real
 	// credentials from the database to the new address.
@@ -467,7 +467,7 @@ func (s *Server) notifyTestChannel(w http.ResponseWriter, r *http.Request) {
 
 // notifyTestMessage builds the test message. Its content is deliberately
 // recognizable as a test at a glance: recipients should not mistake it for a
-// real vulnerability.
+// real weakness.
 func notifyTestMessage(baseURL string) notify.Message {
 	return notify.Message{
 		Items: []notify.Item{{

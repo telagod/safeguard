@@ -69,7 +69,7 @@ func openTargetRequest(t *testing.T, d *DB, scope TargetScopeRef, host string, p
 	t.Helper()
 	id, created, err := d.FindOrCreateTargetRequest(TargetRequest{
 		Scope: scope, Host: host, Port: port, AgentName: "worker", ToolName: "WebFetch",
-		ToolInput: []byte(`{"url":"https://` + host + `/"}`), Reason: "target " + host + " is not approved",
+		ToolInput: []byte(`{"url":"https://` + host + `/"}`), Reason: "destination " + host + " is not approved",
 		Audit: &InterceptAudit{
 			Correlation: "unavailable", InitialAction: "ask", ExecutionStatus: "not_started",
 			Targets: []InterceptTarget{{Host: host, Port: port, Kind: "domain", ResolvedIPs: ips, Resolver: "system",
@@ -235,7 +235,7 @@ func TestTargetRequestFindOrCreateIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if source != "target" || key == nil || *key != "app.example.com:443" {
-		t.Fatalf("row source=%q key=%v, want target and app.example.com:443", source, key)
+		t.Fatalf("row source=%q key=%v, want destination and app.example.com:443", source, key)
 	}
 }
 
@@ -263,18 +263,18 @@ func TestTargetRequestNewRowAfterDecision(t *testing.T) {
 		t.Fatalf("after a denial: id=%d created=%v, want a new row", second, made)
 	}
 	if key, err := d.TargetRequestKey(second); err != nil || key != "app.example.com:443" {
-		t.Fatalf("target key = %q, %v", key, err)
+		t.Fatalf("destination key = %q, %v", key, err)
 	}
 	classic, err := d.CreateInterceptPending(0, 0, strconv.FormatInt(scope.TaskID, 10), "worker", "Bash", nil, "classic ask")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if key, err := d.TargetRequestKey(classic); err != nil || key != "" {
-		t.Fatalf("classic ask has target key %q, %v", key, err)
+		t.Fatalf("classic ask has destination key %q, %v", key, err)
 	}
-	// A classic ask is not a target request: it cannot be resolved as one.
+	// A classic ask is not a destination request: it cannot be resolved as one.
 	if _, ok, err := d.ResolveTargetRequest(classic, true, "SAFEGUARD", ""); err != nil || ok {
-		t.Fatalf("classic ask resolved as a target request: ok=%v err=%v", ok, err)
+		t.Fatalf("classic ask resolved as a destination request: ok=%v err=%v", ok, err)
 	}
 }
 
@@ -304,12 +304,12 @@ func TestCloseTargetRequestsOnlyClosesPendingTargetsInScope(t *testing.T) {
 		len(row.Audit.Targets) != 1 || row.Audit.Targets[0].Outcome != "denied" || row.Audit.Approver != "" || row.Audit.ApproverAddr != "" {
 		t.Fatalf("closed row = %+v, %v", row, err)
 	}
-	for name, id := range map[string]int64{"already decided target": decided, "other scope target": otherID, "classic ask": classic} {
+	for name, id := range map[string]int64{"already decided destination": decided, "other scope destination": otherID, "classic ask": classic} {
 		row, err := d.GetInterceptPending(id)
 		if err != nil || row == nil {
 			t.Fatalf("%s row %d = %+v, %v", name, id, row, err)
 		}
-		if name == "already decided target" {
+		if name == "already decided destination" {
 			if row.Status != "denied" || row.DecidedBy != "human" {
 				t.Fatalf("%s changed: %+v", name, row)
 			}
@@ -373,7 +373,7 @@ func TestResolveTargetRequestRefusesApprovalAfterTaskGateDisabled(t *testing.T) 
 	scope := TargetScopeRef{TaskID: task.ID}
 	id, created := openTargetRequest(t, d, scope, "late-approval.example.com", 443, "203.0.113.77")
 	if !created {
-		t.Fatal("target request was not created")
+		t.Fatal("destination request was not created")
 	}
 	if updated, err := d.UpdateTask(task.ID, TaskPatch{TargetGate: &off}); err != nil || updated == nil || updated.TargetGate {
 		t.Fatalf("disable target gate: task=%+v err=%v", updated, err)
@@ -477,7 +477,7 @@ func TestTargetPinVersioningExtends(t *testing.T) {
 		t.Fatalf("request row = %+v, %v", detail, err)
 	}
 	if got := detail.Audit.Targets[0]; got.Outcome != "pinned" || got.PinID != v2.ID || got.PinVersion != 2 || len(got.PinnedIPs) != 3 {
-		t.Fatalf("recorded target = %+v", got)
+		t.Fatalf("recorded destination = %+v", got)
 	}
 }
 
@@ -545,7 +545,7 @@ func TestTargetPinRevokeIdempotent(t *testing.T) {
 }
 
 // A pin on port 0 (port not declared) covers every port of the host. A pin on
-// a specific port covers that port only, and never a target whose port is not
+// a specific port covers that port only, and never a destination whose port is not
 // declared.
 func TestActiveTargetPinPortPrecedence(t *testing.T) {
 	d := openTargetDB(t)
@@ -588,7 +588,7 @@ func TestActiveTargetPinPortPrecedence(t *testing.T) {
 }
 
 // A hard delete keeps the gate's history: pins revoked, approval rows readable,
-// no target request left open.
+// no destination request left open.
 func TestTaskDeleteKeepsPinsAndApprovalRows(t *testing.T) {
 	d := openTargetDB(t)
 	task := targetTask(t, d, TaskCreateOptions{})
@@ -624,10 +624,10 @@ func TestTaskDeleteKeepsPinsAndApprovalRows(t *testing.T) {
 	settled, err := d.GetInterceptDetail(open)
 	if err != nil || settled == nil || settled.Status != "denied" || settled.DecidedBy != "system" ||
 		settled.Audit == nil || settled.Audit.EffectiveAction != "deny" || settled.Audit.DecisionReason != "task deleted" {
-		t.Fatalf("open target request after the delete = %+v, %v; want denied by the system", settled, err)
+		t.Fatalf("open destination request after the delete = %+v, %v; want denied by the system", settled, err)
 	}
 	if n := pendingTargetRows(t, d, scope); n != 0 {
-		t.Fatalf("%d target requests still open after the delete", n)
+		t.Fatalf("%d destination requests still open after the delete", n)
 	}
 	// Classic asks are not the gate's: untouched, as before.
 	if row, err := d.GetInterceptPending(classic); err != nil || row == nil || row.Status != "pending" {
@@ -733,7 +733,7 @@ func TestArchiveRestoreKeepsPinsAndFlag(t *testing.T) {
 		t.Fatalf("restored open request = %+v, %v; want a system timeout", row, err)
 	}
 	if key, err := d.TargetRequestKey(open); err != nil || key != "new.example.com:443" {
-		t.Fatalf("restored target key = %q, %v", key, err)
+		t.Fatalf("restored destination key = %q, %v", key, err)
 	}
 	if id, made := openTargetRequest(t, d, scope, "new.example.com", 443, "203.0.113.20"); !made || id == open {
 		t.Fatalf("request after the restore: id=%d created=%v, want a new row", id, made)
@@ -1225,7 +1225,7 @@ func TestLogTargetDecision(t *testing.T) {
 			t.Fatalf("%s: row scope = task %v conversation %v", name, row.TaskID, row.ConversationID)
 		}
 		if key, err := d.TargetRequestKey(id); err != nil || key != "" {
-			t.Fatalf("%s: target key = %q, %v; a decided row is not a request", name, key, err)
+			t.Fatalf("%s: destination key = %q, %v; a decided row is not a request", name, key, err)
 		}
 		if n := pendingTargetRows(t, d, scope); n != 0 {
 			t.Fatalf("%s: %d open requests, want none", name, n)

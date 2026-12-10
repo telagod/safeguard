@@ -4,7 +4,7 @@ import "testing"
 
 // CanonicalInterceptDomain is the comparison form of both a stored rule and a
 // target. Its output for valid names must not move, and it must stay lenient:
-// a malformed target still has to meet the rules (the built-in fuzzy ".gov.cn"
+// a malformed destination still has to meet the rules (the built-in fuzzy ".gov.cn"
 // rule must still hit "x..gov.cn").
 func TestCanonicalInterceptDomainUnchanged(t *testing.T) {
 	cases := []struct {
@@ -22,7 +22,7 @@ func TestCanonicalInterceptDomainUnchanged(t *testing.T) {
 		{".gov.cn", ".gov.cn"},
 		{" .GOV.CN. ", ".gov.cn"},
 		// Not valid rule patterns, but still canonicalized (not emptied) as
-		// targets.
+		// endpoints.
 		{"a..example.com", "a..example.com"},
 		{"example.com..", "example.com."},
 		{"com", "com"},
@@ -36,7 +36,7 @@ func TestCanonicalInterceptDomainUnchanged(t *testing.T) {
 	}
 	rules := []AssetInterceptRule{rule("fuzzy_domain", ".gov.cn", true)}
 	if _, _, hit := MatchAssetInterceptRules(rules, []string{"x..gov.cn"}, nil, nil); !hit {
-		t.Fatal(`fuzzy ".gov.cn" no longer hits the malformed target "x..gov.cn"`)
+		t.Fatal(`fuzzy ".gov.cn" no longer hits the malformed destination "x..gov.cn"`)
 	}
 	rules = []AssetInterceptRule{rule("exact_domain", "example.com", true)}
 	if _, _, hit := MatchAssetInterceptRules(rules, []string{"EXAMPLE.com."}, nil, nil); !hit {

@@ -98,7 +98,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	host, port, err := splitHostPortDefault(r.URL.Host, defaultPort)
 	if err != nil {
-		http.Error(w, "bad target host", http.StatusBadRequest)
+		http.Error(w, "bad destination host", http.StatusBadRequest)
 		return
 	}
 	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, "http")

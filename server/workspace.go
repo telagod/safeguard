@@ -25,7 +25,7 @@ const (
 	maxWorkspaceUpload = 512 << 20 // 512 MiB per upload request
 )
 
-var errWorkspaceTargetIsDir = errors.New("target is a directory")
+var errWorkspaceTargetIsDir = errors.New("destination is a directory")
 
 // wsBeforeWriteHook is an optional test hook invoked after wsResolveConfined
 // succeeds and immediately before the root-anchored write executes, allowing
@@ -59,7 +59,7 @@ func wsConfinedRel(cp confinedPath) (string, error) {
 
 // wsEntryRel converts cp.entryPath into a clean path relative to cp.realRoot.
 // Unlike cp.realPath, entryPath keeps a symlink in the final component, so a
-// delete removes the link itself rather than the target it points at.
+// delete removes the link itself rather than the destination it points at.
 func wsEntryRel(cp confinedPath) (string, error) {
 	return wsRelToRoot(cp.realRoot, cp.entryPath)
 }
@@ -173,7 +173,7 @@ func saveRootUpload(root *os.Root, rel string, hdr *multipart.FileHeader) error 
 
 // wsResolveConfined maps a user-supplied relative path to a canonicalized path
 // inside the work dir, resolving symlinks in every component and rejecting any
-// traversal, broken symlink, symlink loop, or target that escapes s.m.dir.
+// traversal, broken symlink, symlink loop, or destination that escapes s.m.dir.
 func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 	cp, err := resolveWithinRoot(s.m.dir, rel, true)
 	if err != nil {
@@ -478,7 +478,7 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := wsWriteInRoot(cp.realRoot, rel, []byte(req.Content)); err != nil {
 		if errors.Is(err, errWorkspaceTargetIsDir) {
-			writeErr(w, 400, "target is a directory")
+			writeErr(w, 400, "destination is a directory")
 			return
 		}
 		writeErr(w, 500, safeFSErr(err))
@@ -653,11 +653,11 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 	defer root.Close()
 	if dirRootRel != "." {
 		if err := verifyRootRealDir(root, dirRootRel); err != nil {
-			writeErr(w, 400, "target directory does not exist")
+			writeErr(w, 400, "destination directory does not exist")
 			return
 		}
 	} else if fi, err := root.Stat("."); err != nil || !fi.IsDir() {
-		writeErr(w, 400, "target directory does not exist")
+		writeErr(w, 400, "destination directory does not exist")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxWorkspaceUpload)

@@ -218,5 +218,5 @@ dump without `keys/secret.key` cannot restore the encrypted secrets.
 ## Getting help
 
 Open an installation issue with your OS, Docker setup, installation method, `docker compose ps`,
-the exact error and the last 120 log lines. Remove the setup token, passwords, API keys and target
+the exact error and the last 120 log lines. Remove the setup token, passwords, API keys and destination
 data first. The issue form asks for these fields.

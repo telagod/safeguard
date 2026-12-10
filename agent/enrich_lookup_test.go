@@ -66,7 +66,7 @@ func realEnrichEngine(t *testing.T) (*enrich.Engine, *lookupCounter) {
 }
 
 // The insert_assets probe of the issue, through triggerEnrichment and the real
-// engine: a subdomain written by a call whose context carries no target scope
+// engine: a subdomain written by a call whose context carries no destination scope
 // is not looked up, while one written under a scope whose gate is off still is.
 // The second lookup runs after the first on the single worker, so once it
 // reached the resolver the first one was decided.
@@ -81,6 +81,6 @@ func TestInsertAssetsUnscopedDomainQueriesNoResolver(t *testing.T) {
 
 	dnsSrv.waitFor(t, "gate-off.example")
 	if n := dnsSrv.queries("exfil.never-approved.example"); n != 0 {
-		t.Fatalf("%d resolver queries for exfil.never-approved.example, inserted without a target scope; want none", n)
+		t.Fatalf("%d resolver queries for exfil.never-approved.example, inserted without a destination scope; want none", n)
 	}
 }

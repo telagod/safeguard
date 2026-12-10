@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// TargetScopeRef names what a target pin or a target approval request is bound
+// TargetScopeRef names what a target pin or a destination approval request is bound
 // to: one task or one conversation, never both.
 type TargetScopeRef struct {
 	TaskID         int64
@@ -19,7 +19,7 @@ type TargetScopeRef struct {
 
 func (s TargetScopeRef) check() error {
 	if (s.TaskID > 0) == (s.ConversationID > 0) {
-		return fmt.Errorf("target scope must name one task or one conversation, got task %d and conversation %d", s.TaskID, s.ConversationID)
+		return fmt.Errorf("destination scope must name one task or one conversation, got task %d and conversation %d", s.TaskID, s.ConversationID)
 	}
 	return nil
 }
@@ -34,14 +34,14 @@ func (s TargetScopeRef) pendingScope() (taskID *string, convID *int64) {
 	return nil, &s.ConversationID
 }
 
-// TargetKey is the key of an asset target inside its scope: host and port. The
+// TargetKey is the key of an asset destination inside its scope: host and port. The
 // port is always the part after the last colon, so the key stays unambiguous
 // for IPv6 literals and CIDRs.
 func TargetKey(host string, port int) string {
 	return host + ":" + strconv.Itoa(port)
 }
 
-// Target pin states and revocation reasons. The columns carry no CHECK; these
+// Destination pin states and revocation reasons. The columns carry no CHECK; these
 // are the only values written.
 const (
 	TargetPinActive     = "active"
@@ -117,9 +117,9 @@ func queryTargetPins(q interface {
 	return out, rows.Err()
 }
 
-// ActiveTargetPins returns the active pins that may cover the target
-// (host, port) in scope, the pin on the exact port first. A target on a declared
-// port has two candidates: the pin on that port and the pin on port 0. A target
+// ActiveTargetPins returns the active pins that may cover the destination
+// (host, port) in scope, the pin on the exact port first. A destination on a declared
+// port has two candidates: the pin on that port and the pin on port 0. A destination
 // whose port is not declared (0) has one: a pin on a specific port never covers
 // it. The address sets of two pins are never merged by the caller.
 func (d *DB) ActiveTargetPins(scope TargetScopeRef, host string, port int) ([]*TargetPin, error) {
@@ -175,8 +175,8 @@ WHERE conversation_id=ANY($1::bigint[]) AND status='active'`, convIDs, TargetPin
 	return err
 }
 
-// settleTaskTargetRequests closes the open target requests of a task that is
-// being deleted: denied by the system, nothing pinned. Only target rows are
+// settleTaskTargetRequests closes the open destination requests of a task that is
+// being deleted: denied by the system, nothing pinned. Only destination rows are
 // touched. (A conversation needs no counterpart: its rows cascade.)
 func settleTaskTargetRequests(tx *sql.Tx, taskID int64) error {
 	_, err := tx.Exec(`UPDATE intercept_pending SET status='denied', decided_at=NOW(), decided_by='system',
@@ -192,9 +192,9 @@ const TargetGateDisabledReason = "the target gate was switched off; nothing was 
 
 // ErrTargetGateDisabled reports an approval that was system-refused because
 // the task's target gate was disabled before the decision committed.
-var ErrTargetGateDisabled = errors.New("the target gate was disabled before the target approval was decided")
+var ErrTargetGateDisabled = errors.New("the target gate was disabled before the destination approval was decided")
 
-// systemDenyTargetRequest settles one locked target request without attributing
+// systemDenyTargetRequest settles one locked destination request without attributing
 // the decision to a human. Its audit shape is shared by gate-off bulk closes and
 // approvals refused after the task gate was disabled.
 func systemDenyTargetRequest(tx *sql.Tx, id int64, reason string) error {
@@ -204,16 +204,16 @@ func systemDenyTargetRequest(tx *sql.Tx, id int64, reason string) error {
 			'effective_action', 'deny',
 			'decision_reason', $2::text,
 			'execution_status', 'not_executed',
-			'targets', COALESCE((
+			'endpoints', COALESCE((
 				SELECT jsonb_agg(value || '{"outcome":"denied"}'::jsonb)
-				FROM jsonb_array_elements(COALESCE(audit->'targets', '[]'::jsonb)) AS target(value)
+				FROM jsonb_array_elements(COALESCE(audit->'endpoints', '[]'::jsonb)) AS target(value)
 			), '[]'::jsonb)
 		) END
 WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id, reason)
 	return err
 }
 
-// CloseTargetRequests settles every open target request in scope on behalf of
+// CloseTargetRequests settles every open destination request in scope on behalf of
 // the system and returns the ids that were closed. Classic asks and requests in
 // other scopes are left untouched.
 func (d *DB) CloseTargetRequests(scope TargetScopeRef, reason string) ([]int64, error) {
@@ -264,8 +264,8 @@ WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2
 	return ids, nil
 }
 
-// TargetRequest is a new target approval request: the intercept_pending row a
-// gated call asks for when one of its targets has no pin that covers it.
+// TargetRequest is a new destination approval request: the intercept_pending row a
+// gated call asks for when one of its endpoints has no pin that covers it.
 type TargetRequest struct {
 	Scope     TargetScopeRef
 	Host      string
@@ -300,7 +300,7 @@ func (d *DB) FindOrCreateTargetRequest(r TargetRequest) (id int64, created bool,
 	key := TargetKey(r.Host, r.Port)
 	err = d.QueryRow(`
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit, target_key)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'target', $8, $9)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'destination', $8, $9)
 ON CONFLICT (COALESCE(task_id,''), COALESCE(conversation_id,0), target_key)
     WHERE status = 'pending' AND target_key IS NOT NULL
 DO NOTHING RETURNING id`,
@@ -324,7 +324,7 @@ WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2 AND target_key=
 	return id, false, err
 }
 
-// TargetRequestKey returns the target key of an approval row: "" for a classic
+// TargetRequestKey returns the destination key of an approval row: "" for a classic
 // ask and for an id that does not exist.
 func (d *DB) TargetRequestKey(id int64) (string, error) {
 	var key sql.NullString
@@ -335,7 +335,7 @@ func (d *DB) TargetRequestKey(id int64) (string, error) {
 	return key.String, err
 }
 
-// ResolveTargetRequest settles an open target request in one transaction.
+// ResolveTargetRequest settles an open destination request in one transaction.
 // A task-scoped approval first locks the task and is refused with a system
 // denial when the task is gone or its target gate is off. Otherwise, allowed
 // pins the displayed addresses: the active pin of the same key, if any, becomes
@@ -349,7 +349,7 @@ func (d *DB) ResolveTargetRequest(id int64, allowed bool, approver, remoteAddr s
 	return d.ResolveTargetRequestWith(id, allowed, approver, remoteAddr, nil)
 }
 
-// TargetAddresses are the addresses resolved for a target request that was
+// TargetAddresses are the addresses resolved for a destination request that was
 // raised by name only, after a human approved it.
 type TargetAddresses struct {
 	IPs        []string
@@ -380,7 +380,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id).Scan(&initialT
 	if allowed && initialTaskID.Valid {
 		taskIDValue, parseErr := strconv.ParseInt(initialTaskID.String, 10, 64)
 		if parseErr != nil {
-			return nil, false, fmt.Errorf("target request %d: task id %q: %w", id, initialTaskID.String, parseErr)
+			return nil, false, fmt.Errorf("destination request %d: task id %q: %w", id, initialTaskID.String, parseErr)
 		}
 		// Lock task before pending, matching task deletion's lock order.
 		lockErr := tx.QueryRow(`SELECT target_gate FROM tasks
@@ -417,27 +417,27 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 			return nil, false, err
 		}
 	}
-	status, action, reason, execution := "denied", "deny", "user rejected the target; nothing was pinned", "not_executed"
+	status, action, reason, execution := "denied", "deny", "user rejected the destination; nothing was pinned", "not_executed"
 	if allowed {
 		if len(audit.Targets) != 1 {
-			return nil, false, fmt.Errorf("target request %d records %d targets, want 1", id, len(audit.Targets))
+			return nil, false, fmt.Errorf("destination request %d records %d targets, want 1", id, len(audit.Targets))
 		}
-		reason = "user approved the target; the displayed addresses were pinned"
+		reason = "user approved the destination; the displayed addresses were pinned"
 		if t := &audit.Targets[0]; len(t.ResolvedIPs) == 0 && resolved != nil {
 			t.ResolvedIPs, t.Resolver, t.ResolvedAt = resolved.IPs, resolved.Resolver, resolved.ResolvedAt
-			reason = "user approved the target by name; the addresses it resolved to after the approval were pinned"
+			reason = "user approved the destination by name; the addresses it resolved to after the approval were pinned"
 		}
 		scope := TargetScopeRef{ConversationID: convID.Int64}
 		if taskID.Valid {
 			if scope.TaskID, err = strconv.ParseInt(taskID.String, 10, 64); err != nil {
-				return nil, false, fmt.Errorf("target request %d: task id %q: %w", id, taskID.String, err)
+				return nil, false, fmt.Errorf("destination request %d: task id %q: %w", id, taskID.String, err)
 			}
 		}
 		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, remoteAddr); err != nil {
 			return nil, false, err
 		}
 		status, action = "allowed", "allow"
-		// A plain target request is host-level: no single call owns its result.
+		// A plain destination request is host-level: no single call owns its result.
 		execution = "unknown"
 		if audit.MergedAsk && audit.Correlation == "exact" {
 			execution = "awaiting_result"
@@ -447,7 +447,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 	}
 	fields := map[string]any{
 		"effective_action": action, "decision_reason": reason, "execution_status": execution,
-		"targets": audit.Targets,
+		"endpoints": audit.Targets,
 	}
 	if approver != "" {
 		fields["approver"] = approver
@@ -471,10 +471,10 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 
 // ErrTargetPinEmpty refuses an approval whose request displayed no address: a
 // pin never holds zero addresses, whatever the previous pin of the key holds.
-var ErrTargetPinEmpty = errors.New("the target request lists no resolved address; an approval never pins an empty address list")
+var ErrTargetPinEmpty = errors.New("the destination request lists no resolved address; an approval never pins an empty address list")
 
 // writeTargetPin inserts the pin an approved request creates and fills the
-// request's target with what was pinned. The only writer of target_pins rows.
+// request's destination with what was pinned. The only writer of target_pins rows.
 func writeTargetPin(tx *sql.Tx, scope TargetScopeRef, interceptID int64, t *InterceptTarget, approver, remoteAddr string) (*TargetPin, error) {
 	if err := scope.check(); err != nil {
 		return nil, err
@@ -563,7 +563,7 @@ func (d *DB) LogTargetDecision(r TargetDecision) (int64, error) {
 	var id int64
 	err := d.QueryRow(`
 INSERT INTO intercept_pending(conversation_id, task_id, agent_name, tool_name, tool_input, status, reason, decided_at, decision_source, audit, decided_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), 'target', $8, 'system') RETURNING id`,
+VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), 'destination', $8, 'system') RETURNING id`,
 		convID, taskID, r.AgentName, r.ToolName, raw, r.Status, r.Reason, firstAudit([]*InterceptAudit{r.Audit})).Scan(&id)
 	return id, err
 }

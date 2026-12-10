@@ -19,9 +19,9 @@ WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 # Cache mounts keep npm, Next.js and Go caches between builds, so an update
 # recompiles only what changed. They are not part of the image.
-RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
+RUN --mount=type=cache,destination=/root/.npm npm ci --ignore-scripts
 COPY web/ ./
-RUN --mount=type=cache,target=/src/web/.next/cache npm run build:static
+RUN --mount=type=cache,destination=/src/web/.next/cache npm run build:static
 
 # ------------------------------------------------------------- Go binary ---
 # Pinned to the exact Go release go.mod requires. The official image sets
@@ -41,17 +41,17 @@ ARG TARGETOS
 ARG TARGETARCH
 # Same flags as the release binaries job (SAFEGUARD_COMPRESS=0, -trimpath,
 # -X main.version), driven through build.sh so there is one build path.
-RUN --mount=type=cache,target=/root/.cache/go-build \
+RUN --mount=type=cache,destination=/root/.cache/go-build \
     SAFEGUARD_SKIP_FRONTEND=1 \
     SAFEGUARD_SKIP_NPM_CI=1 \
     SAFEGUARD_COMPRESS=0 \
     SAFEGUARD_OUTPUT=/out/safeguard \
     SAFEGUARD_BUILD_VERSION="${SAFEGUARD_VERSION}" \
     SAFEGUARD_REVISION="${SAFEGUARD_REVISION}" \
-    bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
+    bash ./build.sh --destination "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
 
 # ------------------------------------------------------- third-party tools ---
-# Web-recon toolbox (drost-community take 1, #100): pinned release binaries, staged
+# Web-enumeration toolbox (drost-community take 1, #100): pinned release binaries, staged
 # on the build platform and copied into /usr/local/bin of the runtime image so hunt
 # workers can run them directly through their Bash tool. Versions pinned per tool;
 # upgrade deliberately.
@@ -165,7 +165,7 @@ RUN set -eux; \
 # ---------------------------------------------------------------- runtime ---
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG TARGETARCH
-# Common tools: ripgrep / curl / vim, plus a set of recon staples (add/remove as needed).
+# Common tools: ripgrep / curl / vim, plus a set of enumeration staples (add/remove as needed).
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
@@ -205,7 +205,7 @@ RUN set -eux; \
     tar -xJf "/tmp/$asset" -C /usr/local --strip-components=1 --no-same-owner; \
     rm -f "/tmp/$asset"; \
     node --version; npm --version
-# Pinned, checksum-verified recon binaries and the sqlmap checkout from the tools stage,
+# Pinned, checksum-verified enumeration binaries and the sqlmap checkout from the tools stage,
 # plus the baked nuclei template set (see the tools stage for why it is baked).
 COPY --from=tools /out/ /usr/local/bin/
 COPY --from=tools /opt/sqlmap /opt/sqlmap
@@ -215,7 +215,7 @@ COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
 # allowlist. Same files as ./wordlists/ in the checkout and release zips.
 COPY wordlists/ /opt/wordlists/
 # Read by nuclei in preference to $HOME/nuclei-templates, so root and the executor
-# resolve the same set. The directory stays root-owned and world-readable; scans
+# resolve the same set. The directory stays root-owned and world-readable; checks
 # never need to write to it. The second variable keeps the set frozen: without it a
 # start with network access runs the routine template update against the public
 # repository, which rewrites the baked tree (and, on a slow link, adds tens of MB to
@@ -241,11 +241,11 @@ RUN set -eux; \
     test -f /opt/wordlists/params.txt; \
     wc -l /opt/wordlists/*.txt
 
-# bbot recursive recon orchestrator (#117): blacklanternsecurity/bbot, AGPL-3.0
+# bbot recursive enumeration orchestrator (#117): blacklanternsecurity/bbot, AGPL-3.0
 # (same license as SAFEGUARD; standalone CLI dependency, not linked code). Own venv to
 # isolate it from the image python, installed from a fully hashed lock
 # (requirements-bbot.lock, 68 packages, generated for CPython 3.12). Module
-# dependencies are preinstalled (--install-all-deps) so scans never need pip at
+# dependencies are preinstalled (--install-all-deps) so checks never need pip at
 # runtime, which would fail under a program's egress allowlist. The lock pins the
 # base install; bbot's module extras are still resolved by --install-all-deps.
 ARG BBOT_VERSION=3.0.2

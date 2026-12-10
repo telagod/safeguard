@@ -82,7 +82,7 @@ type stopSinkContextKey struct{}
 // last event ("" when the provider reported none). The harness keeps the stop
 // reason only long enough to decide whether a turn used tools, so a host that
 // must tell a provider refusal (Anthropic stop_reason "refusal", or
-// finish_reason "content_filter" on OpenAI-compatible endpoints) from an
+// finish_reason "content_filter" on OpenAI-compatible targets) from an
 // ordinary end of turn observes it here.
 func WithStopSink(ctx context.Context, sink func(stopReason string)) context.Context {
 	return context.WithValue(ctx, stopSinkContextKey{}, sink)

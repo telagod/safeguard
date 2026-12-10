@@ -145,7 +145,7 @@ func TestHardDeletePreservesSharedAndGoal(t *testing.T) {
 	// fact1 (fact1 derives intent2).
 	intent1 := mustIntent(t, es, "intent to delete")
 	intentX := mustIntent(t, es, "bypass intent")
-	finding := mustNode(t, es, KindFinding, "vulnerability")
+	finding := mustNode(t, es, KindFinding, "weakness")
 	mustLink(t, es, intent1, RelYields, finding)
 	mustLink(t, es, finding, RelProves, goal)
 	shared := mustNode(t, es, KindFact, "shared fact")

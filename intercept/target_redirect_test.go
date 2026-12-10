@@ -68,7 +68,7 @@ func gatedFetch(ctx context.Context, rawURL string) (*http.Response, error) {
 
 // With the gate off, or without a scope, the policy is net/http's default:
 // every hop is followed, up to 10, with the same error after that. Nothing is
-// parsed, resolved, read or logged, not even a hop whose target cannot be read.
+// parsed, resolved, read or logged, not even a hop whose destination cannot be read.
 func TestRedirectGateOffKeepsDefaultPolicy(t *testing.T) {
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
@@ -120,7 +120,7 @@ func TestRedirectGateOffKeepsDefaultPolicy(t *testing.T) {
 	}
 }
 
-// A hop to a pinned target is followed, through a real client: the redirected
+// A hop to a pinned destination is followed, through a real client: the redirected
 // request keeps the context of the call, so the policy finds the scope. The
 // first use of the pin is logged with the origin of the redirect.
 func TestRedirectToPinnedHostFollowed(t *testing.T) {
@@ -140,7 +140,7 @@ func TestRedirectToPinnedHostFollowed(t *testing.T) {
 	}
 	row := g.store.logged[0]
 	if tgt := row.Audit.Targets[0]; tgt.Host != host || tgt.RedirectFrom != startKey || tgt.PinID != pin.ID {
-		t.Fatalf("logged target = %+v, want %s from %s", tgt, finalKey, startKey)
+		t.Fatalf("logged destination = %+v, want %s from %s", tgt, finalKey, startKey)
 	}
 	if !strings.Contains(string(row.ToolInput), final.URL+"/final") || !strings.Contains(string(row.ToolInput), start.URL+"/start") {
 		t.Fatalf("logged input = %s, want the hop and its origin", row.ToolInput)
@@ -195,7 +195,7 @@ func TestRedirectToBlockedNameNotResolved(t *testing.T) {
 	}
 }
 
-// A hop whose target cannot be read is blocked with TARGET_GATE_UNAVAILABLE, as
+// A hop whose destination cannot be read is blocked with TARGET_GATE_UNAVAILABLE, as
 // a rendered URL is, and opens no request.
 func TestRedirectUnreadableHopBlocked(t *testing.T) {
 	g := newGate(t)

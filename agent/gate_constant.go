@@ -328,7 +328,7 @@ func extractProbeTargets(toolName, inputJSON string) []probeTarget {
 				for _, val := range loopVars[expandedVar] {
 					expURL := substituteShellVar(raw, expandedVar, val)
 					if host, path, ok := parseConcreteURL(expURL); ok {
-						targets = append(targets, probeTarget{
+targets = append(targets, probeTarget{
 							host:        host,
 							path:        path,
 							inputSig:    fmt.Sprintf("%s => %s", normCmd, expURL),
@@ -356,7 +356,7 @@ func extractProbeTargets(toolName, inputJSON string) []probeTarget {
 			}
 			if bodyVar != "" {
 				for _, val := range loopVars[bodyVar] {
-					targets = append(targets, probeTarget{
+targets = append(targets, probeTarget{
 						host:        host,
 						path:        path,
 						inputSig:    fmt.Sprintf("%s [%s=%s]", normCmd, bodyVar, val),
@@ -370,14 +370,14 @@ func extractProbeTargets(toolName, inputJSON string) []probeTarget {
 			if len(rawURLs) > 1 {
 				sig = fmt.Sprintf("%s => %s", normCmd, raw)
 			}
-			targets = append(targets, probeTarget{
+targets = append(targets, probeTarget{
 				host:        host,
 				path:        path,
 				inputSig:    sig,
 				hasWriteOut: hasWO,
 			})
 		}
-		return targets
+	return targets
 	default:
 		if u, _ := m["url"].(string); u != "" {
 			if host, path, ok := parseConcreteURL(u); ok {
@@ -391,7 +391,7 @@ func extractProbeTargets(toolName, inputJSON string) []probeTarget {
 				if len(targets) > 0 || strings.Count(inputJSON, "http") > 1 {
 					sig = fmt.Sprintf("%s => %s", normInput, raw)
 				}
-				targets = append(targets, probeTarget{host: host, path: path, inputSig: sig})
+targets = append(targets, probeTarget{host: host, path: path, inputSig: sig})
 			}
 		}
 		return targets

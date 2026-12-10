@@ -12,7 +12,7 @@ import (
 	"github.com/telagod/safeguard/db"
 )
 
-// Block codes of the gate decision. Like the codes of a target request they
+// Block codes of the gate decision. Like the codes of a destination request they
 // are carried in the model-facing text of the blocked call. None of them opens
 // an approval request.
 const (
@@ -21,11 +21,11 @@ const (
 	TargetResolveFailed = "TARGET_RESOLVE_FAILED"
 	// TargetRuleBlocked: an asset block rule matches a target.
 	TargetRuleBlocked = "TARGET_RULE_BLOCKED"
-	// TargetTooMany: the call names more unpinned targets than one call may request.
+	// TargetTooMany: the call names more unpinned endpoints than one call may request.
 	TargetTooMany = "TARGET_TOO_MANY"
 )
 
-// maxUnpinnedTargets is how many distinct targets without a covering pin one
+// maxUnpinnedTargets is how many distinct endpoints without a covering pin one
 // call may request approval for. Each approval is one click on one host.
 const maxUnpinnedTargets = 5
 
@@ -42,7 +42,7 @@ type targetStore interface {
 	// Any enabled one keeps mandatory-sandbox calls on the normal gate path.
 	TaskAllowRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error)
 	// ScopePins returns the active pins of the scope. The gate reads them once
-	// per call and picks the candidates of each target with pinsFor.
+	// per call and picks the candidates of each destination with pinsFor.
 	ScopePins(scope db.TargetScopeRef) ([]*db.TargetPin, error)
 	// EgressGrants returns the normalized egress entries an operator approved
 	// for the scope's task: its approved task_scope rows and the entries
@@ -83,8 +83,8 @@ func (s dbTargetStore) ScopePins(scope db.TargetScopeRef) ([]*db.TargetPin, erro
 }
 
 // pinsFor returns the active pins that may cover (host, port), the pin on the
-// exact port first, as db.ActiveTargetPins does: a target on a declared port
-// has the pin on that port and the pin on port 0 as candidates, a target whose
+// exact port first, as db.ActiveTargetPins does: a destination on a declared port
+// has the pin on that port and the pin on port 0 as candidates, a destination whose
 // port is not declared only the pin on port 0.
 func pinsFor(pins []*db.TargetPin, host string, port int) []*db.TargetPin {
 	var out []*db.TargetPin
@@ -118,7 +118,7 @@ func (s dbTargetStore) LogDecision(r db.TargetDecision) error {
 }
 
 // CheckTargets decides, for one tool call of a gated scope, whether every
-// network target the call declares may be reached: extraction, asset block
+// network destination the call declares may be reached: extraction, asset block
 // rules, exemptions, resolution and the pin lookup. It creates no approval
 // request and never waits.
 //
@@ -128,9 +128,9 @@ func (s dbTargetStore) LogDecision(r db.TargetDecision) error {
 // nothing approved is never looked up: it is requested by name, and resolved
 // when a human approves it (Decide).
 //
-// A block is reported in the result (Code, Reason and the target that caused
+// A block is reported in the result (Code, Reason and the destination that caused
 // it) and logged as a decided row. Otherwise the returned requests are the
-// targets no pin covers, each with the addresses a human has to read (none for
+// endpoints no pin covers, each with the addresses a human has to read (none for
 // a name that was not resolved); the caller passes them to RequestTargets and
 // checks again after the decisions. No request and no code means the call may
 // run.
@@ -216,7 +216,7 @@ func (c *targetCheck) namePinned(host string) (bool, error) {
 // that it may be resolved: a stored exemption on the target, an
 // operator-approved egress grant that covers it, or an active pin of the scope
 // on any port of the name. The stored exemption must be on the exact host and
-// port of ct; LookupAllowed, whose target has no port, also takes one on any
+// port of ct; LookupAllowed, whose destination has no port, also takes one on any
 // port of the name. The error is a failed read of the pins.
 func (c *targetCheck) nameApproved(ct *checkedTarget, ex exemptions, grants []db.ScopeEgress) (bool, error) {
 	pinned, err := c.namePinned(ct.Host)
@@ -238,16 +238,16 @@ func (c *targetCheck) readPins() error {
 	return nil
 }
 
-// What let a target pass, recorded in checkedTarget.cover.
+// What let a destination pass, recorded in checkedTarget.cover.
 const (
 	coverDerived  = "derived"     // an exemption derived from the configuration
 	coverStored   = "stored"      // a stored exemption that holds
 	coverPin      = "pin"         // a pin that holds every resolved address
 	coverNameOnly = "name_only"   // a pin that is name-only for this call
-	coverScope    = "scope_grant" // an operator-approved egress grant that covers the target
+	coverScope    = "scope_grant" // an operator-approved egress grant that covers the destination
 )
 
-// checkedTarget is one target of the call and what the gate learned about it.
+// checkedTarget is one destination of the call and what the gate learned about it.
 type checkedTarget struct {
 	Target
 	ips        []string // resolved addresses; the literal itself for an IP or a CIDR
@@ -255,7 +255,7 @@ type checkedTarget struct {
 	resolvedAt time.Time
 	err        error // the name did not resolve
 	exemptVoid bool
-	cover      string // what let the target pass; empty when nothing did
+	cover      string // what let the destination pass; empty when nothing did
 	// unresolved: a name no stored exemption, grant or pin names. It is never
 	// resolved by the check and is requested by name.
 	unresolved bool
@@ -293,7 +293,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 
 	// Block rules come first, and an exempt or pinned host that matches one is
 	// blocked. They are matched on what the call declares before anything is
-	// resolved: a hit there costs no lookup, for any target of the call.
+	// resolved: a hit there costs no lookup, for any destination of the call.
 	//
 	// URL rules (exact_url, fuzzy_url) are matched once per decision, on the
 	// URLs as the call writes them. That is a known limit: exact_url compares
@@ -340,7 +340,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	nameOnly := !(c.direct || DirectHop(c.ctx)) && ((proxied != nil && proxied()) || (toolProxy != nil && toolProxy(c.tool)))
 
 	// The decision on each target, in the order the call declares them. slots
-	// holds the request of a target that no pin covers.
+	// holds the request of a destination that no pin covers.
 	slots := make([]*TargetRequest, len(checked))
 	var uses []func()
 	decide := func(n int, ct *checkedTarget) TargetResult {
@@ -356,7 +356,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 				uses = append(uses, func() { c.exemptUsed(ct, ex.digest) })
 				return TargetResult{}
 			}
-			// A void exemption is not a block: the target goes on like any other.
+			// A void exemption is not a block: the destination goes on like any other.
 			ct.exemptVoid = true
 		}
 		if ct.unresolved {
@@ -377,7 +377,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		if scopeGrantCover(grants, ct) {
 			// The operator already approved this address space: the grant is a
 			// standing decision of theirs, recorded once like a pin use, and no
-			// human is asked again for a target inside it.
+			// human is asked again for a destination inside it.
 			ct.cover = coverScope
 			if nameOnly {
 				// Behind a proxy the proxy picks the address, exactly as for a
@@ -436,7 +436,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		return out
 	}
 
-	// First every target that needs no lookup: a derived exemption, an IP
+	// First every destination that needs no lookup: a derived exemption, an IP
 	// literal or a range, and a name that nothing approved. A name is resolved
 	// only when a stored exemption on the target, an operator-approved grant or
 	// a pin on any port of the name names it; any other name is requested by
@@ -460,7 +460,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		}
 	}
 	// The cap applies before any lookup: a call that already names too many
-	// targets to request resolves nothing.
+	// endpoints to request resolves nothing.
 	if unpinned := requests(); len(unpinned) > maxUnpinnedTargets {
 		return c.tooMany(unpinned)
 	}
@@ -506,7 +506,7 @@ func (c *targetCheck) resolve(ct *checkedTarget, fresh bool) {
 	ct.ips, ct.resolvedAt, ct.err = res.ips, res.at, err
 }
 
-// tooMany blocks a call that names more targets to request than one call may.
+// tooMany blocks a call that names more endpoints to request than one call may.
 func (c *targetCheck) tooMany(unpinned []TargetRequest) ([]TargetRequest, TargetResult) {
 	names := make([]string, len(unpinned))
 	audit := make([]db.InterceptTarget, len(unpinned))
@@ -515,7 +515,7 @@ func (c *targetCheck) tooMany(unpinned []TargetRequest) ([]TargetRequest, Target
 		audit[n] = db.InterceptTarget{Host: r.Host, Port: r.Port, Kind: r.Kind, ResolvedIPs: r.ResolvedIPs,
 			Resolver: r.Resolver, ResolvedAt: r.ResolvedAt, Reason: r.Reason, Outcome: "too_many"}
 	}
-	reason := fmt.Sprintf("this call names %d targets that are not approved (%s); at most %d are requested per call",
+	reason := fmt.Sprintf("this call names %d endpoints that are not approved (%s); at most %d are requested per call",
 		len(unpinned), strings.Join(names, ", "), maxUnpinnedTargets)
 	c.log("denied", TargetTooMany+": "+reason, "", audit...)
 	return nil, TargetResult{Code: TargetTooMany, Host: unpinned[0].Host, Port: unpinned[0].Port, Reason: reason}
@@ -564,7 +564,7 @@ func (c *targetCheck) exemptUsed(ct *checkedTarget, digest string) {
 	if _, seen := c.i.firstUse.LoadOrStore(key, true); seen {
 		return
 	}
-	c.log("allowed", fmt.Sprintf("Target %s is exempt from target approval for %s.", ct.Target, c.scope.scopeName()),
+	c.log("allowed", fmt.Sprintf("Destination %s is exempt from destination approval for %s.", ct.Target, c.scope.scopeName()),
 		digest, ct.audit("exempt"))
 }
 
@@ -577,7 +577,7 @@ func (c *targetCheck) pinUsed(ct *checkedTarget, pin *db.TargetPin, nameOnly boo
 	}
 	t := ct.audit("pin_match")
 	t.PinID, t.PinVersion, t.PinnedIPs, t.NameOnlyEffective = pin.ID, pin.Version, pin.PinnedIPs, nameOnly
-	c.log("allowed", fmt.Sprintf("Target %s is covered by pin v%d of %s.", ct.Target, pin.Version, c.scope.scopeName()), "", t)
+	c.log("allowed", fmt.Sprintf("Destination %s is covered by pin v%d of %s.", ct.Target, pin.Version, c.scope.scopeName()), "", t)
 }
 
 // scopeGrantCover reports whether an operator-approved egress grant covers the
@@ -673,7 +673,7 @@ func (c *targetCheck) scopeGrantUsed(ct *checkedTarget, digest string) {
 	if _, seen := c.i.firstUse.LoadOrStore(key, true); seen {
 		return
 	}
-	c.log("allowed", fmt.Sprintf("Target %s is covered by an operator-approved egress grant for %s.", ct.Target, c.scope.scopeName()), digest, ct.audit("scope_grant"))
+	c.log("allowed", fmt.Sprintf("Destination %s is covered by an operator-approved egress grant for %s.", ct.Target, c.scope.scopeName()), digest, ct.audit("scope_grant"))
 }
 
 // blockRule matches the asset block rules against a target: its name, and its
@@ -694,7 +694,7 @@ func blockRule(rules []db.AssetInterceptRule, ct *checkedTarget) (db.AssetInterc
 	return rule, hit
 }
 
-// exemptionHolds reports whether the stored exemption on a target applies. On a
+// exemptionHolds reports whether the stored exemption on a destination applies. On a
 // name it is void when the name does not resolve or one of its addresses is
 // private, loopback or otherwise local. An IP literal is not resolved; it holds
 // unless it is an address that can never be exempt.

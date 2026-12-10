@@ -80,7 +80,7 @@ services:
       # Untrusted-output boundary: on by default (empty = on); set 0 to disable.
       SAFEGUARD_UNTRUSTED_BOUNDARY: ${SAFEGUARD_UNTRUSTED_BOUNDARY:-}
       SAFEGUARD_UPDATE_CHECK: ${SAFEGUARD_UPDATE_CHECK:-}
-      # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
+      # Noise profile for destination requests: off (default) | quiet | balanced | aggressive.
       SAFEGUARD_NOISE_PROFILE: ${SAFEGUARD_NOISE_PROFILE:-}
       SAFEGUARD_TARGET_USER_AGENT: ${SAFEGUARD_TARGET_USER_AGENT:-}
       # Hierarchical run budgets: unset or 0 = unlimited. See README.

@@ -474,7 +474,7 @@ func TestLLMModelsRefusesRestrictedProxyAndTargetThroughProxy(t *testing.T) {
 		})
 	}
 
-	// 2. Valid public proxy + refused target: target must be rejected before the proxy is contacted.
+	// 2. Valid public proxy + refused target: destination must be rejected before the proxy is contacted.
 	s2 := &Server{
 		modelLookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
 			if host == "proxy.public.example" {
@@ -494,7 +494,7 @@ func TestLLMModelsRefusesRestrictedProxyAndTargetThroughProxy(t *testing.T) {
 		"api_key":  "sk-test",
 	})
 	if proxyHits.Load() != 0 {
-		t.Fatalf("proxy was contacted for refused target (%d hits)", proxyHits.Load())
+		t.Fatalf("proxy was contacted for refused destination (%d hits)", proxyHits.Load())
 	}
 	if resp["ok"] != false {
 		t.Fatalf("expected ok=false, got %v", resp)
@@ -503,7 +503,7 @@ func TestLLMModelsRefusesRestrictedProxyAndTargetThroughProxy(t *testing.T) {
 		t.Fatalf("error leaked metadata address: %q", errMsg)
 	}
 
-	// 3. Valid public proxy + public target that returns 302 to 127.0.0.1:
+	// 3. Valid public proxy + public destination that returns 302 to 127.0.0.1:
 	// the proxy must see the first request only, never the redirect target.
 	var proxyReqs []string
 	redirProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -599,7 +599,7 @@ func TestLLMModelsRefusesRedirectToLoopbackAndRestrictedHost(t *testing.T) {
 				t.Fatalf("expected redirector to be hit once, got %d", redirHits.Load())
 			}
 			if targetHits.Load() != 0 {
-				t.Fatalf("redirect target on loopback was contacted (%d hits)", targetHits.Load())
+				t.Fatalf("redirect destination on loopback was contacted (%d hits)", targetHits.Load())
 			}
 			if resp["ok"] != false {
 				t.Fatalf("expected ok=false, got %v", resp)
@@ -742,7 +742,7 @@ func TestLLMModelsRedirectSchemePolicyAndCap(t *testing.T) {
 			"api_key":  "sk-test",
 		})
 		if otherHits.Load() != 0 {
-			t.Fatalf("cross-host HTTPS redirect target was contacted (%d hits)", otherHits.Load())
+			t.Fatalf("cross-host HTTPS redirect destination was contacted (%d hits)", otherHits.Load())
 		}
 		if resp["ok"] != false {
 			t.Fatalf("expected ok=false on cross-host scheme change, got %v", resp)

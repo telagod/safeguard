@@ -61,7 +61,7 @@ type SandboxRunInfo struct {
 	ResolveScope func() (domains, cidrs []string)
 	// RefreshScope reads approved scope before subsequent commands and dials.
 	RefreshScope func(context.Context) ([]string, []string, error)
-	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
+	// NetworkAccessRules only checks declarations. Existing destination gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
 	// NetworkAccessReviewer, when non-nil, synchronously reviews a non-blocked
 	// out-of-scope network_access declaration (e.g. via the AI judge) before
@@ -269,7 +269,7 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 }
 
 // sandboxScopeDialContext wraps baseDial so every TCP connection made by panel
-// WebFetch in SAFEGUARD_SANDBOX=required mode validates and pins the target IP via
+// WebFetch in SAFEGUARD_SANDBOX=required mode validates and pins the destination IP via
 // the task's sandbox.EgressPolicy (blocking non-scope IPs, IMDS, loopback,
 // RFC1918, and IPv6). It sees each hop on a direct connection; through a proxy
 // it only sees the proxy, and sandboxRedirectCheck checks the hop.
@@ -294,7 +294,7 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		}
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
-			return nil, fmt.Errorf("sandbox %s blocked invalid target %q: %w", label, addr, err)
+			return nil, fmt.Errorf("sandbox %s blocked invalid destination %q: %w", label, addr, err)
 		}
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port <= 0 || port > 65535 {
@@ -306,7 +306,7 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		}
 		pinnedAddr := net.JoinHostPort(pinnedIP.String(), strconv.Itoa(port))
 		// Record the real hostname this already-validated address stands for,
-		// so a target-identity gate further down the dial (intercept.PinnedDialer)
+		// so a destination-identity gate further down the dial (intercept.PinnedDialer)
 		// checks and pins the connection on the hostname an operator actually
 		// approves, instead of only ever seeing the resolved address. This adds
 		// no second resolution and does not change what address is dialed: the

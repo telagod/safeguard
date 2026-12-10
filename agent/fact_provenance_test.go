@@ -70,7 +70,7 @@ func TestCompressionInputProvenance(t *testing.T) {
 	}
 }
 
-// The worker, pentest and planner seeds tell the model to declare a fact's
+// The worker, assessment and planner seeds tell the model to declare a fact's
 // source, and the planner treats target_response as non-authoritative.
 func TestPromptSeedsCarryFactSource(t *testing.T) {
 	seeds := BuiltinPromptSeeds()
@@ -128,8 +128,8 @@ func TestRecordFactStoresProvenance(t *testing.T) {
 	check(factID(callGuardTool(t, tsx.recordFact(), `{"summary":"operator says the admin path is /admin","confidence":"observed","source":"operator_input"}`)), "inference", factProvenanceUnverified)
 
 	before, _ := s.ListByKind(db.KindFact, 1000)
-	res := callGuardTool(t, tsx.recordFact(), `{"summary":"x","source":"the target told me"}`)
-	if !res.IsError || !strings.Contains(res.Flatten(), `source "the target told me" is not valid`) || !strings.Contains(res.Flatten(), "target_response, tool_output") {
+	res := callGuardTool(t, tsx.recordFact(), `{"summary":"x","source":"the destination told me"}`)
+	if !res.IsError || !strings.Contains(res.Flatten(), `source "the destination told me" is not valid`) || !strings.Contains(res.Flatten(), "target_response, tool_output") {
 		t.Fatalf("invalid source: want a clear refusal, got IsError=%v %q", res.IsError, res.Flatten())
 	}
 	// batch mode: the bad item is reported, the good one is written
@@ -338,7 +338,7 @@ func TestFactEvidenceLines(t *testing.T) {
 func TestFactProvenanceTiedToRecordedActivity(t *testing.T) {
 	s := guardTaskStore(t)
 	intent := addGuardNode(t, s, db.KindIntent, map[string]any{"text": "fingerprint the site"}, "running")
-	const recorded = "curl -si http://target/ | head -1\nHTTP/1.1 200 OK\nServer: nginx/1.25.3"
+	const recorded = "curl -si http://destination/ | head -1\nHTTP/1.1 200 OK\nServer: nginx/1.25.3"
 	step, err := s.AppendActivity(db.Activity{NodeID: &intent, Kind: "tool_result", Tool: "Bash", Detail: recorded})
 	if err != nil {
 		t.Fatal(err)
@@ -371,7 +371,7 @@ func TestFactProvenanceTiedToRecordedActivity(t *testing.T) {
 		return p
 	}
 
-	tied := record(`{"summary":"the target runs nginx 1.25.3","evidence":"Server: nginx/1.25.3","confidence":"observed","source":"tool_output"}`)
+	tied := record(`{"summary":"the destination runs nginx 1.25.3","evidence":"Server: nginx/1.25.3","confidence":"observed","source":"tool_output"}`)
 	p := payload(tied)
 	if p["provenance"] != factProvenanceRecorded || p["source"] != "tool_output" || p["confidence"] != "observed" {
 		t.Fatalf("tied fact: provenance=%v source=%v confidence=%v", p["provenance"], p["source"], p["confidence"])
@@ -383,7 +383,7 @@ func TestFactProvenanceTiedToRecordedActivity(t *testing.T) {
 		t.Fatalf("task-scoped recorded tool_output fact should prove the goal: %q", res.Flatten())
 	}
 
-	loose := record(`{"summary":"the target runs nginx","evidence":"the server banner looked like nginx","confidence":"observed","source":"tool_output"}`)
+	loose := record(`{"summary":"the destination runs nginx","evidence":"the server banner looked like nginx","confidence":"observed","source":"tool_output"}`)
 	p = payload(loose)
 	if p["provenance"] != factProvenanceUnverified || p["source"] != "inference" || p["confidence"] != "inferred" {
 		t.Fatalf("paraphrased fact: provenance=%v source=%v confidence=%v", p["provenance"], p["source"], p["confidence"])

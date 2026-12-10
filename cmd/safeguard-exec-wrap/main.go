@@ -4,7 +4,7 @@
 //  1. `--init`: runs as PID 1 inside the worker container, reaping all orphaned
 //     children (including setsid/nohup/double-fork descendants) on SIGCHLD until
 //     SIGTERM/SIGINT.
-//  2. `--kill-uid <uid>`: executed as uid 10001 by safeguard-runner on Kill() (keeps --cap-drop ALL intact without CAP_KILL); scans /proc
+//  2. `--kill-uid <uid>`: executed as uid 10001 by safeguard-runner on Kill() (keeps --cap-drop ALL intact without CAP_KILL); checks /proc
 //     directly (trusting zero agent-writable state), sends SIGTERM then SIGKILL to
 //     every process owned by <uid> other than PID 1 and the killer itself, and
 //     exits 0 only when verified zero matching processes remain.
@@ -132,7 +132,7 @@ func terminateGroup(pgid int, waitCh <-chan error, grace time.Duration) {
 	}
 }
 
-// killUID scans /proc directly (never reading any agent-writable state) and
+// killUID checks /proc directly (never reading any agent-writable state) and
 // terminates every non-zombie process belonging to targetUID except PID 1 and
 // os.Getpid(). Sends SIGTERM, polls up to 2s, then loops SIGKILL until verified
 // zero matching processes remain (exits 1 if any survive).

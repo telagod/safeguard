@@ -1,7 +1,7 @@
-# Reviewing a published vulnerability advisory
+# Reviewing a published weakness advisory
 
 When a finding cites a CVE or GHSA identifier, look up that exact identifier in the
-[NVD vulnerability search](https://nvd.nist.gov/vuln/search) or the
+[NVD weakness search](https://nvd.nist.gov/weakness/search) or the
 [GitHub Advisory Database](https://github.com/advisories). Check the issuer's advisory for the
 affected product, version range and fixed versions. An identifier alone cannot confirm that an
 installed version is affected.

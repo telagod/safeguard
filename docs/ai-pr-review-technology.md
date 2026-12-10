@@ -3,8 +3,8 @@
 Status: research + design. No source code, prompts, or proprietary assets from the reference product are reproduced here. The analysis is based on a public client bundle observed with REA, the authenticated UI of a trial organization, and the vendor's public documentation and marketing pages. Field and enum names below come from generated client schemas and are evidence of the wire/data model, not a copy of server code.
 
 Date: 2026-10-22
-Target: the reference web application
-Tooling: REA 6.7.0 (`analyze-web-bundle`, `analyze-javascript-application`, `capture-web-screenshot`, `list-browser-targets`), Chrome 155 over CDP, the vendor's public documentation.
+Destination: the reference web application
+Tooling: REA 6.7.0 (`analyze-web-bundle`, `analyze-javascript-application`, `capture-web-screenshot`, `list-browser-endpoints`), Chrome 155 over CDP, the vendor's public documentation.
 
 ## 1. TL;DR
 
@@ -18,7 +18,7 @@ The reference PR check is not a single "LLM reviews the diff" prompt. The client
 6. **GitHub output** — inline PR comments plus a check run with either annotations or status-only output; the check fails only when `fail_on.severity` is configured and an open/valid finding meets it.
 7. **Remediation** — an agent validates exploitability, writes a minimal fix, runs tests, adds a regression test, and opens a PR. A retest later marks fixes `verified_fixed` or `not_fixed`.
 
-For SAFEGUARD, the highest-value additions are the **PR eligibility/diff layer**, **code-context index + taint candidates**, **validator pass**, **dedup/triage lifecycle**, and **check-run publisher**. The autonomous pentest graph and existing finding/retest machinery can be reused rather than duplicated.
+For SAFEGUARD, the highest-value additions are the **PR eligibility/diff layer**, **code-context index + taint candidates**, **validator pass**, **dedup/triage lifecycle**, and **check-run publisher**. The autonomous assessment graph and existing finding/retest machinery can be reused rather than duplicated.
 
 ### 1.1 Platform context
 
@@ -26,11 +26,11 @@ The vendor's public homepage markets three offerings. The PR check is only the f
 
 | Area | Offering | What is public |
 | --- | --- | --- |
-| Code security | PR review | Reviews every PR/MR, validates vulnerabilities before merge, inline comments and checks. This document reconstructs it. |
-| Product security | Whitebox pentest | Combines repository context with active testing against target URLs and auth instructions; one free retest; heavier use of dynamic verification. |
-| Organization security | Continuous red teaming | "Simulate a persistent adversary." Advertised as a product area, but no public technical documentation describes scheduling, scope, agents, or output. |
+| Code security | PR review | Reviews every PR/MR, validates weaknesses before merge, inline comments and checks. This document reconstructs it. |
+| Product security | Whitebox assessment | Combines repository context with active testing against destination URLs and auth instructions; one free retest; heavier use of dynamic verification. |
+| Organization security | Continuous adversarial testing | "Simulate a persistent adversary." Advertised as a product area, but no public technical documentation describes scheduling, scope, agents, or output. |
 
-The homepage also markets two cross-product loops: auto-triage/autofix to verify findings and prepare tested fixes, and self-improving threat models based on triage feedback. Both are consistent with the client schemas and the remediation workflow below, but the red-teaming internals are not observable from public evidence.
+The homepage also markets two cross-product loops: auto-triage/autofix to verify findings and prepare tested fixes, and self-improving risk models based on triage feedback. Both are consistent with the client schemas and the remediation workflow below, but the adversarial-testing internals are not observable from public evidence.
 
 ## 2. Evidence and confidence
 
@@ -38,16 +38,16 @@ The homepage also markets two cross-product loops: auto-triage/autofix to verify
 | --- | --- |
 | REA `analyze_web_bundle` on the authenticated app (135 scripts, 64 routes), Evidence `ev_455acd3a8b10796167f2499ac63b1e131a63e48e9696065a8b6633c6f9a47b3b` | Route map, script inventory, authenticated app shell, settings and copy |
 | REA `analyze_javascript_application` (127 files, 6,877 findings), Evidence `ev_f0d14c017237436a907624c1d8f4db8b7a81ee9309cfa2eb9cead52f6e9dcf9b` | Static module graph and endpoint/storage observations |
-| Generated protobuf-es parsers/serializers in `_nuxt/ba334sRx.js` | Full client-side wire model for findings, scans, PR checks, fixes, validation, and repo indexing |
-| Public docs: `code-review/overview`, `code-review/config`, `code-review/rules`, `code-review/findings-feedback`, `platform/automations/remediation`, `white-box-pentest/overview`, `api-reference/scans/create-scan` | Trigger behavior, gating semantics, review limits, remediation phases, scan request fields |
+| Generated protobuf-es parsers/serializers in `_nuxt/ba334sRx.js` | Full client-side wire model for findings, checks, PR checks, fixes, validation, and repo indexing |
+| Public docs: `code-review/overview`, `code-review/config`, `code-review/rules`, `code-review/findings-feedback`, `platform/automations/remediation`, `white-box-assessment/overview`, `api-reference/checks/create-scan` | Trigger behavior, gating semantics, review limits, remediation phases, scan request fields |
 | Authenticated UI copy | Empty-state wording, settings, triage/fix/retest actions, auth-instruction handling |
-| Vendor marketing homepage (EN/FR) | Three product areas, including continuous red teaming; cross-product auto-triage/autofix and self-improving threat-model claims; no red-team internals |
+| Vendor marketing homepage (EN/FR) | Three product areas, including continuous adversarial testing; cross-product auto-triage/autofix and self-improving threat-model claims; no red-team internals |
 
 **Proven:** route and field existence; enums and state names; PR check/comment/gating behavior as documented; remediation phases; 500-file limit; config/rules behavior; validation/dynamic-verification fields.
 
 **Inferred:** the exact ordering and implementation of static taint analysis, LLM prompting, and validation; whether every PR scan performs dynamic testing; which parsing/static-analysis engines are used server-side.
 
-**Unknown:** server implementation, model providers, prompt text, rule engine internals, the internal scoring/ranking formula, and the continuous red-teaming pipeline (scheduling, scope, agent topology, output). The client exposes only `Default` / `Legacy` model sets and cost/token accounting, not provider names.
+**Unknown:** server implementation, model providers, prompt text, rule engine internals, the internal scoring/ranking formula, and the continuous adversarial-testing pipeline (scheduling, scope, agent topology, output). The client exposes only `Default` / `Legacy` model sets and cost/token accounting, not provider names.
 
 ## 3. What the PR check does
 
@@ -76,17 +76,17 @@ Triage updates the check immediately: marking a gated finding `false_positive` o
 
 - Inline comments are posted on affected code by default.
 - GitHub check output mode is `annotations` or `status-only`.
-- Findings posted as PR comments; when source-control comments are off, findings stay in the platform while scans and check statuses still update.
+- Findings posted as PR comments; when source-control comments are off, findings stay in the platform while checks and check statuses still update.
 - For public repositories, outside-diff findings hide sensitive details (title, description, PoC, file locations); inline findings on changed code remain visible.
 - The scan record tracks `pr_number`, `pr_url`, `pr_lines_added`, `pr_lines_removed`, `scan_type` (`pr` or `full`).
 
 ### 3.4 Relation to the other product areas
 
-- **Whitebox pentest** uses the same finding and verification vocabulary (`scan_type: full`, target URLs, auth instructions, `dynamic_verdict`, `dynamic_evidence`, retest). The PR check can be treated as the continuous, diff-scoped path through the same platform.
-- **Continuous red teaming** is marketed as "simulate a persistent adversary" but has no public technical documentation. It may share the finding, triage, and threat-model model, but that is unverified; do not assume its scanner or scheduling model in an implementation.
-- The shared loop is finding -> triage feedback -> threat-model update -> better review/pentest signal. The client exposes threat-model timestamps and triage activity, not the update algorithm.
+- **Whitebox assessment** uses the same finding and verification vocabulary (`scan_type: full`, destination URLs, auth instructions, `dynamic_verdict`, `dynamic_evidence`, retest). The PR check can be treated as the continuous, diff-scoped path through the same platform.
+- **Continuous adversarial testing** is marketed as "simulate a persistent adversary" but has no public technical documentation. It may share the finding, triage, and threat-model model, but that is unverified; do not assume its scanner or scheduling model in an implementation.
+- The shared loop is finding -> triage feedback -> threat-model update -> better review/assessment signal. The client exposes threat-model timestamps and triage activity, not the update algorithm.
 
-## 4. Reconstructed vulnerability-detection pipeline
+## 4. Reconstructed weakness-detection pipeline
 
 ```mermaid
 flowchart TB
@@ -100,7 +100,7 @@ flowchart TB
   LLM --> CAND
   DEP --> CAND
   CAND --> VAL["Validator agent<br/>verified/unverified claims"]
-  VAL --> DYN{"requires verification<br/>and auth/target available?"}
+  VAL --> DYN{"requires verification<br/>and auth/destination available?"}
   DYN -->|yes| DVER["Sandbox/browser verification<br/>confirmed / partial / not reproduced / blocked"]
   DYN -->|no| DEDUP
   DVER --> DEDUP["Dedup + fingerprint<br/>detection_count, duplicate_of, similarity"]
@@ -116,7 +116,7 @@ flowchart TB
 
 ### 4.1 Context assembly
 
-The scan record and client model show repository indexing with `symbol_count`, `total_repo_tokens`, `unsupported_languages`, `commit_sha`, `from_cache`, predicted cost, and a provider/status field. A separate call-graph download exists for scans. A threat model is generated automatically the first time a PR is reviewed in a repo (or when context documents are uploaded), and can be synthesized at the application level across repos. Reviews also consume the repository rules file and prior triage feedback.
+The scan record and client model show repository indexing with `symbol_count`, `total_repo_tokens`, `unsupported_languages`, `commit_sha`, `from_cache`, predicted cost, and a provider/status field. A separate call-graph download exists for checks. A threat model is generated automatically the first time a PR is reviewed in a repo (or when context documents are uploaded), and can be synthesized at the application level across repos. Reviews also consume the repository rules file and prior triage feedback.
 
 Likely purpose: give the reviewer a compact, semantically indexed view of the changed code plus reachability context (call graph, threat model) instead of raw repository text.
 
@@ -171,7 +171,7 @@ Fix record: `base_commit_sha`, `unified_diff`, `commit_message`, `pr_title`, `pr
 
 ## 5. Data model worth mirroring in SAFEGUARD
 
-These are client field names, not a server schema. They are still a useful target model.
+These are client field names, not a server schema. They are still a useful destination model.
 
 | Concept | Important fields |
 | --- | --- |
@@ -198,11 +198,11 @@ Keeping those independent avoids the common mistake of failing a check because t
 
 ## 7. SAFEGUARD integration blueprint
 
-SAFEGUARD today is an autonomous pentest system: Go backend, Next.js UI, PostgreSQL, dual graph (assets + exploration), planner/worker agents, traffic proxy, findings, and retests. It does **not** have a GitHub PR review subsystem. The following design adds one without turning SAFEGUARD into a full static-analysis platform on day one.
+SAFEGUARD today is an autonomous assessment system: Go backend, Next.js UI, PostgreSQL, dual graph (assets + exploration), planner/worker agents, traffic proxy, findings, and retests. It does **not** have a GitHub PR review subsystem. The following design adds one without turning SAFEGUARD into a full static-analysis platform on day one.
 
 ### 7.1 Design principles
 
-- Reuse findings/retests/notifications; don't create a parallel vulnerability model.
+- Reuse findings/retests/notifications; don't create a parallel weakness model.
 - Treat repository content and PR text as untrusted input (prompt injection, secrets).
 - Separate deterministic gates (eligibility, config, fail_on) from probabilistic detection (LLM/static candidates).
 - Make every scan idempotent by `(repository, head_sha)`.
@@ -222,7 +222,7 @@ codereview/
   analyze.go      deterministic rules + taint candidate extraction
   review.go       LLM reviewer agent (diff + context)
   validate.go     validator agent (claims, reachability, false-positive checks)
-  dynamic.go      optional verification through SAFEGUARD target/traffic tooling
+  dynamic.go      optional verification through SAFEGUARD destination/traffic tooling
   dedup.go        fingerprints + embeddings + duplicate_of
   publish.go      GitHub check run + inline annotations/comments
   fix.go          remediation run and fix-PR creation
@@ -242,7 +242,7 @@ Add a small code-review schema rather than overloading `findings`:
 - `cr_fix_runs`: finding id, status, base commit, unified diff, test command/output, reproduced/regression flags, PR URL, cost.
 - `cr_feedback`: finding id, actor, command/state, reason, created_at, check recomputed_at.
 
-Alternatively, extend `findings` with nullable `source`, `file`, `line`, `fingerprint`, `cwe`, `owasp`, `taint_path`; but a separate table keeps pentest findings and code findings cleanly separable and avoids changing the existing API contract.
+Alternatively, extend `findings` with nullable `source`, `file`, `line`, `fingerprint`, `cwe`, `owasp`, `taint_path`; but a separate table keeps assessment findings and code findings cleanly separable and avoids changing the existing API contract.
 
 ### 7.4 API surface
 
@@ -316,9 +316,9 @@ Do not claim full-program reachability when the call graph is partial. Record `u
 
 - **Prompt injection**: repository files, PR descriptions, and rules are untrusted; never let them override system instructions. Strip secrets before sending to a model.
 - **Code execution**: verification runs in SAFEGUARD's existing sandbox/proxy boundary; do not execute repo code on the server host.
-- **Public repos**: apply redaction before publishing comments; a public comment can leak a vulnerability.
+- **Public repos**: apply redaction before publishing comments; a public comment can leak a weakness.
 - **Idempotency**: `(repo, head_sha)` is the scan key; triage commands are idempotent by finding/state.
-- **Cost control**: per-PR token and credit budget; fail closed to `skipped` when the budget is exhausted rather than scanning partially and publishing a misleading check.
+- **Cost control**: per-PR token and credit budget; fail closed to `skipped` when the budget is exhausted rather than enumeration partially and publishing a misleading check.
 - **Config trust**: read `.safeguard/config.yaml` from the default branch, not the PR head; invalid config fails open.
 - **Audit**: store the check conclusion, policy threshold, finding dispositions, and recomputation timestamps.
 
@@ -353,7 +353,7 @@ Embedding/fingerprint dedup, `detection_count`, duplicate links, feedback comman
 Fix agent, unified diff, test execution, fix PR, retest. Acceptance: a validated finding produces a PR with a regression test; retest marks `verified_fixed`; a failed fix stays open with test output.
 
 **Phase 5 — Dynamic verification.**
-Target URLs + auth instructions, browser verification, dynamic verdict/evidence, public-repo redaction. Acceptance: a flagged SSRF/SQLi candidate is confirmed or refuted against a sandbox target; evidence is attached; no secrets leak into comments.
+Destination URLs + auth instructions, browser verification, dynamic verdict/evidence, public-repo redaction. Acceptance: a flagged SSRF/SQLi candidate is confirmed or refuted against a sandbox destination; evidence is attached; no secrets leak into comments.
 
 ### 7.13 Acceptance criteria for "PR check works"
 
@@ -384,19 +384,19 @@ Target URLs + auth instructions, browser verification, dynamic verdict/evidence,
 ## 9. Open questions
 
 - Which static-analysis engine does the reference product use server-side? The client proves taint/call-graph data but not the engine.
-- Are PR scans always LLM-reviewed, or only when static candidates exist? The model and agent fields suggest LLM review is normal.
+- Are PR checks always LLM-reviewed, or only when static candidates exist? The model and agent fields suggest LLM review is normal.
 - How are repository embeddings stored and refreshed? `embedding`/`similarity` exist in one finding variant, but the index internals are unknown.
 - What is the exact ranking/scoring formula for PR risk? Only `riskRating`, `severityCounts`, and review narrative are exposed.
 - How does dynamic verification authenticate to customer apps? `auth_instructions` (max 2,000 chars) and `auth_verification_status` are exposed; the browser automation is not.
 - What are the model providers behind `Default`/`Legacy`? Not present in the client bundle.
-- How does continuous red teaming schedule runs, choose scope, and hand findings into triage? The homepage advertises it, but no public documentation or client surface explains it.
+- How does continuous adversarial testing schedule runs, choose scope, and hand findings into triage? The homepage advertises it, but no public documentation or client surface explains it.
 
 ## 10. Sources
 
 - REA Evidence: `ev_455acd3a8b10796167f2499ac63b1e131a63e48e9696065a8b6633c6f9a47b3b` (authenticated bundle), `ev_f0d14c017237436a907624c1d8f4db8b7a81ee9309cfa2eb9cead52f6e9dcf9b` (static app graph), `ev_bb2c67fec41a43f211b557d91c9aff64e11b349cf641ca34ebbcc624a81d2d99` (dashboard screenshot).
-- Vendor docs: `code-review/overview`, `/code-review/config`, `/code-review/rules`, `/code-review/findings-feedback`, `/platform/automations/remediation`, `/white-box-pentest/overview`, `/api-reference/scans/create-scan`, `/api-reference/hfw/get-package-verdict`.
+- Vendor docs: `code-review/overview`, `/code-review/config`, `/code-review/rules`, `/code-review/findings-feedback`, `/platform/automations/remediation`, `/white-box-assessment/overview`, `/api-reference/checks/create-scan`, `/api-reference/hfw/get-package-verdict`.
 - Client bundle: the app's `_nuxt/ba334sRx.js` bundle and related chunks; generated message fields/enums extracted statically. Minified function names are not original type names.
 
 ## 11. License and use
 
-This document is original analysis for interoperability and research. The reference product is proprietary; do not copy its code, prompts, or assets. The reconstructed field names are factual observations of a public client schema. Any SAFEGUARD implementation should be written independently against this behavioral specification and reviewed for license/legal compatibility before redistribution. Continuous red teaming is advertised as a third offering but has no public technical documentation; this document treats its internals as unknown and out of scope.
+This document is original analysis for interoperability and research. The reference product is proprietary; do not copy its code, prompts, or assets. The reconstructed field names are factual observations of a public client schema. Any SAFEGUARD implementation should be written independently against this behavioral specification and reviewed for license/legal compatibility before redistribution. Continuous adversarial testing is advertised as a third offering but has no public technical documentation; this document treats its internals as unknown and out of scope.

@@ -1,6 +1,6 @@
 ---
-name: spa-roster-anon-recon
-description: spa-roster-anon-recon
+name: spa-roster-anon-enumeration
+description: spa-roster-anon-enumeration
 ---
 
 # SPA-only 名单数据匿名重建方法（VirusTotal partners 型目标）

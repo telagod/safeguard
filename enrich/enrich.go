@@ -3,7 +3,7 @@
 // resolves domains (dnsx) and probes web assets (HTTP, through the recording proxy)
 // and writes the results back into the asset graph — creating IP/port nodes,
 // resolves/exposes edges, and filling attrs.dns / attrs.http. A domain is resolved
-// only for a name the target scope of the asking call approves (lookupAllowed); HTTP
+// only for a name the destination scope of the asking call approves (lookupAllowed); HTTP
 // probing is gated by RoE (§5.2).
 package enrich
 
@@ -36,7 +36,7 @@ import (
 
 // dnsResolversEnv selects the resolvers DNS enrichment may query. DNS leaves the
 // panel directly, not through the recording/egress proxy, so it is a separate
-// egress boundary: an operator who proxies target traffic still exposes target
+// egress boundary: an operator who proxies destination traffic still exposes destination
 // names to whatever resolver this setting selects.
 //
 //	unset     use the deployment's own resolvers (/etc/resolv.conf)
@@ -60,7 +60,7 @@ type job struct {
 	kind jobKind
 	id   int64           // asset id (domain for DNS, site for HTTP)
 	arg  string          // host (DNS) or url (HTTP)
-	ctx  context.Context // carries the target scope the lookup or the probe runs under
+	ctx  context.Context // carries the destination scope the lookup or the probe runs under
 }
 
 // Engine owns the resolver, the proxy-routed HTTP client, and the worker pool.
@@ -110,7 +110,7 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 // newResolver builds the DNS client from an explicit resolver setting. An empty
 // setting falls back to the deployment's /etc/resolv.conf; anything else that
 // does not yield a usable resolver leaves DNS disabled and logs why, so
-// enrichment never silently sends target names to a public resolver.
+// enrichment never silently sends destination names to a public resolver.
 func newResolver(setting string, readFile func(string) ([]byte, error)) *dnsx.DNSX {
 	resolvers, disabled, err := resolveResolverList(setting, readFile)
 	switch {
@@ -227,12 +227,12 @@ func containsString(list []string, want string) bool {
 
 // buildClient returns an HTTP client that dials via the recording proxy (resolved
 // per-request via proxy(), so the traffic-capture toggle applies live) and skips
-// TLS verification (the proxy re-signs with its MITM CA; targets are often
-// self-signed — this is a pentest probe). Every connection goes through
-// intercept.PinnedDialer, under the target scope of the request's context: a
+// TLS verification (the proxy re-signs with its MITM CA; endpoints are often
+// self-signed — this is a assessment probe). Every connection goes through
+// intercept.PinnedDialer, under the destination scope of the request's context: a
 // probe without a scope is refused. When the scope's gate is on, the probe
-// connects to the target itself, without the proxy, so that the dialer decides
-// on the target and connects only to the addresses a pin covers. Every request
+// connects to the destination itself, without the proxy, so that the dialer decides
+// on the destination and connects only to the addresses a pin covers. Every request
 // goes through the egress governor current at that request (the noise profile;
 // off by default), so a changed profile applies without rebuilding the client.
 func buildClient(proxy func() string) *http.Client {
@@ -274,7 +274,7 @@ func (e *Engine) SetSandboxPolicy(policy func(context.Context) *sandbox.EgressPo
 // is resolved, checked and pinned by the policy, with no proxy and no environment
 // proxy, so a proxy cannot route around it. The pinned address then goes through
 // the target gate's pinned dialer, as on the recording-proxy client: a probe
-// without a target scope is refused, and a gated scope still needs a pin. This
+// without a destination scope is refused, and a gated scope still needs a pin. This
 // is the order the WebFetch and http tool sandbox dialers use. Redirects stay
 // off, as on the recording-proxy client.
 func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
@@ -286,7 +286,7 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, portStr, err := net.SplitHostPort(addr)
 			if err != nil {
-				return nil, fmt.Errorf("sandbox enrich blocked invalid target %q: %w", addr, err)
+				return nil, fmt.Errorf("sandbox enrich blocked invalid destination %q: %w", addr, err)
 			}
 			port, err := strconv.Atoi(portStr)
 			if err != nil || port <= 0 || port > 65535 {
@@ -313,7 +313,7 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 }
 
 // ResolveDomain enqueues a DNS resolution for a domain asset. host is the FQDN.
-// ctx carries the target scope of the call that asks for the lookup: the lookup
+// ctx carries the destination scope of the call that asks for the lookup: the lookup
 // runs only if that scope approves host when the job runs (see lookupAllowed).
 // No-op for an empty engine.
 func (e *Engine) ResolveDomain(ctx context.Context, id int64, host string) {
@@ -321,7 +321,7 @@ func (e *Engine) ResolveDomain(ctx context.Context, id int64, host string) {
 }
 
 // ProbeSite enqueues an HTTP probe for a web-asset (site). rawURL is the site URL.
-// ctx carries the target scope of the call that asks for the probe: the probe
+// ctx carries the destination scope of the call that asks for the probe: the probe
 // connects under that scope (see buildClient).
 func (e *Engine) ProbeSite(ctx context.Context, id int64, rawURL string) {
 	e.enqueue(job{jobHTTP, id, rawURL, ctx})

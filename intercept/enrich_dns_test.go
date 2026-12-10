@@ -140,7 +140,7 @@ func TestEnrichDNSUnapprovedNameQueriesNoResolver(t *testing.T) {
 	}
 }
 
-// A lookup without a target scope resolves nothing, as a probe without one
+// A lookup without a destination scope resolves nothing, as a probe without one
 // dials nothing: a nil context, and a context the scope never reached.
 func TestEnrichDNSWithoutTargetScopeQueriesNoResolver(t *testing.T) {
 	s := startDNSServer(t)
@@ -151,7 +151,7 @@ func TestEnrichDNSWithoutTargetScopeQueriesNoResolver(t *testing.T) {
 	drain(t, s, e, 3)
 	for _, name := range []string{"nil-ctx.never-approved.example", "no-scope.never-approved.example"} {
 		if n := s.queries(name); n != 0 {
-			t.Fatalf("%d resolver queries for %s without a target scope; want none", n, name)
+			t.Fatalf("%d resolver queries for %s without a destination scope; want none", n, name)
 		}
 	}
 }

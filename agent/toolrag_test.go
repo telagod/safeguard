@@ -101,7 +101,7 @@ func TestToolRAGNeverSelectsUnboundOrDisabled(t *testing.T) {
 		}
 		return out
 	})
-	base := append(ragCatalog(25), ragTool("sql_injection_exploit", "Exploit SQL injection in web login form", "url"))
+	base := append(ragCatalog(25), ragTool("sql_injection_exploit", "Probe SQL injection in web login form", "url"))
 	out, _, cleanup := AugmentTools(WithToolQuery(t.Context(), ragQuery), "worker", base)
 	defer cleanup()
 	n := ragNames(out)

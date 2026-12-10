@@ -46,7 +46,7 @@ export function FindingRetestDialog({ findingId, findingName, onClose, onStarted
       toast.success(
         result.created
           ? t("Retest started; click 'Retesting' to view the session")
-          : t("This vulnerability is already being retested; view the existing session"),
+          : t("This weakness is already being retested; view the existing session"),
       );
     } catch (e) {
       toast.error(t("Failed to start retest: {error}", { error: (e as Error).message }));
@@ -60,11 +60,11 @@ export function FindingRetestDialog({ findingId, findingName, onClose, onStarted
     <Dialog open onOpenChange={(open) => !open && !submitLock.current && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t("Retest vulnerability #{id}", { id: findingId })}</DialogTitle>
+          <DialogTitle>{t("Retest weakness #{id}", { id: findingId })}</DialogTitle>
           <DialogDescription className="break-words">
             {findingName ? <span className="mb-2 block">{findingName}</span> : null}
             {t(
-              'Retest Agent reads the original evidence and test constraints, then runs targeted verification in a separate session. When the retest completes successfully and confirms the fix, the vulnerability status automatically becomes "Fixed"; other verdicts keep the current status.',
+              'Retest Agent reads the original evidence and test constraints, then runs targeted verification in a separate session. When the retest completes successfully and confirms the fix, the weakness status automatically becomes "Fixed"; other verdicts keep the current status.',
             )}
           </DialogDescription>
         </DialogHeader>

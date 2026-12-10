@@ -86,7 +86,7 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 	}
 	ip := net.ParseIP(host)
 	if ip == nil {
-		return fmt.Errorf("cannot parse mcp target address %q", host)
+		return fmt.Errorf("cannot parse mcp destination address %q", host)
 	}
 	if !dialAllowed(ip, allowLocalTargets()) {
 		return fmt.Errorf("mcp: refusing to dial loopback/link-local address %s (set %s=1 for a local MCP server)", ip, AllowLocalTargetsEnv)

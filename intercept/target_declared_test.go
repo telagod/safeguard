@@ -25,7 +25,7 @@ func TestExtractDeclaredURLs(t *testing.T) {
 		want  []string
 	}{
 		{"WebFetch", "WebFetch", raw(map[string]string{"url": " https://app.example.com/admin?x=1 "}), []string{"https://app.example.com/admin?x=1"}},
-		{"WebFetch without a target", "WebFetch", raw(map[string]string{"url": "http:///path"}), nil},
+		{"WebFetch without a destination", "WebFetch", raw(map[string]string{"url": "http:///path"}), nil},
 		{"Bash, query kept", "Bash", raw(command("curl -s 'https://a.example.com/admin?x=1'")), []string{"https://a.example.com/admin?x=1"}},
 		{"Bash, two URLs", "Bash", raw(command("curl http://a.example.com/x && curl https://b.example.com:8443/y")),
 			[]string{"http://a.example.com/x", "https://b.example.com:8443/y"}},
@@ -35,20 +35,20 @@ func TestExtractDeclaredURLs(t *testing.T) {
 			[]string{"http://a.example.com/p", "https://b.example.com/q"}},
 		{"ExecuteExtraTool unwrap", executeExtraTool, raw(map[string]any{"tool_name": "WebFetch", "params": map[string]string{"url": "https://a.example.com/z"}}),
 			[]string{"https://a.example.com/z"}},
-		{"tool without a target", "web_search", raw(map[string]string{"query": "https://a.example.com/admin"}), nil},
-		{"wrapped tool without a target", executeExtraTool, raw(map[string]any{"tool_name": "web_search", "params": map[string]string{"query": "https://a.example.com/admin"}}), nil},
+		{"tool without a destination", "web_search", raw(map[string]string{"query": "https://a.example.com/admin"}), nil},
+		{"wrapped tool without a destination", executeExtraTool, raw(map[string]any{"tool_name": "web_search", "params": map[string]string{"query": "https://a.example.com/admin"}}), nil},
 		{"authority that names no host", "Bash", raw(command("curl http://$HOST/x https://${H}:8443/admin")), nil},
 	} {
 		d := extractDeclared(c.tool, c.input)
 		if !slices.Equal(d.urls, c.want) {
 			t.Errorf("%s: urls = %q, want %q", c.name, d.urls, c.want)
 		}
-		// The targets are those ExtractTargets returns.
+		// The endpoints are those ExtractTargets returns.
 		if !slices.Equal(d.targets, ExtractTargets(c.tool, c.input)) {
-			t.Errorf("%s: targets differ from ExtractTargets", c.name)
+			t.Errorf("%s: endpoints differ from ExtractTargets", c.name)
 		}
 		if len(d.urls) > 0 && len(d.targets) == 0 {
-			t.Errorf("%s: a URL without a target", c.name)
+			t.Errorf("%s: a URL without a destination", c.name)
 		}
 	}
 }
@@ -79,7 +79,7 @@ func TestBlockRuleOnDeclaredNameNeedsNoLookup(t *testing.T) {
 		}
 		for _, row := range g.store.logged {
 			if a := row.Audit.Targets[0]; a.Outcome != "rule_blocked" || len(a.ResolvedIPs) != 0 {
-				t.Fatalf("%s: logged target = %+v, want rule_blocked with no address", rule.Kind, a)
+				t.Fatalf("%s: logged destination = %+v, want rule_blocked with no address", rule.Kind, a)
 			}
 		}
 	}

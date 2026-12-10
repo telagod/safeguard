@@ -85,7 +85,7 @@ func TestPinnedUDP4GateSwitchedOffAfterRequestResolvesPlain(t *testing.T) {
 	}
 }
 
-// openTarget returns the audit target of the single open request of scope.
+// openTarget returns the audit destination of the single open request of scope.
 func openTarget(t *testing.T, d *db.DB, scope TargetScope) (*db.InterceptDetail, db.InterceptTarget) {
 	t.Helper()
 	ids := openRows(t, d, scope)
@@ -132,7 +132,7 @@ func TestPinAddressChangedBetweenCheckAndDialNotReachable(t *testing.T) {
 	detail, tgt := openTarget(t, d, scope)
 	if tgt.Reason != "new_ip" || !slices.Equal(tgt.ResolvedIPs, []string{"203.0.113.9"}) || tgt.PinVersion != 1 ||
 		!slices.Equal(tgt.PinnedIPs, []string{"203.0.113.7"}) || detail.ToolName != "WebFetch" || !strings.Contains(string(detail.ToolInput), `"dial": "app.example.com:`+port+`"`) {
-		t.Fatalf("request = %+v, target %+v", detail, tgt)
+		t.Fatalf("request = %+v, destination %+v", detail, tgt)
 	}
 
 	approveAll(t, d, ic, scope)
@@ -161,7 +161,7 @@ func TestPinnedDialPartialOverlapNotReachable(t *testing.T) {
 		t.Fatalf("dial: %v, dialled %v", err, rec.calls())
 	}
 	if _, tgt := openTarget(t, d, scope); tgt.Reason != "new_ip" || !slices.Equal(tgt.ResolvedIPs, []string{"203.0.113.7", "203.0.113.8"}) {
-		t.Fatalf("request target %+v", tgt)
+		t.Fatalf("request destination %+v", tgt)
 	}
 }
 
@@ -182,7 +182,7 @@ func TestPinnedDialRevokedBetweenCheckAndDial(t *testing.T) {
 		t.Fatalf("dial: %v, dialled %v", err, rec.calls())
 	}
 	if _, tgt := openTarget(t, d, scope); tgt.Reason != "no_pin" {
-		t.Fatalf("request target %+v", tgt)
+		t.Fatalf("request destination %+v", tgt)
 	}
 }
 
@@ -212,7 +212,7 @@ func TestPinnedDialStoredExemptionDialsCheckedAddresses(t *testing.T) {
 		t.Fatalf("dialled %v, want the checked public address only", got)
 	}
 	if _, tgt := openTarget(t, d, scope); !tgt.ExemptVoid || tgt.Reason != "no_pin" {
-		t.Fatalf("request target %+v, want a void exemption", tgt)
+		t.Fatalf("request destination %+v, want a void exemption", tgt)
 	}
 }
 
@@ -272,7 +272,7 @@ func TestPinnedDialPortPrecedence(t *testing.T) {
 		t.Fatalf("dialled %v", got)
 	}
 	if _, tgt := openTarget(t, d, scope); tgt.Host != "web.example.com" || tgt.Port != 80 || tgt.Reason != "no_pin" {
-		t.Fatalf("request target %+v, want web.example.com:80", tgt)
+		t.Fatalf("request destination %+v, want web.example.com:80", tgt)
 	}
 }
 
@@ -322,7 +322,7 @@ func TestRedirectHopDialledAgainstHopPinNotOrigin(t *testing.T) {
 			t.Fatalf("dialled %v, b hits %d; want the origin only", got, finalHits.Load()-before)
 		}
 		if _, tgt := openTarget(t, d, scope); tgt.Host != "b.example" || tgt.Port != atoiPort(t, finalPort) || tgt.Reason != "new_ip" {
-			t.Fatalf("request target %+v, want new_ip on b.example", tgt)
+			t.Fatalf("request destination %+v, want new_ip on b.example", tgt)
 		}
 	})
 	t.Run("hop without a pin", func(t *testing.T) {
@@ -336,7 +336,7 @@ func TestRedirectHopDialledAgainstHopPinNotOrigin(t *testing.T) {
 			t.Fatalf("dialled %v; want the dialer never called for b", got)
 		}
 		if _, tgt := openTarget(t, d, scope); tgt.Host != "b.example" || tgt.Reason != "no_pin" {
-			t.Fatalf("request target %+v", tgt)
+			t.Fatalf("request destination %+v", tgt)
 		}
 	})
 }

@@ -21,7 +21,7 @@ const (
 	// the feature — the real enable condition is "whether any channel is configured".
 	settingNotifyEnabled = "notify_enabled"
 	// settingNotifyPublicBaseURL is the externally reachable address used to build
-	// detail back-links for vulnerabilities (e.g. https://safeguard.example.com). If left
+	// detail back-links for weaknesses (e.g. https://safeguard.example.com). If left
 	// empty, messages carry no back-link button. There is no reusable external-address
 	// setting in the project, so a new one is added here.
 	settingNotifyPublicBaseURL = "notify_public_base_url"
@@ -38,7 +38,7 @@ const (
 const (
 	// notifyTick is the delivery engine's polling interval. 3 seconds is the upper
 	// bound of this engine's realtimeness, and also the main source of latency
-	// between "vulnerability persisted" and "message arrives at the IM".
+	// between "weakness persisted" and "message arrives at the IM".
 	notifyTick = 3 * time.Second
 	// notifyLease is the lease duration when claiming deliveries. It must be
 	// significantly longer than the worst-case duration of a single delivery
@@ -57,7 +57,7 @@ const (
 	notifyAssetsMaxShownCap  = 50
 	// notifyUnlimitedBurstPerTick is the per-tick delivery cap when a channel has
 	// no rate limit configured. It exists to prevent "one channel configured as
-	// unlimited + a single scan finding thousands of vulnerabilities" from dragging
+	// unlimited + a single scan finding thousands of weaknesses" from dragging
 	// a single tick into a long blocking loop.
 	notifyUnlimitedBurstPerTick = 50
 	// notifyMaxSendsPerChannelPerTick is the maximum number of deliveries per tick
@@ -93,7 +93,7 @@ var notifyBackoff = []time.Duration{
 	30 * time.Second,
 }
 
-// Notifier is the delivery engine for vulnerability notifications.
+// Notifier is the delivery engine for weakness notifications.
 //
 // It runs as an independent goroutine alongside the Scheduler (see server.New).
 // It deliberately does not reuse the Scheduler's tick: delivery's realtimeness
@@ -167,8 +167,8 @@ func (n *Notifier) step(ctx context.Context) {
 			continue
 		}
 		// The token bucket is metered in **messages** (equivalent to HTTP requests),
-		// not vulnerabilities. In realtime mode the two are the same (one message per
-		// vulnerability); in digest mode a whole batch of vulnerabilities becomes one
+		// not weaknesses. In realtime mode the two are the same (one message per
+		// weakness); in digest mode a whole batch of weaknesses becomes one
 		// message, so it consumes only one token.
 		//
 		// Both modes ask the token bucket first and then claim within that allowance —
@@ -197,18 +197,18 @@ func (n *Notifier) step(ctx context.Context) {
 // The two return values are **two different dimensions**, which is exactly why
 // this is a separate function:
 //
-//   - tokens is the number of messages. A batch of vulnerabilities becomes one
+//   - tokens is the number of messages. A batch of weaknesses becomes one
 //     message and one HTTP request, so it is always 1. rate_per_min therefore
 //     still applies to digests (at most this many digest messages per minute).
-//   - claimLimit is how many vulnerabilities a batch may hold at most. It is
+//   - claimLimit is how many weaknesses a batch may hold at most. It is
 //     bounded only by memory and is unrelated to the request budget.
 //
 // A previous version, in order to make rate_per_min apply to digests, passed the
 // per-tick request budget (notifyMaxSendsPerChannelPerTick, derived backwards
 // from the lease) directly as the batch size. The consequence was that a channel
 // with rate_per_min=20 only refilled 1 token in a 3-second tick, so every digest
-// message carried just 1 vulnerability — the digest degenerated into "realtime
-// delivery with digest wording", readers received a stream of "1 new vulnerability
+// message carried just 1 weakness — the digest degenerated into "realtime
+// delivery with digest wording", readers received a stream of "1 new weakness
 // in the last 30 minutes", and db.MaxDigestBatchSize was never reachable.
 //
 // This symptom is hard to catch in end-to-end tests (existing cases all pass a
@@ -220,7 +220,7 @@ func digestTickPlan() (tokens, claimLimit int) {
 }
 
 // stepRealtime claims and delivers a channel's realtime tasks, one message per
-// vulnerability.
+// weakness.
 func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel, allow int, baseURL string) {
 	deliveries, err := n.pg.ClaimRealtimeDeliveries(ctx, ch.ID, allow, notifyLease)
 	if err != nil {
@@ -283,7 +283,7 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	// the later batch marking would miss them, and they would stay in `sending`
 	// forever until their leases expire and they get reclaimed over and over.
 	if skipped := excludeDeliveries(deliveries, included); len(skipped) > 0 {
-		reason := "event snapshot could not be parsed; this vulnerability cannot be rendered into a message"
+		reason := "event snapshot could not be parsed; this weakness cannot be rendered into a message"
 		if fErr := n.pg.FailDeliveries(ctx, deliveryIDs(skipped), reason); fErr != nil {
 			log.Printf("[notify] failed to mark broken-snapshot deliveries failed channel=%s ids=%v: %v", ch.Kind, deliveryIDs(skipped), fErr)
 		}
@@ -306,7 +306,7 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 // The only exception is **segmentation caused by the channel's length limit**: if
 // the channel reports that only the first K entries actually fit, then from entry
 // K+1 onward must be left for the next batch instead of being marked succeeded
-// along with the rest. Otherwise the truncated vulnerabilities would be neither
+// along with the rest. Otherwise the truncated weaknesses would be neither
 // in the message nor in the failure list — they would disappear entirely.
 func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[string]any, msg notify.Message, deliveries []*db.NotificationDelivery) {
 	// Cap the duration of a single delivery so one stuck channel cannot hold up
@@ -355,7 +355,7 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	// `if maxAttempts(deliveries) >= MaxNotifyAttempts`, but the attempt counts of
 	// items in a batch differ: an old delivery already retried twice (attempts=2)
 	// would drag a brand-new delivery (attempts=1) in the same batch into failed —
-	// a new vulnerability permanently lost without using a single retry, the exact
+	// a new weakness permanently lost without using a single retry, the exact
 	// opposite of the intent of "don't let old rows sink new rows".
 	permanent := notify.IsPermanent(err)
 	var failIDs, exhaustedIDs []int64
@@ -435,7 +435,7 @@ func (n *Notifier) adapt(ch *db.NotificationChannel) (notify.Channel, map[string
 	return channel, cfg, true
 }
 
-// renderSingle renders a single-vulnerability message.
+// renderSingle renders a single-weakness message.
 func (n *Notifier) renderSingle(ctx context.Context, dl *db.NotificationDelivery, baseURL string, limits notify.Limits) (notify.Message, error) {
 	snap, err := parseSnapshot(dl)
 	if err != nil {
@@ -522,7 +522,7 @@ func (n *Notifier) itemFor(ctx context.Context, snap notify.Snapshot, baseURL st
 // returns the number actually taken.
 //
 // One token = one message (one HTTP request). In realtime mode the caller passes
-// as many as it needs; in digest mode a whole batch of vulnerabilities sends only
+// as many as it needs; in digest mode a whole batch of weaknesses sends only
 // one message, so pass 1.
 //
 // The bucket capacity is the channel's per-minute limit and refills at a constant

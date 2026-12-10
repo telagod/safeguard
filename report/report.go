@@ -78,12 +78,12 @@ func severityRank(s string) int {
 // Markdown renders the report.
 func Markdown(in Input) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Penetration Test Report — %s\n\n", nz(in.Title, "Unnamed task"))
+	fmt.Fprintf(&b, "# Assessment Report — %s\n\n", nz(in.Title, "Unnamed task"))
 	fmt.Fprintf(&b, "- **Task goal**: %s\n", nz(in.Goal, "(unspecified)"))
 	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", in.GeneratedAt.Format("2006-01-02 15:04:05"))
 
 	// A finding triaged as false positive, duplicate or ignored is not a
-	// vulnerability of this task (the same rule as findings_total and goal
+	// weakness of this task (the same rule as findings_total and goal
 	// proof), so the deliverable neither counts nor lists it.
 	fs := make([]findingView, 0, len(in.Findings))
 	excluded := 0
@@ -124,7 +124,7 @@ func Markdown(in Input) string {
 	// findings
 	fmt.Fprintf(&b, "## Findings\n\n")
 	if len(fs) == 0 {
-		b.WriteString("_No vulnerabilities confirmed this time._\n\n")
+		b.WriteString("_No weaknesses confirmed this time._\n\n")
 	} else {
 		sort.SliceStable(fs, func(i, j int) bool { return severityRank(fs[i].Severity) < severityRank(fs[j].Severity) })
 		for i, f := range fs {

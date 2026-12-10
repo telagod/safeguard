@@ -41,7 +41,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
 	t.Cleanup(func() { agent.SetSandboxExecutor(nil) })
 
-	// Local canary HTTP server representing a target IP reachable only when
+	// Local canary HTTP server representing a destination IP reachable only when
 	// explicitly in ScopeCIDRs.
 	canary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
@@ -256,7 +256,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	for _, badSuffixURL := range []string{
 		"http://evil" + approvedDom + "/",
 		"http://evil-" + approvedDom + "/",
-		"http://" + approvedDom + ".attacker.invalid/",
+		"http://" + approvedDom + ".external actor.invalid/",
 		"http://" + agentDom + "/",
 		"http://" + agentCompDom + "/",
 	} {

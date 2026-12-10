@@ -234,7 +234,7 @@ func TestTaskArchivePackageSkipsOutsideSymlinks(t *testing.T) {
 }
 
 // File and directory names that are not valid UTF-8 are packed as before: a run tree
-// may hold them (tool output, extracted target data), and refusing them would make
+// may hold them (tool output, extracted destination data), and refusing them would make
 // the task impossible to archive.
 func TestTaskArchivePackageKeepsNonUTF8Names(t *testing.T) {
 	payload, _ := archiveSymlinkFixture(t)
@@ -318,8 +318,8 @@ func TestTaskArchiveExtractRefusesLinksAndNestedTraversal(t *testing.T) {
 			if err := os.WriteFile(path, compressed.Bytes(), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			destination := filepath.Join(base, "restore", "dest")
-			if err := extractTaskArchivePackage(path, "", destination); err == nil {
+			target := filepath.Join(base, "restore", "dest")
+			if err := extractTaskArchivePackage(path, "", target); err == nil {
 				t.Fatal("unsafe archive was accepted")
 			}
 			for _, escaped := range []string{
@@ -331,7 +331,7 @@ func TestTaskArchiveExtractRefusesLinksAndNestedTraversal(t *testing.T) {
 					t.Fatalf("extraction wrote %s: %v", escaped, err)
 				}
 			}
-			if _, err := os.Lstat(filepath.Join(destination, "link")); !os.IsNotExist(err) {
+			if _, err := os.Lstat(filepath.Join(target, "link")); !os.IsNotExist(err) {
 				t.Fatalf("extraction created a link entry: %v", err)
 			}
 		})

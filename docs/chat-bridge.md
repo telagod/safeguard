@@ -61,7 +61,7 @@ press decides the request exactly as the buttons in SAFEGUARD do, and the approv
 chat user as the approver (`telegram:<user id>`). The message is then edited to show the outcome
 and the buttons are removed.
 
-- The message shows the task, the tool, the agent, the target address for a target request and
+- The message shows the task, the tool, the agent, the destination address for a destination request and
   the risk score. The request itself and the rule's reason are free-form, so they are shown only
   with **Send text excerpts** on, filtered.
 - The buttons work once, only in the chat and on the message they were sent with, and expire after
@@ -77,7 +77,7 @@ and the buttons are removed.
 statuses, counts and links: a main-agent answer is announced with a link, and an unnamed task is
 listed as `(unnamed)` rather than by its description. On, the bot also relays the answer and shows
 the description of unnamed tasks, filtered as described below. Turn it on only if the chat may
-receive what agents write about the target.
+receive what agents write about the destination.
 
 ## Security model
 

@@ -378,8 +378,8 @@ func TestClassifyHTTPActionCommandFlags(t *testing.T) {
 		{`curl -d@payload.json https://target.lab.local/api/users`, true},
 		{`curl -d'{"role":"admin"}' https://target.lab.local/api/users`, true},
 		{`curl --json '{"role":"admin"}' https://target.lab.local/api/users`, true},
-		{`curl -T shell.php https://target.lab.local/upload/`, true},
-		{`curl --upload-file shell.php https://target.lab.local/upload/`, true},
+		{`curl -T page.php https://target.lab.local/upload/`, true},
+		{`curl --upload-file page.php https://target.lab.local/upload/`, true},
 		{`curl --data-ascii a=1 https://target.lab.local/api`, true},
 		{`wget --post-data 'a=1' https://target.lab.local/api`, true},
 		{`wget --method=DELETE https://target.lab.local/api/1`, true},
@@ -412,7 +412,7 @@ func TestStatefulGuardAllowsCurlFailFlagWithoutBaseline(t *testing.T) {
 }
 
 // curl accepts a short option's value attached with no separating space, so
-// -dfoo=1, -Tshell.php and -Ffile=@payload are mutations just like their spaced
+// -dfoo=1, -Tpage.php and -Ffile=@payload are mutations just like their spaced
 // forms. A flag list that only looks for a separator after the flag lets them
 // through as read-only, which skips the baseline gate and records the mutation
 // itself as the baseline.
@@ -422,7 +422,7 @@ func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
 		mutating bool
 	}{
 		{`curl -dfoo=1 https://target.lab.local/api`, true},
-		{`curl -Tshell.php https://target.lab.local/upload/`, true},
+		{`curl -Tpage.php https://target.lab.local/upload/`, true},
 		{`curl -Ffile=@payload.txt https://target.lab.local/upload`, true},
 		{`curl -d@payload.json https://target.lab.local/api`, true},
 		// Read-only short flags whose values are attached or separate stay
@@ -455,7 +455,7 @@ func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
 func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
-	input := json.RawMessage(`{"command":"curl -Tshell.php https://target.lab.local/upload/"}`)
+	input := json.RawMessage(`{"command":"curl -Tpage.php https://target.lab.local/upload/"}`)
 	if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil {
 		t.Fatal("attached-value upload was allowed with no baseline")
 	}

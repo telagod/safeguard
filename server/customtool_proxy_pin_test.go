@@ -81,7 +81,7 @@ func proxyCanary(t *testing.T, addr string) (*atomic.Int32, string) {
 // gate's own lookup still answers the pinned address or answers the rebound one
 // too; an address outside the scope or default-denied stays refused by the
 // sandbox; a name that keeps its pinned address connects. A tool without its
-// own proxy reaches its approved target as before.
+// own proxy reaches its approved destination as before.
 func TestSandboxHTTPToolOwnProxyDialPinnedToApprovedAddress(t *testing.T) {
 	skipWithoutDSN(t)
 	const (
@@ -133,7 +133,7 @@ func TestSandboxHTTPToolOwnProxyDialPinnedToApprovedAddress(t *testing.T) {
 
 			approveTarget(t, g, task, directTool, func() (string, bool) { return call(direct) }, targetKey)
 			if out, isErr := call(direct); isErr || !strings.Contains(out, "CANARY_BODY") || targetHits.Load() != 1 {
-				t.Fatalf("tool without its own proxy: error=%v out=%q target hits=%d", isErr, out, targetHits.Load())
+				t.Fatalf("tool without its own proxy: error=%v out=%q destination hits=%d", isErr, out, targetHits.Load())
 			}
 			approveTarget(t, g, task, proxyTool, func() (string, bool) { return call(proxied) }, proxyKey)
 			portN, _ := strconv.Atoi(port)

@@ -120,7 +120,7 @@ func TestWorkspaceDeleteKeepsPlatformPathsAndBlobsAreDenied(t *testing.T) {
 		t.Errorf("the blob is gone: %v", err)
 	}
 
-	// A symlink to the traffic directory is removed as a link; its target stays.
+	// A symlink to the traffic directory is removed as a link; its destination stays.
 	if err := os.Symlink(filepath.Join(dir, "traffic"), filepath.Join(dir, "alias")); err == nil {
 		if code := call(s.wsDelete, "DELETE", "/api/workspace/delete?path=alias"); code != 200 {
 			t.Errorf("DELETE of a symlink to traffic: status=%d, want 200", code)

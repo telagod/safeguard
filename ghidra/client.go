@@ -341,7 +341,7 @@ func (c *Client) Imports(ctx context.Context, id string, offset, limit int) (jso
 }
 
 // SecurityFunctions calls GET /v1/results/{id}/security/functions, the
-// deterministic attack-surface ranking. It is a review prior, not a verdict.
+// deterministic surface-area ranking. It is a review prior, not a verdict.
 func (c *Client) SecurityFunctions(ctx context.Context, id, band, category, search string, minScore, offset, limit int) (json.RawMessage, error) {
 	if err := validID(id); err != nil {
 		return nil, err

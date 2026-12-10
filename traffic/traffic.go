@@ -1,7 +1,7 @@
 // Package traffic implements the request-recording subsystem (docs §10): an
-// embedded go-mitmproxy proxy whose addon writes every target HTTP exchange into
+// embedded go-mitmproxy proxy whose addon writes every destination HTTP exchange into
 // a human-browsable file tree, with a sidecar SQLite index for paged queries.
-// Full capture, plaintext (no redaction), target HTTP only.
+// Full capture, plaintext (no redaction), destination HTTP only.
 package traffic
 
 import (
@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS stream_messages (
 CREATE INDEX IF NOT EXISTS idx_stream_messages_ex ON stream_messages(exchange_id, seq);
 
 -- Rewrite-rule trace of an exchange, in order. The exchange row keeps what the
--- client sent and what the target answered; these rows say what the rules
+-- client sent and what the destination answered; these rows say what the rules
 -- changed on the way. An exchange is rewritten when it has an 'applied' row.
 CREATE TABLE IF NOT EXISTS exchange_rewrites (
   exchange_id   TEXT NOT NULL,
@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS exchange_rewrites (
 
 -- Raw TCP streams relayed through the opt-in SOCKS5 CONNECT listener (P4.1a).
 -- Stored separately from HTTP exchanges: a raw TCP stream never creates a row
--- in exchanges. Oversized directional payloads spill to _blobs/sha256 and
+-- in exchanges. Oversized directional bodies spill to _blobs/sha256 and
 -- register their hashes in blob_refs under the stream's tcp-* id.
 CREATE TABLE IF NOT EXISTS raw_tcp_streams (
   id          TEXT PRIMARY KEY,
@@ -146,7 +146,7 @@ CREATE INDEX IF NOT EXISTS idx_raw_tcp_started ON raw_tcp_streams(started_at DES
 -- Raw UDP datagrams relayed through opt-in SOCKS5 UDP ASSOCIATE (P4.1c).
 -- Stored separately from HTTP exchanges: a UDP datagram never creates a row
 -- in exchanges. No fragmentation reassembly is performed: each forwarded
--- datagram is recorded individually as it arrives. Oversized payloads spill
+-- datagram is recorded individually as it arrives. Oversized bodies spill
 -- atomically to _blobs/sha256 and register their hashes in blob_refs under
 -- the datagram's udp-* id.
 CREATE TABLE IF NOT EXISTS raw_udp_datagrams (
@@ -230,11 +230,11 @@ const (
 // TrafficSearchDescription is persisted into the tool catalog for new and
 // upgraded installations. Keep it in the traffic package so the runtime tool
 // and the catalog migration cannot drift apart.
-const TrafficSearchDescription = "Query the target traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current vulnerability to bind_finding_traffic. Returns 3 by default, at most 10 per page; use page to paginate when there are more results."
+const TrafficSearchDescription = "Query the destination traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current weakness to bind_finding_traffic. Returns 3 by default, at most 10 per page; use page to paginate when there are more results."
 
 // TrafficGetDescription is the traffic_get description, kept here for the same
 // reason as TrafficSearchDescription.
-const TrafficGetDescription = "Fetch the raw request/response of one captured traffic record by id (truncated when too large). Use together with traffic_search to avoid re-curling. A WebSocket (status 101) or SSE (text/event-stream) record shows only its handshake here; read its messages with traffic_messages. When proxy rewrite rules changed the exchange, the result starts with a REWRITTEN line naming the rule ids, and shows the request as the client sent it and the response as the target sent it. traffic_search searches only these original values: it never finds a value a rewrite rule wrote."
+const TrafficGetDescription = "Fetch the raw request/response of one captured traffic record by id (truncated when too large). Use together with traffic_search to avoid re-curling. A WebSocket (status 101) or SSE (text/event-stream) record shows only its handshake here; read its messages with traffic_messages. When proxy rewrite rules changed the exchange, the result starts with a REWRITTEN line naming the rule ids, and shows the request as the client sent it and the response as the destination sent it. traffic_search searches only these original values: it never finds a value a rewrite rule wrote."
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
@@ -273,7 +273,7 @@ type Traffic struct {
 	// The value is the time the mark expires. After that, interception is tried again.
 	pass sync.Map // hostname(string) -> time.Time
 	// upstream is the global egress proxy every captured request is forwarded
-	// through (nil = dial targets directly). Both the intercepted and the
+	// through (nil = dial endpoints directly). Both the intercepted and the
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
@@ -375,18 +375,18 @@ func Open(dir, addr string) (*Traffic, error) {
 		db.Close()
 		return nil, fmt.Errorf("restrict the MITM CA key: %w", err)
 	}
-	// Upstream selection. By default (no global egress proxy set) targets are
+	// Upstream selection. By default (no global egress proxy set) endpoints are
 	// dialed DIRECTLY: go-mitmproxy's own default upstream uses
 	// http.ProxyFromEnvironment, so an HTTP_PROXY/HTTPS_PROXY in the environment
-	// (a VPN/system proxy) would make it forward target requests through that
-	// external proxy — which can't reach the target → 502. Returning nil forces
+	// (a VPN/system proxy) would make it forward destination requests through that
+	// external proxy — which can't reach the destination → 502. Returning nil forces
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
 	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
-	// transparently so the request still reaches the target instead of being killed.
+	// transparently so the request still reaches the destination instead of being killed.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
 		return !t.tunneling(hostOnly(req.Host))
 	})
@@ -538,7 +538,7 @@ func (t *Traffic) ProxyAddr() string {
 // (http/https/socks5, optional user:pass in the URL). An empty raw string clears
 // it, restoring direct dialing. The change is atomic and takes effect on the next
 // connection — no restart, no proxy rebuild. go-mitmproxy dials all three schemes
-// itself, so socks5 works uniformly here regardless of the target tool.
+// itself, so socks5 works uniformly here regardless of the destination tool.
 func (t *Traffic) SetUpstreamProxy(raw string) error {
 	if strings.TrimSpace(raw) == "" {
 		t.upstream.Store(nil)
@@ -647,7 +647,7 @@ type sink struct {
 }
 
 // maybePassthrough marks a host to be tunneled transparently on the next
-// connection, but only for errors the proxy itself caused — a target that is
+// connection, but only for errors the proxy itself caused — a destination that is
 // simply down/filtered would fail without us too, and must stay MITM'd+recorded.
 func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
 	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) {
@@ -721,7 +721,7 @@ type requestView struct {
 	unavailable bool
 }
 
-// responseView is the response an exchange records: what the target answered.
+// responseView is the response an exchange records: what the destination answered.
 type responseView struct {
 	status int
 	header http.Header
@@ -1420,7 +1420,7 @@ type PageQuery struct {
 	Method    string   // exact method (case-insensitive)
 	Query     string   // broad search box: metadata columns OR captured text
 	Body      string   // content box: captured request/response text only (full-text)
-	Path      string   // url_template substring — the vulnerability's path
+	Path      string   // url_template substring — the weakness's path
 	Status    string   // exact code ("404") or class bucket ("4xx")
 	Rewritten string   // all (default) | rewritten (or true) | original (or false)
 	RespMin   int64    // minimum resp_len, or -1 when unset
@@ -1645,7 +1645,7 @@ type HostCount struct {
 }
 
 // Hosts returns distinct recorded hosts with exchange counts, most recent
-// activity first — powers the page's target picker.
+// activity first — powers the page's destination picker.
 func (t *Traffic) Hosts() ([]HostCount, error) {
 	rows, err := t.db.Query(`SELECT host, COUNT(*) AS n, MAX(ts) AS last FROM exchanges GROUP BY host ORDER BY last DESC`)
 	if err != nil {
@@ -2453,9 +2453,9 @@ func (t *Traffic) reclaimChunk(ctx context.Context, conn *sql.Conn, merges *int)
 }
 
 // gcBlobs removes blobs that no remaining exchange references. Live references
-// come from blob_refs, so collection is one query plus a sweep of the blob
+// come from blob_refs, so collection is one query plus a pass over the blob
 // directory — no exchange body is ever read. Emptied bucket directories are
-// removed as well; the previous file-scanning collector deleted only files and
+// removed as well; the previous file-enumeration collector deleted only files and
 // left the buckets behind permanently. Best-effort: walk errors only skip the
 // affected entries. Callers must hold wmu so this never races a concurrent
 // record() writing a fresh blob + reference.
@@ -2753,7 +2753,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			}
 			head := ""
 			if rewritten {
-				head = fmt.Sprintf("=== REWRITTEN === rewrite rules %v changed this exchange in the proxy. Shown below: the request as the client sent it and the response as the target sent it, not the rewritten values.\n\n", ruleIDs)
+				head = fmt.Sprintf("=== REWRITTEN === rewrite rules %v changed this exchange in the proxy. Shown below: the request as the client sent it and the response as the destination sent it, not the rewritten values.\n\n", ruleIDs)
 			}
 			respTitle := "=== RESPONSE ==="
 			if respHead, dec, ok := t.decodedResponse(a.ID); ok {

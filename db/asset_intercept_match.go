@@ -12,18 +12,18 @@ import (
 )
 
 // Matching/enforcement layer for asset interception rules. asset_intercept.go only
-// stores rules; this file matches a target asset's domain/IP/URL candidates against
+// stores rules; this file matches a destination asset's domain/IP/URL candidates against
 // the enabled rules. Called by agent tools (add_intent, insert_assets) before
 // dispatching an intent / inserting assets; a hit means rejection.
 
 // CanonicalInterceptDomain canonicalizes one side of a domain comparison: trim,
 // lower-case, drop one trailing dot, and map to IDNA ASCII (a name IDNA cannot
 // map, such as a fuzzy pattern with a leading dot, is compared as written).
-// Targets are canonicalized by the intercept layer with the same spelling, so a
+// Endpoints are canonicalized by the intercept layer with the same spelling, so a
 // rule stored as "Example.COM." must still match "example.com".
 //
-// It never refuses a name: the matcher calls it on targets too, and a malformed
-// target must still meet the rules. Patterns are checked before they are stored
+// It never refuses a name: the matcher calls it on endpoints too, and a malformed
+// destination must still meet the rules. Patterns are checked before they are stored
 // by ValidInterceptDomain.
 //
 // The IDNA profile is idna.Lookup, the one intercept.NormalizeTarget uses. It
@@ -66,12 +66,12 @@ func canonicalInterceptDomain(s string) (d string, mapped bool) {
 //   - a name with non-ASCII characters, or an "xn--" label, that the IDNA
 //     profile refuses (for example an underscore in an internationalized
 //     label): such a name has no single canonical spelling, so a rule written
-//     in Unicode would miss the punycode target and the reverse.
+//     in Unicode would miss the punycode destination and the reverse.
 //
 // An ASCII name without an "xn--" label that the profile refuses (an
 // underscore, a leading or trailing hyphen, "--" in the third and fourth
 // positions) is kept lower-cased as written, as before: lower-casing is all the
-// profile would do to it, so the rule and the target spell it the same way.
+// profile would do to it, so the rule and the destination spell it the same way.
 func ValidInterceptDomain(s string) (string, error) {
 	for _, r := range strings.TrimSpace(s) {
 		if unicode.IsSpace(r) || unicode.IsControl(r) {
@@ -212,7 +212,7 @@ func (r AssetInterceptRule) Reason() string {
 // matchOne checks whether a single enabled rule matches the given domain/IP/URL
 // candidates, and returns the concrete matched value.
 //
-// Domains and IPs are canonicalized on BOTH sides before comparing: the target
+// Domains and IPs are canonicalized on BOTH sides before comparing: the destination
 // candidates come from the intercept layer in canonical form (lower-case IDNA
 // names, unmapped IP literals), but an operator rule can be stored with any
 // equivalent spelling (upper case, a trailing dot, a fully expanded IPv6

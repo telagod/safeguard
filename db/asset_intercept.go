@@ -4,7 +4,7 @@ import "time"
 
 // AssetInterceptRule is one row of asset_intercept_rules — a global asset
 // blocklist entry. Unlike intercept_rules (which matches tool name / input),
-// these match the *target asset*: an exact/fuzzy domain·ip·url, or a CIDR range.
+// these match the *destination asset*: an exact/fuzzy domain·ip·url, or a CIDR range.
 // This layer only stores rules; the matching/enforcement logic lives elsewhere.
 type AssetInterceptRule struct {
 	ID      int64  `json:"id"`

@@ -174,7 +174,7 @@ func TestCookieCSRFThroughRealMux(t *testing.T) {
 	// change-password is under /api/auth/*, which requireAuth exempts; the
 	// handler validates the session itself. A cross-origin form post that
 	// carries only the cookie (and knows the old password) must not rotate it.
-	change := `{"old_password":"correct-horse-1","new_password":"attacker-chosen-9"}`
+	change := `{"old_password":"correct-horse-1","new_password":"external actor-chosen-9"}`
 	for _, headers := range []map[string]string{
 		{"Cookie": tok, "Origin": "https://evil.example", "Content-Type": "text/plain"},
 		{"Cookie": tok, "Origin": "http://example.com", "Sec-Fetch-Site": "same-origin", "Content-Type": "application/json"},

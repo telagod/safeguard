@@ -110,7 +110,7 @@ func TestSlackEscapesUntrustedContent(t *testing.T) {
 	})
 	m := Message{Items: []Item{{
 		Severity: "high",
-		// Title and summary come from the target / model output: untrusted.
+		// Title and summary come from the destination / model output: untrusted.
 		Name:    "<!channel> & <https://evil.example|click>",
 		Summary: "<@U123> a & b",
 	}}}
@@ -162,7 +162,7 @@ func TestSlackKeepsPlainMentionsAsText(t *testing.T) {
 func TestSlackDigestPacksWithinLimit(t *testing.T) {
 	m := batchMsg(300)
 	for i := range m.Items {
-		m.Items[i].Name = "vuln🙂" + itoa(i)
+		m.Items[i].Name = "weakness🙂" + itoa(i)
 		m.Items[i].Summary = strings.Repeat("漏洞", 50)
 	}
 	text, kept := slackText(m)

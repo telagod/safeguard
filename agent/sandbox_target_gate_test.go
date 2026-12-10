@@ -110,7 +110,7 @@ func TestSandboxIdentityDoesNotLeakToMismatchedAddress(t *testing.T) {
 // sandbox identity fix, so an operator-approved IP/CIDR grant still covers
 // it. Before the literal-IP check was added, WithSandboxIdentity's host
 // (from net.SplitHostPort, here itself a literal IP) forced every sandboxed
-// target to TargetDomain unconditionally, which would have stopped this
+// destination to TargetDomain unconditionally, which would have stopped this
 // grant from ever matching again (scopeGrantCover only matches a "domain"
 // grant against a TargetDomain host, and a "cidr" grant against a
 // TargetIP/TargetCIDR host).
@@ -126,7 +126,7 @@ func TestSandboxedWebFetchHonorsLiteralIPGrant(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	on := true
-	task, err := d.CreateTaskWithOptions("literal ip probe", "prove a literal IP target keeps its IP kind under the sandbox identity fix, so an IP/CIDR grant still covers it", db.TaskCreateOptions{TargetGate: &on})
+	task, err := d.CreateTaskWithOptions("literal ip probe", "prove a literal IP destination keeps its IP kind under the sandbox identity fix, so an IP/CIDR grant still covers it", db.TaskCreateOptions{TargetGate: &on})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestSandboxedWebFetchHonorsLiteralIPGrant(t *testing.T) {
 
 	body, isErr := callWebFetch(t, ctx, "", srv.URL+"/ok")
 	if isErr || !strings.Contains(body, "LITERAL_IP_OK") {
-		t.Fatalf("sandboxed WebFetch to a literal-IP target covered by an IP/CIDR grant: isError=%v body=%q, want the grant to be honored", isErr, body)
+		t.Fatalf("sandboxed WebFetch to a literal-IP destination covered by an IP/CIDR grant: isError=%v body=%q, want the grant to be honored", isErr, body)
 	}
 }
 
@@ -203,7 +203,7 @@ func TestSandboxIdentityThroughDirectHopDialer(t *testing.T) {
 // TestSandboxIdentityHonorsNameOnlyApprovedPin proves a pin approved while
 // this tool's own traffic was detected as going through a proxy (granted
 // name-only, as a custom tool with its own proxy is) is still honored later,
-// when the sandbox dials the same target directly: the addresses resolved
+// when the sandbox dials the same destination directly: the addresses resolved
 // and recorded at approval time still cover the sandbox-resolved address.
 func TestSandboxIdentityHonorsNameOnlyApprovedPin(t *testing.T) {
 	requireSandboxForTest(t)
@@ -257,9 +257,9 @@ func TestSandboxIdentityHonorsNameOnlyApprovedPin(t *testing.T) {
 
 // TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride proves an
 // exact-IP asset block rule still catches a sandboxed dial once the sandbox
-// identity fix has promoted its target to a domain kind: resolve() still
+// identity fix has promoted its destination to a domain kind: resolve() still
 // fills ct.ips from the preresolved address regardless of Kind, and
-// blockRule still matches a TargetDomain target's ips, so the rule is not
+// blockRule still matches a TargetDomain destination's ips, so the rule is not
 // silently bypassed by the Kind override.
 func TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride(t *testing.T) {
 	requireSandboxForTest(t)
@@ -273,7 +273,7 @@ func TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	on := true
-	task, err := d.CreateTaskWithOptions("domain+ip block rule probe", "prove an exact-IP asset block rule still catches a sandboxed dial once its target has been promoted to a domain kind", db.TaskCreateOptions{TargetGate: &on})
+	task, err := d.CreateTaskWithOptions("domain+ip block rule probe", "prove an exact-IP asset block rule still catches a sandboxed dial once its destination has been promoted to a domain kind", db.TaskCreateOptions{TargetGate: &on})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,7 @@ func TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride(t *testing.T) {
 // TestSandboxedWebFetchHonorsHostnamePin is a regression test for the sandbox
 // dialer conflating "what address do we dial" with "what identity does the
 // target gate check". Before the fix, SAFEGUARD_SANDBOX=required mode resolved
-// the target hostname and handed PinnedDialer the resolved IP instead of the
+// the destination hostname and handed PinnedDialer the resolved IP instead of the
 // hostname: an operator approval granted for the hostname (exactly how an
 // approval is granted today, by hostname) could never match a pin check that
 // only ever saw a literal IP, so a previously-approved, gated WebFetch call

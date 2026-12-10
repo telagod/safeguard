@@ -221,12 +221,12 @@ func TestIsolationSelfTestDetectsReplaceableParentAsRoot(t *testing.T) {
 func TestIsolationSelfTestDetectsWritableSkillsAsRoot(t *testing.T) {
 	f := newIsolationRootFixture(t)
 	skills := filepath.Join(f.tmp, "skills")
-	skill := filepath.Join(skills, "recon")
+	skill := filepath.Join(skills, "enumeration")
 	if err := os.MkdirAll(skill, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	md := filepath.Join(skill, "SKILL.md")
-	if err := os.WriteFile(md, []byte("---\nname: recon\n---\n"), 0o644); err != nil {
+	if err := os.WriteFile(md, []byte("---\nname: enumeration\n---\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	tg := f.targets()

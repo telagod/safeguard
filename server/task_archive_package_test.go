@@ -199,8 +199,8 @@ func TestTaskArchiveRestoreJournalRollsBackInterruptedInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination := filepath.Join(dataDir, "tasks", "42", "main", "evidence.txt")
-	if _, err := os.Stat(destination); err != nil {
+	target := filepath.Join(dataDir, "tasks", "42", "main", "evidence.txt")
+	if _, err := os.Stat(target); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(extracted, "restore-journal.json"))
@@ -218,7 +218,7 @@ func TestTaskArchiveRestoreJournalRollsBackInterruptedInstall(t *testing.T) {
 	if err := recovered.rollback(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(destination); !os.IsNotExist(err) {
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("hot destination remains after restore rollback: %v", err)
 	}
 	if got, err := os.ReadFile(source); err != nil || string(got) != "evidence" {

@@ -352,7 +352,7 @@ type LLMPoolMemberStatus struct {
 	Format    string `json:"format"`
 	Priority  int    `json:"priority"`
 	Active    bool   `json:"active"`   // is the globally-activated profile
-	Excluded  bool   `json:"excluded"` // pool_exclude — not a failover target
+	Excluded  bool   `json:"excluded"` // pool_exclude — not a failover destination
 	// Health: state is "ok" | "degraded" (failing but not tripped) | "tripped".
 	State        string `json:"state"`
 	Fails        int    `json:"fails"`

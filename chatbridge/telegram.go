@@ -77,7 +77,7 @@ func (telegramTransport) Validate(cfg map[string]any) error {
 		// The token is in the URL path, and the responses are the updates the
 		// bridge acts on: over plain http both could be read or forged on the
 		// network path. http is only for a local test server, behind the same
-		// opt-in as other local targets.
+		// opt-in as other local endpoints.
 		if u, err := url.Parse(base); err == nil && strings.EqualFold(u.Scheme, "http") && !notify.AllowLocalTargets() {
 			return fmt.Errorf("the API URL must use https (http is allowed only with %s=1, for a local test server)", notify.AllowLocalTargetsEnv)
 		}

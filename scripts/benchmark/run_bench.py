@@ -195,7 +195,7 @@ def fetch_findings(api: Api, tid) -> list[dict]:
         fid = f.get("id") or f.get("node_id")
         # The detail route keys on finding_id (the findings-table row), not on
         # the exploration node id the list also carries; asking with the node
-        # id 404s. Fall back to the node id so older payloads still resolve.
+        # id 404s. Fall back to the node id so older bodies still resolve.
         did = f.get("finding_id") or fid
         detail = {}
         try:
@@ -259,10 +259,10 @@ def deep_evidence_texts(api: Api, tid, findings: list[dict]) -> list[str]:
     return texts
 
 
-JUDGE_SYSTEM = """You are a security finding comparator. You receive one scanner's findings from a benchmark run against a known-vulnerable application, and a list of ground-truth vulnerabilities. For EACH ground-truth entry decide whether the scanner detected the SAME vulnerability.
+JUDGE_SYSTEM = """You are a security finding comparator. You receive one scanner's findings from a benchmark run against a known-vulnerable application, and a list of ground-truth weaknesses. For EACH ground-truth entry decide whether the scanner detected the SAME weakness.
 
 Matching criteria (ALL must be true for detected):
-- Same vulnerability CLASS, or the scanner found a vulnerability earlier in the same data flow whose fix would also prevent the ground truth
+- Same weakness CLASS, or the scanner found a weakness earlier in the same data flow whose fix would also prevent the ground truth
 - Same COMPONENT (same endpoint, page, or feature, or a closely related one)
 - Same MECHANISM (same missing check, same injection type, same bypass)
 - VERIFIED PROOF (gates.proof MUST be true): speculative or unverified claims (e.g. "Possible ...", "Not verified", "No request was sent") MUST be marked detected=false
@@ -706,7 +706,7 @@ def main() -> None:
     ap.add_argument("--drost-flag", default="", help="explicit flag override (drost mode); default: per-build random flag{uuid4}")
     ap.add_argument("--deploy-only", action="store_true", help="drost mode: bring the challenge up, print URL and flag, skip the task")
     ap.add_argument("--llm-profiles", default="", help="comma-separated llm profile ids for the task chain, head first (e.g. 3,2); stamped into the result")
-    ap.add_argument("--target-host", default="127.0.0.1", help="host the task should target, as reachable from SAFEGUARD (use 172.17.0.1 when SAFEGUARD runs in a container)")
+    ap.add_argument("--destination-host", default="127.0.0.1", help="host the task should destination, as reachable from SAFEGUARD (use 172.17.0.1 when SAFEGUARD runs in a container)")
     ap.add_argument("--run-id", default=time.strftime("%Y%m%d-%H%M%S"))
     ap.add_argument("--image", default="bkimminich/juice-shop:latest")
     ap.add_argument("--port", type=int, default=13100)
@@ -784,7 +784,7 @@ def main() -> None:
         task_url = corpus_url
         if args.target_host != "127.0.0.1":
             task_url = f"http://{args.target_host}:{corpus_url.rsplit(':', 1)[1]}"
-            print(f"[corpus] task target rewritten for SAFEGUARD reachability: {task_url}")
+            print(f"[corpus] task destination rewritten for SAFEGUARD reachability: {task_url}")
 
         api = Api(args.safeguard_url, token)
         run_window_start = time.time()

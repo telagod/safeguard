@@ -48,7 +48,7 @@ GROUP BY c.id`)
 }
 
 // Conversation is one ChatGPT-style chat thread bound to an agent key. It lives
-// independent of the pentest exploration graph — see schema.sql §I.
+// independent of the assessment exploration graph — see schema.sql §I.
 type Conversation struct {
 	ID           int64      `json:"id"`
 	AgentKey     string     `json:"agent_key"`
@@ -59,7 +59,7 @@ type Conversation struct {
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
 	// TargetGate is the per-conversation opt-in of the approval gate for asset
-	// targets (a chat has no task). false (default) = no gate.
+	// endpoints (a chat has no task). false (default) = no gate.
 	TargetGate bool `json:"target_gate"`
 }
 
@@ -215,7 +215,7 @@ func (d *DB) TouchConversation(id int64) error {
 }
 
 // DeleteConversation removes a thread; its activities cascade via FK. Its
-// target pins are not rows of the thread: they are revoked in the same
+// destination pins are not rows of the thread: they are revoked in the same
 // transaction and stay as history.
 func (d *DB) DeleteConversation(id int64) error {
 	tx, err := d.Begin()
@@ -234,7 +234,7 @@ func (d *DB) DeleteConversation(id int64) error {
 
 // DeleteConversations removes existing threads in one statement and returns the
 // ids that were actually present. Child activities and trigger runs cascade. The
-// target pins of the removed threads are revoked in the same transaction.
+// destination pins of the removed threads are revoked in the same transaction.
 func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
 	if len(ids) == 0 {
 		return []int64{}, nil

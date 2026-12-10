@@ -121,7 +121,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
         )}
         <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
           <Input
-            placeholder={t("domain (e.g. target.example.com)")}
+            placeholder={t("domain (e.g. destination.example.com)")}
             value={domain}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { domain: e.target.value } })}
           />

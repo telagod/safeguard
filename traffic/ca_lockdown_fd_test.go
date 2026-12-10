@@ -114,7 +114,7 @@ func TestOpenCreatesNoCAThroughSymlinkedCADir(t *testing.T) {
 }
 
 // A dangling symlink in place of the key (or of a certificate): go-mitmproxy's
-// os.Create would create its target outside the traffic directory.
+// os.Create would create its destination outside the traffic directory.
 func TestOpenCreatesNoCAThroughDanglingSymlink(t *testing.T) {
 	for _, name := range []string{"mitmproxy-ca.pem", "mitmproxy-ca-cert.pem"} {
 		t.Run(name, func(t *testing.T) {

@@ -24,7 +24,7 @@ type ChatBridgePush struct {
 	ToolInput      json.RawMessage
 	Reason         string
 	DecisionSource string
-	TargetKey      string // host:port for a target request, "" otherwise
+	TargetKey      string // host:port for a destination request, "" otherwise
 	CreatedAt      time.Time
 }
 

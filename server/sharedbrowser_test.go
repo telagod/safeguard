@@ -461,7 +461,7 @@ func TestCaptchaBlocksActingToolsUntilAsked(t *testing.T) {
 	b := fakeRunning()
 	since := time.Now()
 	// A detected check on a tab; scanCaptchas skips it (no tabs listed), so the
-	// cached entry stands, as between two scans.
+	// cached entry stands, as between two checks.
 	b.captcha["tab1"] = sbCaptcha{Kind: "hCaptcha", URL: "https://a.example/login", Since: since}
 	r := b.AgentGate(ctx, "t1/i1", "x", "browser_click")
 	if !strings.Contains(r, "hCaptcha") || !strings.Contains(r, "ask_operator") {
@@ -492,7 +492,7 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Symlinked profile root must be refused; target directory untouched.
+	// 1. Symlinked profile root must be refused; destination directory untouched.
 	linkRoot := filepath.Join(base, "link-root")
 	if err := os.Symlink(sensitive, linkRoot); err != nil {
 		t.Fatal(err)
@@ -541,6 +541,6 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 		t.Fatalf("expected stale SingletonLock inside scope to be removed, stat err=%v", err)
 	}
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "secret-key-material" {
-		t.Fatalf("sensitive target was modified through child symlink: data=%q err=%v", data, err)
+		t.Fatalf("sensitive destination was modified through child symlink: data=%q err=%v", data, err)
 	}
 }

@@ -49,7 +49,7 @@ func TestDeleteEndpointPathPattern(t *testing.T) {
 
 // GHSA-2crf: the recursive and the force flag are destructive whether they are
 // combined (-rf, -fr) or written separately (-r -f, -R -f, -f -r). A recursive
-// delete without force is not what this rule targets.
+// delete without force is not what this rule endpoints.
 func TestRecursiveForceDeleteSeparateFlags(t *testing.T) {
 	re := regexp.MustCompile(recursiveForceDeletePattern)
 	hit := []string{

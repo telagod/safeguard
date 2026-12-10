@@ -43,7 +43,7 @@ type Guard struct {
 	gate        targetGate             // the target gate; nil without an interceptor
 }
 
-// New creates a Guard without user-configured intercept rules (used for pentest
+// New creates a Guard without user-configured intercept rules (used for assessment
 // tasks where the Interceptor is not yet available).
 func New() *Guard { return newGuard(nil) }
 
@@ -146,8 +146,8 @@ func (g *Guard) gateScope(ctx context.Context) (intercept.TargetScope, bool) {
 // The rules and the judge apply to the enabled tools of a full guard. A
 // target-only guard applies the built-in deny rules alone, whether its gate is
 // on or off. The target gate applies to every tool call of a session whose gate
-// is on: a deny blocks first, before any target request exists; an allow by a
-// rule or by the judge does not satisfy the gate; an ask and an unpinned target
+// is on: a deny blocks first, before any destination request exists; an allow by a
+// rule or by the judge does not satisfy the gate; an ask and an unpinned destination
 // share one approval request.
 //
 // An ExecuteExtraTool call is decided on the tool it dispatches as well: the
@@ -241,7 +241,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
 		}
 		if merged {
-			// The approval of the target request answered the ask as well.
+			// The approval of the destination request answered the ask as well.
 			ask = nil
 		}
 	}
@@ -289,8 +289,8 @@ func (d *ruleDecision) consider(dec intercept.Decision, tool string, input []byt
 	}
 }
 
-// requestTargets asks for the approval of the targets no pin covers, waits for
-// the decisions, and checks the call again: it runs only if every target is
+// requestTargets asks for the approval of the endpoints no pin covers, waits for
+// the decisions, and checks the call again: it runs only if every destination is
 // covered then. A code in the result blocks the call. merged reports that the
 // ask was carried by a request this call created, so it needs no prompt of its
 // own.
@@ -308,10 +308,10 @@ func (g *Guard) requestTargets(ctx context.Context, scope intercept.TargetScope,
 	}
 	t := unpinned[0]
 	return intercept.TargetResult{Code: intercept.TargetApprovalPending, Host: t.Host, Port: t.Port,
-		Reason: fmt.Sprintf("the target is still not covered by a pin after %d approval rounds; its addresses changed again", targetPasses)}, merged
+		Reason: fmt.Sprintf("the destination is still not covered by a pin after %d approval rounds; its addresses changed again", targetPasses)}, merged
 }
 
-// targetGuidance tells the model what a target block means for its next step.
+// targetGuidance tells the model what a destination block means for its next step.
 var targetGuidance = map[string]string{
 	intercept.TargetApprovalPending: "The call was not executed. An approval by the operator is needed and may still arrive: retry the same call later. " +
 		"Do not rewrite the command, switch tools or substitute an IP address.",
@@ -321,13 +321,13 @@ var targetGuidance = map[string]string{
 		"Do not rewrite the command, switch tools or substitute an IP address. Retry the same call later, or report the failure.",
 	intercept.TargetRuleBlocked: "The call was not executed and no approval was requested. " +
 		"The operator's rules exclude this target: do not reach it another way.",
-	intercept.TargetTooMany: "The call was not executed and no approval was requested. Name fewer new targets per call.",
+	intercept.TargetTooMany: "The call was not executed and no approval was requested. Name fewer new endpoints per call.",
 	intercept.TargetGateUnavailable: "The call was not executed. This is a failure on the platform side, not a block by the target. " +
 		"Retry the same call later, or report the failure.",
 }
 
 // TargetBlockMessage is systemBlockMessage for the target gate: the block code,
-// the reason and the target, then what to do about it. A target block is not
+// the reason and the target, then what to do about it. A destination block is not
 // always final (an approval can still arrive, a lookup can succeed later), so
 // it does not end with "This operation is forbidden."
 func TargetBlockMessage(res intercept.TargetResult) string {
@@ -339,23 +339,23 @@ func TargetBlockMessage(res intercept.TargetResult) string {
 		}
 		reason = "target " + target + ": " + reason
 	}
-	return "[SAFEGUARD platform control, not target defense] " + res.Code + ": " + reason + ". " + targetGuidance[res.Code]
+	return "[SAFEGUARD platform control, not destination defense] " + res.Code + ": " + reason + ". " + targetGuidance[res.Code]
 }
 
 // systemBlockMessage frames an intercept block as an SAFEGUARD platform-governance
-// decision so the agent does not mistake it for a target-side defense.
+// decision so the agent does not mistake it for a destination-side defense.
 //
 // The bare reasons ("this tool is forbidden" / "user rejected") read exactly like a WAF/403 on
-// the target, so a pentest agent's instinct is to bypass them — rewrite the
+// the target, so a assessment agent's instinct is to bypass them — rewrite the
 // command, swap the payload, re-encode, retry. That is both futile (the platform
 // blocks the class of action, not one string) and wrong (it's a policy decision,
 // not an obstacle to defeat). This prefix states plainly that the block comes
-// from the platform, is not the target's protection, and that the operation is
+// from the platform, is not the destination's protection, and that the operation is
 // forbidden — so the agent pivots to another approach instead of evading it.
 // Audit/history rows keep the raw reason (see Interceptor.Log); only the
 // model-facing tool_result carries this framing.
 func systemBlockMessage(reason string) string {
-	return "[SAFEGUARD platform control, not target defense] This call was intercepted by the platform. " +
+	return "[SAFEGUARD platform control, not destination defense] This call was intercepted by the platform. " +
 		"Reason: " + capBlockReason(reason) + ". This operation is forbidden."
 }
 
@@ -364,7 +364,7 @@ func systemBlockMessage(reason string) string {
 func BlockMessage(reason string) string { return systemBlockMessage(reason) }
 
 // maxBlockReasonRunes bounds the reason a block message carries back to the
-// model. Rule messages are operator text and judge or target reasons can embed
+// model. Rule messages are operator text and judge or destination reasons can embed
 // command input, so a reason has no natural bound; 4000 runes keeps every
 // realistic reason whole while one oversized reason cannot flood the context.
 // Only the model-facing text is capped: Interceptor.Log stores the raw reason.

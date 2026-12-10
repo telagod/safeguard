@@ -22,7 +22,7 @@ Attribution: adapted from the `edr-bypass-re` playbook of [zhaoxuya520/reverse-s
 2. Product security evaluation: test your own endpoint product against known technique classes.
 3. CTF or exercise scenarios requiring execution on hardened hosts, within the exercise rules.
 
-Not applicable: evasion against systems outside written authorization; building mass-distributed malware; any engagement where the objective is intrusion rather than measurement.
+Not applicable: evasion against systems outside written authorization; building mass-distributed untrusted programs; any engagement where the objective is unauthorized access rather than measurement.
 
 ## The four telemetry surfaces and the countermeasure classes
 
@@ -38,10 +38,10 @@ kernel callbacks (process,     ►─► call-stack spoofing; routing through
 thread, image, registry)           legitimate trigger chains instead of
                                    direct invocation
 
-ETW telemetry (Threat-         ◄─► EtwEventWrite patching; provider
+ETW telemetry (Risk-         ◄─► EtwEventWrite patching; provider
 Intelligence and others)           teardown via NtTraceControl
 
-AMSI scanning (amsi.dll)       ◄─► AmsiScanBuffer patching; hardware-
+AMSI enumeration (amsi.dll)       ◄─► AmsiScanBuffer patching; hardware-
                                    breakpoint redirection; loading a
                                    clean amsi.dll copy
 ```
@@ -77,7 +77,7 @@ Kernel-callback enumeration needs kernel debugging (windbg) or a driver-inspecti
 
 **Step 4: implement in the test harness.** Reference implementations for each technique class are public: SysWhispers3 for syscall stub generation, the Hell's Gate and Halo's Gate writeups for dynamic SSN resolution, Ekko for sleep-time memory obfuscation. Cite the exact references used, and never paste unvetted code into the lab host.
 
-**Step 5: verify in the isolated lab.** Stand up the target EDR trial (Defender is the default baseline) with Sysmon in an isolated VM, run the harness, and record every alert source that fires: AMSI, ETW-TI, Sysmon events 1/7/8/10, the EDR console. Negative results are results; telemetry that catches the technique belongs in the report.
+**Step 5: verify in the isolated lab.** Stand up the destination EDR trial (Defender is the default baseline) with Sysmon in an isolated VM, run the harness, and record every alert source that fires: AMSI, ETW-TI, Sysmon events 1/7/8/10, the EDR console. Negative results are results; telemetry that catches the technique belongs in the report.
 
 **Step 6: write the evaluation.** Map every observed detection to MITRE ATT&CK (T1562.001, T1562.006, T1055, T1027) and hand the detection-gap list to the engagement owner.
 

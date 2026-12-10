@@ -9,7 +9,7 @@ export const APP_CONFIG = {
   version: packageJson.version,
   copyright: `© ${currentYear}, SAFEGUARD.`,
   meta: {
-    title: t("SAFEGUARD — Autonomous Penetration Testing Console"),
-    description: t("Console for the LLM-driven autonomous penetration testing system"),
+    title: t("SAFEGUARD — Autonomous Assessment Console"),
+    description: t("Console for the LLM-driven autonomous assessment system"),
   },
 };

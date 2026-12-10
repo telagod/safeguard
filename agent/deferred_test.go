@@ -60,13 +60,13 @@ func TestSeedUnlockFromHistory(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{skillCall("browsing")}},
 		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
 			{Type: llm.BlockToolUse, Name: "Bash", Input: json.RawMessage(`{}`)}, // ignored
-			skillCall("recon"),
+			skillCall("enumeration"),
 		}},
 	}
 	var got []string
 	seedUnlockFromHistory(msgs, func(name string) { got = append(got, name) })
-	if strings.Join(got, ",") != "browsing,recon" {
-		t.Fatalf("unlocked=%v want [browsing recon]", got)
+	if strings.Join(got, ",") != "browsing,enumeration" {
+		t.Fatalf("unlocked=%v want [browsing enumeration]", got)
 	}
 	seedUnlockFromHistory(msgs, nil) // nil → no-op, no panic
 }

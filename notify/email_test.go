@@ -103,7 +103,7 @@ func (f *fakeSMTP) serve() {
 		switch {
 		case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "HELO"):
 			// Do not advertise STARTTLS: force the code down the plaintext branch
-			// (the test targets envelope logic, not TLS).
+			// (the test endpoints envelope logic, not TLS).
 			w("250-fake.local")
 			if f.advertiseAuth {
 				w("250-AUTH PLAIN")
@@ -271,7 +271,7 @@ func TestEmailSendClassifiesSMTPReplies(t *testing.T) {
 
 func TestEmailSendRefusesPlaintextCredentials(t *testing.T) {
 	// net/smtp's PlainAuth refuses to send credentials over an unencrypted
-	// connection (unless the target is localhost). That is **correct** security
+	// connection (unless the destination is localhost). That is **correct** security
 	// behavior and must not be bypassed; but the error must guide the user to a
 	// fix. A non-localhost hostname triggers it here.
 	f := newFakeSMTP(t)

@@ -61,7 +61,7 @@ func TestInsertAssetsTriggersEnrichment(t *testing.T) {
 					t.Fatalf("resolved %v, want [%s]", enr.resolved, tc.wantDomain)
 				}
 				// The lookup keeps the caller's context too: the engine decides
-				// on the target scope it carries whether the name may be resolved.
+				// on the destination scope it carries whether the name may be resolved.
 				if len(enr.resolveCtx) != 1 || enr.resolveCtx[0] != ctx {
 					t.Fatalf("lookup did not receive the caller context")
 				}
@@ -72,7 +72,7 @@ func TestInsertAssetsTriggersEnrichment(t *testing.T) {
 				if len(enr.probed) != 1 || enr.probed[0] != tc.wantProbe {
 					t.Fatalf("probed %v, want [%s]", enr.probed, tc.wantProbe)
 				}
-				// The probe must keep the caller's context: it carries the target
+				// The probe must keep the caller's context: it carries the destination
 				// scope the engine gates the dial on, so a replaced or background
 				// context would make the probe refuse to dial.
 				if len(enr.probeCtx) != 1 || enr.probeCtx[0] != ctx {

@@ -158,7 +158,7 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 	defer s.untrackConn(relayConn)
 	defer relayConn.Close()
 
-	// 3. Bind upstream IPv4 UDP socket for forwarding to verified targets.
+	// 3. Bind upstream IPv4 UDP socket for forwarding to verified endpoints.
 	upstreamConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 	if err != nil {
 		_ = writeSOCKS5Reply(client, socks5RepGeneralFailure, nil)

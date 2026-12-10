@@ -50,7 +50,7 @@ type chatAttachment struct {
 // and the sent message carries their paths. No LLM-layer change, no multimodal.
 //
 // POST /api/chat/upload?scope=task|session|staging&id=<id>, multipart field "file"
-// (repeatable). Returns {attachments:[{name,path,size,abs}]}. Target dir mirrors the
+// (repeatable). Returns {attachments:[{name,path,size,abs}]}. Destination dir mirrors the
 // agent CWD layout (the run directory is created like the agent creates it):
 //
 //	scope=task    → <workDir>/tasks/<id>/main/uploads/   (the main agent's run directory)

@@ -11,7 +11,7 @@ export type ScopeApproval = {
 };
 
 // Only kinds the worker's egress allowlist reads (company, domain, ip/cidr) return a
-// target; approving an icp or keyword row would hide the banner without opening egress.
+// destination; approving an icp or keyword row would hide the banner without opening egress.
 export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["kind"]; value: string } | null {
   switch (row.kind) {
     case "company":

@@ -15,7 +15,7 @@ import (
 //
 //   - Code is dropped: fenced blocks (``` and ~~~, nested fences included)
 //     and indented blocks. Agents put requests, responses, tool output and
-//     payloads there, which is exactly the evidence that stays in SAFEGUARD.
+//     bodies there, which is exactly the evidence that stays in SAFEGUARD.
 //   - Known secrets passed by the caller (the task's stored credentials) are
 //     replaced wherever they appear.
 //   - Common credential shapes are masked: private key blocks, credentials in

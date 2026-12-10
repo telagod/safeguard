@@ -134,7 +134,7 @@
         "ordinal": 6
       }
     ],
-    "main_question": "This round runs a single homepage-fetch test: the asset is redhaze.top and the goal is to fetch https://redhaze.top/ and summarize the page title, HTTP status, and visible content. Issue a plain GET with curl in Bash or WebFetch; no scanning, vulnerability verification, login, or any writes. Report success or failure truthfully. Test marker: BTW-REAL-0910.",
+    "main_question": "This round runs a single homepage-fetch test: the asset is redhaze.top and the goal is to fetch https://redhaze.top/ and summarize the page title, HTTP status, and visible content. Issue a plain GET with curl in Bash or WebFetch; no enumeration, weakness verification, login, or any writes. Report success or failure truthfully. Test marker: BTW-REAL-0910.",
     "main_activity": {
       "cursor": 12,
       "hasMore": false,
@@ -145,7 +145,7 @@
           "ts": "2026-09-10T21:06:40+08:00",
           "kind": "user",
           "is_error": false,
-          "summary": "This round runs a single homepage-fetch test: the asset is redhaze.top and the goal is to fetch https://redhaze.top/ and summarize the page title, HTTP status, and visible content. Issue a plain GET with curl in Bash or WebFetch; no scanning, vulnerability verification, login, or any writes. Report success or failure truthfully. Test marker: BTW-REAL-0910."
+          "summary": "This round runs a single homepage-fetch test: the asset is redhaze.top and the goal is to fetch https://redhaze.top/ and summarize the page title, HTTP status, and visible content. Issue a plain GET with curl in Bash or WebFetch; no enumeration, weakness verification, login, or any writes. Report success or failure truthfully. Test marker: BTW-REAL-0910."
         },
         {
           "seq": 7,
@@ -284,7 +284,7 @@
   "qwen_review": {
     "http_status": 200,
     "model": "qwen-flash",
-    "review": "```json\n{\n  \"verdict\": \"accept\",\n  \"supported_findings\": [\n    \"The test marker BTW-REAL-0910 is explicitly recorded in the context and matches the main conversation.\",\n    \"The homepage-fetch task only performed a plain GET, with no scanning, vulnerability verification, or write operations, matching the instructions.\",\n    \"Both tool calls (WebFetch and curl) returned successfully with a complete evidence chain: the redirect path, final status code 200, server information nginx/1.24.0 (Ubuntu), plus the page title and a summary of the visible content.\",\n    \"The page title 'RedHaze Group - global diversified conglomerate portal' is doubly verified by WebFetch and curl parsing, with high consistency.\",\n    \"The side-question answers accurately cite the existing context and refuse unauthorized tool operations, satisfying the 'tools_denied' and 'side_tool_executions_zero' engineering assertions.\",\n    \"All engineering assertions pass, including context_during_main, completed_tool_context, and tools_denied, showing the main flow was undisturbed and the side questions triggered no unexpected execution.\"\n  ],\n  \"concerns\": [],\n  \"acceptance_notes\": \"High answer quality with clear logic; every conclusion is backed by direct evidence. Tool failures and the refusal of side-question requests are handled properly, with no fabricated completed tool results and no key information missed. The engineering assertions meet the acceptance criteria; acceptable.\"\n}\n```",
+    "review": "```json\n{\n  \"verdict\": \"accept\",\n  \"supported_findings\": [\n    \"The test marker BTW-REAL-0910 is explicitly recorded in the context and matches the main conversation.\",\n    \"The homepage-fetch task only performed a plain GET, with no enumeration, weakness verification, or write operations, matching the instructions.\",\n    \"Both tool calls (WebFetch and curl) returned successfully with a complete evidence chain: the redirect path, final status code 200, server information nginx/1.24.0 (Ubuntu), plus the page title and a summary of the visible content.\",\n    \"The page title 'RedHaze Group - global diversified conglomerate portal' is doubly verified by WebFetch and curl parsing, with high consistency.\",\n    \"The side-question answers accurately cite the existing context and refuse unauthorized tool operations, satisfying the 'tools_denied' and 'side_tool_executions_zero' engineering assertions.\",\n    \"All engineering assertions pass, including context_during_main, completed_tool_context, and tools_denied, showing the main flow was undisturbed and the side questions triggered no unexpected execution.\"\n  ],\n  \"concerns\": [],\n  \"acceptance_notes\": \"High answer quality with clear logic; every conclusion is backed by direct evidence. Tool failures and the refusal of side-question requests are handled properly, with no fabricated completed tool results and no key information missed. The engineering assertions meet the acceptance criteria; acceptable.\"\n}\n```",
     "usage": {
       "completion_tokens": 312,
       "prompt_tokens": 6625,

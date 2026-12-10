@@ -73,7 +73,7 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
     },
   ],
   webhook: [
-    { key: "url", label: t("Target URL"), kind: "text", placeholder: "https://your-endpoint.example.com/hook" },
+    { key: "url", label: t("Destination URL"), kind: "text", placeholder: "https://your-endpoint.example.com/hook" },
     {
       key: "method",
       label: t("HTTP method"),
@@ -202,7 +202,7 @@ export function parseIDs(text: string): number[] {
     .map((s) => Number(s))
     .filter((n) => Number.isFinite(n) && n > 0);
 }
-// parseKeywords parses a line/comma-separated keyword list (vulnerability type names may contain spaces, hence splitting on lines or commas).
+// parseKeywords parses a line/comma-separated keyword list (weakness type names may contain spaces, hence splitting on lines or commas).
 export function parseKeywords(text: string): string[] {
   return text
     .split(/[\n,]+/)

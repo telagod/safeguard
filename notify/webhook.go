@@ -25,7 +25,7 @@ func (webhookChannel) Kind() string { return KindWebhook }
 // default, and users set one according to the peer's capacity.
 func (webhookChannel) DefaultRatePerMin() int { return 0 }
 
-// Mask url and headers: the target address itself often carries a token, and the
+// Mask url and headers: the destination address itself often carries a token, and the
 // custom headers usually hold authentication credentials; both appear in API
 // responses, so both must be covered.
 // The cost is that editing a single header requires re-entering the whole set of
@@ -92,10 +92,10 @@ type webhookItem struct {
 func (webhookChannel) Validate(cfg map[string]any) error {
 	raw := cfgString(cfg, "url")
 	if raw == "" {
-		return errors.New("missing target URL")
+		return errors.New("missing destination URL")
 	}
 	if err := validateHTTPURL(raw); err != nil {
-		return fmt.Errorf("invalid target URL: %w", err)
+		return fmt.Errorf("invalid destination URL: %w", err)
 	}
 	if m := strings.ToUpper(cfgString(cfg, "method")); m != "" && m != http.MethodGet && m != http.MethodPost && m != http.MethodPut && m != http.MethodPatch {
 		return fmt.Errorf("unsupported method %s (allowed: GET/POST/PUT/PATCH)", m)
@@ -186,7 +186,7 @@ var webhookTemplateFuncs = template.FuncMap{
 	//
 	// This function is not a nice-to-have but a necessity: without it users can
 	// only write {{.Title}} for direct interpolation, and a single quote or
-	// newline in a vulnerability title makes the whole request body invalid
+	// newline in a weakness title makes the whole request body invalid
 	// JSON — the receiver rejects it, and the error points at "JSON parse
 	// failure" with no hint that a quote in the title caused it.
 	"json": func(v any) (string, error) {

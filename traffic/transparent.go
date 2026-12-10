@@ -65,9 +65,9 @@ type TransparentTCPConfig struct {
 	DialTimeout time.Duration
 	// PaceTimeout bounds waiting on the egress governor before refusing (default 30s).
 	PaceTimeout time.Duration
-	// DialContext dials the recovered original destination. In production the
+	// DialContext dials the recovered original target. In production the
 	// server wires intercept.Interceptor.DialSOCKS5 so asset block rules and
-	// target pinning are enforced before any socket is opened.
+	// destination pinning are enforced before any socket is opened.
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 	// BaseContext optionally supplies a parent context for outbound dials.
 	BaseContext func() context.Context

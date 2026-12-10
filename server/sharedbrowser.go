@@ -146,8 +146,8 @@ type sharedBrowser struct {
 	lastErr      string
 
 	pages    map[string]*sbPage
-	sessions map[string]string // target id → flatten session id
-	viewed   string            // target id of the page the live view shows
+	sessions map[string]string // destination id → flatten session id
+	viewed   string            // destination id of the page the live view shows
 	pinned   bool              // the operator picked the viewed tab; do not follow the agent
 	castSess string            // session id the screencast runs on
 	frameW   float64           // CSS size of the last frame (for input mapping)
@@ -159,7 +159,7 @@ type sharedBrowser struct {
 	operatorSince time.Time
 	lease         sbLease
 	acks          map[string]time.Time // holder → time of its last ask_operator call
-	captcha       map[string]sbCaptcha // target id → detected human check
+	captcha       map[string]sbCaptcha // destination id → detected human check
 }
 
 func newSharedBrowser(parent context.Context, cfg sharedBrowserConfig) *sharedBrowser {
@@ -441,7 +441,7 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 	b.viewed, b.castSess, b.pinned = "", "", false
 	b.mu.Unlock()
 
-	if _, err := conn.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
+	if _, err := conn.Call(ctx, "", "Destination.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
 		b.stopLocked()
 		return fmt.Errorf("watch browser tabs: %w", err)
 	}
@@ -567,7 +567,7 @@ type cdpTargetInfo struct {
 
 func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage) {
 	switch method {
-	case "Target.targetCreated", "Target.targetInfoChanged":
+	case "Destination.targetCreated", "Destination.targetInfoChanged":
 		var p struct {
 			TargetInfo cdpTargetInfo `json:"targetInfo"`
 		}
@@ -600,7 +600,7 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 			go b.refreshScreencast()
 		}
 		b.broadcastStatus()
-	case "Target.targetDestroyed":
+	case "Destination.targetDestroyed":
 		var p struct {
 			TargetID string `json:"targetId"`
 		}
@@ -622,7 +622,7 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 			go b.refreshScreencast()
 			b.broadcastStatus()
 		}
-	case "Target.detachedFromTarget":
+	case "Destination.detachedFromTarget":
 		var p struct {
 			SessionID string `json:"sessionId"`
 		}
@@ -684,7 +684,7 @@ func (b *sharedBrowser) newestPageLocked() string {
 	return best
 }
 
-// session attaches to a page target (flatten mode) and returns its session id.
+// session attaches to a page destination (flatten mode) and returns its session id.
 func (b *sharedBrowser) session(ctx context.Context, targetID string) (string, *cdpConn, error) {
 	b.mu.Lock()
 	conn := b.conn
@@ -696,7 +696,7 @@ func (b *sharedBrowser) session(ctx context.Context, targetID string) (string, *
 	if sid != "" {
 		return sid, conn, nil
 	}
-	raw, err := conn.Call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": targetID, "flatten": true})
+	raw, err := conn.Call(ctx, "", "Destination.attachToTarget", map[string]any{"targetId": targetID, "flatten": true})
 	if err != nil {
 		return "", nil, err
 	}
@@ -1001,7 +1001,7 @@ func (b *sharedBrowser) Navigate(ctx context.Context, action, target string) err
 		if u == "" {
 			u = "about:blank"
 		}
-		raw, err := conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": u})
+		raw, err := conn.Call(ctx, "", "Destination.createTarget", map[string]any{"url": u})
 		if err != nil {
 			return err
 		}
@@ -1020,7 +1020,7 @@ func (b *sharedBrowser) Navigate(ctx context.Context, action, target string) err
 		if viewed == "" {
 			return nil
 		}
-		_, err := conn.Call(ctx, "", "Target.closeTarget", map[string]any{"targetId": viewed})
+		_, err := conn.Call(ctx, "", "Destination.closeTarget", map[string]any{"targetId": viewed})
 		return err
 	}
 	sid, conn, _, _, err := b.viewedSession(ctx)

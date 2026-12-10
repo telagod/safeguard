@@ -10,7 +10,7 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// argvMaxNestedPayloads bounds how deeply nested shell/eval/env -S payloads
+// argvMaxNestedPayloads bounds how deeply nested shell/eval/env -S bodies
 // (for example, bash -c "bash -c ...") are re-parsed and walked. A payload
 // past this depth counts as a possible match.
 const argvMaxNestedPayloads = 3
@@ -108,7 +108,7 @@ func parseBashCommand(input []byte) (*syntax.File, string, bool) {
 // command executed within a Bash tool call. It parses the entire Bash line,
 // walks every *syntax.CallExpr in the AST, strips known wrapper programs, and
 // recurses into eval, shell -c, su -c, env -S, flock -c, and parallel
-// command-string payloads, trap actions, alias values, and into the literal
+// command-string bodies, trap actions, alias values, and into the literal
 // text a shell reads from a here-string, here-document, process substitution,
 // pipe or --rcfile, up to argvMaxNestedPayloads deep.
 //
@@ -320,7 +320,7 @@ func feedMatches(w *argvWalk, feed *argvFeed, depth int) bool {
 }
 
 // callMatchesArgv checks a single call's argv against rule, stripping known
-// wrappers repeatedly and recursing into nested Bash payloads up to
+// wrappers repeatedly and recursing into nested Bash bodies up to
 // argvMaxNestedPayloads deep. A program word built at run time counts as a
 // possible match unless its last path component is fixed (see programBase).
 func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
@@ -1120,7 +1120,7 @@ func producerFeed(s *syntax.Stmt) *argvFeed {
 // unexpanded placeholder ($__opaque), so it never shifts a later literal word
 // into command position, and opaque is true: eval parses its value again
 // when it runs, so it may hold any command.
-func evalPayload(args []callWord) (payload string, opaque bool) {
+func evalPayload(args []callWord) (body string, opaque bool) {
 	if len(args) > 0 && args[0].Literal && args[0].Value == "--" {
 		args = args[1:]
 	}
@@ -1582,7 +1582,7 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 // parallelMatchesArgv strips parallel's leading options, stops before GNU
 // parallel's input separators (:::, :::+, ::::, ::::+), and matches the
 // wrapped command (including single-string shell commands like
-// "parallel 'nmap -p 80 {}' ::: target").
+// "parallel 'nmap -p 80 {}' ::: destination").
 //
 // When no command precedes ":::", GNU parallel executes each argument after
 // ":::" as a command line, so each literal argument up to the next separator

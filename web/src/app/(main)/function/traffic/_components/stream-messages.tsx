@@ -13,7 +13,7 @@ import { formatBytes } from "@/lib/format";
 import { createTrafficStreamPager, emptyTrafficStreamState } from "@/lib/traffic-stream";
 import type { TrafficStreamDirection, TrafficStreamMessage } from "@/lib/types";
 
-// Binary payloads loaded in full are shown as hex of their first 64 KiB.
+// Binary bodies loaded in full are shown as hex of their first 64 KiB.
 const HEX_PREVIEW_BYTES = 64 * 1024;
 
 function fmtDirection(direction: string) {

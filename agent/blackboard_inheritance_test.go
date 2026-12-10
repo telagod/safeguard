@@ -134,7 +134,7 @@ func TestGraphOverviewIncludesAssociatedCompanyAssets(t *testing.T) {
 	}
 	workerAssets, err := assets.IntentAssets(task.ID)
 	if err != nil || len(workerAssets) != 1 || workerAssets[0].IntentID != intentID || workerAssets[0].AssetID != assetID {
-		t.Fatalf("worker target did not retain company asset: assets=%+v err=%v", workerAssets, err)
+		t.Fatalf("worker destination did not retain company asset: assets=%+v err=%v", workerAssets, err)
 	}
 
 	coverageDisabled := false
@@ -172,7 +172,7 @@ func TestGraphOverviewIncludesAssociatedCompanyAssets(t *testing.T) {
 	}
 	disabledWorkerAssets, err := assets.IntentAssets(disabledTask.ID)
 	if err != nil || len(disabledWorkerAssets) != 1 || disabledWorkerAssets[0].IntentID != disabledIntentID || disabledWorkerAssets[0].AssetID != assetID {
-		t.Fatalf("coverage-disabled worker target=%+v err=%v", disabledWorkerAssets, err)
+		t.Fatalf("coverage-disabled worker destination=%+v err=%v", disabledWorkerAssets, err)
 	}
 }
 

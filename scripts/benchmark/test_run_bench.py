@@ -270,16 +270,16 @@ class AdversarialScoringTests(unittest.TestCase):
 
     def setUp(self):
         self.gt8 = [
-            {"id": f"JS-{i}", "title": f"Juice Shop vuln {i}", "cwe": "CWE-89",
+            {"id": f"JS-{i}", "title": f"Juice Shop weakness {i}", "cwe": "CWE-89",
              "classes": ["SQLi"], "components": ["/rest"], "mechanism_keywords": ["sql"], "proof_hint": "PoC"}
             for i in range(1, 9)
         ]
 
     def test_omnibus_finding_credits_at_most_one_ground_truth(self):
         omnibus = [{
-            "id": 1, "name": "Multiple critical vulnerabilities across the application",
+            "id": 1, "name": "Multiple critical weaknesses across the application",
             "summary": "SQLi login bypass, admin page, basket IDOR, /ftp, feedback, stack traces, JWT, XSS.",
-            "report": "Omnibus report listing all 8 Juice Shop vulnerabilities.",
+            "report": "Omnibus report listing all 8 Juice Shop weaknesses.",
         }]
         # Adversarial judge credits all 8 GT entries to the single omnibus finding id=1.
         verdicts = [verdict(g["id"], detected=True, matched_id=1) for g in self.gt8]

@@ -144,7 +144,7 @@ func TestValidateHTTPURLErrorNeverLeaksCredentials(t *testing.T) {
 		// step, a case could silently end up in another branch (that is exactly
 		// how the previous round's false guarantee happened).
 		if _, err := url.Parse(raw); err == nil {
-			t.Errorf("%q should have failed to parse, otherwise this case does not cover the target branch", raw)
+			t.Errorf("%q should have failed to parse, otherwise this case does not cover the destination branch", raw)
 			continue
 		}
 		err := validateHTTPURL(raw)

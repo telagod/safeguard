@@ -12,7 +12,7 @@ import (
 
 // Matrix test for the review on ac3bcc2: WithSandboxIdentity and dialTarget
 // must canonicalize a sandboxed hostname exactly as normalizeHost(host, true)
-// does, the same way a target or an asset rule is canonicalized, or a
+// does, the same way a destination or an asset rule is canonicalized, or a
 // whitespace-padded, differently-cased, non-dotted-decimal, or
 // double-trailing-dot spelling of a name silently stops matching the pins,
 // grants, and block rules written for it.
@@ -31,10 +31,10 @@ func idHost(t *testing.T, host string, ip netip.Addr, addr string) (gotHost stri
 }
 
 // Every form the review called out, canonicalized the same way normalizeHost
-// canonicalizes a target or db.CanonicalInterceptDomain canonicalizes a rule.
+// canonicalizes a destination or db.CanonicalInterceptDomain canonicalizes a rule.
 // A host that normalizes to an IP or CIDR literal is dropped instead of being
 // promoted to a domain identity (sandbox/policy.go and the operator's own
-// literal-IP targets already cover that address; promoting it here would stop
+// literal-IP endpoints already cover that address; promoting it here would stop
 // it from ever matching an IP- or CIDR-scoped pin, exemption, or grant).
 func TestSandboxIdentityCanonicalizesHostForms(t *testing.T) {
 	const ipStr = "203.0.113.9"

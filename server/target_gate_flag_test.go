@@ -20,7 +20,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 )
 
-// Target-gate opt-in flag, pins and decisions over the real mux and the real
+// Destination-gate opt-in flag, pins and decisions over the real mux and the real
 // auth. The server context is already cancelled, so a task created through
 // these tests never starts an engine.
 
@@ -101,16 +101,16 @@ func taskRef(t *testing.T, task *Task) db.TargetScopeRef {
 	return db.TargetScopeRef{TaskID: id}
 }
 
-// openTargetRow opens a target approval request showing ips.
+// openTargetRow opens a destination approval request showing ips.
 func openTargetRow(t *testing.T, pg *db.DB, scope db.TargetScopeRef, host string, ips ...string) int64 {
 	t.Helper()
 	id, created, err := pg.FindOrCreateTargetRequest(db.TargetRequest{
-		Scope: scope, Host: host, Port: 443, AgentName: "worker", ToolName: "WebFetch", Reason: "target " + host + " is not approved",
+		Scope: scope, Host: host, Port: 443, AgentName: "worker", ToolName: "WebFetch", Reason: "destination " + host + " is not approved",
 		Audit: &db.InterceptAudit{Correlation: "unavailable", InitialAction: "ask", ExecutionStatus: "not_started",
 			Targets: []db.InterceptTarget{{Host: host, Port: 443, ResolvedIPs: ips, Resolver: "system", ResolvedAt: time.Now().UTC(), Outcome: "requested"}}},
 	})
 	if err != nil || !created {
-		t.Fatalf("open target request: id=%d created=%v err=%v", id, created, err)
+		t.Fatalf("open destination request: id=%d created=%v err=%v", id, created, err)
 	}
 	return id
 }
@@ -221,7 +221,7 @@ func TestTaskTargetGateSwitchOffClosesOpenRequests(t *testing.T) {
 	}
 }
 
-const gateTestGoal = "Probe the lab target at http://127.0.0.1:9/v1 for unauthenticated data exposure; record one record as evidence and stop."
+const gateTestGoal = "Probe the lab destination at http://127.0.0.1:9/v1 for unauthenticated data exposure; record one record as evidence and stop."
 
 // The flag is set on the existing create path. Omitted means off, and a task
 // loaded from the database keeps what was stored.
@@ -572,8 +572,8 @@ func TestConversationTargetGateOverHTTP(t *testing.T) {
 	}
 }
 
-// The decide endpoint keeps its request and response shape. On a target row
-// "allowed" pins the displayed addresses. Every human decision, on a target row
+// The decide endpoint keeps its request and response shape. On a destination row
+// "allowed" pins the displayed addresses. Every human decision, on a destination row
 // or on a classic ask, records the subject of the session token and the remote
 // address; decided_by stays the actor class.
 func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
@@ -590,7 +590,7 @@ func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
 
 	target := openTargetRow(t, pg, scope, "app.example.com", "203.0.113.7")
 	if code := decide(target, "allowed"); code != 200 {
-		t.Fatalf("decide target row: %d", code)
+		t.Fatalf("decide destination row: %d", code)
 	}
 	pins, err := pg.ListTargetPins(scope)
 	if err != nil || len(pins) != 1 || pins[0].DecidedBy != "SAFEGUARD" || pins[0].DecidedFrom != "192.0.2.1" ||
@@ -599,7 +599,7 @@ func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
 	}
 	row, err := pg.GetInterceptDetail(target)
 	if err != nil || row == nil || row.Status != "allowed" || row.DecidedBy != "human" || row.Audit.Approver != "SAFEGUARD" || row.Audit.ApproverAddr != "192.0.2.1" {
-		t.Fatalf("target row = %+v, %v", row, err)
+		t.Fatalf("destination row = %+v, %v", row, err)
 	}
 	if code := decide(target, "denied"); code != 409 {
 		t.Fatalf("second decision: %d, want 409", code)
@@ -607,7 +607,7 @@ func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
 
 	denied := openTargetRow(t, pg, scope, "other.example.com", "203.0.113.8")
 	if code := decide(denied, "denied"); code != 200 {
-		t.Fatalf("deny target row: %d", code)
+		t.Fatalf("deny destination row: %d", code)
 	}
 	if pins, err := pg.ListTargetPins(scope); err != nil || len(pins) != 1 {
 		t.Fatalf("pins after a denial = %+v, %v; want still one", pins, err)
@@ -630,10 +630,10 @@ func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
 		t.Fatalf("pins after a classic approval = %+v, %v; want still one", pins, err)
 	}
 
-	// Target rows are listed under their own decision source.
-	code, list := g.do(t, "GET", "/api/intercept/task/"+task.ID+"?decision_source=target&page=1&size=50", "")
+	// Destination rows are listed under their own decision source.
+	code, list := g.do(t, "GET", "/api/intercept/task/"+task.ID+"?decision_source=destination&page=1&size=50", "")
 	if items, _ := list["items"].([]any); code != 200 || len(items) != 2 {
-		t.Fatalf("decision_source=target: %d %v, want the two target rows", code, list)
+		t.Fatalf("decision_source=target: %d %v, want the two destination rows", code, list)
 	}
 	if code, _ := g.do(t, "GET", "/api/intercept/history?decision_source=nonsense&page=1", ""); code != 400 {
 		t.Fatalf("unknown decision_source: %d, want 400", code)
@@ -700,7 +700,7 @@ func TestTargetPinRoutes(t *testing.T) {
 		{"/api/tasks/" + task.ID, taskPin, "app.example.com"},
 		{"/api/conversations/" + strconv.FormatInt(conv.ID, 10), convPin, "chat.example.com"},
 	} {
-		pins := listed(tc.base + "/target-pins")
+		pins := listed(tc.base + "/destination-pins")
 		if len(pins) != 1 {
 			t.Fatalf("%s: %d pins, want 1", tc.base, len(pins))
 		}
@@ -708,7 +708,7 @@ func TestTargetPinRoutes(t *testing.T) {
 		if got["id"] != float64(tc.id) || got["host"] != tc.host || got["status"] != "active" || got["decided_by"] != "SAFEGUARD" || got["name_only_effective"] != false {
 			t.Fatalf("%s: listed pin = %v", tc.base, got)
 		}
-		revoke := fmt.Sprintf("%s/target-pins/%d/revoke", tc.base, tc.id)
+		revoke := fmt.Sprintf("%s/destination-pins/%d/revoke", tc.base, tc.id)
 		code, body := g.do(t, "POST", revoke, "")
 		if code != 200 || body["status"] != "revoked" || body["revoked_reason"] != "operator" {
 			t.Fatalf("POST %s: %d %v", revoke, code, body)
@@ -718,23 +718,23 @@ func TestTargetPinRoutes(t *testing.T) {
 		if code, body := g.do(t, "POST", revoke, ""); code != 200 || body["status"] != "revoked" || body["revoked_at"] != at {
 			t.Fatalf("second POST %s: %d %v", revoke, code, body)
 		}
-		if pins := listed(tc.base + "/target-pins"); len(pins) != 1 || pins[0].(map[string]any)["status"] != "revoked" {
+		if pins := listed(tc.base + "/destination-pins"); len(pins) != 1 || pins[0].(map[string]any)["status"] != "revoked" {
 			t.Fatalf("%s after the revoke: %v, want the pin kept as revoked", tc.base, pins)
 		}
 		// A pin of another scope is not reachable through this one.
-		if code, _ := g.do(t, "POST", fmt.Sprintf("%s/target-pins/%d/revoke", tc.base, otherPin), ""); code != 404 {
+		if code, _ := g.do(t, "POST", fmt.Sprintf("%s/destination-pins/%d/revoke", tc.base, otherPin), ""); code != 404 {
 			t.Fatalf("revoke of a foreign pin through %s: %d, want 404", tc.base, code)
 		}
 	}
 	if active, err := pg.ActiveTargetPins(taskRef(t, other), "app.example.com", 443); err != nil || len(active) != 1 {
 		t.Fatalf("the pin of the other task = %+v, %v; want still active", active, err)
 	}
-	for _, path := range []string{"/api/tasks/999999999/target-pins", "/api/conversations/999999999/target-pins"} {
+	for _, path := range []string{"/api/tasks/999999999/destination-pins", "/api/conversations/999999999/destination-pins"} {
 		if code, _ := g.do(t, "GET", path, ""); code != 404 {
 			t.Fatalf("GET %s: %d, want 404", path, code)
 		}
 	}
-	if code, _ := g.do(t, "POST", "/api/tasks/"+task.ID+"/target-pins/notanumber/revoke", ""); code != 400 {
+	if code, _ := g.do(t, "POST", "/api/tasks/"+task.ID+"/destination-pins/notanumber/revoke", ""); code != 400 {
 		t.Fatalf("revoke with a bad pin id: %d, want 400", code)
 	}
 }

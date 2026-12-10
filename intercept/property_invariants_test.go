@@ -110,7 +110,7 @@ func TestPropertyNormalizeTargetInvariants(t *testing.T) {
 			if !ok || got.Kind != TargetIP || got.Host != want || got.Port != port {
 				t.Fatalf("NormalizeTarget(%q) = (%+v, %v), want {ip %s %d}", f, got, ok, want, port)
 			}
-			// Idempotence: normalizing canonical string reproduces the exact same Target.
+			// Idempotence: normalizing canonical string reproduces the exact same Destination.
 			got2, ok2 := NormalizeTarget(got.String())
 			if !ok2 || got2 != got {
 				t.Fatalf("NormalizeTarget not idempotent on %q: first=%+v second=(%+v,%v)", f, got, got2, ok2)
@@ -121,7 +121,7 @@ func TestPropertyNormalizeTargetInvariants(t *testing.T) {
 
 // Property 3: Historical bug #984 (fc94b108, 52d1b3af, 3559d0c8):
 // shell-expansion, /dev/tcp, IP:port, and CIDR shapes ALWAYS extract as targets,
-// while plain User-Agent/version shapes NEVER extract as bare IPv4 targets.
+// while plain User-Agent/version shapes NEVER extract as bare IPv4 endpoints.
 func TestPropertyVersionSkipVsRealTargets(t *testing.T) {
 	rng := rand.New(rand.NewPCG(984, 984))
 	uaNames := []string{"Chrome", "Edg", "Firefox", "Go-http-client", "app", "Safari"}
@@ -169,7 +169,7 @@ func TestPropertyVersionSkipVsRealTargets(t *testing.T) {
 		for _, cmd := range mustSkip {
 			raw, _ := json.Marshal(map[string]string{"command": cmd})
 			if ts := ExtractTargets("Bash", raw); len(ts) != 0 {
-				t.Fatalf("#984 property violated: version token %q extracted targets %+v", cmd, ts)
+				t.Fatalf("#984 property violated: version token %q extracted endpoints %+v", cmd, ts)
 			}
 		}
 	}

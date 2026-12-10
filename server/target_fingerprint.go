@@ -258,7 +258,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		}
 	}
 	if canonicalHost != "" {
-		warnings = append(warnings, fmt.Sprintf("page references canonical/alternate host %s (task target host is %s) — verify vhost alignment", canonicalHost, rootHost))
+		warnings = append(warnings, fmt.Sprintf("page references canonical/alternate host %s (task destination host is %s) — verify vhost alignment", canonicalHost, rootHost))
 	}
 
 	fp := &TargetFingerprint{
@@ -281,7 +281,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		probeDesc = fmt.Sprintf("probes=/login:%d /signup:%d /app:%d /docs:%d",
 			probePaths["/login"], probePaths["/signup"], probePaths["/app"], probePaths["/docs"])
 	}
-	summary := fmt.Sprintf("Target fingerprint %s: HTTP %d (%s), title=%q, server=%q, %s",
+	summary := fmt.Sprintf("Destination fingerprint %s: HTTP %d (%s), title=%q, server=%q, %s",
 		sanitizedURL, fp.Status, fp.ContentType, fp.Title, fp.Server, probeDesc)
 	if len(warnings) > 0 {
 		summary += "; WARNING: " + strings.Join(warnings, " | ")
@@ -308,7 +308,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 			Worker:  "system",
 			Kind:    "text",
 			IsError: false,
-			Summary: "Target fingerprint warning: " + strings.Join(warnings, "; "),
+			Summary: "Destination fingerprint warning: " + strings.Join(warnings, "; "),
 			Detail:  string(evBytes),
 		})
 	}
@@ -316,7 +316,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 }
 
 // fingerprintTransport is the transport of the fingerprint client. It never
-// reads the *_PROXY environment: a proxy would be dialled instead of the target
+// reads the *_PROXY environment: a proxy would be dialled instead of the destination
 // and would resolve the name itself. It connects through the target gate's
 // pinned dialer: in a gated scope every connection (the goal URL, a redirect
 // hop, a probe path) resolves the name again at the dial and goes only to the

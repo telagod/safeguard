@@ -29,7 +29,7 @@ func jsonResult(v any) (actool.Result, error) {
 
 // This file implements the P2 "cross-task orchestration tool set" (docs/benchmark-orchestration §2 P2). These are host tools — they need
 // access to the Manager (any task's Store), the Engine (pause), and the task-creation flow, so they live in the server layer.
-// Read tools redirect "the existing per-task tools" to run against the target task's store (build a temporary ToolSet
+// Read tools redirect "the existing per-task tools" to run against the destination task's store (build a temporary ToolSet
 // and Call its corresponding tool), reusing exactly the same logic; control tools (spawn/pause) call Manager/Engine directly.
 // Like the traffic tools, they are seeded into the tools table and bound per agent (visible only to agents they are bound to).
 
@@ -247,7 +247,7 @@ func (s *Server) toolListTasks() actool.CoreTool {
 // orchestration agent can pick one for spawn_task's llm_profile. Never leaks keys.
 func (s *Server) toolListLLMProfiles() actool.CoreTool {
 	return roTool("list_llm_profiles",
-		"List the available LLM profiles: id, name, model, format, and whether one is the currently active profile. Use the id for spawn_task's llm_profile_id parameter to give a subtask its own LLM (e.g. a cheap model for recon, a strong model for exploitation). Never includes API keys.",
+		"List the available LLM profiles: id, name, model, format, and whether one is the currently active profile. Use the id for spawn_task's llm_profile_id parameter to give a subtask its own LLM (e.g. a cheap model for enumeration, a strong model for probing). Never includes API keys.",
 		objSchema(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			profs, err := s.m.pg.ListProfiles()
@@ -276,7 +276,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"llm_profile_id":         map[string]any{"type": "integer", "description": "optional: the LLM profile id this subtask's planner/worker uses (see list_llm_profiles); empty inherits the parent task, then falls back to the global active profile"},
 			"timeout_seconds":        map[string]any{"type": "integer", "description": "optional: task-level timeout (seconds). When it fires, a graceful wrap-up runs and the task enters the timeout terminal state; empty or 0 = no time limit"},
 			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "optional: planner heartbeat interval (seconds). When this much time has passed since the last planning round ended/the task started with no trigger in between → run one planning round (deadlock backstop + wakes the planner to supervise in-flight workers). Empty or 0 = default 600 (10min);"},
-			"seed_first_intent":      map[string]any{"type": "boolean", "description": "optional: pass true to issue one seed intent at creation (content = description + goal) so a worker starts immediately without waiting for the first planner round (Auto should pass true when dispatching a user target/objective); default false (the standard plan-then-execute flow)."},
+			"seed_first_intent":      map[string]any{"type": "boolean", "description": "optional: pass true to issue one seed intent at creation (content = description + goal) so a worker starts immediately without waiting for the first planner round (Auto should pass true when dispatching a user destination/objective); default false (the standard plan-then-execute flow)."},
 		}, "description", "goal"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -422,7 +422,7 @@ func (s *Server) toolGetTaskGraph() actool.CoreTool {
 }
 
 func (s *Server) toolListTaskFindings() actool.CoreTool {
-	return roTool("list_task_findings", "Read the confirmed vulnerabilities of the given task (with flags/PoCs; each carries id/task_id/intent_id/vulnclass/severity/summary/status), selecting the task via task_id.",
+	return roTool("list_task_findings", "Read the confirmed weaknesses of the given task (with flags/PoCs; each carries id/task_id/intent_id/vulnclass/severity/summary/status), selecting the task via task_id.",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			return s.delegateToTask(ctx, in, (*agent.ToolSet).ListFindingsTool)
@@ -475,7 +475,7 @@ func (s *Server) toolSearchWorkerTraces() actool.CoreTool {
 
 func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 	return roTool("get_task_node_detail",
-		"Read the full content of one exploration-graph node in the given task (finding/fact/intent/goal: summary + details/evidence/PoC). id is the exploration node id (e.g. as returned by report_finding, or the id in list_task_findings). Use it to fetch a vulnerability's full evidence before writing its report.",
+		"Read the full content of one exploration-graph node in the given task (finding/fact/intent/goal: summary + details/evidence/PoC). id is the exploration node id (e.g. as returned by report_finding, or the id in list_task_findings). Use it to fetch a weakness's full evidence before writing its report.",
 		objSchema(map[string]any{
 			"task_id": strParam("task id"),
 			"id":      map[string]any{"type": "integer", "description": "exploration-graph node id (not an asset id)"},
@@ -493,12 +493,12 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 // caller task fails closed.
 func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 	return wrTool("update_finding_report",
-		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations.",
+		"Write/update the [detailed report] of a registered weakness (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: weakness overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations.",
 		objSchema(map[string]any{
-			"finding_id":       map[string]any{"type": "integer", "description": "target vulnerability id (the id returned by report_finding)"},
+			"finding_id":       map[string]any{"type": "integer", "description": "destination weakness id (the id returned by report_finding)"},
 			"report":           strParam("full report text, Markdown format"),
 			"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
-			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
+			"poe_level":        map[string]any{"type": "integer", "description": "proof level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
 			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
 		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -521,7 +521,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if poe < 0 || poe > 4 {
 				return actool.Errorf(fmt.Sprintf("invalid poe_level %d (want 0-4)", poe)), nil
 			}
-			notFound := actool.Errorf(fmt.Sprintf("no vulnerability record found for finding_id=%d (register it with report_finding first)", nodeID))
+			notFound := actool.Errorf(fmt.Sprintf("no weakness record found for finding_id=%d (register it with report_finding first)", nodeID))
 			findingID, err := s.m.pg.FindingIDByNodeID(nodeID)
 			if errors.Is(err, sql.ErrNoRows) {
 				return notFound, nil
@@ -616,7 +616,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedCompanyScopeRebind()
 	s.seedWorkerReadToolsUnbind()  // list_facts/list_companies/list_worker_traces unbound from worker's defaults (one-time)
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
-	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
+	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + assessment (one-time, #3)
 	s.healListTaskCredentialsSchema()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
@@ -635,9 +635,9 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedFactSourceSchema()          // source enum on record_fact, added once per DB
 	s.refreshRecordFactContract()     // record_fact publishes the current contract texts (one-time per flag)
 	s.seedTaskScopeDescription()      // add_task_scope: "coverage scope, not enforced" replaces the authorization-boundary text
-	// Note: pentest's default tool bindings need no migration — BuiltinToolSeeds already seeds
+	// Note: assessment's default tool bindings need no migration — BuiltinToolSeeds already seeds
 	// list_assets/insert_assets/report_finding/list_findings/list_companies together with
-	// pentest at fresh initialization (no old DBs exist in this project, so no migration).
+	// assessment at fresh initialization (no old DBs exist in this project, so no migration).
 }
 
 // seedFactSourceSchema adds the source property (closed enum) to the record_fact
@@ -924,17 +924,17 @@ func (s *Server) reseedWorkerPrompt() {
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.
 // That tool is read-only and "does not depend on the capture switch": manually bound evidence is readable whether auto-binding is on or off. If this said
 // "read only when auto-binding is enabled", with the default-off config the reporter would not pass evidence_version,
-// SetFindingReportVersionByNodeID would then write -1 with legacy semantics, and the vulnerability details and Markdown export
+// SetFindingReportVersionByNodeID would then write -1 with legacy semantics, and the weakness details and Markdown export
 // would be stuck on "evidence changed, report needs updating" forever, with no UI entry able to clear it.
-const reporterToolCallMessage = "A vulnerability was just registered via report_finding. Read finding_id (the standalone vulnerability record ID) and finding_node_id (the exploration node ID) from the returned JSON, " +
+const reporterToolCallMessage = "A weakness was just registered via report_finding. Read finding_id (the standalone weakness record ID) and finding_node_id (the exploration node ID) from the returned JSON, " +
 	"then read the current evidence list and its version with get_finding_traffic(finding_id) first (an empty list is normal — write the report as usual); " +
-	"if your run instructions enable auto-binding, verify and associate this vulnerability's traffic before reading. Use finding_node_id for node details." +
+	"if your run instructions enable auto-binding, verify and associate this weakness's traffic before reading. Use finding_node_id for node details." +
 	"Finally call update_finding_report(finding_id=finding_node_id, report, evidence_version=the version actually read) to save; " +
 	"evidence_version must be passed, or the report will be permanently marked as needing an update. Do not mix up the two kinds of id."
 
 // Legacy trigger message (0.3.8 and earlier). Only records still matching it verbatim are migrated/overwritten; user-modified ones stay as-is.
-const reporterToolCallMessageV1 = "A vulnerability was just registered via report_finding. Take finding_id out of the trigger context" +
-	" (the number in the tool's returned \"finding recorded: <id>\") and the task id, write that vulnerability's detailed report per your duties," +
+const reporterToolCallMessageV1 = "A weakness was just registered via report_finding. Take finding_id out of the trigger context" +
+	" (the number in the tool's returned \"finding recorded: <id>\") and the task id, write that weakness's detailed report per your duties," +
 	" and finally call update_finding_report(finding_id, report) to save it."
 
 // upgradeReporterTriggerMessage refreshes reporter trigger messages that still carry the default copy in old DBs to the new version.
@@ -967,7 +967,7 @@ func (s *Server) upgradeReporterTriggerMessage() {
 
 // seedReporterAgent presets a "report writer" custom agent (builtin=false, editable/deletable in the UI):
 // it binds update_finding_report + the task-query tools and carries a trigger that fires "whenever report_finding is called"
-// — every registered vulnerability wakes it to write the detailed report. One-time (settings flag guard): once the user deletes it, it is never recreated.
+// — every registered weakness wakes it to write the detailed report. One-time (settings flag guard): once the user deletes it, it is never recreated.
 // Dependency: the orchestration tools were seeded via SeedTool just above this function, so the binding can attach.
 func (s *Server) seedReporterAgent() {
 	const flag = "reporter_agent_seed_v1"
@@ -980,7 +980,7 @@ func (s *Server) seedReporterAgent() {
 		return // key already taken (user created it) — do not overwrite
 	}
 	a, err := s.m.pg.CreateAgent("reporter", "Report writer",
-		"Detailed vulnerability report writing: triggers automatically when a vulnerability is found, fetches evidence and execution traces, then writes a Markdown report and writes it back.")
+		"Detailed weakness report writing: triggers automatically when a weakness is found, fetches evidence and execution traces, then writes a Markdown report and writes it back.")
 	if err != nil {
 		log.Printf("[reporter] failed to create agent: %v", err)
 		return
@@ -988,7 +988,7 @@ func (s *Server) seedReporterAgent() {
 	if err := s.m.pg.SeedPromptIfEmpty(a.ID, agent.ReporterDefaultPrompt); err != nil {
 		log.Printf("[reporter] seed prompt failed: %v", err)
 	}
-	// Trigger run policy: parallel + none — one report per vulnerability, several findings concurrently each writing its own.
+	// Trigger run policy: parallel + none — one report per weakness, several findings concurrently each writing its own.
 	// merge must be none: otherwise (default all) a wave of findings merges into one run and parallelism is pointless.
 	// maxParallel=5: at most 5 report sessions at once, avoiding a burst of too many LLM calls.
 	if err := s.m.pg.SetAgentTriggerBehavior("reporter", "parallel", "none", 5); err != nil {
@@ -1048,7 +1048,7 @@ func (s *Server) seedPlannerDefaultBindings() {
 
 // seedPlannerListAssetsBinding adds "planner" to list_assets's binding ONCE
 // (guarded by a settings flag), so existing DBs — whose list_assets row was seeded
-// as auto/pentest-only — also let the planner query the asset store by DSL. Fresh
+// as auto/assessment-only — also let the planner query the asset store by DSL. Fresh
 // DBs already get it via PlannerTools(); this only backfills without overriding a
 // user unbind.
 func (s *Server) seedPlannerListAssetsBinding() {
@@ -1120,8 +1120,8 @@ func (s *Server) seedWorkerReadToolsUnbind() {
 // Fresh DBs already have them via WorkerTools() and this is a harmless no-op there.
 // One-shot + flag-guarded so a user who later deliberately unbinds them isn't overridden.
 // seedTaskCredentialBindings binds the task-credential tools onto worker and
-// pentest ONCE (guarded by a settings flag), so existing DBs seeded before #3
-// still get them — fresh DBs already have them via WorkerTools()/the pentest
+// assessment ONCE (guarded by a settings flag), so existing DBs seeded before #3
+// still get them — fresh DBs already have them via WorkerTools()/the assessment
 // catalog seed. A user who deliberately unbinds them is not overridden.
 func (s *Server) seedTaskCredentialBindings() {
 	const flag = "task_credential_bindings_v1"

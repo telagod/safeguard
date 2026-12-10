@@ -15,7 +15,7 @@ const prefixedNodeCols = `n.id, n.kind, n.payload, n.priority, n.state, ` +
 // at least one of assetIDs.
 //
 // ListByKindWithSources covers the task's own findings plus its directly related
-// tasks (task_relations). Two tasks run independently against the same target are
+// tasks (task_relations). Two tasks run independently against the same destination are
 // NOT related, so a defect registered in one and re-registered in the other is
 // invisible to a dedup check built only on that pool — measured live: three such
 // duplicates across two tasks, all answered "distinct" because the question never

@@ -91,15 +91,15 @@ applies to any runtime dependency downloads initiated inside the worker.
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/safeguard-nmap](../cmd/safeguard-nmap), installed as `/usr/local/bin/nmap`). The
 worker has no default route and stock nmap ignores `ALL_PROXY`, so
-`/usr/bin/nmap` reports every port of an approved target `filtered
+`/usr/bin/nmap` reports every port of an approved destination `filtered
 (net-unreach)`. The shim makes one SOCKS5 CONNECT through the task proxy per
-target and port, so the proxy's scope, never-list and audit log decide every
+destination and port, so the proxy's scope, never-list and audit log decide every
 connection. A port is `open` only when the proxy made the connection. Every
 other port is `inconclusive`, because the proxy refuses an out-of-scope or
 denylisted address, a closed port, a filtered port and an unreachable host
 alike; a scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
 -6 -p -oN -oX --open --reason -v -d -T --max-rate --max-retries
---unprivileged` and single IP address or host name targets, refuses raw SYN,
+--unprivileged` and single IP address or host name endpoints, refuses raw SYN,
 UDP, ICMP and other raw-packet modes, and is bounded to 1024 connections per
 run, 16 in flight (1 at `-T0` to `-T2`), 10 seconds per connection and 5
 minutes per run. Version detection (`-sV`), default scripts (`-sC`) and other
@@ -107,9 +107,9 @@ script options (`--script`) are not supported and are refused with the list of
 supported options; OS detection (`-O`) and `-A` are refused as raw-packet
 modes. Results of the stock `/usr/bin/nmap` in the worker, `filtered` or
 `net-unreach`, are inconclusive, not evidence that a port is closed or
-filtered. Without `-p` it scans
+filtered. Without `-p` it checks
 the 1000 most frequent ports of nmap's services file. The proxy resolves a host
-name target, so the `-oX` output of such a scan has no address and
+name destination, so the `-oX` output of such a scan has no address and
 `ingest_scan_output` skips it: scan the address to ingest the result.
 
 In required mode, a finding retest gets its own worker, egress proxy and
@@ -119,13 +119,13 @@ operator-approved egress scope through the same scope builder as normal tasks.
 Finding evidence, retest notes and conversation approval pins do not grant
 egress. A finding without a source task or approved scope can run local commands
 in the worker, but its network access remains denied by default. The conversation's
-target approval gate still applies.
+destination approval gate still applies.
 
 The worker, proxy and network are removed when the retest finishes, fails or is
 cancelled; workspace files and the conversation transcript are retained. A new
 retest uses a new workspace. Follow-up discussion of a completed retest and
 ordinary standalone chats do not gain sandbox execution context (see #805).
-Check the transcript before interpreting **Cannot confirm**: a denied target,
+Check the transcript before interpreting **Cannot confirm**: a denied destination,
 missing worker dependency or unavailable runner still prevents verification.
 
 ## Startup permission migration
@@ -155,7 +155,7 @@ copying data. A data directory writable by other users cannot safely hold these
 records, so it retains the full startup walk.
 
 Isolation self-tests, key protection and recursive repair's symlink/hard-link
-checks remain enabled. Traffic blob permission scanning is unchanged. Startup
+checks remain enabled. Traffic blob permission enumeration is unchanged. Startup
 logs report reused/migrated directory counts and elapsed permission-setup time.
 
 ## Security Hardening Notes
@@ -183,7 +183,7 @@ SAFEGUARD_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesD
 ```
 
 - **Tamper-proof egress audit log**: `safeguard-egress-<id>` writes JSONL connection logs to a proxy-only bind mount (`/app/data/egress-audit/<id>/egress.jsonl`, mounted at `/audit:rw` inside the proxy) and stdout. The worker container only mounts `/app/data/tasks/<id>:/workspace:rw` and cannot read, truncate, or forge the egress audit log.
-- **Kernel-backed kill-switch (no agent-writable state)**: `safeguard-worker-<id>` runs `/usr/local/bin/safeguard-exec-wrap --init` as PID 1 (reaping all orphaned children). On `POST /v1/tasks/{id}/kill`, `safeguard-runner` executes `/usr/local/bin/safeguard-exec-wrap --kill-uid 10001` as uid `10001` (preserving `--cap-drop ALL`) scanning `/proc` directly (defeating `setsid`, `nohup`, nested double-forked daemons, `trap '' TERM`, and `/tmp` tampering), verifies zero non-PID-1 uid-10001 processes remain, and falls back to force-removing the worker container if any check fails.
+- **Kernel-backed kill-switch (no agent-writable state)**: `safeguard-worker-<id>` runs `/usr/local/bin/safeguard-exec-wrap --init` as PID 1 (reaping all orphaned children). On `POST /v1/tasks/{id}/kill`, `safeguard-runner` executes `/usr/local/bin/safeguard-exec-wrap --kill-uid 10001` as uid `10001` (preserving `--cap-drop ALL`) enumeration `/proc` directly (defeating `setsid`, `nohup`, nested double-forked daemons, `trap '' TERM`, and `/tmp` tampering), verifies zero non-PID-1 uid-10001 processes remain, and falls back to force-removing the worker container if any check fails.
 - **Browser & `WebFetch` containment**: In `SAFEGUARD_SANDBOX=required` mode, local stdio MCP servers (including the default private browser MCP) are skipped on the panel; `WebFetch` enforces the task's `sandbox.EgressPolicy` on every URL, redirect hop, and pinned dial (with direct retry disabled); and the opt-in panel-hosted shared browser MCP is only attached when `target_gate` is enabled or an explicit egress proxy is configured, with every browser navigation URL gated against the task's `sandbox.EgressPolicy` (execution containment + scope-gated panel fetch/browser; full subresource browser network isolation requires running the shared browser behind `egress-guard` in `EGRESS_MODE=enforce`).
 
 - **No scope drift (`approved_by_operator`)**: Only operator-approved `task_scope` rows (`approved_by_operator = true`, set exclusively via the operator API/UI or `TaskCreateOptions.CompanyIDs`) and operator `task_intercept_rules` grant sandbox egress to Bash, `WebFetch`, and the shared browser. Agent-added (`add_task_scope`), auto-added (`insert_assets`), and expanded rows are coverage-only (`approved_by_operator = false`). Tasks with no approved scope deny all egress by default.
@@ -194,19 +194,19 @@ SAFEGUARD_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesD
 |---|---|---|
 | `POST /api/tasks` (`TaskCreateOptions.CompanyIDs`, operator API) | `true` | Operator-selected companies at task creation |
 | `POST /api/tasks/{id}/scope` (`AddOperatorScope`) | `true` | Operator API/UI; promotes existing unapproved coverage row if present |
-| `POST /api/tasks/{id}/retarget` (`db.RetargetTask`) | `true` | Operator retarget to a newly provisioned target host |
+| `POST /api/tasks/{id}/retarget` (`db.RetargetTask`) | `true` | Operator retarget to a newly provisioned destination host |
 | `add_task_scope` (`AddAgentScope`) | `false` | Agent coverage-only (even if `source="manual"` is passed) |
 | `insert_assets` (`AddAutoScope`) | `false` | Auto-discovered coverage-only |
 | `spawn_task` (`CompanyScopeByAgent: true`) | `false`; `true` only for a company whose whole inventory the operator approved **and** the calling task is itself operator-approved for | Standing consent inherits only through the caller's trust boundary (#841); a spawn with no task caller (chat session, direct API) stays coverage-only pending operator confirmation (#830) |
 | Archive restore (`restoreTaskScopes`) | preserved (`false` if absent) | Post-0023 archives preserve `approved_by_operator`; legacy pre-0023 archives default to `false` (fail-closed — operators must re-approve scope rows before sandbox egress is granted) |
 
-### Target-Gate Approval vs. Worker Egress (MVP Behavior)
+### Destination-Gate Approval vs. Worker Egress (MVP Behavior)
 
 In `SAFEGUARD_SANDBOX=required` mode, **target-gate approval only clears the tool-call approval gate; worker egress (as well as sandbox `WebFetch` and shared-browser navigation) still requires an operator-approved Task Scope entry (`POST /api/tasks/{id}/scope`) or a task allow rule.**
 
 This behavior is surfaced explicitly rather than failing silently:
 - Approving a pending target-gate request via `POST /api/intercept/pending/{id}/decide` or `POST /api/intercept/pending/batch-decide` includes `sandbox_egress_note` in the JSON response when `SAFEGUARD_SANDBOX=required`.
-- Every sandbox egress denial from the per-task proxy (`HTTP 403`), `WebFetch`, and the shared browser states verbatim that target-gate approval only clears the tool gate and directs the operator to approve the target in Task Scope.
+- Every sandbox egress denial from the per-task proxy (`HTTP 403`), `WebFetch`, and the shared browser states verbatim that target-gate approval only clears the tool gate and directs the operator to approve the destination in Task Scope.
 
 ### Reading the Enforced Egress View
 

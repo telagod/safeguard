@@ -44,7 +44,7 @@ func (t *ToolSet) upsertHypothesis() actool.CoreTool {
 		obj(map[string]any{
 			"id":            idp("optional: existing hypothesis node ID to update/close/reopen"),
 			"hypothesis":    str("concise statement of the hypothesis (required when creating)"),
-			"direction":     str("optional: normalized attack direction/endpoint pattern used to match duplicate variants"),
+			"direction":     str("optional: normalized assessment direction/endpoint pattern used to match duplicate variants"),
 			"status":        map[string]any{"type": "string", "enum": []string{"open", "closed"}, "description": "hypothesis status (default open)"},
 			"close_reason":  str("required when status=closed: why this hypothesis is closed (e.g. negative_sweep, 403_cloudflare, state_churned)"),
 			"new_evidence":  str("required when reopening a closed hypothesis: new fact/finding summary"),

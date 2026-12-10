@@ -13,7 +13,7 @@ func TestValidateBrowserOrigin(t *testing.T) {
 		wantOK bool
 	}{
 		{name: "https", origin: "https://evil.com", wantOK: true},
-		{name: "http port", origin: "http://attacker.example:8443", wantOK: true},
+		{name: "http port", origin: "http://external.example:8443", wantOK: true},
 		{name: "custom scheme", origin: "chrome-extension://abcdefghijklmnop", wantOK: true},
 		{name: "IPv6", origin: "https://[2001:db8::1]", wantOK: true},
 		{name: "opaque", origin: "null", wantOK: true},

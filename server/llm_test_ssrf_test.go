@@ -42,9 +42,9 @@ func llmTestResolver(_ context.Context, host string) ([]netip.Addr, error) {
 	switch host {
 	case "api.public.example":
 		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
-	case "metadata.attacker.example":
+	case "metadata.external.example":
 		return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
-	case "intranet.attacker.example":
+	case "intranet.external.example":
 		return []netip.Addr{netip.MustParseAddr("10.20.30.40")}, nil
 	}
 	return nil, &net.DNSError{Err: "no such host", Name: host}
@@ -65,12 +65,12 @@ func TestLLMTestRefusesNonPublicTargetsBeforeDial(t *testing.T) {
 		{"loopback_v6", "http://[::1]:8080/v1", "", "::1"},
 		{"localhost_name", "http://localhost:11434/v1", "", "127.0.0.1"},
 		{"metadata_ip", "http://169.254.169.254/latest/meta-data", "", "169.254.169.254"},
-		{"metadata_name", "http://metadata.attacker.example/v1", "", "169.254.169.254"},
+		{"metadata_name", "http://metadata.external.example/v1", "", "169.254.169.254"},
 		{"alibaba_metadata", "http://100.100.100.200/latest", "", "100.100.100.200"},
-		{"private_name", "http://intranet.attacker.example:8080/v1", "", "10.20.30.40"},
+		{"private_name", "http://intranet.external.example:8080/v1", "", "10.20.30.40"},
 		{"loopback_proxy", "http://api.public.example/v1", "http://127.0.0.1:3128", "127.0.0.1"},
 		{"metadata_proxy", "http://api.public.example/v1", "http://169.254.169.254:80", "169.254.169.254"},
-		{"private_proxy_name", "http://api.public.example/v1", "http://intranet.attacker.example:3128", "10.20.30.40"},
+		{"private_proxy_name", "http://api.public.example/v1", "http://intranet.external.example:3128", "10.20.30.40"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp := postJSON(t, s.testLLM, "/api/llm/test", map[string]any{

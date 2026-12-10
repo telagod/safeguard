@@ -109,7 +109,7 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	if username != "" {
 		if err := client.Auth(smtp.PlainAuth("", username, password, host)); err != nil {
 			// smtp.PlainAuth refuses to send credentials over an unencrypted
-			// connection (unless the target is localhost). That is **correct**
+			// connection (unless the destination is localhost). That is **correct**
 			// security behavior and must not be bypassed, but the reason needs to
 			// be spelled out — otherwise the user just sees "unencrypted
 			// connection" with no idea what to do.

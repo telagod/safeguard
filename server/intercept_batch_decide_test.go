@@ -31,9 +31,9 @@ func TestInterceptBatchDecideHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := "approval-http-batch-decide"
-	// A target request needs a task whose target gate is on.
+	// A destination request needs a task whose target gate is on.
 	on := true
-	target, err := d.CreateTaskWithOptions("approval batch decide", "target request fixture", db.TaskCreateOptions{TargetGate: &on})
+	target, err := d.CreateTaskWithOptions("approval batch decide", "destination request fixture", db.TaskCreateOptions{TargetGate: &on})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestInterceptBatchDecideHTTP(t *testing.T) {
 		}
 	}
 
-	// A target request without an address cannot be approved: it fails and
+	// A destination request without an address cannot be approved: it fails and
 	// stays pending, the other id in the batch is still approved.
 	empty, created, err := d.FindOrCreateTargetRequest(db.TargetRequest{
 		Scope: db.TargetScopeRef{TaskID: targetTask}, Host: "empty.example.com", Port: 443,
@@ -146,7 +146,7 @@ func TestInterceptBatchDecideHTTP(t *testing.T) {
 		Audit: &db.InterceptAudit{Targets: []db.InterceptTarget{{Host: "empty.example.com", Port: 443, Outcome: "requested"}}},
 	})
 	if err != nil || !created {
-		t.Fatalf("open target request: id=%d created=%v err=%v", empty, created, err)
+		t.Fatalf("open destination request: id=%d created=%v err=%v", empty, created, err)
 	}
 	id4 := pending("echo ok")
 	out = batch(fmt.Sprintf(`{"ids":[%d,%d],"decision":"allowed"}`, empty, id4))
@@ -155,7 +155,7 @@ func TestInterceptBatchDecideHTTP(t *testing.T) {
 		t.Fatalf("empty pin batch = %+v", out)
 	}
 	if p, err := d.GetInterceptPending(empty); err != nil || p == nil || p.Status != "pending" {
-		t.Fatalf("refused target request = %+v err=%v, want pending", p, err)
+		t.Fatalf("refused destination request = %+v err=%v, want pending", p, err)
 	}
 
 	ids101 := make([]string, 101)

@@ -47,7 +47,7 @@ export type CreateTaskForm = {
   interceptRules: AssetInterceptRuleInput[];
   /**
    * Target gate: the switch that decides whether the block rules above are matched against outbound network
-   * targets at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
+   * endpoints at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
    */
   targetGateMode: "auto" | "on" | "off";
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */

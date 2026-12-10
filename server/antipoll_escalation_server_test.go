@@ -113,7 +113,7 @@ func TestRunIntentPollLoopEmitsAskOperatorActivityAndPausesWithHandoffCause(t *t
 	}
 	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
 
-	intentID, err := task.Store.AddIntent(map[string]any{"summary": "Poll target estate"}, 5, nil, "planner")
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "Poll destination estate"}, 5, nil, "planner")
 	if err != nil {
 		t.Fatal(err)
 	}

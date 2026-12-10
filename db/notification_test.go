@@ -900,7 +900,7 @@ func TestFinishFindingRetestEmitsStatusChange(t *testing.T) {
 	t.Cleanup(func() { _ = d.DeleteTask(tk.ID) })
 	es := d.Exploration(tk.ExplorationID)
 	f, err := es.RecordFinding(ctx, RecordFindingInput{
-		TaskID: tk.ID, Worker: "test", VulnClass: "SQL injection", Name: "retest target",
+		TaskID: tk.ID, Worker: "test", VulnClass: "SQL injection", Name: "retest destination",
 		Severity: "high", Summary: "summary",
 	})
 	if err != nil {
@@ -955,7 +955,7 @@ func TestFinishFindingRetestEmitsStatusChange(t *testing.T) {
 		t.Fatalf("wrong status transition in snapshot: %s → %s", snap.FromStatus, snap.ToStatus)
 	}
 	// The snapshot must carry the fields needed for rendering, otherwise the push is an empty shell.
-	if snap.Name != "retest target" || snap.Severity != "high" {
+	if snap.Name != "retest destination" || snap.Severity != "high" {
 		t.Fatalf("snapshot lacks render fields: %+v", snap)
 	}
 }

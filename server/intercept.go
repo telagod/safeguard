@@ -367,7 +367,7 @@ func interceptFilterParams(q url.Values) (db.InterceptApprovalFilter, error) {
 	switch filter.DecisionSource {
 	case "", "model", "rule", "target", "unknown":
 	default:
-		return filter, fmt.Errorf("decision_source must be model, rule, target or unknown")
+		return filter, fmt.Errorf("decision_source must be model, rule, destination or unknown")
 	}
 	switch filter.DecidedBy {
 	case "", "human", "rule", "model", "system":
@@ -409,7 +409,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "decision must be allowed or denied")
 		return
 	}
-	// On a target request "allowed" pins the addresses the request displayed.
+	// On a destination request "allowed" pins the addresses the request displayed.
 	// Every human decision records who took it and from where.
 	if err := s.m.interceptor.Decide(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies)); err != nil {
 		if errors.Is(err, intercept.ErrAlreadyDecided) {
@@ -433,7 +433,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 
 // maxBatchDecide bounds one batch decision request.
 
-const sandboxGateApprovalNote = "Target-gate approval clears the tool approval gate only; in SAFEGUARD_SANDBOX=required mode, worker egress still requires an operator-approved Task Scope entry (POST /api/tasks/{id}/scope) or task allow rule."
+const sandboxGateApprovalNote = "Destination-gate approval clears the tool approval gate only; in SAFEGUARD_SANDBOX=required mode, worker egress still requires an operator-approved Task Scope entry (POST /api/tasks/{id}/scope) or task allow rule."
 
 const maxBatchDecide = 100
 
@@ -445,7 +445,7 @@ type batchDecideResult struct {
 
 // interceptBatchDecide applies one human decision to several pending requests.
 // Each id goes through the same Interceptor.Decide as the single decide route,
-// with the same approver and address: target pins, the decided_by=human audit
+// with the same approver and address: destination pins, the decided_by=human audit
 // and the waiter wake-up are identical. One id failing (already decided, empty
 // target pin) is reported for that id and does not stop the others.
 func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
@@ -557,7 +557,7 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"rule": rule, "created": true})
 }
 
-// --- target pins (hosts a human approved for one task or one conversation) ---
+// --- destination pins (hosts a human approved for one task or one conversation) ---
 
 // taskPinScope resolves {id} to the pin scope of an existing task.
 func (s *Server) taskPinScope(w http.ResponseWriter, r *http.Request) (db.TargetScopeRef, bool) {
@@ -635,7 +635,7 @@ func (s *Server) revokeTargetPin(w http.ResponseWriter, r *http.Request, scope d
 	writeJSON(w, 200, pin)
 }
 
-// --- target-gate exemptions (hosts that need no target approval, global) ---
+// --- target-gate exemptions (hosts that need no destination approval, global) ---
 
 // targetGateGetExemptions returns the stored exemption list with its digest,
 // and the exemptions derived from the configuration (LLM gateways, search

@@ -1,17 +1,17 @@
 ---
 name: codeaudit
-description: "Invoke this skill when the task is a white-box audit of source code the operator provided or fetched (a plugin, an application, a repository). Attacker-first forward analysis from every user-controllable input to dangerous sinks, adversarial verification, PoC with measured impact."
+description: "Invoke this skill when the task is a white-box audit of source code the operator provided or fetched (a plugin, an application, a repository). External actor-first forward analysis from every user-controllable input to dangerous sinks, adversarial verification, PoC with measured impact."
 ---
 
 # Code Audit (white-box source review)
 
-Under an **authorized** engagement, audit first-party production source code the way an attacker reads it: enumerate every user-controllable input, trace each one forward to dangerous sinks, keep only findings that pass the gates, and prove each one with a PoC and a measured impact. This skill is the source-audit counterpart of live testing; the standing finding quality gates and the adversarial gate in your system prompt apply throughout.
+Under an **authorized** engagement, audit first-party production source code the way an external actor reads it: enumerate every user-controllable input, trace each one forward to dangerous sinks, keep only findings that pass the gates, and prove each one with a PoC and a measured impact. This skill is the source-audit counterpart of live testing; the standing finding quality gates and the adversarial gate in your system prompt apply throughout.
 
 ## Scope rules (production code only)
 
 Never report findings in, and never trace through: test code, build and packaging scripts, vendored or third-party code, generated code, documentation. If a data flow passes through vendored code, note the dependency boundary and focus on the first-party caller.
 
-**Exception**: security-relevant infrastructure configuration checked into the repository IS in scope when it affects the application's security assumptions (reverse proxy and nginx directives, trust proxy settings, header forwarding, TLS termination, CORS policy). A directive that promotes a normally trusted value to attacker-controllable is a deployed vulnerability, not an operational note.
+**Exception**: security-relevant infrastructure configuration checked into the repository IS in scope when it affects the application's security assumptions (reverse proxy and nginx directives, trust proxy settings, header forwarding, TLS termination, CORS policy). A directive that promotes a normally trusted value to external actor-controllable is a deployed weakness, not an operational note.
 
 ## Phase 1: input inventory and partitioning
 
@@ -21,9 +21,9 @@ Partition a large codebase by module or subgraph and hunt each partition separat
 
 Write the inventory to the work dir as an artifact. Every input must end the audit with an explicit disposition (traced to a sink, tested and safe, eliminated with evidence). Candidates are hypotheses, not findings; the inventory is the completeness artifact that proves nothing was silently dropped.
 
-## Phase 2: forward hunt, per vulnerability class
+## Phase 2: forward hunt, per weakness class
 
-For each input, trace **forward** (entry point to sink), one vuln class at a time (injection, navigation and XSS, business logic and authorization, file operations, deserialization, cryptography, SSRF). Tool-first order per input:
+For each input, trace **forward** (entry point to sink), one weakness class at a time (injection, navigation and XSS, business logic and authorization, file operations, deserialization, cryptography, SSRF). Tool-first order per input:
 
 1. Read the entry point handler; list every use of the input variable (assignments, arguments, interpolation, concatenation).
 2. Trace forward function by function until a sink, a sanitizer, or the codebase boundary.
@@ -32,30 +32,30 @@ For each input, trace **forward** (entry point to sink), one vuln class at a tim
    - **Exhaust all paths**: an input used in three places is three traces; a safe path never clears the other paths.
    - **Early-return guards**: a guard protects only what it actually validates; "not null" protects nothing against injection. Verify the check matches the sink context.
    - **Follow through stores**: input written to DB, cache, or queue continues wherever a reader consumes it.
-   - **Follow through responses**: when input controls the scheme, host, or port of an outbound request, the response body is attacker-influenced (DOM XSS, open redirect downstream); when input selects a resource, enumerate the response mapper fields for sensitive data reaching the caller (CWE-200 candidates).
+   - **Follow through responses**: when input controls the scheme, host, or port of an outbound request, the response body is external actor-influenced (DOM XSS, open redirect downstream); when input selects a resource, enumerate the response mapper fields for sensitive data reaching the caller (CWE-200 candidates).
    - **Transitive caller search on every candidate sink**: grep all callers of the sink, then callers of callers, until entry points or exhaustion; every additional production path is a potential additional finding.
 3. Read the actual sink source before confirming anything; search output navigates, source read judges.
 
 ## Gates (a candidate must pass all three)
 
 1. **Reachable** in production (route registration is not reachability; dev-only guards in the handler's own source remove reachability).
-2. **Attacker-controlled** data reaches the sink (a value only the server writes is not, unless all its write paths are attacker-influenced).
-3. **New capability** for the attacker (a privilege they lack, another user's data, code execution, or a state change beyond their rights).
+2. **External actor-controlled** data reaches the sink (a value only the server writes is not, unless all its write paths are external actor-influenced).
+3. **New capability** for the external actor (a privilege they lack, another user's data, code execution, or a state change beyond their rights).
 
 A candidate failing any gate is a hardening note, never a finding. Comment and naming prose ("by design", "sanitized downstream", "internal only") satisfies no gate; only read code does. A sanitizer whose scope does not match the sink context (an HTML encoder guarding a URL, URL-encoding guarding SQL) is itself a finding.
 
 ## Verification (beyond the standing adversarial gate)
 
-- Search the **whole** codebase for shared defenses the partition hunt could not see, and verify each defense actually blocks the attack by reading it.
-- An elimination cites the file:line of the defense, type constraint, or non-attacker origin that kills it. No citation, no elimination.
-- Do not merge candidates: different entry points, parameters, or attacker privilege levels are separate findings even in one chain.
+- Search the **whole** codebase for shared defenses the partition hunt could not see, and verify each defense actually blocks the assessment by reading it.
+- An elimination cites the file:line of the defense, type constraint, or non-external actor origin that kills it. No citation, no elimination.
+- Do not merge candidates: different entry points, parameters, or external privilege levels are separate findings even in one chain.
 - A sink is only cleared when **all** its call sites are checked; a property is only server-controlled when **all** its writers are.
 
 ## PoC and measured impact
 
-Prefer executing the PoC against a real instance of the component: deploy it locally (work dir compose, a lab instance, a local CMS install for a plugin) and demonstrate the attacker's goal achieved end to end. Executed beats static.
+Prefer executing the PoC against a real instance of the component: deploy it locally (work dir compose, a lab instance, a local CMS install for a plugin) and demonstrate the external actor's goal achieved end to end. Executed beats static.
 
-When execution is genuinely impossible, a static trace PoC must contain: the concrete attacker input value at the entry, file:line at every propagation step, the literal dangerous value that reaches the sink, and the concrete impact. Label it proof basis static-analysis-unexecuted and mark the finding potential, not confirmed.
+When execution is genuinely impossible, a static trace PoC must contain: the concrete external actor input value at the entry, file:line at every propagation step, the literal dangerous value that reaches the sink, and the concrete impact. Label it proof basis static-analysis-unexecuted and mark the finding potential, not confirmed.
 
 Both cases carry a measured impact with its denominator, per the standing gates.
 

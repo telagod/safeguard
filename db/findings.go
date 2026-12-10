@@ -24,7 +24,7 @@ type DBFinding struct {
 	TaskID             *int64
 	NodeID             *int64
 	VulnClass          string
-	Name               string // vulnerability name (readable title); when empty the frontend falls back to VulnClass
+	Name               string // weakness name (readable title); when empty the frontend falls back to VulnClass
 	Severity           string
 	Summary            string
 	Evidence           string
@@ -32,7 +32,7 @@ type DBFinding struct {
 	AssetIDs           []int64
 	Status             string
 	ReportState        string // none / submitted / accepted / rejected / duplicate; separate from Status
-	PoELevel           int    // proof-of-exploitation level 0-4 (S1); 0 = none declared
+	PoELevel           int    // proof level 0-4 (S1); 0 = none declared
 	VerificationStatus string // verified / unverified / blocked / not_assessed / false_positive
 	VerificationNote   string // why the status was reached; empty when verified
 	Report             string // detailed report (Markdown); only populated by GetFinding, not by list queries
@@ -47,7 +47,7 @@ type DBFinding struct {
 const (
 	FindingPending       = "pending"        // Pending
 	FindingInProgress    = "in_progress"    // In progress
-	FindingConfirmed     = "confirmed"      // Confirmed (a real vulnerability, not yet fixed)
+	FindingConfirmed     = "confirmed"      // Confirmed (a real weakness, not yet fixed)
 	FindingResolved      = "resolved"       // Resolved
 	FindingFixed         = "fixed"          // Fixed
 	FindingFalsePositive = "false_positive" // False positive
@@ -657,7 +657,7 @@ type FindingTaskOption struct {
 }
 
 // FindingStats returns whole-table counts (by severity, pending, and report
-// stage) and the sorted set of distinct vuln classes.
+// stage) and the sorted set of distinct weakness classes.
 func (d *DB) FindingStats() (*FindingStats, error) {
 	return d.FindingStatsForCompany("")
 }
@@ -967,14 +967,14 @@ func (d *DB) SetFindingSeverity(id int64, severity string) (int64, error) {
 	return d.setFindingCol(id, "severity", "severity", severity)
 }
 
-// SetFindingName updates one finding's vulnerability name (+ node payload
-// sync). Empty name is allowed — the frontend falls back to the vuln class for
+// SetFindingName updates one finding's weakness name (+ node payload
+// sync). Empty name is allowed — the frontend falls back to the weakness class for
 // display.
 func (d *DB) SetFindingName(id int64, name string) (int64, error) {
 	return d.setFindingCol(id, "name", "name", name)
 }
 
-// SetFindingVulnClass updates one finding's vulnerability class (+ node payload sync).
+// SetFindingVulnClass updates one finding's weakness class (+ node payload sync).
 func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
 	return d.setFindingCol(id, "vulnclass", "vulnclass", vulnclass)
 }
@@ -1068,7 +1068,7 @@ const findingTrafficCountCol = `(SELECT count(*) FROM finding_traffic_bindings b
 // on-demand document.
 //
 // The column order below is load-bearing: it is the FindingMetaByNodeID order
-// followed by the report-only columns, so the Scan target order can be checked
+// followed by the report-only columns, so the Scan destination order can be checked
 // column by column against the SELECT instead of being guessed.
 func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, error) {
 	out := map[int64]FindingQuality{}

@@ -147,7 +147,7 @@ func TestIssue1053DoNotUpgrade(t *testing.T) {
 		{name: "echoed_tool_input", fact: `{"summary":"reachable","evidence":"` + line + `","source":"tool_output"}`, withUse: true, noResult: true, wantConf: ""},
 		{name: "no_activity", fact: `{"summary":"reachable","evidence":"` + line + `","source":"tool_output"}`, noResult: true, wantConf: ""},
 		{name: "inference_source", fact: `{"summary":"maybe reachable","evidence":"` + line + `"}`, wantConf: ""},
-		{name: "target_response", fact: `{"summary":"target echoed it","evidence":"` + line + `","source":"target_response"}`, wantConf: ""},
+		{name: "target_response", fact: `{"summary":"destination echoed it","evidence":"` + line + `","source":"target_response"}`, wantConf: ""},
 		{name: "third_party_intel", fact: `{"summary":"a CVE db says so","evidence":"` + line + `","source":"third_party_intel"}`, wantConf: ""},
 		{name: "operator_input", fact: `{"summary":"operator told me","evidence":"` + line + `","source":"operator_input"}`, wantConf: ""},
 		{name: "caller_set_inferred", fact: `{"summary":"reachable, not exhaustive","evidence":"` + line + `","source":"tool_output","confidence":"inferred"}`, wantConf: "inferred"},

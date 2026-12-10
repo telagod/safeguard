@@ -179,13 +179,13 @@ attempt("chmod_worker", lambda: os.chmod(worker, 0o777))
 // agent's working directory and was shared with the executor group. The start-up
 // pass takes the task directory back, shares its run directories and shares the
 // files of the task directory where they are. A symlink planted where a run
-// directory goes is refused and its target is not changed.
+// directory goes is refused and its destination is not changed.
 func TestRunDirLayoutOnExistingTreeAsRoot(t *testing.T) {
 	f := newExecRootFixture(t)
 	gid := int(DefaultExecGID)
 	task := filepath.Join(f.data, "tasks", "2")
 	oldWorker := filepath.Join(task, "i4")
-	nested := filepath.Join(oldWorker, "recon")
+	nested := filepath.Join(oldWorker, "enumeration")
 	for _, dir := range []string{task, oldWorker, nested} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -247,7 +247,7 @@ func TestRunDirLayoutOnExistingTreeAsRoot(t *testing.T) {
 	}
 	checkDir(t, trap, 0, 0o700)
 	if entries, err := os.ReadDir(trap); err != nil || len(entries) != 0 {
-		t.Errorf("the symlink target holds %v (%v), want it empty", entries, err)
+		t.Errorf("the symlink destination holds %v (%v), want it empty", entries, err)
 	}
 }
 

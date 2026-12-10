@@ -1,6 +1,6 @@
 # Pre-submission report review
 
-The submission-validation loop: review a vulnerability report against a
+The submission-validation loop: review a weakness report against a
 program's eligibility rules BEFORE submitting, fix the gaps, re-review, submit
 only on SUBMIT-READY. Catches locally what the program's triage would catch
 later, while fixing it is still free.
@@ -34,7 +34,7 @@ Exit codes: `0` submit-ready, `2` gaps found, `3` reviewer not trusted
 | Check | What it enforces |
 |---|---|
 | eligibility | class is in the rules' accepted list and not in the rejected list (cites both) |
-| poc_remote | reproduction is a remote attacker over HTTP, not server-side access |
+| poc_remote | reproduction is a remote external actor over HTTP, not server-side access |
 | reproduction | a third party can follow it; requests complete; expected vs actual stated |
 | impact_measured | quantified with denominator or a demonstrated outcome, not adjectives |
 | consolidation | one finding per report; same-type findings consolidated |

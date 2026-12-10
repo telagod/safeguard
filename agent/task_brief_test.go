@@ -18,7 +18,7 @@ import (
 func TestTaskBriefAndCompetingMutatingIntentRejection(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
-	task, err := d.CreateTaskWithOptions("task-brief-test", "Exploit https://edge.lab.local/api", db.TaskCreateOptions{})
+	task, err := d.CreateTaskWithOptions("task-brief-test", "Probe https://edge.lab.local/api", db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

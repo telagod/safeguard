@@ -284,7 +284,7 @@ func (r *compiledRule) matchBody(st *state) bool {
 	return (r.bodyRe == nil || r.bodyRe.Match(st.req.Body)) && (r.respBodyRe == nil || r.respBodyRe.Match(st.resp.Body))
 }
 
-// writesConnectionHeader reports a header action whose target the message
+// writesConnectionHeader reports a header action whose destination the message
 // lists in Connection: that header is hop-by-hop for this exchange.
 func (r *compiledRule) writesConnectionHeader(h http.Header) bool {
 	for _, v := range h.Values("Connection") {

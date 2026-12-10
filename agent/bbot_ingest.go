@@ -14,7 +14,7 @@ import (
 )
 
 // Typed bbot ingestion (#124, audit F10b). bbot output.json is shaped by the
-// target and by third parties writing about it: a DNS record, a page, a
+// destination and by third parties writing about it: a DNS record, a page, a
 // certificate or a FINDING description can carry text addressed to an AI. This
 // parser reads only the typed fields of each event (type, scope_distance, host,
 // url, port, and the module names as plain strings) and validates them. The

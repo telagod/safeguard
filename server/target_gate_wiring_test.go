@@ -244,7 +244,7 @@ func TestTaskGuardsRunTargetGate(t *testing.T) {
 	targetRows := func() int {
 		t.Helper()
 		var n int
-		if err := pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND decision_source='target'`, task.ID).Scan(&n); err != nil {
+		if err := pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND decision_source='destination'`, task.ID).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -265,7 +265,7 @@ func TestTaskGuardsRunTargetGate(t *testing.T) {
 		}
 	}
 	if n := targetRows(); n != 0 {
-		t.Fatalf("gate off: %d target rows, want none", n)
+		t.Fatalf("gate off: %d destination rows, want none", n)
 	}
 
 	// Gate on through the API: the next call of each guard is stopped. With
@@ -280,7 +280,7 @@ func TestTaskGuardsRunTargetGate(t *testing.T) {
 		}
 	}{{"planner", task.TargetGuard.Hooks()}, {"worker", task.Guard.Hooks()}} {
 		block, msg := hook(c.hooks, ctxOf(c.name, 0))
-		if !block || !strings.Contains(msg, "TARGET_APPROVAL_PENDING: target 203.0.113.7:8080: ") {
+		if !block || !strings.Contains(msg, "TARGET_APPROVAL_PENDING: destination 203.0.113.7:8080: ") {
 			t.Fatalf("gate on, %s: block=%v msg=%q", c.name, block, msg)
 		}
 	}
@@ -329,12 +329,12 @@ WHERE task_id=$1 AND status='pending' AND target_key='203.0.113.7:8080'`, task.I
 	}
 	rows := targetRows()
 	if block, _, _ := task.Guard.Hooks().PreToolUse(ctxOf("worker", 0), "WebFetch", []byte(`{"url":"http://198.51.100.200/"}`)); block || targetRows() != rows {
-		t.Fatalf("gate off again: block=%v, %d new target rows", block, targetRows()-rows)
+		t.Fatalf("gate off again: block=%v, %d new destination rows", block, targetRows()-rows)
 	}
 }
 
 // The platform's own tools read and write the platform's records: the gate
-// must find no target in their input, or every finding and every intent that
+// must find no destination in their input, or every finding and every intent that
 // mentions a URL would ask for an approval. A tool added to these sets has to
 // be added to the gate's list of tools without a target.
 func TestHostToolsDeclareNoTarget(t *testing.T) {
@@ -356,11 +356,11 @@ func TestHostToolsDeclareNoTarget(t *testing.T) {
 		targets := intercept.ExtractTargets(tool.Name(), input)
 		if scanned[tool.Name()] {
 			if len(targets) == 0 {
-				t.Errorf("%s: no target read", tool.Name())
+				t.Errorf("%s: no destination read", tool.Name())
 			}
 			delete(scanned, tool.Name())
 		} else if len(targets) != 0 {
-			t.Errorf("%s: the gate reads targets %+v from a platform tool", tool.Name(), targets)
+			t.Errorf("%s: the gate reads endpoints %+v from a platform tool", tool.Name(), targets)
 		}
 	}
 	if len(scanned) != 0 {

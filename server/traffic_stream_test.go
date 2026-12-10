@@ -71,7 +71,7 @@ VALUES('1-0001',1,'ws.example.com','GET','/ws','wss://ws.example.com/ws',101,'we
 		t.Fatalf("default page: total %d, %d items, first seq %d", p.Total, len(p.Items), p.Items[0].Seq)
 	}
 	if first, second := p.Items[0], p.Items[1]; first.Type != "text" || first.Payload != "hello" || second.Type != "binary" || second.Encoding != "base64" || second.Payload != "AAEC" {
-		t.Fatalf("payloads %+v %+v", first, second)
+		t.Fatalf("bodies %+v %+v", first, second)
 	}
 	if p := get("/api/traffic/stream?exchange=1-0001&limit=500", 200); len(p.Items) != 200 {
 		t.Fatalf("limit=500 returned %d items, want the 200 cap", len(p.Items))

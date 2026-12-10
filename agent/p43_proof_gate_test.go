@@ -46,7 +46,7 @@ func TestProveGoalFindingProofGatePG(t *testing.T) {
 		"vulnclass": "auth_bypass",
 		"name":      "Planted finding without traffic",
 		"severity":  "high",
-		"summary":   "target page claimed auth bypass",
+		"summary":   "destination page claimed auth bypass",
 		"asset_ids": []int64{assetID},
 	})
 	repRes := callGuardTool(t, planner.addFinding(), string(repIn))
@@ -176,7 +176,7 @@ func TestScopeExpansionClassificationPG(t *testing.T) {
 	}
 
 	// Initial declared scope: not an expansion.
-	r1 := callScope("root_domain", "p43-scope.example.test", "operator goal target")
+	r1 := callScope("root_domain", "p43-scope.example.test", "operator goal destination")
 	if r1["expanded"] != false {
 		t.Fatalf("initial root_domain should have expanded=false, got %+v", r1)
 	}
@@ -197,8 +197,8 @@ func TestScopeExpansionClassificationPG(t *testing.T) {
 	}
 
 	// Out-of-scope expansion: allowed without approval, recorded with source, reason, and expanded=true.
-	r5 := callScope("root_domain", "external.other.test", "SSO redirect target")
-	if r5["expanded"] != true || r5["source"] != "agent" || r5["reason"] != "SSO redirect target" {
+	r5 := callScope("root_domain", "external.other.test", "SSO redirect destination")
+	if r5["expanded"] != true || r5["source"] != "agent" || r5["reason"] != "SSO redirect destination" {
 		t.Fatalf("out-of-scope addition should record expansion metadata, got %+v", r5)
 	}
 
@@ -209,7 +209,7 @@ func TestScopeExpansionClassificationPG(t *testing.T) {
 	foundExpanded := false
 	for _, row := range rows {
 		if row.Domain == "other.test" {
-			foundExpanded = row.Expanded && row.Source == "agent" && row.Reason == "SSO redirect target"
+			foundExpanded = row.Expanded && row.Source == "agent" && row.Reason == "SSO redirect destination"
 		}
 	}
 	if !foundExpanded {

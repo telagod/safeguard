@@ -247,7 +247,7 @@ func TestRewriteRulesCRUD(t *testing.T) {
 }
 
 // An update that keeps a stored sensitive value cannot change the host matcher:
-// the value is not written to a new destination.
+// the value is not written to a new target.
 func TestRewriteRulesKeptValueHostChange400(t *testing.T) {
 	s, request := rewriteServer(t)
 	const secret = "Bearer rwapi-plain-host"

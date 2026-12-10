@@ -193,13 +193,13 @@ func TestExportScopeScriptRefusesDirectoryTarget(t *testing.T) {
 	script := filepath.Join("..", "..", "egress-guard", "export-scope.sh")
 	out, err := exec.Command("bash", script, "--lists", listsDir, "--", stub).CombinedOutput()
 	if err == nil {
-		t.Fatalf("export onto a directory target succeeded:\n%s", out)
+		t.Fatalf("export onto a directory destination succeeded:\n%s", out)
 	}
 	if !strings.Contains(string(out), "is a directory") {
 		t.Fatalf("missing directory diagnostic:\n%s", out)
 	}
 	if _, statErr := os.Stat(ran); statErr == nil {
-		t.Fatal("export command ran although a list target is a directory")
+		t.Fatal("export command ran although a list destination is a directory")
 	}
 	if got := readEgressList(t, listsDir, "scope-domains.txt"); got != egressListDomainsOld {
 		t.Fatalf("scope-domains.txt changed: %q", got)

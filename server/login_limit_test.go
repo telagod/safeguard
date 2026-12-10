@@ -219,11 +219,11 @@ func TestLoginRateLimitBehindTrustedProxy(t *testing.T) {
 		}
 	}
 	if w := post(proxy, oldPassword, via("198.51.100.20")); w.Code != 429 {
-		t.Fatalf("attacker: status=%d want 429", w.Code)
+		t.Fatalf("external actor: status=%d want 429", w.Code)
 	}
-	// What nginx's $proxy_add_x_forwarded_for sends when the attacker adds its own header.
+	// What nginx's $proxy_add_x_forwarded_for sends when the external actor adds its own header.
 	if w := post(proxy, oldPassword, via("203.0.113.50, 198.51.100.20")); w.Code != 429 {
-		t.Fatalf("attacker with a forged entry: status=%d want 429", w.Code)
+		t.Fatalf("external actor with a forged entry: status=%d want 429", w.Code)
 	}
 	// Another user behind the same proxy is not affected.
 	if w := post(proxy, oldPassword, via("198.51.100.21")); w.Code != 200 {

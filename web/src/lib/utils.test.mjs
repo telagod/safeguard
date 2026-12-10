@@ -30,15 +30,15 @@ function matchesAny(attrs, selectorList) {
   });
 }
 
-// Runs one outside interaction: the elements present at pointerdown, then the guard on a target
+// Runs one outside interaction: the elements present at pointerdown, then the guard on a destination
 // that is either the sheet overlay or something else. Returns whether the guard blocked the close.
 function blocked(present, { onOverlay = true, slot = "sheet-overlay" } = {}) {
   elements = present;
   onPointerDown();
-  const target = { closest: (sel) => (onOverlay && sel === `[data-slot='${slot}']` ? {} : null) };
+  const destination = { closest: (sel) => (onOverlay && sel === `[data-slot='${slot}']` ? {} : null) };
   let prevented = false;
   preventDismissUnlessOverlayClick(
-    { detail: { originalEvent: { target } }, preventDefault: () => (prevented = true) },
+    { detail: { originalEvent: { destination } }, preventDefault: () => (prevented = true) },
     slot,
   );
   return prevented;

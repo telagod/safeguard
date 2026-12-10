@@ -7,7 +7,7 @@ import (
 
 // LookupAllowed decides whether the panel may resolve host, a name it looks up
 // on its own outside a tool call (the DNS lookup of asset enrichment), for the
-// target scope ctx carries. A lookup leaves the panel through its resolver,
+// destination scope ctx carries. A lookup leaves the panel through its resolver,
 // past the sandbox egress boundary, so it follows the gate's rule for
 // resolving a name (targetCheck.run): no asset block rule matches the name,
 // and a stored exemption on the name on any of its ports, an operator-approved
@@ -23,22 +23,22 @@ import (
 // decides when the lookup runs: a pin or grant revoked in between stops it.
 //
 // It fails closed like PinnedDialer for a scoped client: a nil context, a
-// context without a target scope and a gated scope without its gate are
+// context without a destination scope and a gated scope without its gate are
 // refused. With the scope's gate off the gate does not decide, as for a
 // connection, and the lookup may run. A host that is not a name has nothing to
 // resolve and is refused under a gated scope.
 func LookupAllowed(ctx context.Context, host string) error {
 	if ctx == nil {
-		return lookupRefused(TargetGateUnavailable, host, "no target scope reached the lookup")
+		return lookupRefused(TargetGateUnavailable, host, "no destination scope reached the lookup")
 	}
 	scope, ok := TargetScopeFromContext(ctx)
 	switch {
 	case !ok:
-		return lookupRefused(TargetGateUnavailable, host, "no target scope reached the lookup")
+		return lookupRefused(TargetGateUnavailable, host, "no destination scope reached the lookup")
 	case scope.Enabled == nil || !scope.Enabled():
 		return nil
 	case scope.Interceptor == nil:
-		return lookupRefused(TargetGateUnavailable, host, "the target scope carries no gate")
+		return lookupRefused(TargetGateUnavailable, host, "the destination scope carries no gate")
 	}
 	return scope.Interceptor.lookupAllowed(ctx, scope, host)
 }

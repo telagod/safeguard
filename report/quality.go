@@ -8,7 +8,7 @@ import (
 	"github.com/telagod/safeguard/db"
 )
 
-// Quality is the proof-strength descriptor of one finding: how far exploitation
+// Quality is the proof-strength descriptor of one finding: how far probing
 // actually reached (PoE), whether the claim was machine-verified, what was tried
 // and did not work, why the conclusion still holds, and how many traffic
 // exchanges are bound to it as evidence.

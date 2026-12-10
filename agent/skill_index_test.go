@@ -7,8 +7,8 @@ import (
 )
 
 func TestSkillIndexBlock_ListsNamesAndRule(t *testing.T) {
-	block := SkillIndexBlock([]string{"web-authz-testing", "api-recon", "pentest-injection-classes"})
-	for _, want := range []string{"api-recon", "pentest-injection-classes", "web-authz-testing"} {
+	block := SkillIndexBlock([]string{"web-authz-testing", "api-recon", "assessment-injection-classes"})
+	for _, want := range []string{"api-recon", "assessment-injection-classes", "web-authz-testing"} {
 		if !strings.Contains(block, want) {
 			t.Fatalf("index misses %q:\n%s", want, block)
 		}

@@ -11,7 +11,7 @@ var ErrInterceptSessionDeleted = errors.New("the corresponding session or execut
 
 var ErrInterceptExecutionUnavailable = errors.New("no uniquely relatable original tool call found; the record may have been deleted, or a legacy approval did not store the correlation ID")
 
-// InterceptExecution is a navigation target read from original activity rows.
+// InterceptExecution is a navigation destination read from original activity rows.
 // It is not model context and never falls back to matching command text.
 type InterceptExecution struct {
 	ConversationID *int64     `json:"conversation_id,omitempty"`

@@ -111,7 +111,7 @@ export function TrafficPickerDialog({
           </DialogHeader>
           <FieldGroup className="flex flex-col gap-3 sm:flex-row">
             <Field>
-              <FieldLabel htmlFor="evidence-host">{t("Target host")}</FieldLabel>
+              <FieldLabel htmlFor="evidence-host">{t("Destination host")}</FieldLabel>
               <Input
                 id="evidence-host"
                 value={host}

@@ -99,12 +99,12 @@ def objects(value, name):
 
 
 def activity(record):
-    method, target = record.get("method"), record.get("target")
+    method, destination = record.get("method"), record.get("target")
     if not available(method) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*", method):
         return None
-    if not available(target) or not target.startswith("/") or "#" in target or any(c.isspace() for c in target):
+    if not available(destination) or not destination.startswith("/") or "#" in destination or any(c.isspace() for c in destination):
         return None
-    return method, target
+    return method, destination
 
 
 def single_ua_status(value, expected_ua):

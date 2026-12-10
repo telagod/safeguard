@@ -25,7 +25,7 @@ export type LLMRecordsFilters = {
   /** Trimmed, debounced session actually sent to the API. */
   debouncedSession: string;
   model: string;
-  /** Picked task ID: filters the list and is the target of "delete task conversations". */
+  /** Picked task ID: filters the list and is the destination of "delete task conversations". */
   task: string;
 };
 

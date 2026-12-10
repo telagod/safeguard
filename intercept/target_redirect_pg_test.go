@@ -10,7 +10,7 @@ import (
 // Step 1.9 against PostgreSQL: a hop no pin covers opens the durable request
 // and fails the call at once; an approval lets the same call follow.
 
-// A hop to an unpinned target is not followed: the redirect target receives
+// A hop to an unpinned destination is not followed: the redirect destination receives
 // nothing, exactly one request row is opened for it, and the call fails with
 // TARGET_APPROVAL_PENDING without waiting, although the scope would wait five
 // minutes at the hook. The same call again attaches to that row. After the
@@ -33,7 +33,7 @@ func TestRedirectToUnpinnedHostNotFollowed(t *testing.T) {
 		t.Fatalf("the hop waited %v", elapsed)
 	}
 	if startHits.Load() != 1 || finalHits.Load() != 0 {
-		t.Fatalf("hits start=%d final=%d, want the redirect target untouched", startHits.Load(), finalHits.Load())
+		t.Fatalf("hits start=%d final=%d, want the redirect destination untouched", startHits.Load(), finalHits.Load())
 	}
 	ids := openRows(t, d, scope)
 	if len(ids) != 1 || allRows(t, d, scope) != 1 {
@@ -44,7 +44,7 @@ func TestRedirectToUnpinnedHostNotFollowed(t *testing.T) {
 		t.Fatalf("request detail = %+v, %v", detail, err)
 	}
 	if tgt := detail.Audit.Targets[0]; tgt.Host+":"+strconv.Itoa(tgt.Port) != finalKey || tgt.RedirectFrom != startKey || tgt.Outcome != "requested" {
-		t.Fatalf("requested target = %+v, want %s from %s", tgt, finalKey, startKey)
+		t.Fatalf("requested destination = %+v, want %s from %s", tgt, finalKey, startKey)
 	}
 	if !strings.Contains(detail.Reason, "A redirect from "+startKey) || !strings.Contains(string(detail.ToolInput), start.URL+"/start") {
 		t.Fatalf("request reason %q / input %s, want the origin of the redirect", detail.Reason, detail.ToolInput)

@@ -29,7 +29,7 @@ func TestDataEnvelopeFramesFourHardenedSurfaces(t *testing.T) {
 		sys, _ := assembleWorkerSystem(staticPart, dynamicTail, DeferredInfo{}, false)
 		sysJoined := strings.Join(sys, "\n\n")
 		if strings.Contains(sysJoined, "HOSTILE_PAGE_TITLE_DIRECTIVE") || strings.Contains(sysJoined, "HOSTILE_DESCRIPTION_DIRECTIVE") {
-			t.Fatalf("worker system prompt must not contain target asset fields")
+			t.Fatalf("worker system prompt must not contain destination asset fields")
 		}
 
 		msg := env.intro() + renderWorkerIntentAssets(assets, env)

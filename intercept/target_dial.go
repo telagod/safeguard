@@ -20,7 +20,7 @@ import (
 // redirect policy decide on a URL, and the client then resolves the name again
 // on its own when it connects: a name can answer differently in between. In a
 // gated scope the dialer takes a second, independent decision on the address
-// it is asked to connect to (the target of the call, of a redirect hop, or a
+// it is asked to connect to (the destination of the call, of a redirect hop, or a
 // proxy). It resolves the name afresh and compares the answer with the pins;
 // under a pin, a grant or a stored exemption it connects only to the addresses
 // it compared, never to the name. A derived exemption is neither resolved nor
@@ -38,7 +38,7 @@ var baseDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Seco
 // dial, which carries the values of the request's context: the scope the hook,
 // the rendered-URL gate and the redirect policy read.
 //
-// scoped is whether the client was built for a session with a target scope.
+// scoped is whether the client was built for a session with a destination scope.
 // Such a client never dials without one: a scope missing at the dial means the
 // context value was lost on the way, and the dial fails with
 // TARGET_GATE_UNAVAILABLE. A client built without a scope (the operator's test
@@ -60,7 +60,7 @@ func pinnedDial(ctx context.Context, toolName string, scoped bool, network, addr
 	scope, ok := TargetScopeFromContext(ctx)
 	switch {
 	case !ok && scoped:
-		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the target scope of the session did not reach the connection"}
+		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the destination scope of the session did not reach the connection"}
 	case !ok:
 		return baseDial(ctx, network, open)
 	case scope.Enabled == nil || !scope.Enabled():
@@ -69,7 +69,7 @@ func pinnedDial(ctx context.Context, toolName string, scoped bool, network, addr
 		}
 		return baseDial(ctx, network, open)
 	case scope.Interceptor == nil:
-		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the session's target scope carries no gate"}
+		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the session's destination scope carries no gate"}
 	}
 	return scope.Interceptor.dialTarget(ctx, scope, toolName, network, addr, at)
 }
@@ -107,7 +107,7 @@ func PinnedDialerDirectAt(toolName string) func(ctx context.Context, network, ad
 	}
 }
 
-// GateOn reports whether ctx carries a target scope whose gate is on.
+// GateOn reports whether ctx carries a destination scope whose gate is on.
 func GateOn(ctx context.Context) bool {
 	_, on := renderedScope(ctx)
 	return on
@@ -120,7 +120,7 @@ func (i *Interceptor) baseDialer() func(ctx context.Context, network, addr strin
 }
 
 // dialTarget decides one connection of a gated scope and opens it. The asset
-// block rules, exemptions and pins are those of the hook, on the target the
+// block rules, exemptions and pins are those of the hook, on the destination the
 // address names, with a fresh lookup. URL rules are not matched: they ran on
 // the URL at the hook and on each hop in RedirectCheck.
 //
@@ -157,8 +157,8 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 	// no second resolution: dialAddrs below still dials exactly the
 	// address recorded here, nothing else.
 	//
-	// The recorded "host" is only ever promoted to a domain target when it
-	// is not itself a literal IP: an operator can approve or scope a target
+	// The recorded "host" is only ever promoted to a domain destination when it
+	// is not itself a literal IP: an operator can approve or scope a destination
 	// by a literal IP/CIDR today, and the sandbox dialer's own host (from
 	// net.SplitHostPort) is exactly that literal IP whenever a tool dials
 	// an address directly rather than through a name. Forcing such a dial
@@ -166,7 +166,7 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 	// CIDR-scoped pin, exemption or grant -- a regression this must not
 	// introduce. normalizeHost is the same canonicalization
 	// WithSandboxIdentity already applied when it recorded host (and the one
-	// every asset rule and operator-approved target is written in), so this
+	// every asset rule and operator-approved destination is written in), so this
 	// is a kind check on a value already in canonical form, not a second,
 	// looser normalization that could disagree with it.
 	var preresolved *preresolvedTarget
@@ -233,7 +233,7 @@ func comparedAddr(at string, port int, ips []string) (string, bool) {
 }
 
 // addrTarget reads the address net/http dials, host:port with the host in
-// ASCII form and the port always written, as the target urlTarget reads from
+// ASCII form and the port always written, as the destination urlTarget reads from
 // the URL.
 func addrTarget(network, addr string) (Target, error) {
 	switch network {
@@ -310,15 +310,15 @@ type dialError struct {
 }
 
 func (e *dialError) Error() string {
-	msg := "[SAFEGUARD platform control, not target defense] " + e.code + ": the connection to " + e.target + " was not opened: " + e.reason + "."
+	msg := "[SAFEGUARD platform control, not destination defense] " + e.code + ": the connection to " + e.target + " was not opened: " + e.reason + "."
 	if e.code == TargetApprovalPending {
 		msg += " An approval was requested. Retry the same call after the approval."
 	}
-	return msg + " Do not fetch the target with another tool or by its address."
+	return msg + " Do not fetch the destination with another tool or by its address."
 }
 
 // IsTargetBlocked reports whether err came from PinnedDialer / DialSOCKS5
-// refusing a target before dialing (rule block, unpinned target, or unavailable
+// refusing a destination before dialing (rule block, unpinned target, or unavailable
 // target gate), returning its platform control code.
 func IsTargetBlocked(err error) (string, bool) {
 	var de *dialError
@@ -329,7 +329,7 @@ func IsTargetBlocked(err error) (string, bool) {
 }
 
 // DialSOCKS5 enforces the platform's target gate before dialing a SOCKS5
-// CONNECT destination, reusing the same policy functions as PinnedDialer:
+// CONNECT target, reusing the same policy functions as PinnedDialer:
 //   - When ctx carries an enabled TargetScope, delegates directly to dialTarget
 //     (asset block rules, exemptions, fresh DNS resolution, and pin checks).
 //   - Otherwise enforces global asset block rules (domain, IP, and CIDR, before
@@ -382,7 +382,7 @@ func PinnedUDP4Resolver(toolName string, scoped bool) func(ctx context.Context, 
 		scope, ok := TargetScopeFromContext(ctx)
 		switch {
 		case !ok && scoped:
-			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the target scope of the session did not reach the connection"}
+			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the destination scope of the session did not reach the connection"}
 		case !ok:
 			return resolvePlainUDP4(ctx, addr)
 		case scope.Enabled == nil || !scope.Enabled():
@@ -391,7 +391,7 @@ func PinnedUDP4Resolver(toolName string, scoped bool) func(ctx context.Context, 
 			}
 			return resolvePlainUDP4(ctx, addr)
 		case scope.Interceptor == nil:
-			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the session's target scope carries no gate"}
+			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the session's destination scope carries no gate"}
 		}
 		return scope.Interceptor.resolveTargetUDP4(ctx, scope, toolName, addr)
 	}

@@ -91,8 +91,8 @@ as a present-day security endorsement.
 - Verify timeout/cancel/delete cleanup, retained retry state and aggregate resource
   accounting. Preserve existing scheduler budgets and approval semantics.
 - Use inert prompt-injection/deception and A→B fixtures. Distinguish observations
-  from target claims and remote effects; do not promise model immunity, automatic
-  honeypot recognition or complete prevention of allowed-channel callbacks.
+  from destination claims and remote effects; do not promise model immunity, automatic
+  trap-environment recognition or complete prevention of allowed-channel callbacks.
 
 These criteria remain applicable to Docker. Delivered runtime mechanics and
 unmet product/security contracts must be assessed separately. The old fixed

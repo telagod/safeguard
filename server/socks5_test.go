@@ -55,7 +55,7 @@ func TestManagerSOCKS5OptInFlagAndAssetBlockRuleRefusal(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = mOn.pg.DeleteAssetInterceptRule(rule.ID) })
 
-	// Target TCP server on 127.0.0.1: must NEVER receive a connection.
+	// Destination TCP server on 127.0.0.1: must NEVER receive a connection.
 	targetLn, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -100,9 +100,9 @@ func TestManagerSOCKS5OptInFlagAndAssetBlockRuleRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rep[1] != 0x02 {
-		t.Fatalf("blocked target SOCKS5 reply = 0x%02x, want 0x02 (not allowed by ruleset)", rep[1])
+		t.Fatalf("blocked destination SOCKS5 reply = 0x%02x, want 0x02 (not allowed by ruleset)", rep[1])
 	}
 	if accepted.Load() != 0 {
-		t.Fatalf("blocked target accepted %d connections, want 0", accepted.Load())
+		t.Fatalf("blocked destination accepted %d connections, want 0", accepted.Load())
 	}
 }

@@ -34,7 +34,7 @@ const (
 	// streamPreview caps one message's payload in a StreamMessages row; a longer
 	// payload lives in the blob store and the row carries its hash.
 	streamPreview = 4 * 1024
-	// maxStreamInline is the inline threshold for message payloads: anything
+	// maxStreamInline is the inline threshold for message bodies: anything
 	// longer spills to the blob store, so a page of 200 rows stays bounded.
 	maxStreamInline = streamPreview
 	// toolStreamPreview caps one message's preview in traffic_messages, so a page
@@ -270,7 +270,7 @@ func sseEventsSince(sse *mproxy.SSEData, st *streamState) []streamRow {
 
 // streamDisplayURL is the URL shown for a WebSocket exchange: http→ws and
 // https→wss. A plain ws:// connection reaches the WebSocket hooks through its
-// CONNECT tunnel, where only the target authority is known, not the path.
+// CONNECT tunnel, where only the destination authority is known, not the path.
 func streamDisplayURL(reqMethod string, reqURL *url.URL, kind string) (method, display, tmpl string) {
 	u := *reqURL
 	method = reqMethod
@@ -296,7 +296,7 @@ func streamDisplayURL(reqMethod string, reqURL *url.URL, kind string) (method, d
 // body, the response head (synthetic 101 for WebSocket), the rewrite trace,
 // and the header text in the full-text index. Messages are never indexed. rq
 // is the request the client sent and rs (SSE only) the status and headers the
-// target sent, whatever the rules changed.
+// destination sent, whatever the rules changed.
 func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string, lines []rewrite.TraceLine) (string, error) {
 	now := time.Now()
 	id := t.newExchangeID(now)
@@ -517,7 +517,7 @@ type StreamMessage struct {
 	Retry   int    `json:"retry,omitempty"`
 	Size    int    `json:"size"`
 	Payload string `json:"payload"`
-	// Encoding is "base64" for binary payloads, empty for UTF-8 text.
+	// Encoding is "base64" for binary bodies, empty for UTF-8 text.
 	Encoding  string `json:"encoding,omitempty"`
 	Blob      string `json:"blob,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`

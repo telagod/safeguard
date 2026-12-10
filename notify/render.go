@@ -108,7 +108,7 @@ func TruncateHTML(s string, max int) string {
 // Why pack whole items instead of rendering everything and truncating:
 // truncation makes the items in the second half vanish into thin air while their
 // delivery records are still marked as sent — invisible in the message and
-// invisible in the delivery history, and the vulnerabilities are simply gone.
+// invisible in the delivery history, and the weaknesses are simply gone.
 // After packing whole items, the ones that did not fit stay in the database as
 // the next batch, and the kept the caller gets is the number of items actually
 // delivered by this message.
@@ -122,7 +122,7 @@ func TruncateHTML(s string, max int) string {
 //
 // Returns at least 1 (as long as there are items). Even a single extremely long
 // item must be sent, with the caller's final truncation as the backstop;
-// otherwise one oversized vulnerability would permanently jam the whole batch in
+// otherwise one oversized weakness would permanently jam the whole batch in
 // place.
 func packItemCount(items []Item, maxSize, reserve int, footer string, size func(string) int, render func(Item, int) string) int {
 	if maxSize <= 0 {
@@ -147,7 +147,7 @@ func runeSize(s string) int { return utf8.RuneCountInString(s) }
 
 // assetLine renders an asset list into one line of display text; when there are
 // more than limit assets, the rest are omitted and their count is noted. A
-// vulnerability can be anchored to dozens of assets, and listing them all would
+// weakness can be anchored to dozens of assets, and listing them all would
 // blow up the message.
 func assetLine(assets []string, limit int) string {
 	if len(assets) == 0 {

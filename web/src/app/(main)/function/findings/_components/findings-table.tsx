@@ -106,8 +106,8 @@ export const VERIFICATION_META: Record<VerificationStatus, { label: string; tone
 };
 
 // VerificationBadge shows the automated verification outcome ("Verified L3" when a
-// proof-of-exploitation level is declared). It renders nothing when the finding carries
-// no verification status (in-task nodes, payloads from before the column existed).
+// proof level is declared). It renders nothing when the finding carries
+// no verification status (in-task nodes, bodies from before the column existed).
 export function VerificationBadge({ finding }: { finding: Pick<Finding, "verification_status" | "poe_level"> }) {
   const meta = finding.verification_status ? VERIFICATION_META[finding.verification_status] : undefined;
   if (!meta) return null;
@@ -220,7 +220,7 @@ export function FindingsTable({
           </TableHead>
           <TableHead className="w-8" />
           <TableHead className="w-20">{t("Severity")}</TableHead>
-          <TableHead>{t("Vulnerability")}</TableHead>
+          <TableHead>{t("Weakness")}</TableHead>
           <TableHead className="w-44">{t("Asset")}</TableHead>
           <TableHead className="w-28">{t("Status")}</TableHead>
           <TableHead className="w-36">{t("Report")}</TableHead>
@@ -253,7 +253,7 @@ export function FindingsTable({
                     <Checkbox
                       checked={selectedIds.has(f.finding_id)}
                       onCheckedChange={(c) => onToggleSelected(f.finding_id as string, c === true)}
-                      aria-label={t("Select this vulnerability")}
+                      aria-label={t("Select this weakness")}
                     />
                   )}
                 </TableCell>
@@ -378,7 +378,7 @@ export function FindingsTable({
                         size="sm"
                         variant="ghost"
                         onClick={() => onRetest(f)}
-                        title={t("Retest this vulnerability in a separate conversation")}
+                        title={t("Retest this weakness in a separate conversation")}
                       >
                         <RotateCcwIcon data-icon="inline-start" />
                         {t("Retest")}
@@ -397,14 +397,14 @@ export function FindingsTable({
                             size="icon"
                             variant="ghost"
                             className="size-7 text-muted-foreground hover:text-destructive"
-                            aria-label={t("Delete vulnerability")}
+                            aria-label={t("Delete weakness")}
                           >
                             <Trash2Icon className="size-4" />
                           </Button>
                         </AlertDialogTrigger>
                         <AlertDialogContent>
                           <AlertDialogHeader>
-                            <AlertDialogTitle>{t("Delete this vulnerability?")}</AlertDialogTitle>
+                            <AlertDialogTitle>{t("Delete this weakness?")}</AlertDialogTitle>
                             <AlertDialogDescription className="[overflow-wrap:anywhere]">
                               {t(
                                 '"{name}" will be permanently deleted and removed from the findings list, the task findings tab, and the exploration graph. This action cannot be undone.',
@@ -432,7 +432,7 @@ export function FindingsTable({
                       {f.finding_id && edit && (
                         <div className="flex flex-wrap items-end gap-3 rounded-md border bg-background px-3 py-2.5">
                           <div className="flex min-w-[12rem] flex-1 flex-col gap-1">
-                            <Label className="text-xs text-muted-foreground">{t("Vulnerability")}</Label>
+                            <Label className="text-xs text-muted-foreground">{t("Weakness")}</Label>
                             <Input
                               value={edit.name}
                               onChange={(e) => onEditChange((s) => (s ? { ...s, name: e.target.value } : s))}

@@ -917,7 +917,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
       >
         <SheetContent className="w-full overflow-y-auto sm:max-w-3xl">
           <SheetHeader>
-            <SheetTitle>{t("Dry-run: {target}", { target: dryRunTarget?.label ?? "" })}</SheetTitle>
+            <SheetTitle>{t("Dry-run: {destination}", { target: dryRunTarget?.label ?? "" })}</SheetTitle>
             <SheetDescription>
               {t(
                 "Runs the hook in the sandbox against a recorded exchange or synthetic HTTP message without touching live traffic.",

@@ -128,7 +128,7 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	}
 	if _, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, nil); hit {
 		result["status"] = "denied"
-		result["next_action"] = "operator block rule applies; stop accessing this destination. Do not retry or resubmit network_access unless the operator explicitly changes the policy; changing the reason, address, tool, or proxy cannot override this denial. This is not a network fault"
+		result["next_action"] = "operator block rule applies; stop accessing this target. Do not retry or resubmit network_access unless the operator explicitly changes the policy; changing the reason, address, tool, or proxy cannot override this denial. This is not a network fault"
 		return jsonResult(result)
 	}
 	if policy.HostInScope(target.Host) {

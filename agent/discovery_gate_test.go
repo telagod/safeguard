@@ -90,7 +90,7 @@ func TestDiscoveryQualityGateTableDriven(t *testing.T) {
 		t.Fatalf("expected record_fact exhaustion rejected without coverage, got err=%v res=%s", err, res.Flatten())
 	}
 
-	exhaustGoalMet := json.RawMessage(`{"reason":"Route space exhausted on target; no more API routes exist"}`)
+	exhaustGoalMet := json.RawMessage(`{"reason":"Route space exhausted on destination; no more API routes exist"}`)
 	res, err = plannerTS.goalMet().Call(t.Context(), exhaustGoalMet, nil)
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "discovery_artifact") {
 		t.Fatalf("expected goal_met route-exhaustion claim rejected without coverage, got err=%v res=%s", err, res.Flatten())

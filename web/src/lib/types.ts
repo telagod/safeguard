@@ -23,7 +23,7 @@ export interface Task {
   queued?: boolean;
   active?: boolean;
   in_flight?: number;
-  findings?: { critical: number; high: number; medium: number; low: number }; // registered vulnerability counts (bucketed by severity)
+  findings?: { critical: number; high: number; medium: number; low: number }; // registered weakness counts (bucketed by severity)
   last_activity?: string;
   stalled?: boolean;
   goals_total?: number;
@@ -41,7 +41,7 @@ export interface Task {
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
-  target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
+  target_gate?: boolean; // destination approval gate (opt-in; defaults on for scoped tasks); off = no network-destination approval and no destination rule enforcement
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -483,7 +483,7 @@ export interface TaskConstraint {
 // ---- Findings ----
 export type Severity = "critical" | "high" | "medium" | "low";
 
-// Vulnerability handling status: Pending / In progress / Confirmed / Resolved / Fixed / False positive / Ignored / Duplicate / Risk accepted.
+// Weakness handling status: Pending / In progress / Confirmed / Resolved / Fixed / False positive / Ignored / Duplicate / Risk accepted.
 export type FindingStatus =
   | "pending"
   | "in_progress"
@@ -495,14 +495,14 @@ export type FindingStatus =
   | "duplicate"
   | "risk_accepted";
 
-// Verification status (S1): the automated proof-of-exploitation outcome, distinct from the
+// Verification status (S1): the automated proof-of-probing outcome, distinct from the
 // human triage status above. "blocked" is produced by no path yet but is displayed when present.
 export type VerificationStatus = "verified" | "unverified" | "blocked" | "not_assessed" | "false_positive";
 
 // Report stage after triage: a finding can be confirmed and submitted at the same time.
 export type FindingReportState = "none" | "submitted" | "accepted" | "rejected" | "duplicate";
 
-// FindingAsset is an asset bound to a vulnerability (label pre-rendered by the backend).
+// FindingAsset is an asset bound to a weakness (label pre-rendered by the backend).
 export interface FindingAsset {
   id: string;
   type: string;
@@ -514,7 +514,7 @@ export interface Finding {
   evidence_version?: number;
   report_evidence_version?: number;
   report_stale?: boolean;
-  poe_level?: number; // proof-of-exploitation level (3 or 4 when verified); 0 = none declared
+  poe_level?: number; // proof level (3 or 4 when verified); 0 = none declared
   verification_status?: VerificationStatus; // automated verification outcome (S1)
   verification_note?: string; // why the status was reached; empty when verified
   counterevidence?: string; // what was tested and did not work; optional, omitted when empty
@@ -522,7 +522,7 @@ export interface Finding {
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;
-  name?: string; // vulnerability name; display falls back to vulnclass when empty
+  name?: string; // weakness name; display falls back to vulnclass when empty
   severity: Severity;
   status: FindingStatus;
   report_state?: FindingReportState; // workflow stage after triage; default none
@@ -575,7 +575,7 @@ export interface FindingDeepenResponse {
   queued: boolean;
 }
 
-// FindingStats is the whole-table findings aggregate (stat cards + vulnerability type dropdown), computed server-side, unaffected by pagination.
+// FindingStats is the whole-table findings aggregate (stat cards + weakness type dropdown), computed server-side, unaffected by pagination.
 export interface FindingStats {
   total: number;
   pending: number;
@@ -590,7 +590,7 @@ export interface FindingStats {
 }
 
 // FindingTaskOption is one entry of the findings page's "by task" filter dropdown: tasks
-// with vulnerabilities (an empty description means the task was deleted; the frontend falls back to showing the id) and their vulnerability counts.
+// with weaknesses (an empty description means the task was deleted; the frontend falls back to showing the id) and their weakness counts.
 export interface FindingTaskOption {
   id: string | number;
   name?: string; // optional task name; empty/absent = untitled
@@ -1031,7 +1031,7 @@ export interface TrafficReplayResult {
   recorded: boolean;
 }
 
-// One distinct recorded host with its exchange count (target picker).
+// One distinct recorded host with its exchange count (destination picker).
 export interface TrafficHost {
   host: string;
   count: number;
@@ -1055,7 +1055,7 @@ export interface Settings {
   keenable_search_api_key?: string;
   // Dedicated egress proxy (http/https/socks5) for reaching search endpoints; unrelated to the MITM proxy that records traffic. Empty = direct.
   web_search_proxy?: string;
-  // Global egress proxy (http/https/socks5, may carry user:pass) that all target traffic goes
+  // Global egress proxy (http/https/socks5, may carry user:pass) that all destination traffic goes
   // through. Acts as the MITM upstream when traffic capture is on; injected directly into the agent's bash/WebFetch when capture is off. Empty = direct.
   global_proxy?: string;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
@@ -1075,14 +1075,14 @@ export interface Settings {
   // platform's four agent kinds (planner/worker/main agent/chat) have context compression
   // taken over by noa, replacing built-in compaction; read once per run, applying to runs started afterwards.
   noa_compaction?: boolean;
-  // ---- Vulnerability IM push (channels are a standalone resource, see /api/notify/*; only three global settings live here) ----
+  // ---- Weakness IM push (channels are a standalone resource, see /api/notify/*; only three global settings live here) ----
   notify_enabled?: boolean; // master push switch, on by default; one-click kill switch for maintenance windows
-  notify_public_base_url?: string; // external base URL for vulnerability detail links; empty = messages carry no link
+  notify_public_base_url?: string; // external base URL for weakness detail links; empty = messages carry no link
   notify_digest_interval_min?: number; // digest mode period (minutes), default 30
   // Render limits of IM messages; 0 = no truncation. The backend answers 400 outside the bounds.
   notify_summary_max_runes?: number; // summary characters per finding, 0-4000, default 120
   notify_assets_max_shown?: number; // asset names listed per finding, 0-50, default 3
-  // Target noise profile; the stored setting wins over SAFEGUARD_NOISE_PROFILE. Applies to the next request.
+  // Destination noise profile; the stored setting wins over SAFEGUARD_NOISE_PROFILE. Applies to the next request.
   noise_profile?: NoiseProfileName;
 }
 
@@ -1101,17 +1101,17 @@ export interface NoiseStatus {
   }[];
 }
 
-// ---- Vulnerability IM push ----
+// ---- Weakness IM push ----
 
 // NotificationFilter is a channel's filter conditions; all fields are optional, absent means no filtering.
 // The backend validates none of them: a malformed config counts as "matched" (better to over-push than to miss).
 export interface NotificationFilter {
   min_severity?: string; // "" | low | medium | high | critical
-  task_ids?: number[]; // empty = no limit; non-empty requires overlap with the vulnerability's task
-  asset_ids?: number[]; // empty = no limit; non-empty requires overlap with the vulnerability's anchored assets
-  vulnclass_include?: string[]; // empty = accept all; non-empty requires the vulnerability type to match any keyword (case-insensitive substring)
+  task_ids?: number[]; // empty = no limit; non-empty requires overlap with the weakness's task
+  asset_ids?: number[]; // empty = no limit; non-empty requires overlap with the weakness's anchored assets
+  vulnclass_include?: string[]; // empty = accept all; non-empty requires the weakness type to match any keyword (case-insensitive substring)
   vulnclass_exclude?: string[]; // matching any keyword excludes (exclusion wins over inclusion)
-  on_status_change?: boolean; // whether to also receive vulnerability status change events
+  on_status_change?: boolean; // whether to also receive weakness status change events
 }
 
 // NotificationChannel is one channel instance. config fields vary by kind, and
@@ -1207,7 +1207,7 @@ export interface LLMProfile {
   is_default: boolean;
   // Pool order: the larger, the earlier chosen. The active profile is always chain head, regardless of this value.
   priority?: number;
-  // true = not a failover target (still usable via explicit agent/task binding).
+  // true = not a failover destination (still usable via explicit agent/task binding).
   pool_exclude?: boolean;
   // true (default) = streaming (SSE) | false = genuinely non-streaming (stream:false, one-shot response).
   streaming?: boolean;

@@ -32,7 +32,7 @@ func TestStreamMessagesByDirection(t *testing.T) {
 
 	for _, tc := range []struct {
 		dir      string
-		payloads []string
+		bodies []string
 		seqs     []int64
 	}{
 		{"c2s", []string{"q0", "q1", "q2"}, []int64{1, 3, 5}},
@@ -45,14 +45,14 @@ func TestStreamMessagesByDirection(t *testing.T) {
 		for i, m := range msgs {
 			// Seq stays the position in the whole stream, so a filtered row
 			// can be matched against the unfiltered conversation.
-			if m.Direction != tc.dir || m.Payload != tc.payloads[i] || m.Seq != tc.seqs[i] {
-				t.Fatalf("%s message %d = %+v, want payload %q seq %d", tc.dir, i, m, tc.payloads[i], tc.seqs[i])
+			if m.Direction != tc.dir || m.Payload != tc.bodies[i] || m.Seq != tc.seqs[i] {
+				t.Fatalf("%s message %d = %+v, want payload %q seq %d", tc.dir, i, m, tc.bodies[i], tc.seqs[i])
 			}
 		}
 		// offset and total apply to the filtered list.
 		page, total, err := tr.StreamMessagesByDirection(id, tc.dir, 1, 1)
-		if err != nil || total != 3 || len(page) != 1 || page[0].Payload != tc.payloads[1] {
-			t.Fatalf("%s offset=1 limit=1: %+v total %d err %v; want %q", tc.dir, page, total, err, tc.payloads[1])
+		if err != nil || total != 3 || len(page) != 1 || page[0].Payload != tc.bodies[1] {
+			t.Fatalf("%s offset=1 limit=1: %+v total %d err %v; want %q", tc.dir, page, total, err, tc.bodies[1])
 		}
 	}
 

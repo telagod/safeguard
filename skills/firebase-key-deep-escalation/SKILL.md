@@ -10,7 +10,7 @@ description: 补 OOB Code 接管闭环：sendOobCode × mail.tm 临时邮箱轮�
 `POST https://identitytoolkit.googleapis.com/v1/accounts:signUp?key={{apiKey}}`（空 body）→ 200 INVALID_ACCOUNT_EXISTS_FOR_EMAIL / 400 EMAIL_NOT_FOUND 判别项目是否开放注册；再打 RTDB `{{apiKey}}` 根读、Firestore documents 列表、Storage 列举三面。
 
 ## L1 OOB Code 接管闭环
-1. **发码**：`POST https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key={{apiKey}}`，body 取 `{"requestType":"PASSWORD_RESET","email":"<target>"}` / `"EMAIL_SIGNIN"` / `"VERIFY_EMAIL"`(带 idToken)。
+1. **发码**：`POST https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key={{apiKey}}`，body 取 `{"requestType":"PASSWORD_RESET","email":"<destination>"}` / `"EMAIL_SIGNIN"` / `"VERIFY_EMAIL"`(带 idToken)。
    - 200 + `email` 回显＝该 flow 开启且邮箱存在；400 `EMAIL_NOT_FOUND`＝枚举侧信道（可批量确认注册邮箱，本身即结论）；403 `ADMIN_ONLY_OPERATION` / `OPERATION_NOT_ALLOWED`＝项目禁用该 flow，换 requestType 重试。
 2. **收码（无邮箱权限时走 mail.tm 闭环）**：
    a. `GET https://api.mail.tm/domains` 取可用域 → `POST /accounts` 建邮箱（address/password）→ `POST /token` 取 JWT。

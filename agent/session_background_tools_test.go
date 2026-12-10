@@ -89,7 +89,7 @@ func TestProductionSessionsOfferNoBackgroundTaskTools(t *testing.T) {
 	t.Run("chat execution agent", func(t *testing.T) {
 		prov := &captureToolNamesProvider{}
 		c := NewChatAgent(prov, "test-model", workDir, nil, 100000)
-		if _, err := c.Chat(t.Context(), "pentest", "conv-bgtools-pentest", "hello", 1, 0, false, nil); err != nil {
+		if _, err := c.Chat(t.Context(), "pentest", "conv-bgtools-assessment", "hello", 1, 0, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		assertNoBackgroundTaskTools(t, prov)

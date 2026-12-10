@@ -21,7 +21,7 @@ export interface ParsedRawRequest {
 // spilled to the blob store (traffic/traffic.go, assembleRaw).
 const BLOB_MARKER = /\n?…\[truncated\] @blob sha256:[0-9a-f]{64} \(len=\d+\)$/;
 
-// parseRawRequest splits a recorded request ("METHOD target PROTO", header
+// parseRawRequest splits a recorded request ("METHOD destination PROTO", header
 // lines, a blank line, the body) into its parts. LF and CRLF line endings are
 // both accepted in the head; the body is kept byte for byte (a multipart body
 // needs its CRLFs). A header value keeps everything after the first ":".
@@ -30,7 +30,7 @@ export function parseRawRequest(raw: string): ParsedRawRequest {
   const head = separator ? raw.slice(0, separator.index) : raw;
   let body = separator ? raw.slice(separator.index + separator[0].length) : "";
   const [requestLine = "", ...lines] = head.split(/\r?\n/);
-  const [method = "", target = ""] = requestLine.trim().split(/\s+/);
+  const [method = "", destination = ""] = requestLine.trim().split(/\s+/);
   const headers: ParsedHeader[] = [];
   for (const line of lines) {
     const colon = line.indexOf(":");
@@ -41,7 +41,7 @@ export function parseRawRequest(raw: string): ParsedRawRequest {
   if (bodyPreviewOnly) body = body.replace(BLOB_MARKER, "");
   return {
     method: method.toUpperCase(),
-    target,
+    destination,
     headers,
     body,
     binary: raw.includes("\u0000"),

@@ -368,7 +368,7 @@ WHERE task_id=$1 AND asset_id=ANY($2::bigint[])`, taskID, ids)
 	return rows.Err()
 }
 
-// IntentAssets returns all local worker targets plus immutable targets from the
+// IntentAssets returns all local worker endpoints plus immutable endpoints from the
 // task's direct sources. Inherited non-terminal intents remain hidden, matching
 // the existing source-aware session contract.
 func (s *AssetStore) IntentAssets(taskID int64) ([]IntentAsset, error) {

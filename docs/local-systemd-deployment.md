@@ -118,7 +118,7 @@ At every start the server runs an agent isolation self-test before it opens its 
 - logs a banner that begins with `[isolation] !!!` and contains `AGENT ISOLATION IS DEGRADED` together with the self-test failure (see `journalctl -u safeguard.service`);
 - shows a red banner on every page of the web UI (from the `isolation` field of `GET /api/health`, returned to signed-in users only).
 
-In degraded mode agent shells, custom tools, MCP stdio servers and the file tools run as `<safeguard-user>`, which owns `config.json`, `keys/` and `data/`: they can read the JWT signing key, the secret key and the database password. Do not use this deployment on a server that holds real targets or credentials.
+In degraded mode agent shells, custom tools, MCP stdio servers and the file tools run as `<safeguard-user>`, which owns `config.json`, `keys/` and `data/`: they can read the JWT signing key, the secret key and the database password. Do not use this deployment on a server that holds real endpoints or credentials.
 
 A Linux server that runs as root with the privilege drop on (the Docker image) is held to the self-test instead: when isolation is broken there, the server refuses to start. `-dev-insecure-no-isolation` lets it start degraded anyway, for development only. The same rule leaves Windows, macOS and `dev.sh` (run as your own user) in degraded mode, with the same banners.
 

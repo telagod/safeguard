@@ -22,7 +22,7 @@ import (
 )
 
 // Step 2.1: the WebFetch tool of every agent kind connects through the pinned
-// dialer. In a gated scope it reaches a target only at an address a pin holds.
+// dialer. In a gated scope it reaches a destination only at an address a pin holds.
 
 // tableResolver answers from a table and counts the lookups.
 type tableResolver struct {
@@ -148,7 +148,7 @@ func runAgentKind(t *testing.T, kind string, f hookReachFixture, ctx context.Con
 	case "pentest":
 		c := NewChatAgent(prov, "test-model", t.TempDir(), nil, 0)
 		c.SetGuard(guard.New())
-		if _, err := c.Chat(ctx, "pentest", "conv-dial-pentest", "fetch it", 3, 0, false, nil); err != nil {
+		if _, err := c.Chat(ctx, "pentest", "conv-dial-assessment", "fetch it", 3, 0, false, nil); err != nil {
 			t.Fatal(err)
 		}
 	case "chat":
@@ -195,8 +195,8 @@ func TestWebFetchDialerWiredOnEveryAgentKind(t *testing.T) {
 }
 
 // S2: through a proxy, the dialer is given the proxy's address, never the
-// target's. The proxy is a derived exemption: dialled as received, no lookup,
-// no row. The connection to the target is the proxy's (step 2.2 binds it).
+// destination's. The proxy is a derived exemption: dialled as received, no lookup,
+// no row. The connection to the destination is the proxy's (step 2.2 binds it).
 func TestWebFetchProxiedDialIsTheProxy(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
@@ -224,7 +224,7 @@ func TestWebFetchProxiedDialIsTheProxy(t *testing.T) {
 
 // D-8: a run built with the gate off keeps its direct retry when the gate is
 // switched on during the run, and the retry goes through the pinned dialer: a
-// pinned target is dialled at its pinned address, an unpinned one nowhere.
+// pinned destination is dialled at its pinned address, an unpinned one nowhere.
 func TestWebFetchRetryAfterLiveSwitchIsPinned(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
@@ -251,10 +251,10 @@ func TestWebFetchRetryAfterLiveSwitchIsPinned(t *testing.T) {
 		return r.Flatten(), r.IsError
 	}
 	if out, isErr := call("http://a.example:" + port + "/"); isErr || !strings.Contains(out, "retry-reached") || hits.Load() != 1 {
-		t.Fatalf("pinned target through the retry: error=%v out=%q", isErr, out)
+		t.Fatalf("pinned destination through the retry: error=%v out=%q", isErr, out)
 	}
 	if out, isErr := call("http://b.example:" + port + "/"); !isErr || !strings.Contains(out, intercept.TargetApprovalPending) || hits.Load() != 1 {
-		t.Fatalf("unpinned target through the retry: error=%v out=%q", isErr, out)
+		t.Fatalf("unpinned destination through the retry: error=%v out=%q", isErr, out)
 	}
 	want := []string{"127.0.0.1:1", "203.0.113.7:" + port, "127.0.0.1:1"}
 	if got := dialer.calls(); !slices.Equal(got, want) {

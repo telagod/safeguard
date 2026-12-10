@@ -9,12 +9,12 @@
 -- 2. idx_conv_act_result: ConversationTokenSummaries (db/conversation.go,
 --    polled every 5s by the dashboard) left-joins conversation_activities on
 --    (conversation_id) WHERE kind='result'. Without a partial index on
---    kind='result', every poll sequentially scans the entire
+--    kind='result', every poll sequentially checks the entire
 --    conversation_activities table (~65x fewer shared buffers).
 -- 3. idx_llm_usage_judge_ts: JudgeUsageStats (db/llm_usage.go) filters
 --    llm_usage WHERE worker='judge' (all-time and recent window). Judge rows
 --    are a small fraction of the append-only ledger; a partial covering index
---    turns both queries into index-only scans (~60-80x fewer shared buffers).
+--    turns both queries into index-only checks (~60-80x fewer shared buffers).
 --
 -- Plain CREATE INDEX (migrations run in a transaction at startup before the
 -- HTTP server listens). Very large installs can pre-build them online with
