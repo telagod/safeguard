@@ -1,0 +1,34 @@
+# Safeguard (BaaRai/ARTEX Baseline) Customization Guide
+
+This repository tracks [`BaaRai/ARTEX`](https://github.com/BaaRai/ARTEX) as `upstream/main`.
+The prior Rust implementation is archived on branch `archive/rust-v1` and tag `rust-v1-final`.
+
+## Upstream Sync Workflow
+
+Keep `main` cleanly mergeable with upstream security patches:
+
+```bash
+git fetch upstream main
+git merge upstream/main
+```
+
+Never directly rewrite `agent/`, `sandbox/`, `intercept/`, or core server files unless strictly required.
+
+## Three-Tier Customization Boundary
+
+1. **L1 — Zero-Code Extensions (Preferred)**
+   - Custom skills live under `skills/<name>/SKILL.md` (currently 21 custom skills alongside 14 upstream built-in skills).
+   - Single-step tools/scripts belong in the ARTEX Web UI (**Tools** / **Custom Tools**) rather than core Go code.
+2. **L2 — External MCP Services**
+   - Deterministic verification (such as the V2 YAML/Rust credential & service verifiers from `archive/rust-v1`) and asset-mapping integrations (FOFA / Shodan) should be exposed as standalone MCP servers registered in **System → MCP**, keeping core ARTEX untouched.
+3. **L3 — Minimal Isolated Core Patches (Last Resort)**
+   - Any unavoidable backend/frontend customizations must live in dedicated files (e.g., `server/custom_*.go`, `web/src/custom/*`) with minimal hooks into upstream files.
+
+## Privacy & Hardening Deployment Defaults
+
+- **Source-only builds**: Build all 4 container images (`artex`, `artex-runner`, `artex-worker`, `artex-egress-proxy`) locally from source; do not pull third-party prebuilt registry images.
+- **No optional `Dockerfile.mcp-rea`**: Do not build or attach `Dockerfile.mcp-rea` unless explicitly required.
+- **No outbound update checks**: Keep `ARTEX_UPDATE_CHECK` unset/empty.
+- **Prompt-injection boundary on**: Keep `ARTEX_UNTRUSTED_BOUNDARY` enabled (default).
+- **Local context telemetry off**: Set `ARTEX_CONTEXT_TELEMETRY=0` unless profiling prompt sizes locally.
+- **Loopback binding**: Bind `ARTEX_BIND_ADDR=127.0.0.1` behind a reverse proxy (Caddy) with `ARTEX_TRUSTED_PROXIES=127.0.0.1/32,::1/128`.
