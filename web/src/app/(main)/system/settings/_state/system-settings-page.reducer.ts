@@ -35,6 +35,11 @@ export type ApiKeyField = { set: boolean; input: string };
 export type RuntimeSettings = {
   pythonInterpreter: string;
   workers: string;
+  workerScaleMode: "auto" | "fixed";
+  workerAutoMin: string;
+  workerAutoMax: string;
+  workerAutoCpuHigh: string;
+  workerAutoMemHigh: string;
 };
 
 /**
@@ -90,7 +95,15 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     keenable: { set: false, input: "" },
   },
   globalProxy: "",
-  runtime: { pythonInterpreter: "", workers: "3" },
+  runtime: {
+    pythonInterpreter: "",
+    workers: "3",
+    workerScaleMode: "auto",
+    workerAutoMin: "1",
+    workerAutoMax: "8",
+    workerAutoCpuHigh: "80",
+    workerAutoMemHigh: "85",
+  },
   requests: createRequests<SettingsRequest>([
     "save",
     "braveKey",
@@ -138,7 +151,15 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   return setSlice(
     next,
     "runtime",
-    mergePatch(next.runtime, { pythonInterpreter: s.python_interpreter ?? "", workers: String(s.workers ?? 3) }),
+    mergePatch(next.runtime, {
+      pythonInterpreter: s.python_interpreter ?? "",
+      workers: String(s.workers ?? 3),
+      workerScaleMode: s.worker_scale_mode === "fixed" ? "fixed" : "auto",
+      workerAutoMin: String(s.worker_auto_min ?? 1),
+      workerAutoMax: String(s.worker_auto_max ?? 8),
+      workerAutoCpuHigh: String(s.worker_auto_cpu_high ?? 80),
+      workerAutoMemHigh: String(s.worker_auto_mem_high ?? 85),
+    }),
   );
 }
 

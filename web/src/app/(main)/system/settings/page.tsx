@@ -50,7 +50,15 @@ export default function SystemSettingsPage() {
   const { set: braveKeySet, input: braveKeyInput } = apiKeys.brave;
   const { set: tavilyKeySet, input: tavilyKeyInput } = apiKeys.tavily;
   const { set: keenableKeySet, input: keenableKeyInput } = apiKeys.keenable;
-  const { pythonInterpreter: pyInterp, workers } = runtime;
+  const {
+    pythonInterpreter: pyInterp,
+    workers,
+    workerScaleMode,
+    workerAutoMin,
+    workerAutoMax,
+    workerAutoCpuHigh,
+    workerAutoMemHigh,
+  } = runtime;
   const saving = requests.save.pending;
   const savingKey = requests.braveKey.pending;
   const savingTavilyKey = requests.tavilyKey.pending;
@@ -67,17 +75,55 @@ export default function SystemSettingsPage() {
   const setSwitch = (key: SettingsSwitch, value: boolean) => dispatch({ type: "switchChanged", key, value });
 
   const saveWorkers = () => {
-    const n = Number(workers);
-    if (!Number.isInteger(n) || n <= 0) {
-      toast.error(t("Concurrency must be an integer greater than 0"));
+    if (workerScaleMode === "fixed") {
+      const n = Number(workers);
+      if (!Number.isInteger(n) || n <= 0) {
+        toast.error(t("Concurrency must be an integer greater than 0"));
+        return;
+      }
+      dispatch({ type: "request/started", key: "workers" });
+      api
+        .setSettings({ worker_scale_mode: "fixed", workers: n })
+        .then((s) => {
+          apply(s);
+          toast.success(t("Saved fixed worker concurrency (applied to live tasks)"));
+        })
+        .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
+        .finally(() => dispatch({ type: "request/finished", key: "workers" }));
+      return;
+    }
+    const minW = Number(workerAutoMin);
+    const maxW = Number(workerAutoMax);
+    const cpuH = Number(workerAutoCpuHigh);
+    const memH = Number(workerAutoMemHigh);
+    if (!Number.isInteger(minW) || minW < 1 || minW > 32) {
+      toast.error(t("Min workers must be an integer between 1 and 32"));
+      return;
+    }
+    if (!Number.isInteger(maxW) || maxW < minW || maxW > 32) {
+      toast.error(t("Max workers must be an integer between min workers and 32"));
+      return;
+    }
+    if (!Number.isInteger(cpuH) || cpuH < 40 || cpuH > 98) {
+      toast.error(t("CPU high threshold must be an integer between 40 and 98"));
+      return;
+    }
+    if (!Number.isInteger(memH) || memH < 40 || memH > 98) {
+      toast.error(t("Memory high threshold must be an integer between 40 and 98"));
       return;
     }
     dispatch({ type: "request/started", key: "workers" });
     api
-      .setSettings({ workers: n })
+      .setSettings({
+        worker_scale_mode: "auto",
+        worker_auto_min: minW,
+        worker_auto_max: maxW,
+        worker_auto_cpu_high: cpuH,
+        worker_auto_mem_high: memH,
+      })
       .then((s) => {
         apply(s);
-        toast.success(t("Saved the concurrent worker agent count (applies to tasks started afterwards)"));
+        toast.success(t("Saved worker autoscaling settings (applied to live tasks)"));
       })
       .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
       .finally(() => dispatch({ type: "request/finished", key: "workers" }));
@@ -811,31 +857,132 @@ export default function SystemSettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <CpuIcon className="size-4" />
-              {t("Work concurrency · worker agent count")}
+              {t("Work concurrency · worker agent scaling")}
             </CardTitle>
             <CardDescription>
               {rich(
                 t(
-                  "The number of worker agents running concurrently per task (default 3). Higher values mean more parallel probing and higher consumption. Changes <b>apply to tasks started afterwards</b>; running tasks are unaffected.",
+                  "By default, worker concurrency per task scales dynamically from LLM rate limits, 429 backoff, and server CPU/memory pressure. Changes <b>apply live to running tasks</b> without killing in-flight work.",
                 ),
               )}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            <div className="flex items-center gap-2">
-              <Input
-                type="number"
-                min={1}
-                className="w-32 font-mono text-sm"
-                placeholder="3"
-                value={workers}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor="worker-scale-mode" className="text-sm font-normal text-muted-foreground">
+                {t("Scaling mode")}
+              </Label>
+              <Select
+                value={workerScaleMode}
                 disabled={!loaded || savingWorkers}
-                onChange={(e) => dispatch({ type: "runtimeChanged", patch: { workers: e.target.value } })}
-              />
-              <Button onClick={saveWorkers} disabled={!loaded || savingWorkers}>
-                {t("Save")}
-              </Button>
+                onValueChange={(v) =>
+                  dispatch({ type: "runtimeChanged", patch: { workerScaleMode: v as "auto" | "fixed" } })
+                }
+              >
+                <SelectTrigger id="worker-scale-mode" className="w-72">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">{t("Auto (LLM rate-limit & server status)")}</SelectItem>
+                  <SelectItem value="fixed">{t("Fixed count")}</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
+
+            {workerScaleMode === "fixed" ? (
+              <div className="flex items-center gap-2">
+                <Label htmlFor="worker-fixed-count" className="text-sm font-normal text-muted-foreground">
+                  {t("Workers per task")}
+                </Label>
+                <Input
+                  id="worker-fixed-count"
+                  type="number"
+                  min={1}
+                  className="w-28 font-mono text-sm"
+                  placeholder="3"
+                  value={workers}
+                  disabled={!loaded || savingWorkers}
+                  onChange={(e) => dispatch({ type: "runtimeChanged", patch: { workers: e.target.value } })}
+                />
+                <Button onClick={saveWorkers} disabled={!loaded || savingWorkers}>
+                  {t("Save")}
+                </Button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="flex flex-col gap-1">
+                    <Label htmlFor="worker-auto-min" className="text-xs text-muted-foreground">
+                      {t("Min workers")}
+                    </Label>
+                    <Input
+                      id="worker-auto-min"
+                      type="number"
+                      min={1}
+                      max={32}
+                      className="font-mono text-sm"
+                      value={workerAutoMin}
+                      disabled={!loaded || savingWorkers}
+                      onChange={(e) => dispatch({ type: "runtimeChanged", patch: { workerAutoMin: e.target.value } })}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <Label htmlFor="worker-auto-max" className="text-xs text-muted-foreground">
+                      {t("Max workers")}
+                    </Label>
+                    <Input
+                      id="worker-auto-max"
+                      type="number"
+                      min={1}
+                      max={32}
+                      className="font-mono text-sm"
+                      value={workerAutoMax}
+                      disabled={!loaded || savingWorkers}
+                      onChange={(e) => dispatch({ type: "runtimeChanged", patch: { workerAutoMax: e.target.value } })}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <Label htmlFor="worker-auto-cpu" className="text-xs text-muted-foreground">
+                      {t("CPU high (%)")}
+                    </Label>
+                    <Input
+                      id="worker-auto-cpu"
+                      type="number"
+                      min={40}
+                      max={98}
+                      className="font-mono text-sm"
+                      value={workerAutoCpuHigh}
+                      disabled={!loaded || savingWorkers}
+                      onChange={(e) =>
+                        dispatch({ type: "runtimeChanged", patch: { workerAutoCpuHigh: e.target.value } })
+                      }
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <Label htmlFor="worker-auto-mem" className="text-xs text-muted-foreground">
+                      {t("Memory high (%)")}
+                    </Label>
+                    <Input
+                      id="worker-auto-mem"
+                      type="number"
+                      min={40}
+                      max={98}
+                      className="font-mono text-sm"
+                      value={workerAutoMemHigh}
+                      disabled={!loaded || savingWorkers}
+                      onChange={(e) =>
+                        dispatch({ type: "runtimeChanged", patch: { workerAutoMemHigh: e.target.value } })
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <Button onClick={saveWorkers} disabled={!loaded || savingWorkers}>
+                    {t("Save")}
+                  </Button>
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 

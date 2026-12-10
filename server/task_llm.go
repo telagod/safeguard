@@ -311,6 +311,9 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 	return taskLLMStreamHooks{
 		current: func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
 		recordHealth: func(ctx context.Context, profileID int64, stream, committed bool, err error) {
+			if r.s != nil {
+				r.s.noteAutoscalerLLMCall(profileID, err)
+			}
 			if profileID == 0 || r.s == nil || r.s.llmHealth == nil {
 				return
 			}

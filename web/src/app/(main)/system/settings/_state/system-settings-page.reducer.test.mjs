@@ -38,3 +38,31 @@ test("apiKeySaved applies settings and clears only that provider's input", () =>
   assert.equal(s.apiKeys.keenable.input, "k");
   assert.equal(s.switches.trafficCapture, true);
 });
+
+test("settingsLoaded populates worker autoscaler fields with auto defaults and overrides", () => {
+  const defaulted = reduce([{ type: "settingsLoaded", settings }]);
+  assert.equal(defaulted.runtime.workerScaleMode, "auto");
+  assert.equal(defaulted.runtime.workerAutoMin, "1");
+  assert.equal(defaulted.runtime.workerAutoMax, "8");
+  assert.equal(defaulted.runtime.workerAutoCpuHigh, "80");
+  assert.equal(defaulted.runtime.workerAutoMemHigh, "85");
+
+  const custom = reduce([
+    {
+      type: "settingsLoaded",
+      settings: {
+        ...settings,
+        worker_scale_mode: "fixed",
+        worker_auto_min: 2,
+        worker_auto_max: 12,
+        worker_auto_cpu_high: 75,
+        worker_auto_mem_high: 82,
+      },
+    },
+  ]);
+  assert.equal(custom.runtime.workerScaleMode, "fixed");
+  assert.equal(custom.runtime.workerAutoMin, "2");
+  assert.equal(custom.runtime.workerAutoMax, "12");
+  assert.equal(custom.runtime.workerAutoCpuHigh, "75");
+  assert.equal(custom.runtime.workerAutoMemHigh, "82");
+});

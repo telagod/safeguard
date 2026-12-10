@@ -185,6 +185,8 @@ type Server struct {
 	archiveStore    *archivestore.Store
 	archiveStoreErr error
 	side            *sideQuestionState
+	perfMonitor     *perfMonitor
+	autoscaler      *workerAutoscaler
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -366,6 +368,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
 	// seeded browser MCP on first run). Async so it never blocks startup.
 	go s.discoverEmptyMCPsOnStartup()
+	s.initCustomPerfAndAutoscaler()
 	s.restoreTaskRuntimes()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
@@ -832,6 +835,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
 	s.handle(mux, "GET /api/stats", perm.Authenticated, s.stats)
+	s.handle(mux, "GET /api/system/metrics", perm.Authenticated, s.getSystemMetrics)
 	s.handle(mux, "GET /api/logs", perm.Authenticated, s.getLogs)
 	s.handle(mux, "GET /api/logs/history", perm.Authenticated, s.getLogsHistory)
 	s.handle(mux, "GET /api/logs/stream", perm.Authenticated, s.streamLogs)
@@ -4101,6 +4105,7 @@ func (s *Server) settingsPayload() map[string]any {
 	if concLimit == 0 {
 		concLimit = defaultConcurrencyLimit // when off, still echo a sane default to the UI
 	}
+	scaleCfg := s.m.WorkerScaleConfig()
 	limits := notifyLimits(s.m.pg)
 	return map[string]any{
 		"traffic_capture":          s.m.TrafficEnabled(),
@@ -4120,6 +4125,11 @@ func (s *Server) settingsPayload() map[string]any {
 		"global_proxy_pool_entry":  poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
 		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
 		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"worker_scale_mode":        scaleCfg.Mode,
+		"worker_auto_min":          scaleCfg.MinWorkers,
+		"worker_auto_max":          scaleCfg.MaxWorkers,
+		"worker_auto_cpu_high":     scaleCfg.CPUHighPercent,
+		"worker_auto_mem_high":     scaleCfg.MemHighPercent,
 		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
 		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
@@ -4197,8 +4207,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		KeenableKey      *string `json:"keenable_search_api_key"`
 		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
 		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
-		PythonInterp     *string `json:"python_interpreter"` // python interpreter path for the custom script tool
-		Workers          *int    `json:"workers"`            // number of concurrent worker agents (>0); applies to tasks started afterwards
+		PythonInterp       *string `json:"python_interpreter"` // python interpreter path for the custom script tool
+		Workers            *int    `json:"workers"`            // number of concurrent worker agents (>0); applies in fixed mode
+		WorkerScaleMode    *string `json:"worker_scale_mode"`
+		WorkerAutoMin      *int    `json:"worker_auto_min"`
+		WorkerAutoMax      *int    `json:"worker_auto_max"`
+		WorkerAutoCPUHigh  *int    `json:"worker_auto_cpu_high"`
+		WorkerAutoMemHigh  *int    `json:"worker_auto_mem_high"`
 		// task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the cap queue and start automatically as slots free up.
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
 		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
@@ -4267,6 +4282,31 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.TriageMinConfidence != nil && (*req.TriageMinConfidence < 0 || *req.TriageMinConfidence > 1) {
 		writeErr(w, 400, "triage_min_confidence must be between 0 and 1")
 		return
+	}
+	var nextScaleCfg *WorkerScaleConfig
+	if req.WorkerScaleMode != nil || req.WorkerAutoMin != nil || req.WorkerAutoMax != nil || req.WorkerAutoCPUHigh != nil || req.WorkerAutoMemHigh != nil {
+		cur := s.m.WorkerScaleConfig()
+		if req.WorkerScaleMode != nil {
+			cur.Mode = *req.WorkerScaleMode
+		}
+		if req.WorkerAutoMin != nil {
+			cur.MinWorkers = *req.WorkerAutoMin
+		}
+		if req.WorkerAutoMax != nil {
+			cur.MaxWorkers = *req.WorkerAutoMax
+		}
+		if req.WorkerAutoCPUHigh != nil {
+			cur.CPUHighPercent = *req.WorkerAutoCPUHigh
+		}
+		if req.WorkerAutoMemHigh != nil {
+			cur.MemHighPercent = *req.WorkerAutoMemHigh
+		}
+		norm, err := validateWorkerScaleConfig(cur)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		nextScaleCfg = &norm
 	}
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
@@ -4359,6 +4399,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err.Error())
 			return
 		}
+	}
+	if nextScaleCfg != nil {
+		if err := s.m.SetWorkerScaleConfig(*nextScaleCfg); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.Workers != nil || nextScaleCfg != nil {
+		s.notifyWorkerAutoscaler()
 	}
 	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
 		// Partial PUT: fields not supplied fall back to current values, so changing one doesn't reset the other.

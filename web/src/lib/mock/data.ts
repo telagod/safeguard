@@ -201,7 +201,8 @@ export const taskTemplates: TaskTemplate[] = [
   {
     id: 2,
     name: "API authorization bypass focus",
-    description: "Focused testing of the destination API's authentication, object-level authorization and role boundaries.",
+    description:
+      "Focused testing of the destination API's authentication, object-level authorization and role boundaries.",
     goal: "Confirm whether IDOR, horizontal and vertical privilege escalation, and bulk data access risks exist.",
     created_at: T("2026-11-07T08:00:00Z"),
     updated_at: T("2026-11-12T08:00:00Z"),
@@ -3514,6 +3515,11 @@ export const settings: Settings = {
   global_proxy: "",
   python_interpreter: "/usr/bin/python3",
   workers: 3,
+  worker_scale_mode: "auto",
+  worker_auto_min: 1,
+  worker_auto_max: 8,
+  worker_auto_cpu_high: 80,
+  worker_auto_mem_high: 85,
   llm_pool_enabled: true,
   llm_pool_bind_fallback: false,
   noa_compaction: false,
@@ -4195,7 +4201,12 @@ const WS_TREE: Record<string, { name: string; dir: boolean; size: number; conten
   ],
   "t-001": [
     { name: "i12", dir: true, size: 0 },
-    { name: "enumeration.txt", dir: false, size: 64, content: "acme.com\nwww.acme.com\napi.acme.com\nadmin.acme.com\n" },
+    {
+      name: "enumeration.txt",
+      dir: false,
+      size: 64,
+      content: "acme.com\nwww.acme.com\napi.acme.com\nadmin.acme.com\n",
+    },
   ],
   "t-001/i12": [
     {

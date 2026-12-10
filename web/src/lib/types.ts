@@ -1059,7 +1059,12 @@ export interface Settings {
   // through. Acts as the MITM upstream when traffic capture is on; injected directly into the agent's bash/WebFetch when capture is off. Empty = direct.
   global_proxy?: string;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
-  workers?: number; // concurrent worker agent count (default 3); applies to tasks started afterwards
+  workers?: number; // concurrent worker agent count in fixed mode (default 3)
+  worker_scale_mode?: "auto" | "fixed"; // default "auto"
+  worker_auto_min?: number; // default 1
+  worker_auto_max?: number; // default 8
+  worker_auto_cpu_high?: number; // default 80
+  worker_auto_mem_high?: number; // default 85
   // Task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the limit queue and start automatically when a slot frees up.
   task_concurrency_enabled?: boolean; // false by default
   task_concurrency_limit?: number; // defaults to 5 when enabled
@@ -1994,4 +1999,120 @@ export interface SharedBrowserInput {
 export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
+}
+
+// ---- Server performance monitor & worker autoscaler ----
+
+export interface ContainerMetric {
+  id: string;
+  name: string;
+  task_id?: string;
+  component?: string;
+  state: string;
+  cpu_percent: number;
+  mem_bytes: number;
+  mem_limit: number;
+  mem_percent: number;
+  pids: number;
+}
+
+export interface HostMetrics {
+  cpu_cores: number;
+  cpu_percent: number;
+  cpu_ema: number;
+  load1: number;
+  load5: number;
+  load15: number;
+  mem_total_bytes: number;
+  mem_available_bytes: number;
+  mem_used_bytes: number;
+  mem_percent: number;
+  mem_ema: number;
+  cgroup_mem_limit_bytes?: number;
+  cgroup_mem_used_bytes?: number;
+  cgroup_mem_percent?: number;
+  swap_total_bytes: number;
+  swap_used_bytes: number;
+  disk_path: string;
+  disk_total_bytes: number;
+  disk_free_bytes: number;
+  disk_used_bytes: number;
+  disk_percent: number;
+  pressure: "normal" | "elevated" | "high" | "critical" | string;
+}
+
+export interface ProcessMetrics {
+  uptime_seconds: number;
+  goroutines: number;
+  heap_alloc_bytes: number;
+  heap_sys_bytes: number;
+  rss_bytes?: number;
+}
+
+export interface RunnerPerfStatus {
+  sandbox_mode: string;
+  reachable: boolean;
+  docker: boolean;
+  error?: string;
+  worker_memory_mb?: number;
+  managed_containers: number;
+  running_workers: number;
+  running_proxies: number;
+  total_cpu_percent: number;
+  total_mem_bytes: number;
+  containers: ContainerMetric[];
+}
+
+export interface TaskAutoscalerStatus {
+  task_id: string;
+  task_name: string;
+  desired_workers: number;
+  active_workers: number;
+  busy_workers: number;
+  llm_cap: number;
+  server_cap: number;
+  rate_limit_backoff: number;
+  effective_rps: number;
+  effective_rpm: number;
+  profile_count: number;
+  rotating: boolean;
+  reason: string;
+}
+
+export interface AutoscalerStatus {
+  mode: "auto" | "fixed" | string;
+  fixed_workers: number;
+  min_workers: number;
+  max_workers: number;
+  cpu_high_percent: number;
+  mem_high_percent: number;
+  pressure: string;
+  active_tasks: number;
+  total_active_workers: number;
+  total_busy_workers: number;
+  total_desired_workers: number;
+  rate_limited_profiles: number;
+  tasks: TaskAutoscalerStatus[];
+}
+
+export interface PerfHistoryPoint {
+  timestamp_unix: number;
+  cpu_percent: number;
+  mem_percent: number;
+  disk_percent: number;
+  load1: number;
+  active_workers: number;
+  desired_workers_total: number;
+  runner_cpu_percent: number;
+  runner_mem_mb: number;
+}
+
+export interface SystemMetrics {
+  timestamp_unix: number;
+  sample_interval_seconds: number;
+  host: HostMetrics;
+  process: ProcessMetrics;
+  runner: RunnerPerfStatus;
+  autoscaler: AutoscalerStatus;
+  history: PerfHistoryPoint[];
 }
