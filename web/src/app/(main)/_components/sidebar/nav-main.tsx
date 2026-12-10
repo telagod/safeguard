@@ -250,7 +250,7 @@ function NavLinkItem({ item, isActive, showIconFallback }: NavLinkItemProps) {
         <Link
           prefetch={false}
           href={item.url}
-          destination={item.newTab ? "_blank" : undefined}
+          target={item.newTab ? "_blank" : undefined}
           rel={item.newTab ? "noreferrer" : undefined}
         >
           <NavLinkIcon item={item} showFallback={showIconFallback} />
@@ -299,7 +299,7 @@ function NavDropdownItem({ item, isActive, isSubItemActive }: NavDropdownItemPro
                   <Link
                     prefetch={false}
                     href={subItem.url}
-                    destination={subItem.newTab ? "_blank" : undefined}
+                    target={subItem.newTab ? "_blank" : undefined}
                     rel={subItem.newTab ? "noreferrer" : undefined}
                     aria-current={isSubItemActive(subItem.url) ? "page" : undefined}
                     className="flex items-center gap-2"
@@ -347,7 +347,7 @@ function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: Na
                     <Link
                       prefetch={false}
                       href={subItem.url}
-                      destination={subItem.newTab ? "_blank" : undefined}
+                      target={subItem.newTab ? "_blank" : undefined}
                       rel={subItem.newTab ? "noreferrer" : undefined}
                     >
                       {SubIcon && <SubIcon />}

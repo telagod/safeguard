@@ -35,10 +35,10 @@ function matchesAny(attrs, selectorList) {
 function blocked(present, { onOverlay = true, slot = "sheet-overlay" } = {}) {
   elements = present;
   onPointerDown();
-  const destination = { closest: (sel) => (onOverlay && sel === `[data-slot='${slot}']` ? {} : null) };
+  const target = { closest: (sel) => (onOverlay && sel === `[data-slot='${slot}']` ? {} : null) };
   let prevented = false;
   preventDismissUnlessOverlayClick(
-    { detail: { originalEvent: { destination } }, preventDefault: () => (prevented = true) },
+    { detail: { originalEvent: { target } }, preventDefault: () => (prevented = true) },
     slot,
   );
   return prevented;

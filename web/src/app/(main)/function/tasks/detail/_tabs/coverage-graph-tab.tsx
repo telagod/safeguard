@@ -585,7 +585,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
         behaviors: ["drag-element-force", "drag-canvas", "zoom-canvas"],
       });
       graph.on("node:click", (evt: unknown) => {
-        const id = (evt as { destination?: { id?: string } }).target?.id;
+        const id = (evt as { target?: { id?: string } }).target?.id;
         if (!id) return;
         const rn = renderMapRef.current.get(id);
         if (!rn) return;

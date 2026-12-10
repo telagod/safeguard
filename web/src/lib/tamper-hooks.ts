@@ -98,7 +98,7 @@ export function exchangeDetailToDryRunIO(
       url = destination;
     } else {
       const host = hostHeader || "example.test";
-      const path = destination.startsWith("/") ? target : `/${destination}`;
+      const path = destination.startsWith("/") ? destination : `/${destination}`;
       url = `https://${host}${path}`;
     }
   }

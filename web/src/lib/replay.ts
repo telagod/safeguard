@@ -30,7 +30,7 @@ export function parseRawRequest(raw: string): ParsedRawRequest {
   const head = separator ? raw.slice(0, separator.index) : raw;
   let body = separator ? raw.slice(separator.index + separator[0].length) : "";
   const [requestLine = "", ...lines] = head.split(/\r?\n/);
-  const [method = "", destination = ""] = requestLine.trim().split(/\s+/);
+  const [method = "", target = ""] = requestLine.trim().split(/\s+/);
   const headers: ParsedHeader[] = [];
   for (const line of lines) {
     const colon = line.indexOf(":");
@@ -41,7 +41,7 @@ export function parseRawRequest(raw: string): ParsedRawRequest {
   if (bodyPreviewOnly) body = body.replace(BLOB_MARKER, "");
   return {
     method: method.toUpperCase(),
-    destination,
+    target,
     headers,
     body,
     binary: raw.includes("\u0000"),

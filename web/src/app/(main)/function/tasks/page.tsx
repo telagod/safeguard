@@ -2940,7 +2940,7 @@ function CategoryManagementSheet({
     if (movingTaskID) return;
     const category =
       target === "uncategorized" ? null : (categories.find((item) => item.id === Number(target)) ?? null);
-    if (destination !== "uncategorized" && !category) {
+    if (target !== "uncategorized" && !category) {
       toast.error(t("Destination category does not exist; refresh and try again"));
       return;
     }

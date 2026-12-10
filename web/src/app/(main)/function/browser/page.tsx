@@ -140,7 +140,7 @@ export default function SharedBrowserPage() {
   }, []);
 
   const control = React.useCallback(
-    (action: SharedBrowserAction, target?: string) => run(() => api.browserControl(action, destination)),
+    (action: SharedBrowserAction, target?: string) => run(() => api.browserControl(action, target)),
     [run],
   );
 

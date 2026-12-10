@@ -87,7 +87,7 @@ export function TaskLLMProfileChain({
 
   const move = (index: number, offset: -1 | 1) => {
     const target = index + offset;
-    if (destination < 0 || target >= value.length) return;
+    if (target < 0 || target >= value.length) return;
     const next = [...value];
     [next[index], next[target]] = [next[target], next[index]];
     onValueChange(next);

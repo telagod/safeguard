@@ -594,7 +594,7 @@ export default function AssetsPage() {
                 domainCell = (
                   <a
                     href={href}
-                    destination="_blank"
+                    target="_blank"
                     rel="noreferrer"
                     className="text-blue-600 hover:underline dark:text-blue-400"
                   >
