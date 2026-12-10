@@ -19,8 +19,22 @@ import (
 // NetworkAccessRuleReader loads current block rules for a declaration, without DNS.
 type NetworkAccessRuleReader func(context.Context) ([]db.AssetInterceptRule, error)
 
+// NetworkAccessDecision is the verdict returned by a NetworkAccessReviewer.
+type NetworkAccessDecision struct {
+	Action string // "allow" | "deny" | "ask" (anything else is treated as "ask")
+	Reason string
+}
+
+// NetworkAccessReviewer reviews an out-of-scope network_access declaration
+// that already passed hard-deny IP and operator block-rule checks.
+type NetworkAccessReviewer func(ctx context.Context, taskID int64, kind, host, reason string, scopeDomains, scopeCIDRs []string) NetworkAccessDecision
+
 type networkScopeStore interface {
 	AddAgentScope(int64, string, string, string, string) (db.TaskScope, error)
+}
+
+type networkOperatorScopeStore interface {
+	AddOperatorScope(int64, string, string, string) (db.TaskScope, error)
 }
 
 func (t *ToolSet) networkAccess() actool.CoreTool {
@@ -129,6 +143,43 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	if _, err := netip.ParseAddr(target.Host); err == nil {
 		kind = "ip"
 	}
+	if info.NetworkAccessReviewer != nil {
+		verdict := info.NetworkAccessReviewer(ctx, taskID, kind, target.Host, args.Reason, info.ScopeDomains, info.ScopeCIDRs)
+		action := strings.ToLower(strings.TrimSpace(verdict.Action))
+		reviewReason := strings.TrimSpace(verdict.Reason)
+		switch action {
+		case "allow":
+			if opStore, ok := store.(networkOperatorScopeStore); ok {
+				scopeReason := "Network access approved by AI judge: " + args.Reason
+				if reviewReason != "" {
+					scopeReason += " [" + reviewReason + "]"
+				}
+				scopeReason = truncateUTF8Bytes(scopeReason, 2000)
+				if _, err := opStore.AddOperatorScope(taskID, kind, target.Host, scopeReason); err != nil {
+					return actool.Errorf(fmt.Sprintf("NETWORK_POLICY_UNAVAILABLE: cannot persist approved scope: %v; no access was granted", err)), nil
+				}
+				result["status"] = "in_scope"
+				result["approved_by"] = "ai_judge"
+				if reviewReason != "" {
+					result["review_reason"] = reviewReason
+				}
+				result["next_action"] = "approved by AI scope judge; execute task work; runtime IP checks still apply; this is not a connectivity test"
+				return jsonResult(result)
+			}
+		case "deny":
+			result["status"] = "denied"
+			result["decided_by"] = "ai_judge"
+			if reviewReason != "" {
+				result["review_reason"] = reviewReason
+			}
+			result["next_action"] = "denied by AI scope judge; stop accessing this destination and do not retry or bypass"
+			return jsonResult(result)
+		default:
+			if reviewReason != "" {
+				result["review_reason"] = reviewReason
+			}
+		}
+	}
 	if _, err := store.AddAgentScope(taskID, kind, target.Host, "Network access requested: "+args.Reason, "agent"); err != nil {
 		return actool.Errorf(fmt.Sprintf("NETWORK_POLICY_UNAVAILABLE: cannot record request: %v; no access was granted", err)), nil
 	}
@@ -136,4 +187,18 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	result["approval_location"] = "Task → Overview → Test scope (operator adds the same host/IP to approve it)"
 	result["next_action"] = "request already recorded; wait for operator approval or do independent work. Do not poll or resubmit network_access, do not retry blocked commands, diagnose DNS, or bypass the proxy"
 	return jsonResult(result)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	return s[:cut]
 }

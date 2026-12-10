@@ -98,9 +98,11 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 type Engine struct {
 	statefulGuardOnce sync.Once
 	statefulGuard     *intercept.StatefulTargetGuard
-	sandboxClient     SandboxClient
-	sandboxMode       string
-	sandboxDataDir    string
+	sandboxClient           SandboxClient
+	sandboxMode             string
+	sandboxDataDir          string
+	networkAccessReviewerMu sync.RWMutex
+	networkAccessReviewer   agent.NetworkAccessReviewer
 	m                 *Manager
 	debounce          time.Duration
 
@@ -198,6 +200,14 @@ func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
 	e.sandboxDataDir = dataDir
 }
 
+// SetNetworkAccessReviewer installs an optional synchronous reviewer for
+// task network_access declarations (e.g. AI scope judge).
+func (e *Engine) SetNetworkAccessReviewer(fn agent.NetworkAccessReviewer) {
+	e.networkAccessReviewerMu.Lock()
+	e.networkAccessReviewer = fn
+	e.networkAccessReviewerMu.Unlock()
+}
+
 func (e *Engine) killSandboxTask(taskID string) {
 	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
 		return
@@ -218,6 +228,9 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 		pg = e.m.pg
 	}
 	info := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
+	e.networkAccessReviewerMu.RLock()
+	info.NetworkAccessReviewer = e.networkAccessReviewer
+	e.networkAccessReviewerMu.RUnlock()
 	if pg != nil {
 		info.ResolveScope = func() ([]string, []string) {
 			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)

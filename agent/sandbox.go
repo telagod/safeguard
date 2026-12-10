@@ -63,6 +63,10 @@ type SandboxRunInfo struct {
 	RefreshScope func(context.Context) ([]string, []string, error)
 	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
+	// NetworkAccessReviewer, when non-nil, synchronously reviews a non-blocked
+	// out-of-scope network_access declaration (e.g. via the AI judge) before
+	// falling back to operator approval.
+	NetworkAccessReviewer NetworkAccessReviewer
 }
 
 type sandboxCtxKey struct{}

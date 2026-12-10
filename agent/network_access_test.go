@@ -277,3 +277,109 @@ func TestNetworkAccessNeverDeniedAndIDN(t *testing.T) {
 		}
 	}
 }
+
+type networkOperatorScopeRecorder struct {
+	networkScopeRecorder
+}
+
+func (s *networkOperatorScopeRecorder) AddOperatorScope(id int64, kind, value, reason string) (db.TaskScope, error) {
+	r := db.TaskScope{TaskID: id, Kind: kind, Domain: value, Reason: reason, Source: "manual", ApprovedByOperator: true}
+	s.rows = append(s.rows, r)
+	return r, s.err
+}
+
+func TestNetworkAccessReviewerDecisions(t *testing.T) {
+	previous := CurrentSandboxExecutor()
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+
+	rules := []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.invalid"}}
+	var decision NetworkAccessDecision
+	var calls int
+	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{
+		TaskID:       "7",
+		ScopeDomains: []string{"already.invalid"},
+		NetworkAccessRules: func(context.Context) ([]db.AssetInterceptRule, error) {
+			return rules, nil
+		},
+		NetworkAccessReviewer: func(_ context.Context, taskID int64, kind, host, reason string, scopeDomains, scopeCIDRs []string) NetworkAccessDecision {
+			calls++
+			return decision
+		},
+	})
+
+	// 1. allow persists via AddOperatorScope and immediately returns in_scope.
+	opStore := &networkOperatorScopeRecorder{}
+	decision = NetworkAccessDecision{Action: "allow", Reason: "public OSINT search source"}
+	res, err := declareNetworkAccess(ctx, 7, opStore, []byte(`{"host":"github.com","reason":"search leaked keys"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"in_scope"`) || !strings.Contains(res.Flatten(), `"approved_by":"ai_judge"`) {
+		t.Fatalf("allow verdict: err=%v out=%s", err, res.Flatten())
+	}
+	if calls != 1 || len(opStore.rows) != 1 || !opStore.rows[0].ApprovedByOperator {
+		t.Fatalf("allow persistence mismatch: calls=%d rows=%+v", calls, opStore.rows)
+	}
+
+	// 2. deny writes nothing to task_scope and returns denied.
+	opStore.rows = nil
+	decision = NetworkAccessDecision{Action: "deny", Reason: "suspicious callback endpoint"}
+	res, err = declareNetworkAccess(ctx, 7, opStore, []byte(`{"host":"webhook.site","reason":"exfil test"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"denied"`) || !strings.Contains(res.Flatten(), `"decided_by":"ai_judge"`) {
+		t.Fatalf("deny verdict: err=%v out=%s", err, res.Flatten())
+	}
+	if calls != 2 || len(opStore.rows) != 0 {
+		t.Fatalf("deny should not write task_scope: calls=%d rows=%+v", calls, opStore.rows)
+	}
+
+	// 3. ask / empty / unrecognized falls back to AddAgentScope (approved_by_operator=false).
+	for _, verdict := range []NetworkAccessDecision{
+		{Action: "ask", Reason: "needs operator review"},
+		{Action: "", Reason: ""},
+		{Action: "bogus", Reason: "unexpected"},
+	} {
+		opStore.rows = nil
+		decision = verdict
+		res, err = declareNetworkAccess(ctx, 7, opStore, []byte(`{"host":"unknown.invalid","reason":"check target"}`))
+		if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"approval_pending"`) {
+			t.Fatalf("fallback verdict %+v: err=%v out=%s", verdict, err, res.Flatten())
+		}
+		if len(opStore.rows) != 1 || opStore.rows[0].ApprovedByOperator {
+			t.Fatalf("fallback must remain unapproved: %+v", opStore.rows)
+		}
+	}
+
+	// 4. Hard-denied IPs, operator block rules, and already in-scope hosts never invoke reviewer.
+	callsBefore := calls
+	decision = NetworkAccessDecision{Action: "allow", Reason: "must not override"}
+	for _, host := range []string{"169.254.169.254", "127.0.0.1", "blocked.invalid", "already.invalid"} {
+		opStore.rows = nil
+		in, _ := json.Marshal(map[string]string{"host": host, "reason": "task"})
+		res, err = declareNetworkAccess(ctx, 7, opStore, in)
+		if err != nil || res.IsError {
+			t.Fatalf("precheck %s: err=%v out=%s", host, err, res.Flatten())
+		}
+		if host == "already.invalid" {
+			if !strings.Contains(res.Flatten(), `"status":"in_scope"`) {
+				t.Fatalf("in_scope %s: %s", host, res.Flatten())
+			}
+		} else if !strings.Contains(res.Flatten(), `"status":"denied"`) {
+			t.Fatalf("blocked %s: %s", host, res.Flatten())
+		}
+		if len(opStore.rows) != 0 {
+			t.Fatalf("precheck %s wrote rows: %+v", host, opStore.rows)
+		}
+	}
+	if calls != callsBefore {
+		t.Fatalf("reviewer invoked on pre-checked hosts: before=%d after=%d", callsBefore, calls)
+	}
+
+	// 5. allow verdict on store without AddOperatorScope fails safe to approval_pending.
+	basicStore := &networkScopeRecorder{}
+	decision = NetworkAccessDecision{Action: "allow", Reason: "ok"}
+	res, err = declareNetworkAccess(ctx, 7, basicStore, []byte(`{"host":"example.org","reason":"need docs"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"approval_pending"`) {
+		t.Fatalf("missing operator store fallback: err=%v out=%s", err, res.Flatten())
+	}
+	if len(basicStore.rows) != 1 || basicStore.rows[0].ApprovedByOperator {
+		t.Fatalf("missing operator store should record unapproved agent row: %+v", basicStore.rows)
+	}
+}
