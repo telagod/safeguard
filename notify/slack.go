@@ -217,7 +217,7 @@ func slackEscape(s string) string {
 }
 
 // slackLink renders <url|text>. A | in the URL would end it early, so it is
-// percent-encoded; the URLs come from ARTEX's own link-back setting.
+// percent-encoded; the URLs come from SAFEGUARD's own link-back setting.
 func slackLink(u, text string) string {
 	if u == "" {
 		return ""

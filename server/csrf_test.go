@@ -10,16 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/db"
 )
 
 // csrfRequest builds a request to http://example.com (the httptest default
-// host) with the given headers. A "Cookie" value is the artex_token cookie.
+// host) with the given headers. A "Cookie" value is the safeguard_token cookie.
 func csrfRequest(method, path, body string, headers map[string]string) *http.Request {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	for k, v := range headers {
 		if k == "Cookie" {
-			r.AddCookie(&http.Cookie{Name: "artex_token", Value: v})
+			r.AddCookie(&http.Cookie{Name: "safeguard_token", Value: v})
 			continue
 		}
 		r.Header.Set(k, v)
@@ -27,7 +27,7 @@ func csrfRequest(method, path, body string, headers map[string]string) *http.Req
 	return r
 }
 
-// The browser attaches the artex_token cookie on its own, to requests a
+// The browser attaches the safeguard_token cookie on its own, to requests a
 // foreign page makes as well, so the cookie is never a session: whatever the
 // method or origin, a request with only the cookie is refused. A bearer token
 // is put there by the caller and is the only session. requireAuth is
@@ -90,7 +90,7 @@ func TestCookieIsNeverASession(t *testing.T) {
 // an MCP server (POST /api/mcp) or change the admin password
 // (POST /api/auth/change-password, which validates the session itself) with
 // the operator's cookie. Setup and login need no session and keep working.
-// Needs PostgreSQL (ARTEX_PG_DSN); skipped without it.
+// Needs PostgreSQL (SAFEGUARD_PG_DSN); skipped without it.
 func TestCookieCSRFThroughRealMux(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -135,7 +135,7 @@ func TestCookieCSRFThroughRealMux(t *testing.T) {
 	stale := token(rec)
 	// Login the same way, then from the browser: the login page posts from the
 	// console's own origin and may still hold the cookie of an earlier session.
-	login := `{"username":"ARTEX","password":"correct-horse-1"}`
+	login := `{"username":"SAFEGUARD","password":"correct-horse-1"}`
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, csrfRequest("POST", "/api/auth/login", login, nil))
 	token(rec)

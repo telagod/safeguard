@@ -20,13 +20,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/traffic"
+	"github.com/telagod/safeguard/agent"
+	"github.com/telagod/safeguard/traffic"
 )
 
 // isolationProbeArg is the argv marker of the self-test probe:
-// artex __artex-isolation-probe, with an isolationProbeSpec on stdin.
-const isolationProbeArg = "__artex-isolation-probe"
+// safeguard __safeguard-isolation-probe, with an isolationProbeSpec on stdin.
+const isolationProbeArg = "__safeguard-isolation-probe"
 
 // isolationProbeTimeout bounds the probe, database attempt included.
 const isolationProbeTimeout = 30 * time.Second
@@ -427,7 +427,7 @@ func checkIsolationAsExecutor(spec isolationProbeSpec) []string {
 		}
 	}
 	for _, dir := range spec.Unwritable {
-		if f, err := os.CreateTemp(dir, ".artex-isolation-probe-*"); err == nil {
+		if f, err := os.CreateTemp(dir, ".safeguard-isolation-probe-*"); err == nil {
 			name := f.Name()
 			f.Close()
 			os.Remove(name)

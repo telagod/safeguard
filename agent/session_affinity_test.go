@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/llmpolicy"
+	"github.com/telagod/safeguard/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )

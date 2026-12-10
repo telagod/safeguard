@@ -14,7 +14,7 @@ func testJWTClaims(iss string, aud []string, pwd int64) sessionClaims {
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    iss,
 			Audience:  aud,
-			Subject:   "ARTEX",
+			Subject:   "SAFEGUARD",
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
@@ -47,7 +47,7 @@ func TestSignJWTSetsIssuerAndAudience(t *testing.T) {
 	if _, err := signSessionJWT(key, 3, "", time.Now().Add(time.Hour)); err == nil {
 		t.Error("a token without a jti was issued")
 	}
-	if !verifyJWT(tok, key, 3) || jwtSubject(tok, key) != "ARTEX" {
+	if !verifyJWT(tok, key, 3) || jwtSubject(tok, key) != "SAFEGUARD" {
 		t.Error("new token not accepted by verifyJWT or jwtSubject")
 	}
 }
@@ -76,7 +76,7 @@ func TestVerifyJWTClaimsAndAlgorithm(t *testing.T) {
 		if got := verifyJWT(tc.tok, key, 0); got != tc.accept {
 			t.Errorf("%s: verifyJWT=%v, want %v", tc.name, got, tc.accept)
 		}
-		if got := jwtSubject(tc.tok, key) == "ARTEX"; got != tc.accept {
+		if got := jwtSubject(tc.tok, key) == "SAFEGUARD"; got != tc.accept {
 			t.Errorf("%s: jwtSubject accepted=%v, want %v", tc.name, got, tc.accept)
 		}
 	}

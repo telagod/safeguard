@@ -14,10 +14,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/sidequestion"
+	"github.com/telagod/safeguard/agent"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/sidequestion"
 )
 
 const (

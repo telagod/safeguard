@@ -87,13 +87,13 @@ func newConflictBackend(t *testing.T, fake *fakeDockerConflict) *DockerBackend {
 
 func conflictSpec(taskID string) map[string]any {
 	return map[string]any{
-		"Image": "artex-egress:latest",
+		"Image": "safeguard-egress:latest",
 		"Labels": map[string]string{
 			LabelTask:      taskID,
 			LabelComponent: ComponentProxy,
 			LabelManagedBy: ManagedByRunner,
 		},
-		"Env": []string{"ARTEX_TASK_ID=" + taskID, "ARTEX_SCOPE_DOMAINS=example.com"},
+		"Env": []string{"SAFEGUARD_TASK_ID=" + taskID, "SAFEGUARD_SCOPE_DOMAINS=example.com"},
 	}
 }
 
@@ -106,12 +106,12 @@ func TestCreateConflictReclaimsMatchingHolder(t *testing.T) {
 	spec := conflictSpec("t1")
 	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
 		id:     "existing-proxy",
-		image:  "artex-egress:latest",
-		env:    []string{"ARTEX_TASK_ID=t1", "ARTEX_SCOPE_DOMAINS=example.com", "EXTRA=1"},
+		image:  "safeguard-egress:latest",
+		env:    []string{"SAFEGUARD_TASK_ID=t1", "SAFEGUARD_SCOPE_DOMAINS=example.com", "EXTRA=1"},
 		labels: labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
 	}}
 	b := newConflictBackend(t, fake)
-	id, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+	id, err := b.createContainer(context.Background(), "safeguard-egress-t1", spec)
 	if err != nil {
 		t.Fatalf("createContainer = %v, want reclaim+recreate", err)
 	}
@@ -130,17 +130,17 @@ func TestCreateConflictReclaimsMatchingHolder(t *testing.T) {
 func TestCreateConflictReclaimsOutdatedHolder(t *testing.T) {
 	spec := conflictSpec("t1")
 	// Same task, but the holder predates a scope change: its env lacks the
-	// ARTEX_SCOPE_DOMAINS the spec carries. Every runner-managed same-task
+	// SAFEGUARD_SCOPE_DOMAINS the spec carries. Every runner-managed same-task
 	// holder is reclaimed regardless (no holder is ever adopted), so a stale
 	// scope can never survive a 409.
 	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
 		id:     "stale-proxy",
-		image:  "artex-egress:latest",
-		env:    []string{"ARTEX_TASK_ID=t1"},
+		image:  "safeguard-egress:latest",
+		env:    []string{"SAFEGUARD_TASK_ID=t1"},
 		labels: labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
 	}}
 	b := newConflictBackend(t, fake)
-	id, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+	id, err := b.createContainer(context.Background(), "safeguard-egress-t1", spec)
 	if err != nil {
 		t.Fatalf("createContainer = %v, want reclaim+recreate", err)
 	}
@@ -159,25 +159,25 @@ func TestCreateConflictReclaimsOutdatedHolder(t *testing.T) {
 }
 
 // TestCreateConflictReclaimsRemovedSpecKey: once #821/#910 land, the spec may
-// REMOVE an ARTEX_* key (unset ARTEX_DENY_RULES / ARTEX_EGRESS_UPSTREAM). The
+// REMOVE an SAFEGUARD_* key (unset SAFEGUARD_DENY_RULES / SAFEGUARD_EGRESS_UPSTREAM). The
 // holder that still carries the old value must be reclaimed, not adopted.
 func TestCreateConflictReclaimsRemovedSpecKey(t *testing.T) {
 	spec := conflictSpec("t1")
 	// Same task and image, spec is a subset of the holder env, but the
-	// holder carries an ARTEX_* key the spec no longer sets.
+	// holder carries an SAFEGUARD_* key the spec no longer sets.
 	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
 		id:     "stale-rules",
-		image:  "artex-egress:latest",
-		env:    []string{"ARTEX_TASK_ID=t1", "ARTEX_SCOPE_DOMAINS=example.com", "ARTEX_DENY_RULES=old-value"},
+		image:  "safeguard-egress:latest",
+		env:    []string{"SAFEGUARD_TASK_ID=t1", "SAFEGUARD_SCOPE_DOMAINS=example.com", "SAFEGUARD_DENY_RULES=old-value"},
 		labels: labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
 	}}
 	b := newConflictBackend(t, fake)
-	id, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+	id, err := b.createContainer(context.Background(), "safeguard-egress-t1", spec)
 	if err != nil {
 		t.Fatalf("createContainer = %v, want reclaim+recreate", err)
 	}
 	if id == "stale-rules" {
-		t.Fatal("createContainer adopted a holder carrying a removed ARTEX_* key")
+		t.Fatal("createContainer adopted a holder carrying a removed SAFEGUARD_* key")
 	}
 	if len(fake.removes) != 1 {
 		t.Fatalf("want exactly one reclaim, got removes %v", fake.removes)
@@ -194,7 +194,7 @@ func TestCreateConflictReclaimsRemovedSpecKey(t *testing.T) {
 func TestCreateConflictVanishedHolderNeverRemovesByName(t *testing.T) {
 	fake := &fakeDockerConflict{createAfter: 1, holder: nil}
 	b := newConflictBackend(t, fake)
-	id, err := b.createContainer(context.Background(), "artex-egress-t1", conflictSpec("t1"))
+	id, err := b.createContainer(context.Background(), "safeguard-egress-t1", conflictSpec("t1"))
 	if err != nil {
 		t.Fatalf("createContainer = %v, want recreate after vanished holder", err)
 	}
@@ -216,8 +216,8 @@ func TestCreateConflictRefusesSpecWithoutLabels(t *testing.T) {
 	newFake := func() *fakeDockerConflict {
 		return &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
 			id:     "managed-holder",
-			image:  "artex-egress:latest",
-			env:    []string{"ARTEX_TASK_ID=t1", "ARTEX_SCOPE_DOMAINS=example.com"},
+			image:  "safeguard-egress:latest",
+			env:    []string{"SAFEGUARD_TASK_ID=t1", "SAFEGUARD_SCOPE_DOMAINS=example.com"},
 			labels: labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
 		}}
 	}
@@ -231,7 +231,7 @@ func TestCreateConflictRefusesSpecWithoutLabels(t *testing.T) {
 			mutate(spec)
 			fake := newFake()
 			b := newConflictBackend(t, fake)
-			_, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+			_, err := b.createContainer(context.Background(), "safeguard-egress-t1", spec)
 			if err == nil {
 				t.Fatal("createContainer reclaimed a holder without provable same-task ownership")
 			}
@@ -246,12 +246,12 @@ func TestCreateConflictRefusesForeignHolder(t *testing.T) {
 	spec := conflictSpec("t1")
 	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
 		id:     "foreign",
-		image:  "artex-egress:latest",
-		env:    []string{"ARTEX_TASK_ID=t1", "ARTEX_SCOPE_DOMAINS=example.com"},
+		image:  "safeguard-egress:latest",
+		env:    []string{"SAFEGUARD_TASK_ID=t1", "SAFEGUARD_SCOPE_DOMAINS=example.com"},
 		labels: labels{}, // no runner trust labels
 	}}
 	b := newConflictBackend(t, fake)
-	_, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+	_, err := b.createContainer(context.Background(), "safeguard-egress-t1", spec)
 	if err == nil {
 		t.Fatal("createContainer adopted a foreign container")
 	}
@@ -264,12 +264,12 @@ func TestCreateConflictRefusesOtherTasksHolder(t *testing.T) {
 	spec := conflictSpec("t1")
 	fake := &fakeDockerConflict{createAfter: 1, holder: &holderSpec{
 		id:     "other-task-proxy",
-		image:  "artex-egress:latest",
-		env:    []string{"ARTEX_TASK_ID=t2", "ARTEX_SCOPE_DOMAINS=example.com"},
+		image:  "safeguard-egress:latest",
+		env:    []string{"SAFEGUARD_TASK_ID=t2", "SAFEGUARD_SCOPE_DOMAINS=example.com"},
 		labels: labels{LabelTask: "t2", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
 	}}
 	b := newConflictBackend(t, fake)
-	_, err := b.createContainer(context.Background(), "artex-egress-t1", spec)
+	_, err := b.createContainer(context.Background(), "safeguard-egress-t1", spec)
 	if err == nil {
 		t.Fatal("createContainer adopted another task's container")
 	}

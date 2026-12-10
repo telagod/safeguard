@@ -24,7 +24,7 @@ func ghidraToolSet(t *testing.T) *ToolSet {
 }
 
 func TestGhidraTools_ReportNotConfigured(t *testing.T) {
-	t.Setenv("ARTEX_GHIDRA_URL", "")
+	t.Setenv("SAFEGUARD_GHIDRA_URL", "")
 	ts := ghidraToolSet(t)
 	for _, tool := range []actool.CoreTool{
 		ts.ghidraStatus(), ts.ghidraAnalyze(), ts.ghidraJob(),
@@ -34,7 +34,7 @@ func TestGhidraTools_ReportNotConfigured(t *testing.T) {
 		if !res.IsError {
 			t.Fatalf("%s succeeded without a URL", tool.Name())
 		}
-		if !strings.Contains(res.Flatten(), "ARTEX_GHIDRA_URL") {
+		if !strings.Contains(res.Flatten(), "SAFEGUARD_GHIDRA_URL") {
 			t.Fatalf("%s does not name the setting: %q", tool.Name(), res.Flatten())
 		}
 	}
@@ -69,7 +69,7 @@ func TestGhidraAnalyze_UploadsFileFromWorkingDir(t *testing.T) {
 		_, _ = io.WriteString(w, `{"job_id":"job-42","status":"queued"}`)
 	}))
 	defer srv.Close()
-	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+	t.Setenv("SAFEGUARD_GHIDRA_URL", srv.URL)
 
 	ts := NewToolSet(nil, "")
 	ts.SetWorkBase(base)
@@ -92,7 +92,7 @@ func TestGhidraAnalyze_UploadsFileFromWorkingDir(t *testing.T) {
 }
 
 func TestGhidraAnalyze_RequiresRunDirectory(t *testing.T) {
-	t.Setenv("ARTEX_GHIDRA_URL", "http://127.0.0.1:1")
+	t.Setenv("SAFEGUARD_GHIDRA_URL", "http://127.0.0.1:1")
 	res := callGuardTool(t, ghidraToolSet(t).ghidraAnalyze(), `{"path":"a.bin"}`)
 	if !res.IsError || !strings.Contains(res.Flatten(), "working directory") {
 		t.Fatalf("upload without a run directory was not refused: %s", res.Flatten())
@@ -115,7 +115,7 @@ func TestGhidraAnalyze_RefusesPathOutsideWorkingDir(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer srv.Close()
-	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+	t.Setenv("SAFEGUARD_GHIDRA_URL", srv.URL)
 
 	ts := NewToolSet(nil, "")
 	ts.SetWorkBase(base)
@@ -139,7 +139,7 @@ func TestGhidraFunctions_ClampsPageSize(t *testing.T) {
 		_, _ = io.WriteString(w, `{"functions":[]}`)
 	}))
 	defer srv.Close()
-	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+	t.Setenv("SAFEGUARD_GHIDRA_URL", srv.URL)
 
 	ts := ghidraToolSet(t)
 	res := callGuardTool(t, ts.ghidraFunctions(), `{"job_id":"j1","limit":5000,"search":"main"}`)
@@ -160,7 +160,7 @@ func TestGhidraTools_ClipOversizedResult(t *testing.T) {
 		_, _ = io.WriteString(w, big)
 	}))
 	defer srv.Close()
-	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+	t.Setenv("SAFEGUARD_GHIDRA_URL", srv.URL)
 
 	ts := ghidraToolSet(t)
 	out := callGuardTool(t, ts.ghidraFunctions(), `{"job_id":"j1"}`).Flatten()
@@ -186,7 +186,7 @@ func TestGhidraStatus_ReportsEndpointAndHealth(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+	t.Setenv("SAFEGUARD_GHIDRA_URL", srv.URL)
 
 	out := callGuardTool(t, ghidraToolSet(t).ghidraStatus(), `{}`).Flatten()
 	for _, want := range []string{srv.URL, `"status":"ok"`, `"version":"1.2.1"`, `"decompile":true`} {
@@ -203,7 +203,7 @@ func TestGhidraTools_ValidateFiltersAndRejectTraversalAddr(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer srv.Close()
-	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+	t.Setenv("SAFEGUARD_GHIDRA_URL", srv.URL)
 
 	ts := ghidraToolSet(t)
 	res := callGuardTool(t, ts.ghidraDecompile(), `{"job_id":"j1","addr":"../strings"}`)
@@ -224,18 +224,18 @@ func TestDropUnconfiguredGhidraTools(t *testing.T) {
 	ts := ghidraToolSet(t)
 	all := ts.WorkerTools()
 
-	t.Setenv("ARTEX_GHIDRA_URL", "")
+	t.Setenv("SAFEGUARD_GHIDRA_URL", "")
 	filtered := ts.DropUnconfiguredGhidraTools(all)
 	for _, tool := range filtered {
 		if strings.HasPrefix(tool.Name(), "ghidra_") {
-			t.Fatalf("unexpected ghidra tool %q when ARTEX_GHIDRA_URL is unset", tool.Name())
+			t.Fatalf("unexpected ghidra tool %q when SAFEGUARD_GHIDRA_URL is unset", tool.Name())
 		}
 	}
 	if len(filtered) >= len(all) {
 		t.Fatalf("expected ghidra tools to be removed: got %d of %d", len(filtered), len(all))
 	}
 
-	t.Setenv("ARTEX_GHIDRA_URL", "http://127.0.0.1:9090")
+	t.Setenv("SAFEGUARD_GHIDRA_URL", "http://127.0.0.1:9090")
 	kept := ts.DropUnconfiguredGhidraTools(all)
 	if len(kept) != len(all) {
 		t.Fatalf("expected all %d tools when configured, got %d", len(all), len(kept))
@@ -260,7 +260,7 @@ func TestGhidraJob_WaitsServerSideUntilDone(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+	t.Setenv("SAFEGUARD_GHIDRA_URL", srv.URL)
 
 	ts := ghidraToolSet(t)
 	res := callGuardTool(t, ts.ghidraJob(), `{"job_id":"j1","wait_seconds":5}`)

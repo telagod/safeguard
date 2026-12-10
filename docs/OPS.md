@@ -1,20 +1,20 @@
-# ARTEX operations
+# SAFEGUARD operations
 
 ## 1. Startup
 
 Docker (recommended):
 
 ```bash
-cp .env.example .env          # set POSTGRES_PASSWORD and ARTEX_RUNNER_TOKEN; optionally an LLM key
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+cp .env.example .env          # set POSTGRES_PASSWORD and SAFEGUARD_RUNNER_TOKEN; optionally an LLM key
+docker compose build safeguard safeguard-runner
+docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
 docker compose up -d
-docker compose logs artex | grep "Setup token"
+docker compose logs safeguard | grep "Setup token"
 ```
 
-The `--profile build-only` build is required: `artex-worker` and `artex-egress-proxy` are
+The `--profile build-only` build is required: `safeguard-worker` and `safeguard-egress-proxy` are
 build-only services the runner instantiates per task, and a plain `docker compose up -d --build`
-skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
+skips them (the first task then fails with `No such image: safeguard-egress-proxy:local`, #900).
 
 Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
 token printed at startup (`[auth] no admin password is set. Setup token for the /setup
@@ -23,7 +23,7 @@ page: ...` in `server/auth.go`).
 From source (no embedded UI):
 
 ```bash
-go run ./cmd/artex                       # backend only, 127.0.0.1:8787
+go run ./cmd/safeguard                       # backend only, 127.0.0.1:8787
 cd web && npm run dev                    # UI on :5173, /api proxied to the backend
 # or: ./dev.sh                           # both, plus the traffic proxy on :8788
 ```
@@ -37,17 +37,17 @@ boundary and trusted proxies. No password or token value is ever logged there.
 
 | Setting | Resolution order | Code |
 | --- | --- | --- |
-| Config file | `ARTEX_CONFIG` → `./config.json` → `config.json` next to the binary | `config.Path` |
-| PostgreSQL DSN | `ARTEX_PG_DSN` → `ARTEX_PG_HOST` / `ARTEX_PG_PORT` / `ARTEX_PG_USER` / `ARTEX_PG_PASSWORD` / `ARTEX_PG_DBNAME` / `ARTEX_PG_SSLMODE` → `database.dsn` → assembled `host/port/user/password/dbname` | `config.PostgresDSN` |
-| Skill directory | `ARTEX_SKILL_DIR` → `skill_dir` → `<binary dir>/skills` | `config.SkillDir` |
-| JWT / secret key directory | `ARTEX_JWT_KEY_DIR` → `<binary dir>` (never the browsable data dir) | `config.KeyDir` |
-| Secret encryption key | `ARTEX_SECRET_KEY` → `<key dir>/secret.key` → newly generated key file | `db.InitSecrets` |
-| Noise profile | `ARTEX_NOISE_PROFILE` (`off` default; `quiet`, `balanced`, `aggressive`), also settable in UI | `egress.ProfileFromEnv` |
-| Untrusted-output boundary | on by default; `ARTEX_UNTRUSTED_BOUNDARY=0\|false\|off\|no` disables it | `agent/untrusted_boundary.go` |
-| Trusted proxies for login rate limit | `ARTEX_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
-| Target user agent | `ARTEX_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
-| Budgets | `ARTEX_TASK_BUDGET_TOKENS` / `_TURNS`, `ARTEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
-| Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
+| Config file | `SAFEGUARD_CONFIG` → `./config.json` → `config.json` next to the binary | `config.Path` |
+| PostgreSQL DSN | `SAFEGUARD_PG_DSN` → `SAFEGUARD_PG_HOST` / `SAFEGUARD_PG_PORT` / `SAFEGUARD_PG_USER` / `SAFEGUARD_PG_PASSWORD` / `SAFEGUARD_PG_DBNAME` / `SAFEGUARD_PG_SSLMODE` → `database.dsn` → assembled `host/port/user/password/dbname` | `config.PostgresDSN` |
+| Skill directory | `SAFEGUARD_SKILL_DIR` → `skill_dir` → `<binary dir>/skills` | `config.SkillDir` |
+| JWT / secret key directory | `SAFEGUARD_JWT_KEY_DIR` → `<binary dir>` (never the browsable data dir) | `config.KeyDir` |
+| Secret encryption key | `SAFEGUARD_SECRET_KEY` → `<key dir>/secret.key` → newly generated key file | `db.InitSecrets` |
+| Noise profile | `SAFEGUARD_NOISE_PROFILE` (`off` default; `quiet`, `balanced`, `aggressive`), also settable in UI | `egress.ProfileFromEnv` |
+| Untrusted-output boundary | on by default; `SAFEGUARD_UNTRUSTED_BOUNDARY=0\|false\|off\|no` disables it | `agent/untrusted_boundary.go` |
+| Trusted proxies for login rate limit | `SAFEGUARD_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
+| Target user agent | `SAFEGUARD_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
+| Budgets | `SAFEGUARD_TASK_BUDGET_TOKENS` / `_TURNS`, `SAFEGUARD_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
+| Live model judge test | `SAFEGUARD_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
 
 Agent profiles, providers, notifications and other runtime settings live in the database
 and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
@@ -62,7 +62,7 @@ scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
 The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
 
 ```bash
-gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
+gunzip -c backups/safeguard-db-<ts>.sql.gz | docker compose exec -T postgres \
   sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
@@ -75,7 +75,7 @@ no down migrations. An older binary refuses to start against a database that has
 migration it does not ship. To roll back an upgrade, take a dump before upgrading,
 then restore that dump into an empty database and start the previous release.
 
-When rehearsing a restore with v0.7.0, keep the ARTEX server stopped if the restored
+When rehearsing a restore with v0.7.0, keep the SAFEGUARD server stopped if the restored
 tasks and integrations must stay idle. This release has no read-only console mode.
 During startup the server starts the scheduler, restores eligible tasks,
 and starts tool discovery for enabled MCP servers with an empty tool cache.
@@ -87,7 +87,7 @@ copy in a read-only transaction.
 - **`jwt.key`** — signing key for the 7-day HS256 session tokens. Replacing it
   invalidates every existing session; all users must log in again. Existing key files
   are never overwritten by startup (`loadOrCreateJWTKey`).
-- **`secret.key`** (or `ARTEX_SECRET_KEY`) — AES-256-GCM key for API keys, MCP env,
+- **`secret.key`** (or `SAFEGUARD_SECRET_KEY`) — AES-256-GCM key for API keys, MCP env,
   task credentials and captured auth headers. Startup never overwrites an existing key.
   If it changes, values sealed under the old key cannot be decrypted (the code returns
   an error rather than leaking ciphertext as plaintext). Re-enter those secrets in the
@@ -106,7 +106,7 @@ Plan a short maintenance window for either rotation.
 - `./scripts/backup.sh --help` — backup options.
 
 When Postgres is not configured, database-dependent tests skip themselves; that is
-expected. Set `ARTEX_PG_DSN` to run them. CI uses `go test -p 1 ./...` because test
+expected. Set `SAFEGUARD_PG_DSN` to run them. CI uses `go test -p 1 ./...` because test
 packages share a Postgres service and use suffixed per-package databases
 (`SuffixTestDatabase`).
 
@@ -117,11 +117,11 @@ example after running unisolated or after an incident):
 
 ```bash
 # With PostgreSQL (re-encrypts all enc:v1:* rows and bumps auth.password_version atomically):
-ARTEX_PG_DSN="$ARTEX_PG_DSN" scripts/rotate-secrets.sh --key-dir ./keys
+SAFEGUARD_PG_DSN="$SAFEGUARD_PG_DSN" scripts/rotate-secrets.sh --key-dir ./keys
 
 # Inside Docker Compose:
-docker compose exec artex /app/scripts/rotate-secrets.sh --key-dir /app/keys --dsn "$ARTEX_PG_DSN" --artex-bin /app/artex
-docker compose restart artex
+docker compose exec safeguard /app/scripts/rotate-secrets.sh --key-dir /app/keys --dsn "$SAFEGUARD_PG_DSN" --safeguard-bin /app/safeguard
+docker compose restart safeguard
 ```
 
 What the script does:
@@ -133,5 +133,5 @@ What the script does:
    If the database transaction fails, neither key file changes.
 3. Atomically replaces `secret.key` and `jwt.key` via `mv` and `fsync`s the directory.
 4. Invalidates all existing JWT sessions (both by replacing `jwt.key` and by
-   incrementing `auth.password_version`). Restart ARTEX immediately afterwards so
+   incrementing `auth.password_version`). Restart SAFEGUARD immediately afterwards so
    the running server loads the new keys.

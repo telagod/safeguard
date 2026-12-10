@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	envArchiveSkipLargeArtifacts   = "ARTEX_ARCHIVE_SKIP_LARGE_ARTIFACTS"
-	envArchiveMaxWorkspaceFileMB   = "ARTEX_ARCHIVE_MAX_WORKSPACE_FILE_MB"
+	envArchiveSkipLargeArtifacts   = "SAFEGUARD_ARCHIVE_SKIP_LARGE_ARTIFACTS"
+	envArchiveMaxWorkspaceFileMB   = "SAFEGUARD_ARCHIVE_MAX_WORKSPACE_FILE_MB"
 	defaultMaxWorkspaceFileMB      = 20
 	archiveExcludedManifestName    = "_archive_excluded_files.txt"
 	maxArchiveExcludedManifestRows = 2000

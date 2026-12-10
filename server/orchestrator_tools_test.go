@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/telagod/safeguard/agent"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 )

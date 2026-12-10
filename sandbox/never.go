@@ -45,7 +45,7 @@ func withNAT64Never(never, extraDenied []netip.Prefix) (_, denied []netip.Prefix
 	return never, denied
 }
 
-// joinPrefixes is the ARTEX_NEVER_CIDRS form of ps.
+// joinPrefixes is the SAFEGUARD_NEVER_CIDRS form of ps.
 func joinPrefixes(ps []netip.Prefix) string {
 	out := make([]string, len(ps))
 	for i, p := range ps {

@@ -5,11 +5,11 @@ import packageJson from "../../package.json";
 const currentYear = new Date().getFullYear();
 
 export const APP_CONFIG = {
-  name: "ARTEX",
+  name: "SAFEGUARD",
   version: packageJson.version,
-  copyright: `© ${currentYear}, ARTEX.`,
+  copyright: `© ${currentYear}, SAFEGUARD.`,
   meta: {
-    title: t("ARTEX — Autonomous Penetration Testing Console"),
+    title: t("SAFEGUARD — Autonomous Penetration Testing Console"),
     description: t("Console for the LLM-driven autonomous penetration testing system"),
   },
 };

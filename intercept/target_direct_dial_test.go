@@ -49,7 +49,7 @@ func TestPinnedDialNeverNameOnly(t *testing.T) {
 			}
 			call := request(ctx, ic, scope, nil, reqs...)
 			id := oneOpenRow(t, d, scope)
-			if err := ic.Decide(id, true, "ARTEX", "192.0.2.1"); err != nil {
+			if err := ic.Decide(id, true, "SAFEGUARD", "192.0.2.1"); err != nil {
 				t.Fatal(err)
 			}
 			if r := result(t, call); r.Code != "" {

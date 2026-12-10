@@ -16,7 +16,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/db"
 )
 
 // signJWT and signJWTVersion issue a legacy token: no jti, as releases before
@@ -37,7 +37,7 @@ func signLegacyJWT(key []byte, version int64, iat, exp *jwt.NumericDate) (string
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Audience:  jwt.ClaimStrings{jwtAudience},
-			Subject:   artexUsername,
+			Subject:   safeguardUsername,
 			ExpiresAt: exp,
 			IssuedAt:  iat,
 		},
@@ -58,7 +58,7 @@ type memSessions struct {
 func newMemSessions() *memSessions { return &memSessions{rows: map[string]*db.UserSession{}} }
 
 func (m *memSessions) GetUserByUsername(string) (*db.User, error) {
-	return &db.User{ID: 1, Username: artexUsername}, m.err
+	return &db.User{ID: 1, Username: safeguardUsername}, m.err
 }
 
 func (m *memSessions) CreateSession(id string, userID int64, exp time.Time, ua, ip string) (*db.UserSession, error) {
@@ -148,7 +148,7 @@ func sessionTestServer(t *testing.T) (*Server, func() string) {
 	}
 	login := func() string {
 		t.Helper()
-		r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
+		r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"SAFEGUARD","password":"correct-horse-1"}`))
 		r.Header.Set("User-Agent", "session-test")
 		r.RemoteAddr = "192.0.2.7:1234"
 		w := httptest.NewRecorder()
@@ -203,8 +203,8 @@ func TestLoginCreatesSessionRow(t *testing.T) {
 	if !row.ExpiresAt.Equal(claims.ExpiresAt.Time) || row.UserAgent != "session-test" || row.ClientIP != "192.0.2.7" {
 		t.Errorf("row = %+v, want expiry %v, the user agent and the client IP", row, claims.ExpiresAt.Time)
 	}
-	if u, _ := s.m.pg.GetUserByUsername(artexUsername); u == nil || row.UserID != u.ID {
-		t.Errorf("row user = %d, want the ARTEX user", row.UserID)
+	if u, _ := s.m.pg.GetUserByUsername(safeguardUsername); u == nil || row.UserID != u.ID {
+		t.Errorf("row user = %d, want the SAFEGUARD user", row.UserID)
 	}
 	if got := protectedStatus(s, tok); got != 200 {
 		t.Fatalf("fresh session: status %d", got)
@@ -336,7 +336,7 @@ func TestLoginRacingPasswordChangeGetsOldVersion(t *testing.T) {
 		return string(hash), true, nil
 	}
 	w := httptest.NewRecorder()
-	s.login(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`)), getSetting)
+	s.login(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"SAFEGUARD","password":"correct-horse-1"}`)), getSetting)
 	if w.Code != 200 {
 		t.Fatalf("login status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -596,7 +596,7 @@ func TestLegacyTokenShape(t *testing.T) {
 	}
 	// A session token without exp is refused too.
 	noExp, err := jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{RegisteredClaims: jwt.RegisteredClaims{
-		Issuer: jwtIssuer, Audience: jwt.ClaimStrings{jwtAudience}, Subject: artexUsername, ID: "sid",
+		Issuer: jwtIssuer, Audience: jwt.ClaimStrings{jwtAudience}, Subject: safeguardUsername, ID: "sid",
 	}}).SignedString(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -614,9 +614,9 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	u, err := m.pg.GetUserByUsername(artexUsername)
+	u, err := m.pg.GetUserByUsername(safeguardUsername)
 	if err != nil || u == nil {
-		t.Fatalf("ARTEX user: %v, %v", u, err)
+		t.Fatalf("SAFEGUARD user: %v, %v", u, err)
 	}
 	old := fmt.Sprintf("old-session-%d", time.Now().UnixNano())
 	if _, err := m.pg.CreateSession(old, u.ID, time.Now().Add(time.Hour), "", ""); err != nil {
@@ -715,17 +715,17 @@ func TestStreamLogsStopsAfterLogout(t *testing.T) {
 // answers 403.
 func TestDisabledUserSessionRejected(t *testing.T) {
 	s, login := sessionTestServer(t)
-	artex, err := s.m.pg.GetUserByUsername(artexUsername)
-	if err != nil || artex == nil {
-		t.Fatalf("ARTEX user: %v, %v", artex, err)
+	safeguard, err := s.m.pg.GetUserByUsername(safeguardUsername)
+	if err != nil || safeguard == nil {
+		t.Fatalf("SAFEGUARD user: %v, %v", safeguard, err)
 	}
-	// ARTEX is the last break-glass user; a second one lets DisableUser run.
+	// SAFEGUARD is the last break-glass user; a second one lets DisableUser run.
 	spare, err := s.m.pg.CreateUser(db.NewUser{Username: fmt.Sprintf("spare-break-glass-%d", time.Now().UnixNano())})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = s.m.pg.Exec(`UPDATE users SET disabled_at=NULL WHERE id=$1`, artex.ID)
+		_, _ = s.m.pg.Exec(`UPDATE users SET disabled_at=NULL WHERE id=$1`, safeguard.ID)
 		_, _ = s.m.pg.Exec(`DELETE FROM users WHERE id=$1`, spare.ID)
 	})
 	if _, err := s.m.pg.Exec(`UPDATE users SET is_break_glass=TRUE WHERE id=$1`, spare.ID); err != nil {
@@ -736,7 +736,7 @@ func TestDisabledUserSessionRejected(t *testing.T) {
 	if got := protectedStatus(s, tok); got != 200 {
 		t.Fatalf("before disable: status %d", got)
 	}
-	if ok, err := s.m.pg.DisableUser(artex.ID); !ok || err != nil {
+	if ok, err := s.m.pg.DisableUser(safeguard.ID); !ok || err != nil {
 		t.Fatalf("DisableUser = %v, %v", ok, err)
 	}
 	s.sessCache.revokedAll()
@@ -746,14 +746,14 @@ func TestDisabledUserSessionRejected(t *testing.T) {
 
 	// Disabled by another process, sessions not revoked: the row read joins
 	// users, so the token fails once the cached check ages out.
-	if _, err := s.m.pg.Exec(`UPDATE users SET disabled_at=NULL WHERE id=$1`, artex.ID); err != nil {
+	if _, err := s.m.pg.Exec(`UPDATE users SET disabled_at=NULL WHERE id=$1`, safeguard.ID); err != nil {
 		t.Fatal(err)
 	}
 	tok2 := login()
 	if got := protectedStatus(s, tok2); got != 200 {
 		t.Fatalf("re-enabled: status %d", got)
 	}
-	if _, err := s.m.pg.Exec(`UPDATE users SET disabled_at=now() WHERE id=$1`, artex.ID); err != nil {
+	if _, err := s.m.pg.Exec(`UPDATE users SET disabled_at=now() WHERE id=$1`, safeguard.ID); err != nil {
 		t.Fatal(err)
 	}
 	expireCacheEntries(s)
@@ -761,7 +761,7 @@ func TestDisabledUserSessionRejected(t *testing.T) {
 		t.Errorf("disabled elsewhere, after sessionRecheck: status %d, want 401", got)
 	}
 
-	r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))
+	r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"SAFEGUARD","password":"correct-horse-1"}`))
 	r.RemoteAddr = "192.0.2.8:1234"
 	w := httptest.NewRecorder()
 	s.authLogin(w, r)
@@ -840,8 +840,8 @@ func TestRequireAuthPassesClaims(t *testing.T) {
 		who = s.approver(r)
 	}))
 	h.ServeHTTP(httptest.NewRecorder(), requestWithToken("POST", "/api/tasks/1/x", tok))
-	if claims == nil || claims.ID != tokenJTI(t, s, tok) || who != artexUsername {
-		t.Errorf("claims=%+v approver=%q, want the token's claims and %q", claims, who, artexUsername)
+	if claims == nil || claims.ID != tokenJTI(t, s, tok) || who != safeguardUsername {
+		t.Errorf("claims=%+v approver=%q, want the token's claims and %q", claims, who, safeguardUsername)
 	}
 }
 

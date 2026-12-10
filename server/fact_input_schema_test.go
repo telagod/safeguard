@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/telagod/safeguard/agent"
 	actool "github.com/Autumn-27/norma/tool"
 )
 

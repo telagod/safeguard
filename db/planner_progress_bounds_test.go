@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// These need PostgreSQL (ARTEX_PG_DSN); they skip without it.
+// These need PostgreSQL (SAFEGUARD_PG_DSN); they skip without it.
 
 func planningFixture(t *testing.T) (*DB, *ExplorationStore, int64) {
 	t.Helper()

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/llmpolicy"
+	"github.com/telagod/safeguard/llmpolicy"
 )
 
 // ---------- LLM profiles ----------

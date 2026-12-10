@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/db"
 )
 
 // Block codes of the gate decision. Like the codes of a target request they
@@ -179,7 +179,7 @@ type targetCheck struct {
 	pinsRead bool
 	// preresolved, when set, is consulted by resolve() before any real
 	// lookup: a trusted caller (the sandbox egress policy, in
-	// ARTEX_SANDBOX=required mode) already resolved and validated this
+	// SAFEGUARD_SANDBOX=required mode) already resolved and validated this
 	// exact host:port, so resolve() reuses that answer instead of
 	// performing a second, independent resolution. See sandboxIdentityFor
 	// in sandbox_identity.go and its use in dialTarget.

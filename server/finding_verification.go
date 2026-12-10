@@ -13,9 +13,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/evidence"
+	"github.com/telagod/safeguard/agent"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/evidence"
 )
 
 // S1 receipt check. A finding is verified only when a proof/verification

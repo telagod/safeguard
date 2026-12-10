@@ -18,7 +18,7 @@ import (
 )
 
 // Metadata and reserved private prefixes denied by default unless explicitly
-// listed in ARTEX_SCOPE_CIDRS (CONTRACT.md §§1, 5).
+// listed in SAFEGUARD_SCOPE_CIDRS (CONTRACT.md §§1, 5).
 var defaultDeniedPrefixes = mustParsePrefixes([]string{
 	"0.0.0.0/8",
 	"10.0.0.0/8",
@@ -341,7 +341,7 @@ func isDefaultDeniedAddr(addr netip.Addr) bool {
 	}
 	addr = addr.Unmap()
 	// Only allow public global unicast IPv6 (2000::/3) minus special-use/transition
-	// prefixes in defaultDeniedPrefixes; everything else requires ARTEX_SCOPE_CIDRS.
+	// prefixes in defaultDeniedPrefixes; everything else requires SAFEGUARD_SCOPE_CIDRS.
 	if addr.Is6() {
 		if !ipv6GlobalUnicast.Contains(addr) {
 			return true
@@ -421,7 +421,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		return netip.Addr{}, errors.New("egress denied: empty host")
 	}
 
-	// Literal IP target: allowed ONLY if explicitly in ARTEX_SCOPE_CIDRS.
+	// Literal IP target: allowed ONLY if explicitly in SAFEGUARD_SCOPE_CIDRS.
 	if addr, err := netip.ParseAddr(h); err == nil {
 		addr = addr.Unmap()
 		if !p.ipInScopeCIDR(addr) {
@@ -430,7 +430,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		return addr, nil
 	}
 
-	// Domain target: must match ARTEX_SCOPE_DOMAINS.
+	// Domain target: must match SAFEGUARD_SCOPE_DOMAINS.
 	if !p.domainAllowed(h) {
 		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
 	}

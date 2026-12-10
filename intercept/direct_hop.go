@@ -4,7 +4,7 @@ import "context"
 
 // directHopKey marks a check or a connection the platform opens itself to a
 // named hop. A custom HTTP tool's own proxy is such a hop: the tool dials the
-// proxy directly, and the proxy, not ARTEX, connects to the target. Pins for it
+// proxy directly, and the proxy, not SAFEGUARD, connects to the target. Pins for it
 // bind the addresses the decision compared, never the name alone.
 type directHopKey struct{}
 

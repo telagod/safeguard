@@ -98,7 +98,7 @@ func TestSlackSendsTextPayload(t *testing.T) {
 	if !strings.Contains(text, "*["+SeverityLabel("high")+"]") {
 		t.Fatalf("title should be bold with the severity label, got %q", text)
 	}
-	if !strings.Contains(text, "<https://artex.local/function/findings/detail?id=42|View details>") {
+	if !strings.Contains(text, "<https://safeguard.local/function/findings/detail?id=42|View details>") {
 		t.Fatalf("detail link missing or malformed, got %q", text)
 	}
 }
@@ -178,7 +178,7 @@ func TestSlackDigestPacksWithinLimit(t *testing.T) {
 	if !strings.Contains(text, "300 total") {
 		t.Fatalf("digest title should state the batch total, got %q", text[:80])
 	}
-	if !strings.Contains(text, "<https://artex.local/function/findings|View all on the platform>") {
+	if !strings.Contains(text, "<https://safeguard.local/function/findings|View all on the platform>") {
 		t.Fatal("digest footer link missing")
 	}
 	if _, kept := slackText(batchMsg(3)); kept != 3 {
@@ -243,10 +243,10 @@ func TestSlackTruncationKeepsEntitiesAndLinks(t *testing.T) {
 	if n := utf8.RuneCountInString(text); n > slackTextLimit {
 		t.Fatalf("message is %d characters, limit %d", n, slackTextLimit)
 	}
-	if !strings.HasSuffix(text, "<https://artex.local/function/findings/detail?id=42|View details>") {
+	if !strings.HasSuffix(text, "<https://safeguard.local/function/findings/detail?id=42|View details>") {
 		t.Fatalf("the detail link should survive the cut, message ends with %q", text[len(text)-60:])
 	}
-	body := strings.TrimSuffix(text, "<https://artex.local/function/findings/detail?id=42|View details>")
+	body := strings.TrimSuffix(text, "<https://safeguard.local/function/findings/detail?id=42|View details>")
 	if amp := strings.LastIndex(body, "&"); amp >= 0 && !strings.Contains(body[amp:], ";") {
 		t.Fatalf("the cut split an entity: ...%q", body[len(body)-20:])
 	}

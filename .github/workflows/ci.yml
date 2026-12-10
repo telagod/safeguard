@@ -63,18 +63,18 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: artex
+          POSTGRES_USER: safeguard
           POSTGRES_PASSWORD: testpass
-          POSTGRES_DB: artextest
+          POSTGRES_DB: safeguardtest
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U artex"
+          --health-cmd "pg_isready -U safeguard"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
+      SAFEGUARD_PG_DSN: postgres://safeguard:testpass@localhost:5432/safeguardtest?sslmode=disable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -101,17 +101,17 @@ jobs:
           chmod 755 "$root_test_dir"
           trap 'sudo rm -rf "$root_test_dir"' EXIT
           go test -race -c -o "$root_test_dir/server.test" ./server
-          sudo env -u ARTEX_PG_DSN "$root_test_dir/server.test" -test.v \
+          sudo env -u SAFEGUARD_PG_DSN "$root_test_dir/server.test" -test.v \
             -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown)'
       - name: online index scripts
         # Apply and roll back scripts/sql on a database built here from
-        # db/schema.sql and db/migrations. The job-level artextest database
+        # db/schema.sql and db/migrations. The job-level safeguardtest database
         # never gets the schema (packages use suffixed databases), and cached
         # test results mean no test database is guaranteed to exist.
         env:
-          SQL_DSN: postgres://artex:testpass@localhost:5432/artextest_sqlscripts?sslmode=disable
+          SQL_DSN: postgres://safeguard:testpass@localhost:5432/safeguardtest_sqlscripts?sslmode=disable
         run: |
-          psql "$ARTEX_PG_DSN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE artextest_sqlscripts'
+          psql "$SAFEGUARD_PG_DSN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE safeguardtest_sqlscripts'
           psql "$SQL_DSN" -X -q -v ON_ERROR_STOP=1 -f db/schema.sql
           for f in db/migrations/*.sql; do psql "$SQL_DSN" -X -q -v ON_ERROR_STOP=1 -f "$f"; done
           psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.sql
@@ -146,18 +146,18 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: artex
+          POSTGRES_USER: safeguard
           POSTGRES_PASSWORD: testpass
-          POSTGRES_DB: artextest
+          POSTGRES_DB: safeguardtest
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U artex"
+          --health-cmd "pg_isready -U safeguard"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
+      SAFEGUARD_PG_DSN: postgres://safeguard:testpass@localhost:5432/safeguardtest?sslmode=disable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 // TestSandboxEgressFromTaskAllowRules covers the operator's task allow rules
@@ -16,9 +16,9 @@ import (
 // looked for an "ip" kind that the rule tables never store, so a task scoped
 // to one address could not reach it from the sandbox.
 func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("SAFEGUARD_PG_DSN"))
 	if dsn == "" {
-		t.Skip("ARTEX_PG_DSN not set")
+		t.Skip("SAFEGUARD_PG_DSN not set")
 	}
 	pg, err := db.Open(dsn)
 	if err != nil {

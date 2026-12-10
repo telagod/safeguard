@@ -26,7 +26,7 @@ func checkOneOpenHTTPHost(t *testing.T, s *scanIngest, ip string) {
 }
 
 // A stock nmap -sT XML with an open port ingests as before, and so does the
-// XML of the worker's task-proxy scan (cmd/artex-nmap writes the testdata
+// XML of the worker's task-proxy scan (cmd/safeguard-nmap writes the testdata
 // file): its open port is recorded, and a host with no port reached records
 // nothing, no "0 open ports" fact.
 func TestScanIngestTaskProxyNmapXML(t *testing.T) {

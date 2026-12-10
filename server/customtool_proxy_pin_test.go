@@ -13,9 +13,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/telagod/safeguard/agent"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 // rebindingDNS is the resolver of the sandbox egress policy in these tests. It
@@ -73,7 +73,7 @@ func proxyCanary(t *testing.T, addr string) (*atomic.Int32, string) {
 	return hits, ln.Addr().String()
 }
 
-// ARTEX_SANDBOX=required with the gate on: the approved proxy of a custom HTTP
+// SAFEGUARD_SANDBOX=required with the gate on: the approved proxy of a custom HTTP
 // tool is dialled at the address its approval pinned. The proxy name answers
 // the pinned address when the sandbox checks the proxy and when the gate
 // approves it, and another address when the sandbox dialer resolves it again
@@ -169,7 +169,7 @@ func TestSandboxHTTPToolOwnProxyDialPinnedToApprovedAddress(t *testing.T) {
 	}
 }
 
-// ARTEX_SANDBOX=required with the gate on, a tool with use_recording_proxy and
+// SAFEGUARD_SANDBOX=required with the gate on, a tool with use_recording_proxy and
 // its own proxy: the call goes through the tool's own proxy while capture is
 // off and no global proxy is set. The operator turns capture on or sets a
 // global proxy after the call's transport is built (httpToolTransportHook).
@@ -258,7 +258,7 @@ func TestSandboxHTTPToolOwnProxyStaysPinnedWhenOperatorProxyChangesMidCall(t *te
 	}
 }
 
-// ARTEX_SANDBOX=required with the gate on, a tool with its own approved proxy.
+// SAFEGUARD_SANDBOX=required with the gate on, a tool with its own approved proxy.
 // The operator switches the task's gate off after the call's transport is built
 // (httpToolTransportHook). In the first case the gate is switched back on
 // before the connection, by the sandbox lookup of the dial, which answers

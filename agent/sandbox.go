@@ -13,8 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -127,7 +127,7 @@ func containerWorkdir(taskDir, workingDir string) string {
 }
 
 // ExecInSandbox runs argv inside the task's worker container via the configured runner.
-// In ARTEX_SANDBOX=required mode it fails closed (no local fallback) and notifies
+// In SAFEGUARD_SANDBOX=required mode it fails closed (no local fallback) and notifies
 // OnUnavailable when the runner cannot be reached so the engine pauses the task.
 func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeoutMS int, env []string) (sandbox.ExecResponse, error) {
 	if err := ctx.Err(); err != nil {
@@ -171,7 +171,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 }
 
 // sandboxBashTool wraps the SDK Bash tool so all Bash invocations route through
-// artex-runner when ARTEX_SANDBOX=required (CONTRACT.md §§3, 6).
+// safeguard-runner when SAFEGUARD_SANDBOX=required (CONTRACT.md §§3, 6).
 type sandboxBashTool struct {
 	actool.CoreTool
 }
@@ -202,9 +202,9 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 			// Standalone chat agents carry no task sandbox context (#805): say so,
 			// name the supported workflow, and stop the model from retrying Bash
 			// (the retry loop only burns LLM turns).
-			return actool.Errorf("Error: Bash cannot run here: this standalone conversation has no sandbox execution context, and ARTEX_SANDBOX=required allows no local fallback. Do not retry Bash in this conversation; ask the operator to run this work as a task (or set ARTEX_SANDBOX=off)."), nil
+			return actool.Errorf("Error: Bash cannot run here: this standalone conversation has no sandbox execution context, and SAFEGUARD_SANDBOX=required allows no local fallback. Do not retry Bash in this conversation; ask the operator to run this work as a task (or set SAFEGUARD_SANDBOX=off)."), nil
 		}
-		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
+		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (SAFEGUARD_SANDBOX=required, no local fallback): %v", err)), nil
 	}
 	return formatSandboxExecResult(resp, tc), nil
 }
@@ -243,7 +243,7 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 }
 
 // SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx, the one
-// WebFetch enforces in ARTEX_SANDBOX=required mode: the scope domains and CIDRs
+// WebFetch enforces in SAFEGUARD_SANDBOX=required mode: the scope domains and CIDRs
 // of the run, or, when they do not parse or the run carries none, a policy that
 // allows nothing.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
@@ -269,7 +269,7 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 }
 
 // sandboxScopeDialContext wraps baseDial so every TCP connection made by panel
-// WebFetch in ARTEX_SANDBOX=required mode validates and pins the target IP via
+// WebFetch in SAFEGUARD_SANDBOX=required mode validates and pins the target IP via
 // the task's sandbox.EgressPolicy (blocking non-scope IPs, IMDS, loopback,
 // RFC1918, and IPv6). It sees each hop on a direct connection; through a proxy
 // it only sees the proxy, and sandboxRedirectCheck checks the hop.

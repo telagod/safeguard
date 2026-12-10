@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/telagod/safeguard/agent"
 )
 
 // TestSelectTaskProcsKeepsOtherTasks checks the task scoping of the local kill

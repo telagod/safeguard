@@ -23,8 +23,8 @@ import (
 // TestKubeChartPolicy renders the Helm chart and compares the admission
 // policy data with what the backend sends to the API server: the worker's
 // volumes, mounts and environment, the egress proxy's environment and
-// ARTEX_NEVER_CIDRS, and the commands it runs in a proxy pod. A change to
-// those in kube.go fails here until deploy/helm/artex/templates/admission.yaml
+// SAFEGUARD_NEVER_CIDRS, and the commands it runs in a proxy pod. A change to
+// those in kube.go fails here until deploy/helm/safeguard/templates/admission.yaml
 // follows. It needs helm: the ubuntu runners of CI have it, so CI never skips.
 func TestKubeChartPolicy(t *testing.T) {
 	helm, err := exec.LookPath("helm")
@@ -63,7 +63,7 @@ type chartPolicy struct {
 func renderChartPolicy(t *testing.T, helm string, values []string) chartPolicy {
 	// helm reads the chart in another process, which the go test cache does
 	// not see: read every chart file here, so a change to one reruns the test.
-	err := filepath.WalkDir("../deploy/helm/artex", func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir("../deploy/helm/safeguard", func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
 			_, err = os.ReadFile(p)
 		}
@@ -72,8 +72,8 @@ func renderChartPolicy(t *testing.T, helm string, values []string) chartPolicy {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"template", "rel", "../deploy/helm/artex", "-n", "artex", "--kube-version", "1.31.0",
-		"--set", "images.tag=test", "--set", "existingSecret=artex-secrets"}
+	args := []string{"template", "rel", "../deploy/helm/safeguard", "-n", "safeguard", "--kube-version", "1.31.0",
+		"--set", "images.tag=test", "--set", "existingSecret=safeguard-secrets"}
 	for _, v := range values {
 		args = append(args, "--set-json", v)
 	}
@@ -112,7 +112,7 @@ func renderChartPolicy(t *testing.T, helm string, values []string) chartPolicy {
 			for _, v := range doc.Spec.Variables {
 				exprs[v.Name] = v.Expression
 			}
-		case doc.Kind == "Deployment" && doc.Metadata.Name == "rel-artex-runner":
+		case doc.Kind == "Deployment" && doc.Metadata.Name == "rel-safeguard-runner":
 			for _, e := range doc.Spec.Template.Spec.Containers[0].Env {
 				p.runnerEnv[e.Name] = e.Value
 			}
@@ -134,12 +134,12 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 	pol := renderChartPolicy(t, helm, values)
 	// The backend as the runner builds it from the environment the chart sets.
 	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "ARTEX_") {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "SAFEGUARD_") {
 			t.Setenv(k, "")
 		}
 	}
 	for k, v := range pol.runnerEnv {
-		if strings.HasPrefix(k, "ARTEX_KUBE_") {
+		if strings.HasPrefix(k, "SAFEGUARD_KUBE_") {
 			t.Setenv(k, v)
 		}
 	}
@@ -162,11 +162,11 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 	pods := map[string]map[string]any{}
 	f.mu.Lock()
 	for name, o := range f.objs["pods"] {
-		pods[name[:len("artex-w")]] = o
+		pods[name[:len("safeguard-w")]] = o
 	}
 	execs, containers := f.execs, f.execContainers
 	f.mu.Unlock()
-	worker, proxy := pods["artex-w"], pods["artex-p"]
+	worker, proxy := pods["safeguard-w"], pods["safeguard-p"]
 	if worker == nil || proxy == nil {
 		t.Fatalf("pods created: %v", f.opsSnapshot())
 	}
@@ -240,7 +240,7 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 		t.Errorf("proxy env %v, the policy admits %v", names, pol.ProxyEnv)
 	}
 
-	// ARTEX_NEVER_CIDRS: the policy's list, masked as its CEL does.
+	// SAFEGUARD_NEVER_CIDRS: the policy's list, masked as its CEL does.
 	var never []string
 	for _, c := range pol.NeverCIDRs {
 		if !strings.HasPrefix(c, "::ffff:") {
@@ -249,11 +249,11 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 		never = append(never, c)
 	}
 	got := ""
-	if i := slices.Index(names, "ARTEX_NEVER_CIDRS"); i >= 0 {
+	if i := slices.Index(names, "SAFEGUARD_NEVER_CIDRS"); i >= 0 {
 		got = vals[i]
 	}
 	if want := strings.Join(never, ","); got != want {
-		t.Errorf("ARTEX_NEVER_CIDRS from the backend:\n%s\nfrom the chart:\n%s", got, want)
+		t.Errorf("SAFEGUARD_NEVER_CIDRS from the backend:\n%s\nfrom the chart:\n%s", got, want)
 	}
 
 	// Exec into a proxy pod: exactly the policy's probes, each run.

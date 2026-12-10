@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/db"
 	actool "github.com/Autumn-27/norma/tool"
 	"time"
 )

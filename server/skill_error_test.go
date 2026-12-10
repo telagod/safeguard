@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/db"
 )
 
 func TestSkillEndpointsHideDriverErrors(t *testing.T) {

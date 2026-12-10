@@ -16,8 +16,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/agent"
-	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/agent"
+	pgdb "github.com/telagod/safeguard/db"
 	"github.com/klauspost/compress/zstd"
 )
 

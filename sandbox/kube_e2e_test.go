@@ -13,21 +13,21 @@ import (
 	"time"
 )
 
-// TestKubeSandboxE2E drives a real artex-runner deployed by the Helm chart with
+// TestKubeSandboxE2E drives a real safeguard-runner deployed by the Helm chart with
 // backend=kubernetes, through its HTTP API, and inspects the cluster with kubectl.
 // scripts/k3d-e2e.sh sets everything up. Enable with:
 //
-//	ARTEX_SANDBOX_KUBE_E2E=1
-//	ARTEX_RUNNER_TOKEN=...                   (the release's ARTEX_RUNNER_TOKEN)
-//	ARTEX_E2E_NAMESPACE=artex
-//	ARTEX_E2E_KUBECONTEXT=k3d-artex          (optional)
-//	ARTEX_E2E_INTERNET=1                     (optional: test allowed egress to example.com)
+//	SAFEGUARD_SANDBOX_KUBE_E2E=1
+//	SAFEGUARD_RUNNER_TOKEN=...                   (the release's SAFEGUARD_RUNNER_TOKEN)
+//	SAFEGUARD_E2E_NAMESPACE=safeguard
+//	SAFEGUARD_E2E_KUBECONTEXT=k3d-safeguard          (optional)
+//	SAFEGUARD_E2E_INTERNET=1                     (optional: test allowed egress to example.com)
 func TestKubeSandboxE2E(t *testing.T) {
-	if os.Getenv("ARTEX_SANDBOX_KUBE_E2E") != "1" {
-		t.Skip("set ARTEX_SANDBOX_KUBE_E2E=1 (see scripts/k3d-e2e.sh)")
+	if os.Getenv("SAFEGUARD_SANDBOX_KUBE_E2E") != "1" {
+		t.Skip("set SAFEGUARD_SANDBOX_KUBE_E2E=1 (see scripts/k3d-e2e.sh)")
 	}
-	ns := envDefault("ARTEX_E2E_NAMESPACE", "artex")
-	kctx := os.Getenv("ARTEX_E2E_KUBECONTEXT")
+	ns := envDefault("SAFEGUARD_E2E_NAMESPACE", "safeguard")
+	kctx := os.Getenv("SAFEGUARD_E2E_KUBECONTEXT")
 	kubectl := func(args ...string) (string, error) {
 		full := []string{"-n", ns}
 		if kctx != "" {
@@ -41,7 +41,7 @@ func TestKubeSandboxE2E(t *testing.T) {
 	const pfPort = "18799"
 	var pf *exec.Cmd
 	startPF := func() {
-		args := []string{"-n", ns, "port-forward", "svc/" + envDefault("ARTEX_E2E_RUNNER_SVC", "artex-runner"), pfPort + ":8789"}
+		args := []string{"-n", ns, "port-forward", "svc/" + envDefault("SAFEGUARD_E2E_RUNNER_SVC", "safeguard-runner"), pfPort + ":8789"}
 		if kctx != "" {
 			args = append([]string{"--context", kctx}, args...)
 		}
@@ -123,7 +123,7 @@ func TestKubeSandboxE2E(t *testing.T) {
 		if r := sh(t, `ls /var/run/secrets/kubernetes.io/serviceaccount 2>&1; echo rc=$?`); strings.Contains(r.Stdout, "token") {
 			t.Errorf("service account token mounted: %q", r.Stdout)
 		}
-		if r := sh(t, `env`); strings.Contains(r.Stdout, "KUBERNETES_") || strings.Contains(r.Stdout, "ARTEX_") || strings.Contains(r.Stdout, "ANTHROPIC") {
+		if r := sh(t, `env`); strings.Contains(r.Stdout, "KUBERNETES_") || strings.Contains(r.Stdout, "SAFEGUARD_") || strings.Contains(r.Stdout, "ANTHROPIC") {
 			t.Errorf("worker env leaks cluster or server values: %q", r.Stdout)
 		}
 	})
@@ -158,13 +158,13 @@ func TestKubeSandboxE2E(t *testing.T) {
 		if err != nil {
 			t.Fatal(out)
 		}
-		for _, want := range []string{"pod/artex-w-" + h, "pod/artex-p-" + h, "service/artex-p-" + h,
-			"networkpolicy.networking.k8s.io/artex-w-" + h, "networkpolicy.networking.k8s.io/artex-p-" + h} {
+		for _, want := range []string{"pod/safeguard-w-" + h, "pod/safeguard-p-" + h, "service/safeguard-p-" + h,
+			"networkpolicy.networking.k8s.io/safeguard-w-" + h, "networkpolicy.networking.k8s.io/safeguard-p-" + h} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %s in:\n%s", want, out)
 			}
 		}
-		out, _ = kubectl("get", "pod", podOf(ComponentWorker), "-o", "jsonpath={.metadata.annotations.artex\\.task}")
+		out, _ = kubectl("get", "pod", podOf(ComponentWorker), "-o", "jsonpath={.metadata.annotations.safeguard\\.task}")
 		if out != taskID {
 			t.Errorf("task annotation = %q", out)
 		}
@@ -226,8 +226,8 @@ func TestKubeSandboxE2E(t *testing.T) {
 	})
 
 	t.Run("in-scope egress through proxy", func(t *testing.T) {
-		if os.Getenv("ARTEX_E2E_INTERNET") != "1" {
-			t.Skip("set ARTEX_E2E_INTERNET=1 to test egress to example.com")
+		if os.Getenv("SAFEGUARD_E2E_INTERNET") != "1" {
+			t.Skip("set SAFEGUARD_E2E_INTERNET=1 to test egress to example.com")
 		}
 		r := run(t, ExecRequest{Argv: []string{"bash", "-c", `curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://example.com`},
 			ScopeDomains: []string{"example.com"}})

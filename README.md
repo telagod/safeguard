@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
+<img src="web/public/logo.svg" width="84" alt="SAFEGUARD logo" />
 
-# ARTEX
+# SAFEGUARD
 
 **Autonomous penetration testing that keeps its receipts.**
 
@@ -10,11 +10,11 @@
 Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
-[![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
-[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
+[![Release](https://badgen.net/github/release/telagod/safeguard?label=release&color=6b34db)](https://github.com/telagod/safeguard/releases)
+[![License](https://img.shields.io/github/license/telagod/safeguard?color=6b34db)](LICENSE)
 [![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
-[![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
+[![CI](https://github.com/telagod/safeguard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/telagod/safeguard/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/github/go-mod/go-version/telagod/safeguard?color=6b34db)](go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
 [Quick start](#quick-start) · [Install guide](INSTALL.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
@@ -25,7 +25,7 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 
 ---
 
-ARTEX is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
+SAFEGUARD is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
 a scanner: a planner splits a goal into intents, workers execute them with real tools, and the
 results are written back into **two linked graphs**: one for what you know about the target, one
 for how the test is progressing. Every finding can carry the captured request and response that
@@ -44,40 +44,40 @@ justify it, and every autonomous action passes through scope rules, approval gat
 
 ---
 
-> **Installing ARTEX for the first time?** [INSTALL.md](INSTALL.md) has the three-command Docker
+> **Installing SAFEGUARD for the first time?** [INSTALL.md](INSTALL.md) has the three-command Docker
 > setup, the first login with the setup token, and fixes for the most common installation errors.
 
 ## Quick start
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
-cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (and optionally an LLM key)
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+git clone https://github.com/telagod/safeguard.git
+cd SAFEGUARD
+cp .env.example .env            # set POSTGRES_PASSWORD, SAFEGUARD_RUNNER_TOKEN (and optionally an LLM key)
+docker compose build safeguard safeguard-runner
+docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
 docker compose up -d            # starts PostgreSQL, the panel and the runner
 ```
 
-The `artex-worker` and `artex-egress-proxy` images are build-only services: the runner
+The `safeguard-worker` and `safeguard-egress-proxy` images are build-only services: the runner
 instantiates them per task from the Docker socket, and a plain `docker compose up -d --build`
 does not build them, so the first task of a fresh install would fail with
-`No such image: artex-egress-proxy:local` (#900).
+`No such image: safeguard-egress-proxy:local` (#900).
 
 Open **http://localhost:8787**. On the first visit `/setup` asks for the one-time setup token
 printed at startup:
 
 ```bash
-docker compose logs artex | grep "Setup token"
+docker compose logs safeguard | grep "Setup token"
 ```
 
 > **On Docker Desktop for Windows or macOS**, add the Desktop overlay so agent isolation holds:
 > run the two build commands above, then start with
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d`. Without it the
-> `artex` container crash-loops on the isolation self-test. See
+> `safeguard` container crash-loops on the isolation self-test. See
 > [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
 > Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
-> Registry at `ghcr.io/baarai/artex`; `0.7.1` and later pull anonymously. For pulling the
+> Registry at `ghcr.io/telagod/safeguard`; `0.7.1` and later pull anonymously. For pulling the
 > prebuilt image and all other installation paths (script, binaries, source, release archives),
 > see [Installation](#installation).
 
@@ -145,7 +145,7 @@ the ordered `llm_profile_ids`. Omitting `llm_rotate` on an update preserves its 
 
 ### Dual-graph architecture: exploration graph + asset graph
 
-ARTEX separates *what the goals are* from *how far testing has progressed* into two independent
+SAFEGUARD separates *what the goals are* from *how far testing has progressed* into two independent
 graphs linked by anchors:
 
 - **Asset graph (shared across tasks).** One source of truth for `root_domain / subdomain / ip /
@@ -244,7 +244,7 @@ worker remains confined to the intent it claimed.
   <summary>Using the traffic capture extension</summary>
 
   - Load the unpacked extension from `extension/` (Chrome/Edge: Developer Mode → Load unpacked);
-  - In the popup, set your ARTEX URL and token, then press **Start capture** on the tab you are
+  - In the popup, set your SAFEGUARD URL and token, then press **Start capture** on the tab you are
     browsing;
   - Use the site normally; text requests/responses are batched to `POST /api/traffic/ingest`
     (authenticated). Binary bodies (images, fonts) are skipped, bodies are truncated at 256 KiB,
@@ -254,15 +254,15 @@ worker remains confined to the intent it claimed.
   </details>
 - **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
   (each agent run launches its own private headless browser). Opt in with `-shared-browser` or
-  `ARTEX_SHARED_BROWSER=true` to view the browser live and intervene on CAPTCHAs, email/SMS codes, 2FA,
+  `SAFEGUARD_SHARED_BROWSER=true` to view the browser live and intervene on CAPTCHAs, email/SMS codes, 2FA,
   or logins. No anti-bot stealth flags (`AutomationControlled` or `HeadlessChrome` user-agent rewriting)
   are applied: when a human verification challenge appears, acting tools are refused and the agent hands
   off via `ask_operator`; press **Take over**, complete it in the view, and **Hand back** so the agent
   continues in the same tab (an idle operator lock or `ask_operator` hold expires automatically after
-  `-shared-browser-lock-timeout` / `ARTEX_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). Profiles are
+  `-shared-browser-lock-timeout` / `SAFEGUARD_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). Profiles are
   isolated per task or chat session under `<data>/browser-profiles/<scope>`, CDP is isolated over
   `--remote-debugging-pipe` (Unix) behind a per-run token-authenticated server proxy so agent `Bash`
-  cannot drive Chromium directly, and traffic capture trusts only ARTEX's recording CA SPKI pin rather
+  cannot drive Chromium directly, and traffic capture trusts only SAFEGUARD's recording CA SPKI pin rather
   than disabling certificate verification. Residual risk: because Playwright MCP runs under the same
   executor UID as agent `Bash`, the per-run token in Playwright MCP's `--cdp-endpoint` argv is readable
   by same-UID agent processes while the run is active; the token is revoked immediately when the run
@@ -302,8 +302,8 @@ worker remains confined to the intent it claimed.
   targets that were not approved. It governs the targets a tool call declares, not a sandboxed
   worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
   activity history with the operator, the client address, and the previous and new setting.
-- **Budgets**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a whole task (planner and
-  workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Near the
+- **Budgets**: `SAFEGUARD_TASK_BUDGET_TOKENS` / `SAFEGUARD_TASK_BUDGET_TURNS` cap a whole task (planner and
+  workers); `SAFEGUARD_INTENT_BUDGET_TOKENS` / `SAFEGUARD_INTENT_BUDGET_TURNS` cap one worker run. Near the
   limit the task enters a forced wrap-up; a worker is not started when the remaining budget cannot
   cover it. A normal planner round is only started when the remaining budget covers the planner
   estimate and the next worker; past the task budget plus the reserve the final goal judgment is
@@ -312,12 +312,12 @@ worker remains confined to the intent it claimed.
   the wrap-up reserve only has that reserve left, so the revived run wraps up instead of starting
   another worker. The per-worker cost estimate starts again from the defaults (50,000 tokens and
   10 turns) until a worker finishes in this process.
-- **Noise governor**: `ARTEX_NOISE_PROFILE=quiet|balanced|aggressive` paces requests ARTEX sends to
+- **Noise governor**: `SAFEGUARD_NOISE_PROFILE=quiet|balanced|aggressive` paces requests SAFEGUARD sends to
   targets (per-host rate, burst, in-flight limit, jitter, backoff on 429/503, short GET caching).
   With a profile set, agents also receive low-and-slow flags for the installed scanners.
 - **Untrusted-output boundary (on by default)**: tool results are framed between nonce-tagged
   markers so the model treats them as data, not instructions. Disable with
-  `ARTEX_UNTRUSTED_BOUNDARY=0`.
+  `SAFEGUARD_UNTRUSTED_BOUNDARY=0`.
 
 ### Assets and coverage
 
@@ -367,8 +367,8 @@ worker remains confined to the intent it claimed.
 ### Option 1: one-click install script (recommended)
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/telagod/safeguard.git
+cd SAFEGUARD
 ./install.sh
 ```
 
@@ -377,10 +377,10 @@ panel, runner and sandbox images, starts the stack) or **② local build and run
 `config.json`, builds the embedded binary, starts it).
 
 Open **http://localhost:8787**; `/setup` asks for the one-time setup token printed at startup
-(`docker compose logs artex | grep "Setup token"`).
+(`docker compose logs safeguard | grep "Setup token"`).
 
 The UI listens on `127.0.0.1` by default. To reach it from another machine (or from Windows when
-ARTEX runs inside WSL), set `ARTEX_BIND_ADDR=0.0.0.0` in `.env` (the setup token still protects the
+SAFEGUARD runs inside WSL), set `SAFEGUARD_BIND_ADDR=0.0.0.0` in `.env` (the setup token still protects the
 first-run claim), or keep loopback and use a reverse proxy or SSH tunnel.
 
 ### Option 2: Docker (Compose checkout build or prebuilt GHCR image)
@@ -388,18 +388,18 @@ first-run claim), or keep loopback and use a reverse proxy or SSH tunnel.
 Build from a checkout with Docker Compose:
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/telagod/safeguard.git
+cd SAFEGUARD
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build safeguard safeguard-runner
+docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
 docker compose up -d
 # → http://localhost:8787
 ```
 
-The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
+The two build commands are both needed: `safeguard-worker` and `safeguard-egress-proxy` are build-only
 services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
-(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
+(the first task then fails with `No such image: safeguard-egress-proxy:local`, #900).
 
 The checkout build needs the Docker **buildx** plugin (BuildKit). Docker Desktop and
 get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) may not. If
@@ -413,36 +413,36 @@ Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<
 workflow verifies that every published image pulls anonymously and fails the job otherwise.
 
 The standalone container requires an existing PostgreSQL database reachable from the container.
-Set the `ARTEX_PG_*` variables below. The example uses Docker Desktop's
+Set the `SAFEGUARD_PG_*` variables below. The example uses Docker Desktop's
 `host.docker.internal` to reach PostgreSQL on the host. On native Linux Docker Engine, add
 `--add-host=host.docker.internal:host-gateway` to `docker run` for a host database, or use
 the reachable hostname of your database server.
 
 ```bash
-docker pull ghcr.io/baarai/artex:latest
+docker pull ghcr.io/telagod/safeguard:latest
 
 mkdir -p data keys
-docker run -d --name artex \
+docker run -d --name safeguard \
   --security-opt no-new-privileges:true \
   -p 127.0.0.1:8787:8787 \
   -p 127.0.0.1:8788:8788 \
-  -e ARTEX_PG_HOST=host.docker.internal \
-  -e ARTEX_PG_PORT=5432 \
-  -e ARTEX_PG_USER=artex \
-  -e ARTEX_PG_PASSWORD='yourpass' \
-  -e ARTEX_PG_DBNAME=artex \
-  -e ARTEX_PG_SSLMODE=disable \
-  -e ARTEX_JWT_KEY_DIR=/app/keys \
+  -e SAFEGUARD_PG_HOST=host.docker.internal \
+  -e SAFEGUARD_PG_PORT=5432 \
+  -e SAFEGUARD_PG_USER=safeguard \
+  -e SAFEGUARD_PG_PASSWORD='yourpass' \
+  -e SAFEGUARD_PG_DBNAME=safeguard \
+  -e SAFEGUARD_PG_SSLMODE=disable \
+  -e SAFEGUARD_JWT_KEY_DIR=/app/keys \
   -v "$PWD/data:/app/data" \
   -v "$PWD/keys:/app/keys" \
-  ghcr.io/baarai/artex:latest
-# → http://localhost:8787  (docker logs artex | grep "Setup token")
+  ghcr.io/telagod/safeguard:latest
+# → http://localhost:8787  (docker logs safeguard | grep "Setup token")
 ```
 
-In `docker-compose.yml` and `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as
+In `docker-compose.yml` and `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to SAFEGUARD as
 its own variable. The server percent-encodes it into the connection URL, so a password may contain
 `/`, `?`, `%`, `@`, `:` or spaces. In `.env`, quote a value that contains `#`, and write `$$` for a
-literal `$`. The `ARTEX_PG_*` variables take the password raw; quote it in a shell.
+literal `$`. The `SAFEGUARD_PG_*` variables take the password raw; quote it in a shell.
 
 The image includes a scanner toolchain (`nmap`, `nuclei`, `httpx`, `katana`, `ffuf`, `dalfox`,
 `sqlmap`, `ripgrep`, `curl`, `npm`, …), baked nuclei templates
@@ -455,40 +455,40 @@ built-in skills are used.
 
 #### Compose stack from the prebuilt image
 
-`docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
-checkout build. It pins `0.7.1` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
+`docker-compose.ghcr.yml` runs the same SAFEGUARD + PostgreSQL stack from the released image, with no
+checkout build. It pins `0.7.1` unless `SAFEGUARD_IMAGE_TAG` overrides it. Download the file and
 `.env.example` once:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/.env.example
-cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (openssl rand -hex 32)
+curl -fsSLO https://raw.githubusercontent.com/telagod/safeguard/main/docker-compose.ghcr.yml
+curl -fsSLO https://raw.githubusercontent.com/telagod/safeguard/main/.env.example
+cp .env.example .env            # set POSTGRES_PASSWORD, SAFEGUARD_RUNNER_TOKEN (openssl rand -hex 32)
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
-# --profile build-only also pulls artex-worker and artex-egress-proxy. The runner
+# --profile build-only also pulls safeguard-worker and safeguard-egress-proxy. The runner
 # starts them per task; without them the stack looks healthy but the first task fails.
 docker compose -f docker-compose.ghcr.yml up -d
-# → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
+# → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs safeguard | grep "Setup token")
 ```
 
 Update the stack without a git checkout:
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
-# --profile build-only also updates artex-worker and artex-egress-proxy, which the
+# --profile build-only also updates safeguard-worker and safeguard-egress-proxy, which the
 # runner starts per task; a plain pull leaves the old sandbox images in place.
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
-example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
-custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
+`SAFEGUARD_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
+example `SAFEGUARD_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
+custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `safeguard`
 volumes, which overrides the built-in `/app/skills`.
 
 #### Docker Desktop on Windows and macOS
 
 Docker Desktop runs containers inside a Linux VM and serves the project's `./data`, `./keys` and
 `./skills` host directories into the container as bind mounts the server cannot lock down. The
-agent-isolation self-test (the fail-closed privilege drop) then refuses to start, so the `artex`
+agent-isolation self-test (the fail-closed privilege drop) then refuses to start, so the `safeguard`
 container crash-loops at startup with `self-test failed ... Bash can create files in /app/data`. At
 startup the server runs as root and `chown`/`chmod`s those paths so the uid-10001 agent executor
 cannot write to them; on Docker Desktop it cannot: Windows/WSL forces the bind mount world-writable
@@ -502,36 +502,36 @@ permission hardening takes effect, so isolation stays **enabled** (no `-dev-inse
 
 If you are migrating an **existing bind-mount deployment** whose Postgres database already holds
 encrypted secrets, seed the named `keys` and `data` volumes **before the first `up`** (or set
-`ARTEX_SECRET_KEY`), otherwise ARTEX will refuse to start against a database with sealed secrets and
+`SAFEGUARD_SECRET_KEY`), otherwise SAFEGUARD will refuse to start against a database with sealed secrets and
 an empty `keys` volume:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./keys/. artex:/app/keys
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. artex:/app/data
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml create safeguard
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./keys/. safeguard:/app/keys
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. safeguard:/app/data
 ```
 
 Then start the stack:
 
 ```bash
 # From this checkout — the build-only sandbox images need an explicit build (#900):
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build safeguard safeguard-runner
+docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 # or, from the prebuilt image (use -f docker-compose.ghcr.yml in the migration commands above too):
 docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
 ```
 
-Keep the same `-f` pair for every later `docker compose` command (`logs`, `up -d artex`, `down`,
+Keep the same `-f` pair for every later `docker compose` command (`logs`, `up -d safeguard`, `down`,
 `cp`): `-f docker-compose.yml -f docker-compose.desktop.yml` for local builds, or
 `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` when running the prebuilt GHCR image. The
 named volumes persist across rebuilds, but `data` and `keys` are no longer directly browsable at the
 project path — inspect or back them up with
-`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data` (and
+`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp safeguard:/app/data ./data` (and
 the same for `/app/keys`, substituting `-f docker-compose.ghcr.yml` for GHCR). `/app/skills` is seeded
 from the image's baked skills the first time the volume is created; with a local checkout you can
 refresh it with
-`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills`,
+`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. safeguard:/app/skills`,
 while GHCR-only installs without a checkout can either stop the stack (`down`) and remove the
 `skills` volume so the next start re-seeds built-in skills from the new image, or bind-mount a host
 directory of custom skills. **Native-Linux installs on a Linux filesystem do not need this overlay**
@@ -557,34 +557,34 @@ docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
 
 The opt-in overlay starts the digest-pinned `ghidra-headless-rest` image on an isolated
 `internal: true` Compose network (no host port, no outbound egress, `read_only`, `cap_drop: ALL`,
-`no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) and attaches `artex` to both `default` and
-`ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Without the overlay nothing changes and
+`no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) and attaches `safeguard` to both `default` and
+`ghidra-internal` (`SAFEGUARD_GHIDRA_URL=http://ghidra:9090`). Without the overlay nothing changes and
 the tools report that the service is not configured. See [`docs/ghidra.md`](docs/ghidra.md) for the
 trust boundary, tool list, resource use and troubleshooting.
 
 ### Option 3: prebuilt binaries (Releases)
 
-Download the zip for your platform from [Releases](https://github.com/BaaRai/ARTEX/releases). It
-contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
+Download the zip for your platform from [Releases](https://github.com/telagod/safeguard/releases). It
+contains `safeguard`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
 
 ```bash
 cp config.example.json config.json   # fill in the database connection
 ./start.sh                           # → http://localhost:8787
 ```
 
-Start with `start.sh` / `start.bat`, not `./artex`: it is a daemon script that restarts the process
-after a backoff. To keep it in the background: `nohup ./start.sh >artex.log 2>&1 &`.
+Start with `start.sh` / `start.bat`, not `./safeguard`: it is a daemon script that restarts the process
+after a backoff. To keep it in the background: `nohup ./start.sh >safeguard.log 2>&1 &`.
 
 #### Verifying a release
 
-Each release attaches `SHA256SUMS` and a CycloneDX SBOM, `artex-<tag>.cdx.json` (Go modules in the
+Each release attaches `SHA256SUMS` and a CycloneDX SBOM, `safeguard-<tag>.cdx.json` (Go modules in the
 linux/amd64 binary, the frontend `package-lock.json`, `go.mod`/`go.sum`), next to the zips. The zips
 also carry a GitHub build provenance attestation. Releases published before this was added have
 neither.
 
 ```bash
 sha256sum -c SHA256SUMS                           # add --ignore-missing if you downloaded only some zips
-gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's release workflow
+gh attestation verify <zip> --repo telagod/safeguard   # built by this repository's release workflow
 ```
 
 ### Option 4: build the single binary from source
@@ -594,7 +594,7 @@ Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16)
 ```bash
 cd web && npm ci && npm run build:static && cd ..
 cp -r web/out server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o safeguard ./cmd/safeguard
 ./start.sh
 ```
 
@@ -607,9 +607,9 @@ amd64/arm64, macOS amd64/arm64 and Windows amd64 by default:
 
 ```bash
 ./build.sh --release
-# output: dist/artex-<version>-*.zip
+# output: dist/safeguard-<version>-*.zip
 
-ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
+SAFEGUARD_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 ./build.sh --target linux/amd64 --upx
 ```
 
@@ -621,14 +621,14 @@ runtime supports it.
 
 ## Configuration
 
-**Database** (`config.json`, `ARTEX_PG_DSN`, or `ARTEX_PG_*` environment variables — see [External PostgreSQL](#external-postgresql)):
+**Database** (`config.json`, `SAFEGUARD_PG_DSN`, or `SAFEGUARD_PG_*` environment variables — see [External PostgreSQL](#external-postgresql)):
 
 ```json
 {
   "database": {
     "host": "127.0.0.1", "port": 5432,
-    "user": "artex", "password": "yourpass",
-    "dbname": "artex", "sslmode": "disable"
+    "user": "safeguard", "password": "yourpass",
+    "dbname": "safeguard", "sslmode": "disable"
   }
 }
 ```
@@ -636,11 +636,11 @@ runtime supports it.
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`).
+`SAFEGUARD_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `SAFEGUARD_LLM_MODEL`,
+`SAFEGUARD_LLM_BASE_URL`, `SAFEGUARD_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `SAFEGUARD_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`).
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
-`https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append
+`https://api.anthropic.com`); SAFEGUARD appends `/v1/messages`. OpenAI-format providers append
 `/chat/completions` (or `/responses` for `openai-responses`), so their base **does** end in `/v1`
 (for example `https://api.openai.com/v1`).
 
@@ -657,13 +657,13 @@ exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and 
 bearer-token authentication. Enter the gateway's base URL (for example,
 `https://gateway.example.com/bedrock`), the full Bedrock model ID, and the token
 in **Bearer token**. If required, enter static headers as one `Name: Value` per line
-in **Custom gateway headers**. ARTEX adds `/model/{model}/invoke` (or
+in **Custom gateway headers**. SAFEGUARD adds `/model/{model}/invoke` (or
 `/invoke-with-response-stream`), sends `anthropic_version: bedrock-2023-05-31`,
 and decodes Bedrock's binary event stream. InvokeModel may return either an
 Anthropic message or an OpenAI chat completion (`choices[].message.content`,
-with reasoning in `message.reasoning`); ARTEX adapts the chat completion into
+with reasoning in `message.reasoning`); SAFEGUARD adapts the chat completion into
 the same message shape, including when it arrives as `chat.completion.chunk`
-frames. If the gateway rejects the Anthropic request body with HTTP 400, ARTEX
+frames. If the gateway rejects the Anthropic request body with HTTP 400, SAFEGUARD
 retries once with an OpenAI chat-completion body and keeps that format for later
 requests. Enter the model ID manually; this
 gateway format does not have a model-list operation. The token and custom header
@@ -672,11 +672,11 @@ gateway URL requires re-entering the token, so saved credentials cannot be sent
 to a different host by changing the URL. This format is for bearer-authenticated
 gateways; direct AWS Bedrock with SigV4 credentials is not supported.
 
-For environment-based setup, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, and `ARTEX_LLM_API_KEY`. Optional
-`ARTEX_LLM_CUSTOM_HEADERS` uses the same newline-separated `Name: Value` format.
+For environment-based setup, set `SAFEGUARD_LLM_PROVIDER=bedrock-gateway`,
+`SAFEGUARD_LLM_BASE_URL`, `SAFEGUARD_LLM_MODEL`, and `SAFEGUARD_LLM_API_KEY`. Optional
+`SAFEGUARD_LLM_CUSTOM_HEADERS` uses the same newline-separated `Name: Value` format.
 
-**Task archive storage**: local disk by default. Set `ARTEX_ARCHIVE_STORAGE=s3` to
+**Task archive storage**: local disk by default. Set `SAFEGUARD_ARCHIVE_STORAGE=s3` to
 store cold task packages in an S3-compatible bucket and release their local
 package space after verification. Existing local archives remain usable. See
 [Task archive storage](docs/task-archive-storage.md) for configuration, permissions,
@@ -686,34 +686,34 @@ integrity checks, temporary disk requirements and recovery.
 
 **Untrusted-output boundary (on by default)**: tool results for the worker, planner, chat and main
 agent are framed between nonce-tagged markers so the model treats them as data, not instructions.
-Unset or empty, the boundary is on; set `ARTEX_UNTRUSTED_BOUNDARY=0` (or `false` / `off` / `no`) to
+Unset or empty, the boundary is on; set `SAFEGUARD_UNTRUSTED_BOUNDARY=0` (or `false` / `off` / `no`) to
 disable it. Cost: about 154 bytes per tool result plus one system note.
 
-**Noise profile (off by default)**: `ARTEX_NOISE_PROFILE` paces the requests ARTEX sends to targets
+**Noise profile (off by default)**: `SAFEGUARD_NOISE_PROFILE` paces the requests SAFEGUARD sends to targets
 (WebFetch, HTTP custom tools, the enrich probe). Unset or `off` keeps today's behaviour: no limit,
 no cache. `quiet` = 2 req/s per host (burst 4, 1 in flight), `balanced` = 5 req/s (burst 10, 2 in
 flight), `aggressive` = 20 req/s (burst 40, 4 in flight). A profile adds jitter, backs off on
 429/503 (honours `Retry-After`, bounded retries, GET/HEAD/OPTIONS only), deduplicates identical
 in-flight GETs and caches them briefly (60/30/10 s; never POST/PUT/PATCH/DELETE), and logs a
-per-host noise line each minute. `ARTEX_TARGET_USER_AGENT` sets a User-Agent on target requests
+per-host noise line each minute. `SAFEGUARD_TARGET_USER_AGENT` sets a User-Agent on target requests
 that carry none. With traffic capture on, Bash commands that use the proxy (curl, wget,
 python-requests) are paced too, per host by the same rate and jitter, and counted in the same
-per-host lines. The in-flight caps, retries and cache apply only to ARTEX's own requests. This is
+per-host lines. The in-flight caps, retries and cache apply only to SAFEGUARD's own requests. This is
 best effort, not a security boundary. Raw scanners such as nmap are not paced, and neither is a
 command that bypasses the proxy (`--noproxy`, a removed proxy variable). With capture off,
 nothing launched from Bash is paced. The low-and-slow prompt block supplies the rate flags in
 every case.
 The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
-per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
+per-host counters; once saved, that setting takes precedence over `SAFEGUARD_NOISE_PROFILE`.
 
 **DNS enrichment egress (own boundary)**: the async enrichment engine queries DNS directly, not
 through the recording proxy, so a configured HTTP proxy neither carries nor hides those lookups.
-`ARTEX_DNS_RESOLVERS` selects the resolvers: unset uses the deployment's `/etc/resolv.conf`,
+`SAFEGUARD_DNS_RESOLVERS` selects the resolvers: unset uses the deployment's `/etc/resolv.conf`,
 `off` disables DNS enrichment, and a comma-separated list of `IP`, `IP:port` or `host:port`
 entries restricts it to those resolvers. Without a usable resolver, enrichment stays disabled
 instead of falling back to a public resolver.
 
-**Scanner User-Agent (opt-in per task)** adds a stable ARTEX User-Agent to supported
+**Scanner User-Agent (opt-in per task)** adds a stable SAFEGUARD User-Agent to supported
 target requests so defenders can correlate them with an approved assessment. See the
 [configuration and WAF triage guide](docs/scanner-user-agent.md).
 
@@ -722,9 +722,9 @@ main agent and chat agents receive a code-owned prompt block with the profile's 
 exact rate/delay flags for the installed scanners. It tells them to test one host at a time, back
 off on 429/503 and never raise the rate to meet a deadline.
 
-**Run budgets (off by default)**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a
-task's total spend (planner rounds and workers); `ARTEX_INTENT_BUDGET_TOKENS` /
-`ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. A worker is not
+**Run budgets (off by default)**: `SAFEGUARD_TASK_BUDGET_TOKENS` / `SAFEGUARD_TASK_BUDGET_TURNS` cap a
+task's total spend (planner rounds and workers); `SAFEGUARD_INTENT_BUDGET_TOKENS` /
+`SAFEGUARD_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. A worker is not
 started when the remaining task budget cannot cover its estimated cost (the average of finished
 workers, else 50,000 tokens and 10 turns). Near the wrap-up reserve (the larger of 5% and 20,000
 tokens, and 2 turns) the task enters a forced wrap-up: the planner writes a summary and final goal
@@ -749,52 +749,52 @@ recording proxy).
 
 ### External PostgreSQL
 
-ARTEX already supports an external PostgreSQL 16+ instance — the `postgres` service in
+SAFEGUARD already supports an external PostgreSQL 16+ instance — the `postgres` service in
 `docker-compose.yml` is only the bundled default. Because the database is startup configuration and
 the system's single source of truth, there is no runtime database switcher in the UI: change the
 environment variables and restart the server to point at another instance.
 
 Configure the connection with either a full connection string or individual parts:
 
-- **`ARTEX_PG_DSN`**: full PostgreSQL connection URL (for example
-  `postgres://artex:pass@db.example.internal:5432/artex?sslmode=require`). When set, it takes
-  precedence over the `ARTEX_PG_*` variables and you are responsible for percent-encoding any
+- **`SAFEGUARD_PG_DSN`**: full PostgreSQL connection URL (for example
+  `postgres://safeguard:pass@db.example.internal:5432/safeguard?sslmode=require`). When set, it takes
+  precedence over the `SAFEGUARD_PG_*` variables and you are responsible for percent-encoding any
   URL-special characters in the username or password.
-- **`ARTEX_PG_*` parts** (recommended when passwords contain `/`, `?`, `%`, `@`, `:`, or spaces —
-  ARTEX percent-encodes the user and password and removes `ARTEX_PG_PASSWORD` from the environment
+- **`SAFEGUARD_PG_*` parts** (recommended when passwords contain `/`, `?`, `%`, `@`, `:`, or spaces —
+  SAFEGUARD percent-encodes the user and password and removes `SAFEGUARD_PG_PASSWORD` from the environment
   at startup):
-  - `ARTEX_PG_HOST` — PostgreSQL host
-  - `ARTEX_PG_PORT` — PostgreSQL port (default `5432`)
-  - `ARTEX_PG_USER` — database user
-  - `ARTEX_PG_PASSWORD` — database password (raw, not URL-encoded)
-  - `ARTEX_PG_DBNAME` — database name
-  - `ARTEX_PG_SSLMODE` — TLS mode (`disable`, `require`, `verify-ca`, `verify-full`)
+  - `SAFEGUARD_PG_HOST` — PostgreSQL host
+  - `SAFEGUARD_PG_PORT` — PostgreSQL port (default `5432`)
+  - `SAFEGUARD_PG_USER` — database user
+  - `SAFEGUARD_PG_PASSWORD` — database password (raw, not URL-encoded)
+  - `SAFEGUARD_PG_DBNAME` — database name
+  - `SAFEGUARD_PG_SSLMODE` — TLS mode (`disable`, `require`, `verify-ca`, `verify-full`)
 
 #### Compose without the bundled `postgres` service
 
-To run ARTEX against an external PostgreSQL server with Docker Compose, remove the `postgres`
+To run SAFEGUARD against an external PostgreSQL server with Docker Compose, remove the `postgres`
 service, the `depends_on` block, and the `pgdata` volume from `docker-compose.yml`, and point
-`artex` at your database:
+`safeguard` at your database:
 
 ```yaml
 services:
-  artex:
-    image: ghcr.io/baarai/artex:latest
+  safeguard:
+    image: ghcr.io/telagod/safeguard:latest
     security_opt:
       - "no-new-privileges:true"
     environment:
       # Option A: individual parts (recommended; percent-encodes special characters)
-      ARTEX_PG_HOST: ${ARTEX_PG_HOST:?Set ARTEX_PG_HOST in .env}
-      ARTEX_PG_PORT: ${ARTEX_PG_PORT:-5432}
-      ARTEX_PG_USER: ${ARTEX_PG_USER:-artex}
-      ARTEX_PG_PASSWORD: ${ARTEX_PG_PASSWORD:?Set ARTEX_PG_PASSWORD in .env}
-      ARTEX_PG_DBNAME: ${ARTEX_PG_DBNAME:-artex}
-      ARTEX_PG_SSLMODE: ${ARTEX_PG_SSLMODE:-require}
-      # Option B: full DSN (overrides ARTEX_PG_* when set)
-      # ARTEX_PG_DSN: ${ARTEX_PG_DSN}
-      ARTEX_JWT_KEY_DIR: /app/keys
+      SAFEGUARD_PG_HOST: ${SAFEGUARD_PG_HOST:?Set SAFEGUARD_PG_HOST in .env}
+      SAFEGUARD_PG_PORT: ${SAFEGUARD_PG_PORT:-5432}
+      SAFEGUARD_PG_USER: ${SAFEGUARD_PG_USER:-safeguard}
+      SAFEGUARD_PG_PASSWORD: ${SAFEGUARD_PG_PASSWORD:?Set SAFEGUARD_PG_PASSWORD in .env}
+      SAFEGUARD_PG_DBNAME: ${SAFEGUARD_PG_DBNAME:-safeguard}
+      SAFEGUARD_PG_SSLMODE: ${SAFEGUARD_PG_SSLMODE:-require}
+      # Option B: full DSN (overrides SAFEGUARD_PG_* when set)
+      # SAFEGUARD_PG_DSN: ${SAFEGUARD_PG_DSN}
+      SAFEGUARD_JWT_KEY_DIR: /app/keys
     ports:
-      - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
+      - "${SAFEGUARD_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
     volumes:
       - ./data:/app/data
@@ -808,7 +808,7 @@ Moving PostgreSQL to an external host does **not** move the runtime `data/` dire
 disk. `data/` still stores spilled HTTP/TCP traffic blobs (`data/traffic/_blobs`), LLM
 transcripts, task working files, and local task archives, so heavy workloads can still fill the
 host disk if `data/` is on a small volume. Mount `data/` on a suitably sized volume, and consider
-setting `ARTEX_ARCHIVE_STORAGE=s3` (see [Task archive storage](docs/task-archive-storage.md)) to
+setting `SAFEGUARD_ARCHIVE_STORAGE=s3` (see [Task archive storage](docs/task-archive-storage.md)) to
 offload cold task archives to object storage.
 
 ### Reverse proxy deployment (HTTPS / exposing only 443)
@@ -861,18 +861,18 @@ server {
 **Login rate limit behind a proxy**: login allows 10 attempts per minute per client IP. Behind a
 proxy every request comes from the proxy's address, so without further setup all users share one
 budget and an attacker who fails 10 logins blocks everyone, admin included, for up to 15 minutes.
-Keep the `X-Forwarded-For` line and set `ARTEX_TRUSTED_PROXIES` (comma-separated CIDRs, empty by
-default) to the address ARTEX sees the proxy connect from:
+Keep the `X-Forwarded-For` line and set `SAFEGUARD_TRUSTED_PROXIES` (comma-separated CIDRs, empty by
+default) to the address SAFEGUARD sees the proxy connect from:
 
-- **nginx and ARTEX both on the host** (binary, `./start.sh`): the peer is `127.0.0.1`; start ARTEX
-  with `ARTEX_TRUSTED_PROXIES=127.0.0.1/32`.
-- **nginx on the host, ARTEX in Docker** (`docker-compose.yml`): the connection reaches the
+- **nginx and SAFEGUARD both on the host** (binary, `./start.sh`): the peer is `127.0.0.1`; start SAFEGUARD
+  with `SAFEGUARD_TRUSTED_PROXIES=127.0.0.1/32`.
+- **nginx on the host, SAFEGUARD in Docker** (`docker-compose.yml`): the connection reaches the
   container from the Docker bridge gateway (a `172.x` address), not from `127.0.0.1`. Find it with
-  `docker network inspect artex_default --format '{{(index .IPAM.Config 0).Gateway}}'` (the network
-  is `<project directory>_default`), put `ARTEX_TRUSTED_PROXIES=<gateway>/32` in `.env`, then
+  `docker network inspect safeguard_default --format '{{(index .IPAM.Config 0).Gateway}}'` (the network
+  is `<project directory>_default`), put `SAFEGUARD_TRUSTED_PROXIES=<gateway>/32` in `.env`, then
   `docker compose up -d`.
 
-For a peer in that list, ARTEX reads `X-Forwarded-For` from the right and takes the first address
+For a peer in that list, SAFEGUARD reads `X-Forwarded-For` from the right and takes the first address
 that is not a trusted proxy; from any other peer the header is ignored. Trust only proxies you run:
 a trusted peer can claim any client address.
 
@@ -881,7 +881,7 @@ referrer policy and a `frame-ancestors 'self'` CSP; console documents additional
 `Permissions-Policy` and COOP/CORP. `Strict-Transport-Security` is sent only when the request is
 known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a trusted proxy. The
 same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
-`ARTEX_TRUSTED_PROXIES`.
+`SAFEGUARD_TRUSTED_PROXIES`.
 
 > Only when SSE needs a different origin from the page (e.g. a dedicated subdomain) should you set
 > `NEXT_PUBLIC_SSE_BASE` **at build time** (it is baked into the static bundle during `next build`;
@@ -906,7 +906,7 @@ expected and should stay enabled while troubleshooting.
 - **Output shows `[]`.** This is the recorded result body. Check the row's success or failure
   indicator and its input separately before drawing conclusions about what ran.
 
-For a recurring problem, share the ARTEX version or commit, the model and version, and a sanitized
+For a recurring problem, share the SAFEGUARD version or commit, the model and version, and a sanitized
 excerpt of the affected input and result. Remove credentials, target data, and other sensitive
 content before sharing.
 
@@ -927,9 +927,9 @@ scripts/backup.sh --keep 7             # db only, keep 7
 
 > **With `docker-compose.desktop.yml` (named volumes):** `--with-data` archives the host `./data`
 > directory, not the Docker-managed `data` volume. Back up the named volume directly via
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data`
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp safeguard:/app/data ./data`
 > (use `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` for GHCR), or archive it with
-> `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .`
+> `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/safeguard-data.tar.gz -C /from .`
 > (where `<project>_data` is the Compose project's `data` volume — inspect volume names with
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
 > `docker volume ls`; back up the project's `keys` volume the same way).
@@ -937,7 +937,7 @@ scripts/backup.sh --keep 7             # db only, keep 7
 With the `postgres` service running and the target database empty, restore the dump:
 
 ```bash
-gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres \
+gunzip -c backups/safeguard-db-<timestamp>.sql.gz | docker compose exec -T postgres \
   sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
@@ -948,20 +948,20 @@ capture-proxy rewrite rules) are
 encrypted in the database with the key in `keys/secret.key` (generated at first start, mode 0600,
 next to `jwt.key`). **A database backup without that key cannot restore those secrets**: back up
 `keys/` with the dump, separately. Deployments without a persistent disk set
-`ARTEX_SECRET_KEY` (32 bytes, base64 or hex, e.g. `openssl rand -base64 32`). ARTEX refuses to start
+`SAFEGUARD_SECRET_KEY` (32 bytes, base64 or hex, e.g. `openssl rand -base64 32`). SAFEGUARD refuses to start
 when the database holds encrypted secrets and no key is available.
 
 Daily cron example (03:20, operator crontab):
 
 ```
-20 3 * * * cd /path/to/ARTEX && scripts/backup.sh --with-data >> backups/backup.log 2>&1
+20 3 * * * cd /path/to/SAFEGUARD && scripts/backup.sh --with-data >> backups/backup.log 2>&1
 ```
 
 ### Updating and upgrading
 
 > Upgrading swaps the program and never touches data: the Postgres volume `pgdata`, `./data`
 > (traffic index, task files, transcripts), `./keys` (`jwt.key`, `secret.key`) and `./skills` are
-> preserved. **No manual database step is needed**: on every start ARTEX applies its embedded
+> preserved. **No manual database step is needed**: on every start SAFEGUARD applies its embedded
 > `schema.sql` baseline, then any pending numbered migration from `db/migrations/`, in order, each
 > in its own transaction. Restarting the new binary is the upgrade. Back up `./data`, `keys/` and
 > the database before upgrading.
@@ -971,17 +971,17 @@ Daily cron example (03:20, operator crontab):
 > upgrades the same way, but the `skills` volume is seeded from the image only when it is first
 > created, so a newer image's updated built-in skills do not reach an existing volume. After
 > upgrading, either refresh it from a local checkout with `docker compose -f docker-compose.yml -f
-> docker-compose.desktop.yml cp ./skills/. artex:/app/skills`, or — for GHCR installs without a
+> docker-compose.desktop.yml cp ./skills/. safeguard:/app/skills`, or — for GHCR installs without a
 > checkout — stop the stack first (`docker compose -f docker-compose.ghcr.yml -f
 > docker-compose.desktop.yml down`, or `-f docker-compose.yml` for local builds) before removing the
 > volume (`docker volume rm <project>_skills`, checking the project's volume name via `docker compose ... config --volumes` / `docker volume ls`) so the next start re-seeds built-in skills from the new
 > image (alternatively, bind-mount a host directory of custom skills).
 
-**Update banner (opt-in, off by default)**: start ARTEX with `ARTEX_UPDATE_CHECK=1` to ask the
+**Update banner (opt-in, off by default)**: start SAFEGUARD with `SAFEGUARD_UPDATE_CHECK=1` to ask the
 public GitHub releases API for the latest tag, at most once per 24 hours (cached in memory; a
 failed check is not retried within that window). When the release is newer, the web UI shows a
-dismissible strip linking to Releases. The request sends only `User-Agent: artex-update-check`.
-Unset, ARTEX makes no update request and shows no banner.
+dismissible strip linking to Releases. The request sends only `User-Agent: safeguard-update-check`.
+Unset, SAFEGUARD makes no update request and shows no banner.
 
 #### Upgrading from a clone made before 2026-10-23
 
@@ -1001,22 +1001,22 @@ Your data is unaffected: `./data`, the `pgdata` volume and `./skills` are not pa
 #### Option 1: one-click update script
 
 ```bash
-cd ARTEX
+cd SAFEGUARD
 ./update.sh
 ```
 
 The script optionally `git pull`s, then offers **① Docker update** (rebuilds the panel, runner and
-sandbox images, then recreates `artex` and `artex-runner`) or **② local build update** (rebuild the
-frontend static assets, then recompile `./artex`; restart the process for it to take effect).
+sandbox images, then recreates `safeguard` and `safeguard-runner`) or **② local build update** (rebuild the
+frontend static assets, then recompile `./safeguard`; restart the process for it to take effect).
 
 #### Option 2: Docker (Compose or GHCR image)
 
 ```bash
-cd ARTEX
+cd SAFEGUARD
 git pull
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
-docker compose up -d artex artex-runner
+docker compose build safeguard safeguard-runner
+docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
+docker compose up -d safeguard safeguard-runner
 docker image prune -f            # optional
 ```
 
@@ -1024,8 +1024,8 @@ The `--profile build-only` build keeps the per-task sandbox images current with 
 same as `./update.sh` does; without it a pull that changed `Dockerfile.worker` or
 `Dockerfile.egress-proxy` would leave the running stack on the old images (#900).
 
-If running the prebuilt `ghcr.io/baarai/artex` container directly, pull the new tag (`docker pull
-ghcr.io/baarai/artex:latest` or a pinned `:v<version>`) and recreate the container with the same
+If running the prebuilt `ghcr.io/telagod/safeguard` container directly, pull the new tag (`docker pull
+ghcr.io/telagod/safeguard:latest` or a pinned `:v<version>`) and recreate the container with the same
 `/app/data` and `/app/keys` mounts. If you run the prebuilt Compose stack, the update is:
 
 ```bash
@@ -1035,11 +1035,11 @@ docker compose -f docker-compose.ghcr.yml up -d
 
 #### Option 3: prebuilt binaries
 
-Download the new zip, stop the old process, overwrite `artex` and `skills/` (keep `config.json` and
+Download the new zip, stop the old process, overwrite `safeguard` and `skills/` (keep `config.json` and
 `data/`), then restart:
 
 ```bash
-cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
+cp -r <extracted dir>/skills ./ && cp <extracted dir>/safeguard ./
 ./start.sh
 ```
 
@@ -1049,7 +1049,7 @@ cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
 git pull
 cd web && npm ci && npm run build:static && cd ..
 cp -r web/out server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o safeguard ./cmd/safeguard
 # restart ./start.sh
 ```
 
@@ -1061,7 +1061,7 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./dev.sh    # backend(:8787) + traffic proxy(:8788) + frontend next dev(:5173) → http://localhost:5173
 ```
 
-- Backend: `go run ./cmd/artex` (without `-tags embedui`, the frontend is not embedded)
+- Backend: `go run ./cmd/safeguard` (without `-tags embedui`, the frontend is not embedded)
 - Frontend: `cd web && npm run dev` (`/api` is reverse-proxied to the backend, with hot reload)
 - Tests: `go test ./...`
 - Reproduce the fast CI checks locally: `./scripts/verify.sh` (add `--full` for `-race` and the static web build; add `--security` for `govulncheck`)
@@ -1072,7 +1072,7 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 
 ## Architecture
 
-ARTEX is an **LLM multi-agent-driven autonomous penetration testing system**: a Go monolithic
+SAFEGUARD is an **LLM multi-agent-driven autonomous penetration testing system**: a Go monolithic
 backend (with the Next.js UI embedded) + PostgreSQL. Agent capabilities come from the
 [`norma`](https://github.com/Autumn-27/norma) SDK (`agentcore` / `tool` / `permission` / `harness` /
 `memory` / `transcript`). At its core is the **dual-graph architecture**, plus two autonomy
@@ -1150,11 +1150,11 @@ Operational security properties:
   the chat bot token,
   search keys, proxies, custom-tool execution specs, capture-proxy rewrite rules and traffic
   evidence snapshots are encrypted
-  with AES-256-GCM using `keys/secret.key` (or `ARTEX_SECRET_KEY`). ARTEX refuses to start when
+  with AES-256-GCM using `keys/secret.key` (or `SAFEGUARD_SECRET_KEY`). SAFEGUARD refuses to start when
   encrypted data exists and no usable key is available.
 - **First-run claim**: `/setup` requires a one-time token printed at startup; the UI binds to
   `127.0.0.1` by default.
-- **Login protection**: 10 attempts per minute per client IP, with `ARTEX_TRUSTED_PROXIES` for
+- **Login protection**: 10 attempts per minute per client IP, with `SAFEGUARD_TRUSTED_PROXIES` for
   correct client attribution behind a reverse proxy.
 - **Untrusted tool output**: framed as data for every agent by default (prompt-injection boundary).
 - **Release integrity**: SHA-256 sums, CycloneDX SBOM and GitHub build provenance attestations for
@@ -1164,7 +1164,7 @@ Operational security properties:
 
 ## About this project
 
-This repository is the actively maintained community continuation of ARTEX, originally by [Autumn-27](https://github.com/Autumn-27). It diverges from the original with its own features and fixes, tracked in [CHANGELOG.md](CHANGELOG.md), under the same AGPL-3.0 license. The original repository is no longer public, so the link points to the author profile.
+This repository is the actively maintained community continuation of the original upstream project, originally by [Autumn-27](https://github.com/Autumn-27). It diverges from the original with its own features and fixes, tracked in [CHANGELOG.md](CHANGELOG.md), under the same AGPL-3.0 license. The original repository is no longer public, so the link points to the author profile.
 
 ---
 
@@ -1190,7 +1190,7 @@ available to those users**.
 > **Important**: the open source license does not restrict how the software is used. The usage
 > restrictions and disclaimer below are additional terms from the maintainers.
 
-**ARTEX is an offensive-security tool. Use it only against systems you own, or that you are
+**SAFEGUARD is an offensive-security tool. Use it only against systems you own, or that you are
 explicitly authorized to test (your own lab, your organization's assets, or a bug bounty /
 vulnerability disclosure program's targets within its published scope and rules of engagement).
 Any use without authorization violates these terms.**
@@ -1225,18 +1225,18 @@ contributors are not liable for any direct or indirect loss, data loss, system d
 dispute caused by the use of this tool (whether used properly or not). **Downloading, installing or
 using this project means you have read, understood and agreed to all of the above terms.**
 
-## Container Sandbox (`ARTEX_SANDBOX=required` default)
+## Container Sandbox (`SAFEGUARD_SANDBOX=required` default)
 
-> **Breaking change:** `ARTEX_SANDBOX` defaults to `required`. Agent commands
+> **Breaking change:** `SAFEGUARD_SANDBOX` defaults to `required`. Agent commands
 > (`Bash`, shell, custom command/script tools) execute inside disposable per-task
-> `artex-worker` containers via `artex-runner` rather than on the panel container.
-> If `artex-runner` is unavailable, ARTEX refuses to start tasks and pauses
+> `safeguard-worker` containers via `safeguard-runner` rather than on the panel container.
+> If `safeguard-runner` is unavailable, SAFEGUARD refuses to start tasks and pauses
 > running tasks with no local fallback. To explicitly opt out for local
-> development, set `ARTEX_SANDBOX=off` (logs a loud startup banner and writes
+> development, set `SAFEGUARD_SANDBOX=off` (logs a loud startup banner and writes
 > `sandbox=off` into each task's event log).
 
 The runner, worker and proxy services are part of `docker-compose.yml` and the
-GHCR compose file. `install.sh` and `update.sh` generate `ARTEX_RUNNER_TOKEN` and
+GHCR compose file. `install.sh` and `update.sh` generate `SAFEGUARD_RUNNER_TOKEN` and
 build the three images:
 
 ```bash
@@ -1247,16 +1247,16 @@ build the three images:
 Manual, from a source checkout:
 
 ```bash
-# Put ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32) in .env once.
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+# Put SAFEGUARD_RUNNER_TOKEN=$(openssl rand -hex 32) in .env once.
+docker compose build safeguard safeguard-runner
+docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
 docker compose up -d
 ```
 
 From the published images:
 
 ```bash
-# ARTEX_RUNNER_TOKEN must be set in .env.
+# SAFEGUARD_RUNNER_TOKEN must be set in .env.
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```

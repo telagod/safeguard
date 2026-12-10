@@ -116,7 +116,7 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 		}
 		m.id = ""
 	}
-	proxy := "artex-egress-" + tc.taskID
+	proxy := "safeguard-egress-" + tc.taskID
 	env := []string{
 		"HOME=/home/exec", "LANG=C.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1",
@@ -208,5 +208,5 @@ func (b *DockerBackend) removeMCPs(ctx context.Context, tc *taskContainers) erro
 func mcpContainerName(taskID, name string) string {
 	raw, _ := json.Marshal([]string{taskID, name})
 	sum := sha256.Sum256(raw)
-	return fmt.Sprintf("artex-mcp-%x", sum[:16])
+	return fmt.Sprintf("safeguard-mcp-%x", sum[:16])
 }

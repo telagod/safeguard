@@ -2,7 +2,7 @@
 
 Status: **partially implemented; Docker is the current execution backend**.
 Reconciled on 2026-12-02 against main
-[`8f91643`](https://github.com/BaaRai/ARTEX/tree/8f91643).
+[`8f91643`](https://github.com/telagod/safeguard/tree/8f91643).
 This PR updates the design and completion assessment only; it changes no runtime
 behavior, dependency or default.
 
@@ -13,9 +13,9 @@ requirements. **The execution foundation has shipped, but the full audit and
 independent action-authorization design has not.** Do not close the feature issues
 merely because commands run in containers.
 
-Tracking: [audit #553](https://github.com/BaaRai/ARTEX/issues/553),
-[runtime #554](https://github.com/BaaRai/ARTEX/issues/554),
-[design #555](https://github.com/BaaRai/ARTEX/pull/555).
+Tracking: [audit #553](https://github.com/telagod/safeguard/issues/553),
+[runtime #554](https://github.com/telagod/safeguard/issues/554),
+[design #555](https://github.com/telagod/safeguard/pull/555).
 The issue descriptions retain the earlier proposal; the matrix below identifies
 what this revision replaces and what remains an acceptance requirement.
 
@@ -26,13 +26,13 @@ what this revision replaces and what remains an acceptance requirement.
 
 | Original requirement | Current status | Evidence and remaining boundary |
 | --- | --- | --- |
-| Isolated command execution and no silent host fallback | **Main: implemented with Docker** | [agent/sandbox.go](../agent/sandbox.go), [server/sandbox.go](../server/sandbox.go), [sandbox/docker.go](../sandbox/docker.go). `ARTEX_SANDBOX=required` is the default; `off` explicitly degrades isolation. One worker container per task, not per logical worker/run. |
+| Isolated command execution and no silent host fallback | **Main: implemented with Docker** | [agent/sandbox.go](../agent/sandbox.go), [server/sandbox.go](../server/sandbox.go), [sandbox/docker.go](../sandbox/docker.go). `SAFEGUARD_SANDBOX=required` is the default; `off` explicitly degrades isolation. One worker container per task, not per logical worker/run. |
 | Private execution network and final-dial scope checks | **Main: implemented for enrolled paths** | [sandbox/policy.go](../sandbox/policy.go), [sandbox/proxy.go](../sandbox/proxy.go), [docker-compose.yml](../docker-compose.yml). Per-task internal network and domain/CIDR proxy; panel HTTP/WebFetch have separate scope checks. This is not the entire proposed policy gateway. |
 | Operator scope cannot be widened by agent-discovered assets | **Main: implemented with regression coverage** | [server/sandbox.go](../server/sandbox.go), [scope-drift tests](../server/sandbox_scope_drift_test.go), [company-grant tests](../server/sandbox_company_egress_test.go). Operator-approved scope and approved company snapshots; task intercept allow rules also enter the egress scope. Target-gate approval alone does not widen task egress. |
-| Execution failure/timeout cleanup and deletion | **Main: hardened by merged #764** | [PR #764](https://github.com/BaaRai/ARTEX/pull/764), [exec cleanup tests](../sandbox/exec_cleanup_test.go), [concurrency tests](../sandbox/exec_concurrency_test.go). Unprovable completion/timeouts remove the captured worker; Delete removes worker before network and retains failed cleanup state. This does not prove all policy-revocation/tunnel semantics. |
+| Execution failure/timeout cleanup and deletion | **Main: hardened by merged #764** | [PR #764](https://github.com/telagod/safeguard/pull/764), [exec cleanup tests](../sandbox/exec_cleanup_test.go), [concurrency tests](../sandbox/exec_concurrency_test.go). Unprovable completion/timeouts remove the captured worker; Delete removes worker before network and retains failed cleanup state. This does not prove all policy-revocation/tunnel semantics. |
 | Process and resource containment | **Main: baseline limits implemented** | Non-root worker, read-only rootfs, dropped capabilities, no-new-privileges, Docker CPU/memory/PID limits and bounded exec output. Whole-task network quotas, accounting across panel/MCP/proxy paths and a complete capability matrix remain open. |
 | Connection metadata outside worker control | **Main: implemented** | Proxy-only `egress.jsonl` contains task, host/port, resolved address, decision/protocol and bytes. Main's CONNECT/SOCKS are opaque; these logs are not a full URL index. |
-| Capture-independent HTTP(S) URL/time search | **Pending PR #596: implemented, not merged** | [#596](https://github.com/BaaRai/ARTEX/pull/596), reviewed head `203185f`. Includes existing producers, Docker HTTPS inspection, task proxy authentication, trusted collection and SQLite search/UI. Read the limitations below before calling audit complete. |
+| Capture-independent HTTP(S) URL/time search | **Pending PR #596: implemented, not merged** | [#596](https://github.com/telagod/safeguard/pull/596), reviewed head `203185f`. Includes existing producers, Docker HTTPS inspection, task proxy authentication, trusted collection and SQLite search/UI. Read the limitations below before calling audit complete. |
 | Exact task/run/tool/action/policy/approval provenance | **Partial / open** | #596 has trusted identities where available; Docker observations identify a task, not an exact worker/run/Bash invocation. A common policy-revision/approval/evidence graph is not implemented. |
 | Recognizable secondary destinations and SSRF/RCE investigation | **Open** | Submitted-target and command/artifact indexing, exact triggering-action links and independently correlated receipts are missing. A remote second hop is outside Docker's network boundary. |
 | One authoritative action/policy/budget contract for every executor | **Partial / open** | Scope checks, target gate, judge and scheduler budgets already exist. Typed deny/port/protocol/method/path rules, independent indirect-action authorization, cross-path consistency and bounded revocation need further implementation/qualification. |
@@ -119,8 +119,8 @@ and test revocation semantics separately rather than inferring them from Delete.
 ## Audit implementation in pending #596
 
 The reviewed implementation is
-[`203185f`](https://github.com/renaesop/ARTEX/tree/203185f6dbb23dadafa8e84e25b196aa2dcbdb93),
-not main. Its [implementation/coverage documentation](https://github.com/renaesop/ARTEX/blob/203185f6dbb23dadafa8e84e25b196aa2dcbdb93/docs/access-audit.md)
+[`203185f`](https://github.com/renaesop/SAFEGUARD/tree/203185f6dbb23dadafa8e84e25b196aa2dcbdb93),
+not main. Its [implementation/coverage documentation](https://github.com/renaesop/SAFEGUARD/blob/203185f6dbb23dadafa8e84e25b196aa2dcbdb93/docs/access-audit.md)
 is the source for this section. It must be reconciled with newly merged main work,
 including #764, before merge; branch test results do not certify a future rebase.
 
@@ -166,7 +166,7 @@ universal even after this PR. Do not equate inspection with method/path enforcem
 Deploy matching panel, runner and egress-proxy images. #596 rejects an unready/old
 proxy image and recreates pre-audit workers to install the trust mount while
 preserving their workspace. A rollback must restore compatible components and
-workers; it must not silently set `ARTEX_SANDBOX=off` or erase retained audit data.
+workers; it must not silently set `SAFEGUARD_SANDBOX=off` or erase retained audit data.
 
 ## Remaining policy and authorization contract
 
@@ -214,7 +214,7 @@ isolation, TLS inspection and audit do not make reverse shells universally
 impossible. Stronger restrictions require explicit action/protocol/target policies
 and a corresponding compatibility decision.
 
-A request from ARTEX to allowed target A can induce A to contact B. Neither Docker
+A request from SAFEGUARD to allowed target A can induce A to contact B. Neither Docker
 nor a local proxy controls A's network. The original #553 investigation requirement
 therefore remains open even if every direct request to A is collected:
 

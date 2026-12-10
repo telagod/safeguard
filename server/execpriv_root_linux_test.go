@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/telagod/safeguard/agent"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -52,7 +52,7 @@ func newExecRootFixture(t *testing.T) *execRootFixture {
 	// directory of the test is its own, world-writable and sticky like /tmp, so the
 	// host's <temp>/norma is never read or written. It cannot be t.TempDir(): the
 	// executor has to traverse it to reach the data directory below.
-	tmp, err := os.MkdirTemp("", "artex-exec-tmp-")
+	tmp, err := os.MkdirTemp("", "safeguard-exec-tmp-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func newExecRootFixture(t *testing.T) *execRootFixture {
 	}
 	t.Setenv("TMPDIR", tmp)
 	// A data directory like /app/data: root-owned and traversable.
-	dataDir, err := os.MkdirTemp("", "artex-exec-root-")
+	dataDir, err := os.MkdirTemp("", "safeguard-exec-root-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ attempt("chmod", lambda: os.chmod(d, 0o777))
 	}
 }
 
-// An MCP stdio command is started as `<server> __artex-exec-drop uid gid -- cmd`;
+// An MCP stdio command is started as `<server> __safeguard-exec-drop uid gid -- cmd`;
 // mcp.NewStdioClient runs it with exec.Command and the server environment.
 func TestExecutorMCPStdioAsRoot(t *testing.T) {
 	f := newExecRootFixture(t)
@@ -761,7 +761,7 @@ func checkExecutorEnv(t *testing.T, path, out, home string, want ...string) {
 			t.Errorf("%s: %s crossed to the executor", path, k)
 		}
 	}
-	for _, k := range []string{"ARTEX_ISOLATION_CANARY", "OPENAI_API_KEY", envExecKeep} {
+	for _, k := range []string{"SAFEGUARD_ISOLATION_CANARY", "OPENAI_API_KEY", envExecKeep} {
 		if _, ok := got[k]; ok {
 			t.Errorf("%s: %s reached the executor", path, k)
 		}
@@ -786,7 +786,7 @@ func slicesContains(s []string, v string) bool {
 // configured env of an MCP server) does. A nested shell keeps what the agent set.
 func TestExecutorEnvAllowlistAsRoot(t *testing.T) {
 	f := newExecRootFixture(t)
-	t.Setenv("ARTEX_ISOLATION_CANARY", "canary-value")
+	t.Setenv("SAFEGUARD_ISOLATION_CANARY", "canary-value")
 	t.Setenv("OPENAI_API_KEY", "sk-canary")
 	if err := InstallBashShim(f.priv); err != nil {
 		t.Fatal(err)

@@ -1,9 +1,9 @@
 // Package exportverify checks a findings Markdown ZIP (the md-zip export)
-// without a database, a running ARTEX instance or the network.
+// without a database, a running SAFEGUARD instance or the network.
 //
 // It answers two separate questions for whoever received the file:
 //
-//   - Do the bundled traffic files agree with the binding record ARTEX wrote
+//   - Do the bundled traffic files agree with the binding record SAFEGUARD wrote
 //     next to them? This is internal consistency. Anyone able to rewrite the
 //     archive can make it hold again.
 //   - Are these the exact ZIP bytes the sender had? This needs a SHA-256 the

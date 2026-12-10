@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/telagod/safeguard/intercept"
 	"github.com/Autumn-27/norma/hook"
 )
 

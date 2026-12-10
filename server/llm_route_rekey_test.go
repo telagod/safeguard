@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/notify"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/notify"
 )
 
 // A blank api_key on a profile save keeps the stored key. For every format,
 // that key may only stay with the provider, base URL and proxy it was saved
 // for: a changed route without a new key is refused and leaves the profile
-// unchanged. Needs PostgreSQL (ARTEX_PG_DSN); skipped without it.
+// unchanged. Needs PostgreSQL (SAFEGUARD_PG_DSN); skipped without it.
 func TestProfileRouteChangeNeedsKeyForEveryFormat(t *testing.T) {
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")
@@ -98,7 +98,7 @@ func TestProfileRouteChangeNeedsKeyForEveryFormat(t *testing.T) {
 
 // The legacy single-provider endpoint (POST /api/llm) rewrites the "default"
 // profile. A Bedrock gateway header saved for one egress proxy must not follow
-// a proxy change. Needs PostgreSQL (ARTEX_PG_DSN); skipped without it.
+// a proxy change. Needs PostgreSQL (SAFEGUARD_PG_DSN); skipped without it.
 func TestLegacyLLMEndpointProxyChangeClearsGatewayHeaders(t *testing.T) {
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")

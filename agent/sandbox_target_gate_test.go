@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 // The tests below cover the review points raised on the hostname-pin fix
@@ -39,7 +39,7 @@ func TestSandboxedWebFetchUnapprovedHostBlocked(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	on := true
-	task, err := d.CreateTaskWithOptions("unapproved host probe", "prove a hostname the gate never approved stays blocked under ARTEX_SANDBOX=required even though the sandbox resolved and validated its address", db.TaskCreateOptions{TargetGate: &on})
+	task, err := d.CreateTaskWithOptions("unapproved host probe", "prove a hostname the gate never approved stays blocked under SAFEGUARD_SANDBOX=required even though the sandbox resolved and validated its address", db.TaskCreateOptions{TargetGate: &on})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride(t *testing.T) {
 
 // TestSandboxedWebFetchHonorsHostnamePin is a regression test for the sandbox
 // dialer conflating "what address do we dial" with "what identity does the
-// target gate check". Before the fix, ARTEX_SANDBOX=required mode resolved
+// target gate check". Before the fix, SAFEGUARD_SANDBOX=required mode resolved
 // the target hostname and handed PinnedDialer the resolved IP instead of the
 // hostname: an operator approval granted for the hostname (exactly how an
 // approval is granted today, by hostname) could never match a pin check that
@@ -334,7 +334,7 @@ func TestSandboxedWebFetchHonorsHostnamePin(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	on := true
-	task, err := d.CreateTaskWithOptions("sandboxed pin probe", "prove a hostname pin is honored under ARTEX_SANDBOX=required", db.TaskCreateOptions{TargetGate: &on})
+	task, err := d.CreateTaskWithOptions("sandboxed pin probe", "prove a hostname pin is honored under SAFEGUARD_SANDBOX=required", db.TaskCreateOptions{TargetGate: &on})
 	if err != nil {
 		t.Fatal(err)
 	}

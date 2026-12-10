@@ -31,11 +31,11 @@ import (
 // DevNoIsolationFlag is the legacy command-line flag alias of the development escape.
 const DevNoIsolationFlag = "dev-insecure-no-isolation"
 
-// AllowUnisolatedEnv is the explicit environment opt-out that lets ARTEX start
+// AllowUnisolatedEnv is the explicit environment opt-out that lets SAFEGUARD start
 // when IsolationSelfTest fails. Must be set to "1" to bypass fail-closed startup.
-const AllowUnisolatedEnv = "ARTEX_ALLOW_UNISOLATED"
+const AllowUnisolatedEnv = "SAFEGUARD_ALLOW_UNISOLATED"
 
-// AllowUnisolatedFromEnv reports whether ARTEX_ALLOW_UNISOLATED=1 is set.
+// AllowUnisolatedFromEnv reports whether SAFEGUARD_ALLOW_UNISOLATED=1 is set.
 func AllowUnisolatedFromEnv() bool {
 	return strings.TrimSpace(os.Getenv(AllowUnisolatedEnv)) == "1"
 }
@@ -72,7 +72,7 @@ type IsolationTargets struct {
 
 // EnforceIsolation decides the start from the self-test result. Startup is
 // fail-closed on every platform and privilege mode: a failed self-test stops
-// the server unless ARTEX_ALLOW_UNISOLATED=1 (or -dev-insecure-no-isolation)
+// the server unless SAFEGUARD_ALLOW_UNISOLATED=1 (or -dev-insecure-no-isolation)
 // is explicitly set.
 func EnforceIsolation(goos string, p ExecPrivilege, selfTest error, allowUnisolated bool) (IsolationStatus, error) {
 	if selfTest == nil {
@@ -95,7 +95,7 @@ func isolationRequired(goos string, p ExecPrivilege) bool {
 	return goos == "linux" && p.Enabled
 }
 
-// degradedBanner is the warning a degraded start logs when ARTEX_ALLOW_UNISOLATED=1
+// degradedBanner is the warning a degraded start logs when SAFEGUARD_ALLOW_UNISOLATED=1
 // (or -dev-insecure-no-isolation) explicitly overrides fail-closed startup.
 func degradedBanner(cause error, canIsolate bool) []string {
 	bar := strings.Repeat("!", 78)

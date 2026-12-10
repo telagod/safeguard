@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 // The review on ac3bcc2 asked for a matrix test covering, among other forms,

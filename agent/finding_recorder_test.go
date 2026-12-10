@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/evidence"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/evidence"
 )
 
 type failingFindingRecorder struct{}

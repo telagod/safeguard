@@ -8,15 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 func openEgressGuardExportPG(t *testing.T) *db.DB {
 	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("SAFEGUARD_PG_DSN"))
 	if dsn == "" {
-		t.Skip("ARTEX_PG_DSN not set")
+		t.Skip("SAFEGUARD_PG_DSN not set")
 	}
 	pg, err := db.Open(dsn)
 	if err != nil {
@@ -261,7 +261,7 @@ func TestEgressGuardExportFailsClosed(t *testing.T) {
 	})
 
 	t.Run("closed database", func(t *testing.T) {
-		closed, err := db.Open(strings.TrimSpace(os.Getenv("ARTEX_PG_DSN")))
+		closed, err := db.Open(strings.TrimSpace(os.Getenv("SAFEGUARD_PG_DSN")))
 		if err != nil {
 			db.SkipPGUnavailable(t, err)
 		}
@@ -291,7 +291,7 @@ func TestEgressGuardExportFailsClosed(t *testing.T) {
 	// configuration, where the suffix is written into an "ipset=/<suffix>/" line.
 	t.Run("pattern that is not a hostname", func(t *testing.T) {
 		odd := newEgressGuardExportTask(t, pg, "egress-export-odd-"+sfx)
-		pattern := "x-" + sfx + ".test/artex_allow\nipset=/"
+		pattern := "x-" + sfx + ".test/safeguard_allow\nipset=/"
 		if _, err := pg.Exec(`INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note) VALUES ($1,true,'allow','exact_domain',$2,'test')`, odd, pattern); err != nil {
 			t.Fatalf("insert rule: %v", err)
 		}

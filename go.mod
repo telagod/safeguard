@@ -1,4 +1,4 @@
-module github.com/Autumn-27/artex
+module github.com/telagod/safeguard
 
 go 1.26.11
 

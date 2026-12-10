@@ -11,13 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/llmrec"
+	"github.com/telagod/safeguard/agent"
+	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/llmrec"
 )
 
 const (
-	envScopeAIReview          = "ARTEX_SCOPE_AI_REVIEW"
+	envScopeAIReview          = "SAFEGUARD_SCOPE_AI_REVIEW"
 	scopeJudgeMaxOutputTokens = 512
 	scopeJudgeDefaultTimeout  = 20
 )

@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/chatbridge"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/telagod/safeguard/chatbridge"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/intercept"
 )
 
 // Remote approvals of the chat bridges (issue #5, part 3). A pending
@@ -28,7 +28,7 @@ import (
 // chat and message the buttons were sent to, before they expire, and only
 // for a sender the Router let through (an allowed chat, and in a group an
 // allowed user). The nonce is spent in the same statement that checks it, so
-// two presses, or a press and the request being decided in ARTEX, cannot
+// two presses, or a press and the request being decided in SAFEGUARD, cannot
 // both act. Buttons whose request was decided elsewhere, or that expired, are
 // removed from the message by the same loop that pushes.
 
@@ -123,12 +123,12 @@ func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr c
 		return
 	}
 	for _, a := range rows {
-		reason, outcome := "expired", "The buttons expired. Decide in ARTEX."
+		reason, outcome := "expired", "The buttons expired. Decide in SAFEGUARD."
 		switch {
 		case a.MessageID == "":
 			reason, outcome = "send-failed", ""
 		case a.PendingStatus != "pending":
-			reason, outcome = "decided", "Decided in ARTEX: "+approvalStatusWord(a.PendingStatus)+"."
+			reason, outcome = "decided", "Decided in SAFEGUARD: "+approvalStatusWord(a.PendingStatus)+"."
 		}
 		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, reason)
 		if err != nil || !closed || outcome == "" {
@@ -157,7 +157,7 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 	b, err := s.m.PG().ChatBridgeByKind(ctx, req.Kind)
 	if err != nil || !b.Enabled || !stillAllowed(b, req) {
 		log.Printf("%s refused approval press in chat %s from user %s: bridge access changed", tag, req.ChatID, req.UserID)
-		return chatbridge.CallbackReply{Toast: "This button no longer works. Decide in ARTEX."}
+		return chatbridge.CallbackReply{Toast: "This button no longer works. Decide in SAFEGUARD."}
 	}
 	by := bridgeApprover(req)
 	a, err := s.m.PG().UseChatBridgeApproval(ctx, req.Kind, req.ChatID, req.MessageID, approvalNonceHash(nonce), by, b.ConfigVersion)
@@ -167,7 +167,7 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 	}
 	if a == nil {
 		// Unknown, used, expired, or pressed in another chat or message.
-		return chatbridge.CallbackReply{Toast: "This button no longer works. Decide in ARTEX."}
+		return chatbridge.CallbackReply{Toast: "This button no longer works. Decide in SAFEGUARD."}
 	}
 	verb := map[bool]string{true: "Allowed", false: "Blocked"}[allow]
 	var outcome string
@@ -177,12 +177,12 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 		outcome = verb + " by " + bridgeUserLabel(req) + "."
 		log.Printf("%s user %s in chat %s %s approval request %d", tag, req.UserID, req.ChatID, strings.ToLower(verb), a.PendingID)
 	case errors.Is(err, intercept.ErrAlreadyDecided):
-		outcome = "Already decided in ARTEX."
+		outcome = "Already decided in SAFEGUARD."
 	case errors.Is(err, db.ErrTargetPinEmpty):
-		outcome = "Could not allow: the request lists no resolved address. Decide in ARTEX."
+		outcome = "Could not allow: the request lists no resolved address. Decide in SAFEGUARD."
 	default:
 		log.Printf("%s decide approval request %d from chat %s: %v", tag, a.PendingID, req.ChatID, err)
-		outcome = "Could not record the decision. Decide in ARTEX."
+		outcome = "Could not record the decision. Decide in SAFEGUARD."
 	}
 	return chatbridge.CallbackReply{Toast: outcome, Edit: a.MessageText + "\n\n" + outcome}
 }

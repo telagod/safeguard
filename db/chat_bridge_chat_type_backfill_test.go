@@ -9,7 +9,7 @@ import (
 
 // Migration 0020 backfills chat_type for Telegram chats saved before 0019, so
 // a private chat that selected its task earlier receives approval pushes
-// without running /task again. Needs PostgreSQL (ARTEX_PG_DSN); skipped
+// without running /task again. Needs PostgreSQL (SAFEGUARD_PG_DSN); skipped
 // without it.
 func TestChatBridgeChatTypeBackfill(t *testing.T) {
 	d, err := Open(testDSN(t))

@@ -50,8 +50,8 @@ func TestRedactEscapedAndMalformedPasswords(t *testing.T) {
 		{"multiple passwords", `password='one\'suffix' password=two\ suffix host=h`, `password=**** password=**** host=h`},
 		{"opaque URL", `postgres:user:secret@host`, `postgres:[redacted]`},
 		{"opaque URL query", `postgresql:user:secret@host?password=more`, `postgresql:[redacted]`},
-		{"malformed url bad percent escape", `postgres://artex:p%ssSecret@db:5432/artex`, `postgres://[redacted]`},
-		{"malformed postgresql url bad port", `postgresql://artex:TopSecret!@db:badport/artex`, `postgres://[redacted]`},
+		{"malformed url bad percent escape", `postgres://safeguard:p%ssSecret@db:5432/safeguard`, `postgres://[redacted]`},
+		{"malformed postgresql url bad port", `postgresql://safeguard:TopSecret!@db:badport/safeguard`, `postgres://[redacted]`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

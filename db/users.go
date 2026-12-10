@@ -14,7 +14,7 @@ import (
 
 // Users, identity-provider links and sessions (migration 0029_users.sql).
 // Nothing outside this package calls these yet: login still uses the single
-// ARTEX account in settings (server/auth.go).
+// SAFEGUARD account in settings (server/auth.go).
 
 // User sources: the only values the users.source CHECK allows.
 const (

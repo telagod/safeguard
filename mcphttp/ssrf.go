@@ -18,7 +18,7 @@ import (
 // link-local or the cloud metadata endpoint. A local MCP server is a legitimate
 // setup, hence the explicit opt-out rather than a hardcoded allowance. The
 // opt-out covers loopback only: metadata and link-local addresses stay refused.
-const AllowLocalTargetsEnv = "ARTEX_MCP_ALLOW_LOCAL"
+const AllowLocalTargetsEnv = "SAFEGUARD_MCP_ALLOW_LOCAL"
 
 func allowLocalTargets() bool {
 	v := strings.TrimSpace(os.Getenv(AllowLocalTargetsEnv))
@@ -67,7 +67,7 @@ func isBlockedDialIP(ip net.IP) bool {
 		ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
 }
 
-// dialAllowed applies the guard to one dialled IP. ARTEX_MCP_ALLOW_LOCAL lets
+// dialAllowed applies the guard to one dialled IP. SAFEGUARD_MCP_ALLOW_LOCAL lets
 // a local MCP server through: it exempts loopback (127.0.0.0/8, ::1 and their
 // IPv4-mapped forms) and nothing else.
 func dialAllowed(ip net.IP, allowLocal bool) bool {

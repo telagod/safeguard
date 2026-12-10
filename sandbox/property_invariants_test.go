@@ -175,7 +175,7 @@ func TestPropertyValidateInvariants(t *testing.T) {
 
 	// Forbidden / reserved env names must always be rejected regardless of case.
 	badEnvNames := []string{
-		"ARTEX_TOKEN", "artex_pg_dsn", "PGPASSWORD", "pguser", "AWS_SECRET_ACCESS_KEY",
+		"SAFEGUARD_TOKEN", "safeguard_pg_dsn", "PGPASSWORD", "pguser", "AWS_SECRET_ACCESS_KEY",
 		"GCP_PROJECT", "AZURE_TENANT_ID", "MY_API_KEY", "AUTH_TOKEN", "DB_PASSWORD",
 		"CLIENT_SECRET", "LD_PRELOAD", "ld_library_path", "PATH", "http_proxy",
 		"HTTPS_PROXY", "BASH_ENV", "PYTHONPATH", "NODE_OPTIONS", "GIT_SSH_COMMAND",

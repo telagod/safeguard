@@ -9,7 +9,7 @@ import (
 )
 
 // An MCP connect error can carry the remote server's response body. Logged
-// raw, a CR or LF in it would start a line that looks like ARTEX's own.
+// raw, a CR or LF in it would start a line that looks like SAFEGUARD's own.
 func TestMCPFailureLogQuotesCRLF(t *testing.T) {
 	var buf bytes.Buffer
 	prevOut, prevFlags := log.Writer(), log.Flags()

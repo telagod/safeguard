@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/ghidra"
+	"github.com/telagod/safeguard/ghidra"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// Ghidra tools. The sidecar (ghidra-headless-rest) is optional: ARTEX_GHIDRA_URL
+// Ghidra tools. The sidecar (ghidra-headless-rest) is optional: SAFEGUARD_GHIDRA_URL
 // enables it. Analysis is asynchronous — ghidra_analyze uploads a binary from
 // the run directory and returns a job id, then ghidra_job polls it and the
 // read tools query the finished job.
@@ -49,7 +49,7 @@ func clampNonNegative(n int) int {
 
 func (t *ToolSet) ghidraClient() *ghidra.Client { return ghidra.FromEnv() }
 
-// DropUnconfiguredGhidraTools removes the ghidra_* tools when ARTEX_GHIDRA_URL
+// DropUnconfiguredGhidraTools removes the ghidra_* tools when SAFEGUARD_GHIDRA_URL
 // is unset so workers do not carry 7 unusable tool schemas on every turn.
 // WorkerTools() still includes them for DB catalog seeding (toolcatalog.go).
 func (t *ToolSet) DropUnconfiguredGhidraTools(tools []actool.CoreTool) []actool.CoreTool {
@@ -68,7 +68,7 @@ func (t *ToolSet) DropUnconfiguredGhidraTools(tools []actool.CoreTool) []actool.
 
 func ghidraUnavailable(err error) (actool.Result, error) {
 	if errors.Is(err, ghidra.ErrNotConfigured) {
-		return actool.Errorf("Ghidra is not configured: set ARTEX_GHIDRA_URL to the ghidra-headless-rest sidecar (for example http://ghidra:9090) and restart ARTEX"), nil
+		return actool.Errorf("Ghidra is not configured: set SAFEGUARD_GHIDRA_URL to the ghidra-headless-rest sidecar (for example http://ghidra:9090) and restart SAFEGUARD"), nil
 	}
 	return actool.Errorf("Ghidra request failed: " + err.Error()), nil
 }

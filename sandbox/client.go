@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Client is the panel-side HTTP client for artex-runner.
+// Client is the panel-side HTTP client for safeguard-runner.
 type Client struct {
 	baseURL string
 	token   string

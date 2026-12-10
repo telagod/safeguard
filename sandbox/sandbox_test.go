@@ -25,7 +25,7 @@ import (
 
 func TestValidateEnvRejectsForbiddenPatternsAndOversizedValues(t *testing.T) {
 	forbidden := []string{
-		"ARTEX_PG_DSN", "ARTEX_RUNNER_TOKEN", "artex_secret",
+		"SAFEGUARD_PG_DSN", "SAFEGUARD_RUNNER_TOKEN", "safeguard_secret",
 		"OPENAI_API_KEY", "JWT_KEY", "AUTH_TOKEN", "DB_PASSWORD", "CLIENT_SECRET",
 		"PGHOST", "PGPASSWORD", "PGUSER",
 		"AWS_ACCESS_KEY_ID", "GCP_PROJECT", "AZURE_CLIENT_ID",
@@ -226,7 +226,7 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 		"192.168.1.1",
 		"evil.example",
 		"rebind.allowed.example",    // DNS rebinding to IMDS denied!
-		"ipv6-imds.allowed.example", // IPv6 IMDS denied unless in ARTEX_SCOPE_CIDRS!
+		"ipv6-imds.allowed.example", // IPv6 IMDS denied unless in SAFEGUARD_SCOPE_CIDRS!
 	}
 	for _, h := range deniedHosts {
 		if _, err := polStrict.ResolveAndCheck(context.Background(), h); err == nil {
@@ -352,7 +352,7 @@ type composeProject struct {
 	} `json:"services"`
 }
 
-// composeRendered renders the sandbox overlay with any ARTEX_DOCKER_SOCK from
+// composeRendered renders the sandbox overlay with any SAFEGUARD_DOCKER_SOCK from
 // the host environment removed, then appends extra env entries.
 func composeRendered(t *testing.T, extra ...string) composeProject {
 	t.Helper()
@@ -361,12 +361,12 @@ func composeRendered(t *testing.T, extra ...string) composeProject {
 	}
 	env := make([]string, 0, len(os.Environ())+3)
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "ARTEX_DOCKER_SOCK=") {
+		if strings.HasPrefix(kv, "SAFEGUARD_DOCKER_SOCK=") {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken")
+	env = append(env, "POSTGRES_PASSWORD=test", "SAFEGUARD_RUNNER_TOKEN=testtoken")
 	env = append(env, extra...)
 	cmd := exec.Command("docker", "compose", "-f", "../docker-compose.yml", "-f", "../docker-compose.sandbox.yml", "config", "--format", "json")
 	cmd.Env = env
@@ -381,14 +381,14 @@ func composeRendered(t *testing.T, extra ...string) composeProject {
 	return cfg
 }
 
-// assertRunnerSocket pins the engine-socket boundary: only artex-runner mounts
+// assertRunnerSocket pins the engine-socket boundary: only safeguard-runner mounts
 // it, the host side is wantSource, and the in-container path stays fixed so the
 // runner always dials one known socket regardless of the host engine (#742).
 func assertRunnerSocket(t *testing.T, cfg composeProject, wantSource string) {
 	t.Helper()
-	runner, ok := cfg.Services["artex-runner"]
+	runner, ok := cfg.Services["safeguard-runner"]
 	if !ok {
-		t.Fatal("compose has no artex-runner service")
+		t.Fatal("compose has no safeguard-runner service")
 	}
 	for name, svc := range cfg.Services {
 		var mounts []string
@@ -399,7 +399,7 @@ func assertRunnerSocket(t *testing.T, cfg composeProject, wantSource string) {
 				mounts = append(mounts, src+" -> "+tgt)
 			}
 		}
-		if name != "artex-runner" {
+		if name != "safeguard-runner" {
 			if len(mounts) != 0 {
 				t.Fatalf("service %s must never mount an engine socket, got %v", name, mounts)
 			}
@@ -407,11 +407,11 @@ func assertRunnerSocket(t *testing.T, cfg composeProject, wantSource string) {
 		}
 		want := wantSource + " -> /var/run/docker.sock"
 		if len(mounts) != 1 || mounts[0] != want {
-			t.Fatalf("artex-runner engine socket mount = %v, want exactly %q", mounts, want)
+			t.Fatalf("safeguard-runner engine socket mount = %v, want exactly %q", mounts, want)
 		}
 	}
 	if got := runner.Environment["DOCKER_SOCK"]; got != "/var/run/docker.sock" {
-		t.Fatalf("artex-runner DOCKER_SOCK = %q, want /var/run/docker.sock", got)
+		t.Fatalf("safeguard-runner DOCKER_SOCK = %q, want /var/run/docker.sock", got)
 	}
 }
 
@@ -421,27 +421,27 @@ func TestComposeSandboxConfigBoundary(t *testing.T) {
 	if !ok || !rn.Internal {
 		t.Fatalf("runner-net must be internal: true, got %+v", cfg.Networks)
 	}
-	artexSvc := cfg.Services["artex"]
-	if artexSvc.Environment["ARTEX_SANDBOX"] != "required" {
-		t.Fatalf("artex ARTEX_SANDBOX = %q, want required", artexSvc.Environment["ARTEX_SANDBOX"])
+	safeguardSvc := cfg.Services["safeguard"]
+	if safeguardSvc.Environment["SAFEGUARD_SANDBOX"] != "required" {
+		t.Fatalf("safeguard SAFEGUARD_SANDBOX = %q, want required", safeguardSvc.Environment["SAFEGUARD_SANDBOX"])
 	}
-	runnerSvc := cfg.Services["artex-runner"]
+	runnerSvc := cfg.Services["safeguard-runner"]
 	if _, hasRunnerNet := runnerSvc.Networks["runner-net"]; len(runnerSvc.Networks) != 1 || !hasRunnerNet {
-		t.Fatalf("artex-runner must attach ONLY to runner-net, got %+v", runnerSvc.Networks)
+		t.Fatalf("safeguard-runner must attach ONLY to runner-net, got %+v", runnerSvc.Networks)
 	}
 	assertRunnerSocket(t, cfg, "/var/run/docker.sock")
 }
 
 // TestComposeRunnerSocketIsConfigurable covers the rootless Podman case (#742):
-// the host side follows ARTEX_DOCKER_SOCK while the in-container path does not.
+// the host side follows SAFEGUARD_DOCKER_SOCK while the in-container path does not.
 func TestComposeRunnerSocketIsConfigurable(t *testing.T) {
 	const sock = "/run/user/1000/podman/podman.sock"
-	cfg := composeRendered(t, "ARTEX_DOCKER_SOCK="+sock)
+	cfg := composeRendered(t, "SAFEGUARD_DOCKER_SOCK="+sock)
 	assertRunnerSocket(t, cfg, sock)
 }
 
 // TestDockerBackendRejectsUnsafeExistingNetwork verifies ensureNetwork fails
-// closed if a pre-existing artex-task-<id> network is not internal=true or
+// closed if a pre-existing safeguard-task-<id> network is not internal=true or
 // lacks runner-owned labels.
 func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 	cases := []struct {
@@ -486,7 +486,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/networks/") {
 					_ = json.NewEncoder(w).Encode(map[string]any{
-						"Name":     "artex-task-t1",
+						"Name":     "safeguard-task-t1",
 						"Internal": tc.internal,
 						"Labels":   tc.labels,
 					})
@@ -501,7 +501,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 			})
 
 			b := NewDockerBackend(DockerConfig{SocketPath: sock})
-			err = b.ensureNetwork(context.Background(), "artex-task-t1", true, "t1")
+			err = b.ensureNetwork(context.Background(), "safeguard-task-t1", true, "t1")
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
@@ -525,7 +525,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
+		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/safeguard-task-"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"Internal": true,
 				"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "tdead"},
@@ -541,7 +541,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && p == "/containers/create":
 			name := r.URL.Query().Get("name")
-			if strings.HasPrefix(name, "artex-worker-") {
+			if strings.HasPrefix(name, "safeguard-worker-") {
 				n := workerCreates.Add(1)
 				_ = json.NewEncoder(w).Encode(map[string]string{"Id": fmt.Sprintf("fresh-worker-%d", n)})
 				return
@@ -570,7 +570,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		taskID:    "tdead",
 		workerID:  "dead-worker",
 		proxyID:   "live-proxy",
-		netName:   "artex-task-tdead",
+		netName:   "safeguard-task-tdead",
 		scopeHash: scopeFingerprint(nil, nil),
 	}
 
@@ -603,9 +603,9 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 		case r.Method == http.MethodGet && p == "/networks":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
 				{"Name": "egress-net", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
-				{"Name": "artex-task-tpy", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"}}}},
+				{"Name": "safeguard-task-tpy", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"}}}},
 			})
-		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
+		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/safeguard-task-"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"Internal": true,
 				"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "tpy"},
@@ -613,7 +613,7 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
 		case r.Method == http.MethodPost && p == "/containers/create":
-			if strings.HasPrefix(r.URL.Query().Get("name"), "artex-worker-") {
+			if strings.HasPrefix(r.URL.Query().Get("name"), "safeguard-worker-") {
 				var spec struct {
 					Env        []string
 					HostConfig struct{ Tmpfs map[string]string }
@@ -659,7 +659,7 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 	tmpfs := workerTmpfs
 	mu.Unlock()
 	for _, want := range []string{
-		"PYTHONPYCACHEPREFIX=/usr/local/lib/artex-pycache",
+		"PYTHONPYCACHEPREFIX=/usr/local/lib/safeguard-pycache",
 		"PYTHONDONTWRITEBYTECODE=1",
 		"PYTHONNOUSERSITE=1",
 	} {

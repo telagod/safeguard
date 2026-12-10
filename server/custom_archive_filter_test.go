@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	pgdb "github.com/Autumn-27/artex/db"
+	pgdb "github.com/telagod/safeguard/db"
 )
 
 func TestCustomArchiveFilterEnvConfig(t *testing.T) {

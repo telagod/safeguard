@@ -6,7 +6,7 @@ metadata:
   tool_count: 263
 ---
 
-> **ARTEX 环境注记**：本 skill 由 ARTEX 加载，REA 的工具名以 `mcp__rea__` 前缀暴露
+> **SAFEGUARD 环境注记**：本 skill 由 SAFEGUARD 加载，REA 的工具名以 `mcp__rea__` 前缀暴露
 > （例如 `open_binary` → `mcp__rea__open_binary`，`analyze_function` → `mcp__rea__analyze_function`）。
 > 调用前先用 `mcp__rea__binary_session` 看 provider 可用性；本机已就绪的引擎是 Ghidra 12.2 与 Kuna，
 > 工具型 provider 含 tshark/capinfos、wabt、apktool、adb、rizin、gdb、sigrok、binwalk、unblob。

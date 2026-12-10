@@ -1,0 +1,14 @@
+apiVersion: v2
+name: safeguard
+description: Safeguard panel, PostgreSQL and safeguard-runner with the Kubernetes sandbox backend (no container runtime socket).
+type: application
+version: 0.1.0
+# ValidatingAdmissionPolicy with the CEL cidr() and quantity() libraries.
+kubeVersion: ">=1.31.0-0"
+home: https://github.com/telagod/safeguard
+sources:
+  - https://github.com/telagod/safeguard
+keywords:
+  - pentest
+  - security
+  - sandbox

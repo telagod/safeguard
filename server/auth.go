@@ -28,8 +28,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/Autumn-27/artex/config"
-	"github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/config"
+	"github.com/telagod/safeguard/db"
 )
 
 const (
@@ -75,12 +75,12 @@ func validatePassword(pw string) string {
 }
 
 // jwtLegacyBaseDir is the second legacy key location (the executable's directory,
-// where releases before ARTEX_JWT_KEY_DIR wrote the key). A var so tests can point it
+// where releases before SAFEGUARD_JWT_KEY_DIR wrote the key). A var so tests can point it
 // at a temp dir.
 var jwtLegacyBaseDir = config.BaseDir
 
 // loadOrCreateJWTKey reads the 32-byte signing key from keyDir/jwt.key. keyDir is
-// ARTEX_JWT_KEY_DIR (the /app/keys volume in Docker) or the project base dir, NOT
+// SAFEGUARD_JWT_KEY_DIR (the /app/keys volume in Docker) or the project base dir, NOT
 // the browsable workspace root (dataDir) — the signing key must never be
 // listable/downloadable via the file manager. When keyDir/jwt.key is missing, a key
 // at dataDir/jwt.key, then at BaseDir()/jwt.key, is migrated (key preserved, so
@@ -186,8 +186,8 @@ func samePath(a, b string) bool {
 // jwtIssuer and jwtAudience go into every new session token. Tokens issued
 // before they were added carry neither claim and are still accepted.
 const (
-	jwtIssuer   = "artex"
-	jwtAudience = "artex-api"
+	jwtIssuer   = "safeguard"
+	jwtAudience = "safeguard-api"
 )
 
 // sessionClaims carries the password version the token was signed under.
@@ -198,7 +198,7 @@ type sessionClaims struct {
 	jwt.RegisteredClaims
 }
 
-// signSessionJWT issues an HS256 token for user ARTEX, bound to a password
+// signSessionJWT issues an HS256 token for user SAFEGUARD, bound to a password
 // version and to the session row jti, expiring at exp. Only issueSession calls
 // it, after creating that row. A token without a jti is refused here, so no
 // new token can skip the session row.
@@ -211,7 +211,7 @@ func signSessionJWT(key []byte, version int64, jti string, exp time.Time) (strin
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Audience:  jwt.ClaimStrings{jwtAudience},
-			Subject:   artexUsername,
+			Subject:   safeguardUsername,
 			ID:        jti,
 			ExpiresAt: jwt.NewNumericDate(exp),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -312,7 +312,7 @@ var legacyTokenLog sync.Once
 // question 4); once jwtTTL has passed after the upgrade, this can go.
 //
 // The disabled state of the user is not checked here: these tokens are all
-// for ARTEX, the break-glass account, which db.DisableUser refuses to
+// for SAFEGUARD, the break-glass account, which db.DisableUser refuses to
 // disable while it is the last enabled break-glass user, and no code in this
 // release disables users. The phase that adds other users and their
 // disabling must check it or drop this function.
@@ -327,8 +327,8 @@ func legacyTokenOK(c *sessionClaims) bool {
 	return true
 }
 
-// artexUsername is the single account login accepts.
-const artexUsername = "ARTEX"
+// safeguardUsername is the single account login accepts.
+const safeguardUsername = "SAFEGUARD"
 
 // sessionStore is the part of *db.DB that backs session tokens. A field on
 // Server so tests can run login without PostgreSQL.
@@ -540,7 +540,7 @@ func newSessionID() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// issueSession creates a session row for the ARTEX user and returns a token
+// issueSession creates a session row for the SAFEGUARD user and returns a token
 // that carries its id. The row expires with the token. Expired rows are
 // deleted here too: login is rare and rate limited, so this keeps the table
 // small without a background job; a failed delete is logged and login goes on.
@@ -549,12 +549,12 @@ func (s *Server) issueSession(r *http.Request, version int64) (string, error) {
 	if store == nil {
 		return "", errNoSessionStore
 	}
-	u, err := store.GetUserByUsername(artexUsername)
+	u, err := store.GetUserByUsername(safeguardUsername)
 	if err != nil {
 		return "", err
 	}
 	if u == nil {
-		return "", errors.New("user ARTEX is missing (migration 0029 seeds it)")
+		return "", errors.New("user SAFEGUARD is missing (migration 0029 seeds it)")
 	}
 	if u.DisabledAt != nil {
 		return "", errAccountDisabled
@@ -670,7 +670,7 @@ func (s *Server) approver(r *http.Request) string {
 // carry reusable session credentials, including for SSE. A cookie is never a
 // session either: the browser attaches cookies to requests a foreign page makes,
 // while a bearer token is put there by the caller. The console sends the bearer
-// header on every API call; its artex_token cookie only tells the Next.js
+// header on every API call; its safeguard_token cookie only tells the Next.js
 // route guard (web/src/proxy.ts) that a login happened.
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
@@ -912,7 +912,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	// The hash and version commit in one transaction. ON CONFLICT DO NOTHING on the
 	// hash keeps the first password: the GetSetting above is only a fast-fail path.
 	// bcrypt runs tens of milliseconds, another request may set the password meanwhile, and the read check itself can fail under an outage.
-	version, inserted, err := pg.InsertPassword(s.passwordHashKey(), string(hash), s.passwordVersionKey(), artexUsername)
+	version, inserted, err := pg.InsertPassword(s.passwordHashKey(), string(hash), s.passwordVersionKey(), safeguardUsername)
 	if err != nil {
 		log.Printf("[auth] saving the password failed: %v", err)
 		writeErr(w, 500, "Save failed")
@@ -996,7 +996,7 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	// Hash and version commit together, and every session of the user is
 	// revoked in the same transaction. A failed write returns 500 and leaves
 	// the previous session valid. This response has no replacement token.
-	version, err := pg.RotatePassword(s.passwordHashKey(), string(newHash), s.passwordVersionKey(), artexUsername)
+	version, err := pg.RotatePassword(s.passwordHashKey(), string(newHash), s.passwordVersionKey(), safeguardUsername)
 	if err != nil {
 		log.Printf("[auth] saving the password failed: %v", err)
 		writeErr(w, 500, "Save failed")
@@ -1084,7 +1084,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		writeErr(w, 400, "Invalid request format")
 		return
 	}
-	if req.Username != artexUsername {
+	if req.Username != safeguardUsername {
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}

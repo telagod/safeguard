@@ -76,7 +76,7 @@ func TestPropertyRedactNonLeakageAndIdempotence(t *testing.T) {
 		}
 
 		// 1) Userinfo password (including split passwords with #, /, ?, @, %ZZ).
-		u1 := fmt.Sprintf("%s://artex:%s@db.example:5432/app?sslmode=require", scheme, pw)
+		u1 := fmt.Sprintf("%s://safeguard:%s@db.example:5432/app?sslmode=require", scheme, pw)
 		out1 := Redact(u1)
 		if strings.Contains(out1, tag) {
 			t.Fatalf("userinfo secret leaked: in=%q out=%q", u1, out1)
@@ -87,7 +87,7 @@ func TestPropertyRedactNonLeakageAndIdempotence(t *testing.T) {
 
 		// 2) Secret query parameter (any case, optional malformed sibling).
 		pk := randCase(secretParams[rng.IntN(len(secretParams))])
-		u2 := fmt.Sprintf("%s://artex@db.example:5432/app?sslmode=disable&%s=%s", scheme, pk, tag)
+		u2 := fmt.Sprintf("%s://safeguard@db.example:5432/app?sslmode=disable&%s=%s", scheme, pk, tag)
 		out2 := Redact(u2)
 		if strings.Contains(out2, tag) {
 			t.Fatalf("query secret leaked: in=%q out=%q", u2, out2)

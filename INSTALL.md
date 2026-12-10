@@ -1,6 +1,6 @@
-# Install ARTEX
+# Install SAFEGUARD
 
-ARTEX is self-hosted. The supported setup is Docker Compose, which starts ARTEX and PostgreSQL
+SAFEGUARD is self-hosted. The supported setup is Docker Compose, which starts SAFEGUARD and PostgreSQL
 together. You need an LLM API key for exploration, but the console starts without one and you can
 add it later in the UI.
 
@@ -16,8 +16,8 @@ add it later in the UI.
   The checkout build stops at `failed to parse platform` when buildx is missing.
 - Rootless Podman works for the container engine when its API socket is reachable as a Unix socket.
   The runner always dials `/var/run/docker.sock` inside its container, and Compose mounts the host
-  side from `ARTEX_DOCKER_SOCK`; `install.sh` and `update.sh` resolve a rootless Podman socket
-  (`podman info`), validate it, and write it to `.env`. Set `ARTEX_DOCKER_SOCK` yourself for any other
+  side from `SAFEGUARD_DOCKER_SOCK`; `install.sh` and `update.sh` resolve a rootless Podman socket
+  (`podman info`), validate it, and write it to `.env`. Set `SAFEGUARD_DOCKER_SOCK` yourself for any other
   engine path. Task networking, cgroup limits and port publishing under rootless Podman are not
   verified yet (#742), so the scripts still warn rather than claiming full support.
 - PostgreSQL 16 is started by the Compose files. A local binary or a standalone container needs an
@@ -29,8 +29,8 @@ add it later in the UI.
 ## Option 1: one-click script, recommended
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/telagod/safeguard.git
+cd SAFEGUARD
 ./install.sh
 ```
 
@@ -41,26 +41,26 @@ Open <http://localhost:8787>. On the first visit, `/setup` asks for the one-time
 at startup:
 
 ```bash
-docker compose logs artex | grep "Setup token"
+docker compose logs safeguard | grep "Setup token"
 ```
 
 ## Option 2: Docker Compose manual
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/telagod/safeguard.git
+cd SAFEGUARD
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
-# set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
+# set SAFEGUARD_RUNNER_TOKEN too: Compose refuses to start while it is empty
 # (openssl rand -hex 32)
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build safeguard safeguard-runner
+docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
 docker compose up -d
-docker compose logs artex | grep "Setup token"
+docker compose logs safeguard | grep "Setup token"
 ```
 
-The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
+The two build commands are both needed: `safeguard-worker` and `safeguard-egress-proxy` are build-only
 services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
-(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
+(the first task then fails with `No such image: safeguard-egress-proxy:local`, #900).
 
 Open <http://localhost:8787>, paste the setup token, then choose the console password.
 
@@ -68,7 +68,7 @@ Check the stack:
 
 ```bash
 docker compose ps
-docker compose port artex 8787
+docker compose port safeguard 8787
 curl -sS http://127.0.0.1:8787/api/health
 ```
 
@@ -78,16 +78,16 @@ curl -sS http://127.0.0.1:8787/api/health
 ### Docker Desktop on Windows and macOS
 
 Docker Desktop serves host bind mounts in a way that defeats the agent isolation self-test, so the
-`artex` container can restart in a loop with `self-test failed`. Layer the named-volume file:
+`safeguard` container can restart in a loop with `self-test failed`. Layer the named-volume file:
 
 ```bash
 # From this checkout — the build-only sandbox images need an explicit build (#900):
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build safeguard safeguard-runner
+docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). Docker Engine inside WSL2
+Use the same `-f` pair for later commands (`logs`, `up -d safeguard`, `down`). Docker Engine inside WSL2
 with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
 WSL2 native filesystem. See the README section
 [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) for the
@@ -95,7 +95,7 @@ migration of an existing `keys` and `data` directory.
 
 ### Access from another machine
 
-The console binds `127.0.0.1` by default. To reach it from Windows when ARTEX runs in WSL, from a
+The console binds `127.0.0.1` by default. To reach it from Windows when SAFEGUARD runs in WSL, from a
 remote server, or from another host, either keep the loopback binding and use a tunnel:
 
 ```bash
@@ -106,11 +106,11 @@ then open <http://localhost:8787> on your machine, or expose it deliberately:
 
 ```bash
 # .env
-ARTEX_BIND_ADDR=0.0.0.0
+SAFEGUARD_BIND_ADDR=0.0.0.0
 ```
 
 ```bash
-docker compose up -d artex
+docker compose up -d safeguard
 ```
 
 Only expose it behind a firewall or a reverse proxy. The setup token protects the first-run claim,
@@ -127,15 +127,15 @@ not the console afterwards.
 
 ### `http://localhost:8787` does not answer
 
-1. `docker compose ps` must show `postgres` and `artex` as running, not restarting.
-2. `docker compose port artex 8787` must show a mapping. If it prints nothing, you started the wrong
+1. `docker compose ps` must show `postgres` and `safeguard` as running, not restarting.
+2. `docker compose port safeguard 8787` must show a mapping. If it prints nothing, you started the wrong
    Compose file or an override removed the ports.
-3. `curl -sS http://127.0.0.1:8787/api/health` on the Docker host. If it returns `{"ok":true}`, ARTEX
+3. `curl -sS http://127.0.0.1:8787/api/health` on the Docker host. If it returns `{"ok":true}`, SAFEGUARD
    is up and the problem is networking or the browser.
-4. Read the startup log: `docker compose logs --tail=120 artex`. Do not share the setup token.
+4. Read the startup log: `docker compose logs --tail=120 safeguard`. Do not share the setup token.
 5. If the browser is not on the Docker host, see [Access from another machine](#access-from-another-machine).
 
-### The `artex` container restarts in a loop
+### The `safeguard` container restarts in a loop
 
 Look for `self-test failed` or `crash` in the logs. On Docker Desktop, or with Docker Engine inside
 WSL2 on `/mnt/c`, use the [Desktop overlay](#docker-desktop-on-windows-and-macos). On native Linux,
@@ -145,7 +145,7 @@ Windows or 9p mount.
 ### SELinux denies access to `./data`, `./keys` or `./skills`
 
 On Fedora, RHEL, Rocky or Alma with SELinux enforcing, a bind mount needs a label. Layer the opt-in
-overlay, which applies private `:Z` labels so only the ARTEX container can read the keys:
+overlay, which applies private `:Z` labels so only the SAFEGUARD container can read the keys:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
@@ -175,13 +175,13 @@ ldd /usr/bin/bash
 
 Install bash if it is missing (`apt-get install -y bash` on Debian/Ubuntu, `apk add bash` on Alpine).
 If only `/bin/bash` exists, create the expected path with `ln -s /bin/bash /usr/bin/bash` as root, or
-use the official Docker image, which includes bash. Restart ARTEX after the fix.
+use the official Docker image, which includes bash. Restart SAFEGUARD after the fix.
 
 ### The top right says `dev`
 
 `dev` means the build carried no version stamp, not a different branch. A checkout built through
-`install.sh` or `update.sh` on current main stamps `ARTEX_VERSION` from `git describe` and
-`ARTEX_REVISION` from `git rev-parse HEAD`. To identify an older local build, run `git describe
+`install.sh` or `update.sh` on current main stamps `SAFEGUARD_VERSION` from `git describe` and
+`SAFEGUARD_REVISION` from `git rev-parse HEAD`. To identify an older local build, run `git describe
 --tags --always --dirty` or `git rev-parse HEAD` in the checkout it was built from. If the checkout is
 gone, the image ID and build date are the only remaining identifiers.
 
@@ -195,7 +195,7 @@ Stop the process using the port (`ss -ltnp | grep 8787`) or change the host side
 The token is printed at startup. Read it again from the current container log:
 
 ```bash
-docker compose logs artex | grep -i "setup token"
+docker compose logs safeguard | grep -i "setup token"
 ```
 
 If the first-run setup is already complete, use the console password instead. Restarting the stack
@@ -203,8 +203,8 @@ does not reset an existing password.
 
 ### The GHCR image cannot be pulled
 
-`ghcr.io/baarai/artex:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
-misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.1` or
+`ghcr.io/telagod/safeguard:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
+misspelled or predates the first publish: set `SAFEGUARD_IMAGE_TAG` to a published tag (`0.7.1` or
 `latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up

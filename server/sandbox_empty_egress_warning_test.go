@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/db"
 )
 
 // TestEmptyEgressScopeWarning covers the chat-spawn scope trap of issue #830:
@@ -16,9 +16,9 @@ import (
 // sandbox is denied, with nothing in the UI saying why. The engine must warn
 // loudly when a task carries scope rows whose allowlist still comes up empty.
 func TestEmptyEgressScopeWarning(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("SAFEGUARD_PG_DSN"))
 	if dsn == "" {
-		t.Skip("ARTEX_PG_DSN not set")
+		t.Skip("SAFEGUARD_PG_DSN not set")
 	}
 	pg, err := db.Open(dsn)
 	if err != nil {

@@ -96,13 +96,13 @@ func TestIsBlockedDialIPMetadataAndNAT64(t *testing.T) {
 	}
 }
 
-// ARTEX_MCP_ALLOW_LOCAL is the opt-out for a local MCP server: it exempts
+// SAFEGUARD_MCP_ALLOW_LOCAL is the opt-out for a local MCP server: it exempts
 // loopback and nothing else. Metadata, link-local, unspecified and multicast
 // addresses stay refused with it set.
 func TestAllowLocalExemptsOnlyLoopback(t *testing.T) {
 	cases := []struct {
 		ip                 string
-		allowed, allowedOn bool // without / with ARTEX_MCP_ALLOW_LOCAL
+		allowed, allowedOn bool // without / with SAFEGUARD_MCP_ALLOW_LOCAL
 	}{
 		{"127.0.0.1", false, true},
 		{"127.10.20.30", false, true},

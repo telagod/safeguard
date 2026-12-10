@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/agent"
+	"github.com/telagod/safeguard/db"
 )
 
 // TestRunIntentPollLoopEmitsAskOperatorActivityAndPausesWithHandoffCause verifies

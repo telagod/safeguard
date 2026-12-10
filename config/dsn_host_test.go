@@ -16,7 +16,7 @@ func TestBuildDSNHost(t *testing.T) {
 		{"[2001:db8::5]", "2001:db8::5"},
 	}
 	for _, tc := range cases {
-		dsn := Database{Host: tc.host, Port: 5433, User: "u", DBName: "artex"}.buildDSN()
+		dsn := Database{Host: tc.host, Port: 5433, User: "u", DBName: "safeguard"}.buildDSN()
 		cfg, err := pgconn.ParseConfig(dsn)
 		if err != nil {
 			t.Fatalf("host %q: DSN %q does not parse: %v", tc.host, dsn, err)

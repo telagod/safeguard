@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/agent"
+	pgdb "github.com/telagod/safeguard/db"
 )
 
 // Root tests of the run-directory layout: no agent working directory is an ancestor

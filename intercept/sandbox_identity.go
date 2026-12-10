@@ -8,7 +8,7 @@ import (
 
 // sandboxIdentity is the real hostname a connect address stands in for. It is
 // set only by a trusted upstream resolver -- the sandbox egress policy, in
-// ARTEX_SANDBOX=required mode -- that has already resolved host to exactly ip
+// SAFEGUARD_SANDBOX=required mode -- that has already resolved host to exactly ip
 // and checked that address against the task's own egress policy (the scope
 // domains and CIDRs of the run, and the deny list of loopback, link-local,
 // RFC1918 and the cloud metadata endpoint). It is never derived from anything

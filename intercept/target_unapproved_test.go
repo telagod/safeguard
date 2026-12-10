@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/telagod/safeguard/db"
 )
 
 func bashCall(cmd string) string {
@@ -173,7 +173,7 @@ func TestApprovingNameRequestPinsResolvedAddresses(t *testing.T) {
 	if res.total() != 0 {
 		t.Fatalf("%d lookups before the approval, want none", res.total())
 	}
-	if err := ic.Decide(id, true, "ARTEX", "198.51.100.9"); err != nil {
+	if err := ic.Decide(id, true, "SAFEGUARD", "198.51.100.9"); err != nil {
 		t.Fatal(err)
 	}
 	if got := result(t, waiting); got.Code != "" {
@@ -219,7 +219,7 @@ func TestApprovingNameRequestPinsResolvedAddresses(t *testing.T) {
 		t.Fatalf("request: %+v", r)
 	}
 	pendingID := r.PendingID
-	if err := ic.Decide(pendingID, true, "ARTEX", "198.51.100.9"); !errors.Is(err, db.ErrTargetPinEmpty) {
+	if err := ic.Decide(pendingID, true, "SAFEGUARD", "198.51.100.9"); !errors.Is(err, db.ErrTargetPinEmpty) {
 		t.Fatalf("approving an unresolvable name: %v, want %v", err, db.ErrTargetPinEmpty)
 	}
 	if row, err := d.GetInterceptPending(pendingID); err != nil || row == nil || row.Status != "pending" {
@@ -274,7 +274,7 @@ func TestApprovedNameResolvingToBlockedAddressIsNotPinned(t *testing.T) {
 			}
 			return false
 		})
-		err := ic.Decide(id, true, "ARTEX", "192.0.2.1")
+		err := ic.Decide(id, true, "SAFEGUARD", "192.0.2.1")
 		return result(t, waiting), err
 	}
 	pinsOf := func(host string) []*db.TargetPin {

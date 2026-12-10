@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/server/perm"
+	"github.com/telagod/safeguard/server/perm"
 )
 
 // Shared browser API (Function → Browser in the web UI).
@@ -43,7 +43,7 @@ func (s *Server) browserStatus(w http.ResponseWriter, _ *http.Request) {
 // session_id} selects an isolated profile; empty body uses the "operator" scope.
 func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 	if s.browser == nil {
-		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
+		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or SAFEGUARD_SHARED_BROWSER=true)")
 		return
 	}
 	scope := "operator"
@@ -83,7 +83,7 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
 	if s.browser == nil {
-		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
+		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or SAFEGUARD_SHARED_BROWSER=true)")
 		return
 	}
 	var req struct {
@@ -119,7 +119,7 @@ func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) browserInput(w http.ResponseWriter, r *http.Request) {
 	if s.browser == nil {
-		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
+		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or SAFEGUARD_SHARED_BROWSER=true)")
 		return
 	}
 	var req struct {
@@ -156,7 +156,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.browser == nil {
-		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
+		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or SAFEGUARD_SHARED_BROWSER=true)")
 		return
 	}
 	// A long-lived stream must not be cut by the server's write timeout.

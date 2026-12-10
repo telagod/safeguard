@@ -34,7 +34,7 @@ func TestEnforceIsolation(t *testing.T) {
 		err error
 	)
 
-	// Fail-closed everywhere when self-test fails and ARTEX_ALLOW_UNISOLATED=1 is not set.
+	// Fail-closed everywhere when self-test fails and SAFEGUARD_ALLOW_UNISOLATED=1 is not set.
 	var out string
 	for _, c := range []struct {
 		goos string
@@ -49,7 +49,7 @@ func TestEnforceIsolation(t *testing.T) {
 		}
 	}
 
-	// Explicit opt-out (ARTEX_ALLOW_UNISOLATED=1): starts degraded with a loud warning banner.
+	// Explicit opt-out (SAFEGUARD_ALLOW_UNISOLATED=1): starts degraded with a loud warning banner.
 	for _, c := range []struct {
 		goos string
 		p    ExecPrivilege

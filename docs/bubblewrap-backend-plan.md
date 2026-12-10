@@ -2,7 +2,7 @@
 
 Status: **the former Go/bubblewrap implementation prerequisite is superseded**.
 Reconciled 2026-12-02 against main
-[`8f91643`](https://github.com/BaaRai/ARTEX/tree/8f91643).
+[`8f91643`](https://github.com/telagod/safeguard/tree/8f91643).
 The historical filename is retained so existing PR/issue links keep working.
 Companion: [scope/audit design and completion matrix](managed-execution-scope-and-audit.md).
 
@@ -16,16 +16,16 @@ a different implementation. It does not automatically satisfy every proposed
 policy, audit, action-authorization or platform requirement.
 
 The earlier plan remains available in
-[the previous design revision](https://github.com/renaesop/ARTEX/blob/bd3547a3d65a609a2d5483a3593ce1113f7c8de7/docs/bubblewrap-backend-plan.md).
+[the previous design revision](https://github.com/renaesop/SAFEGUARD/blob/bd3547a3d65a609a2d5483a3593ce1113f7c8de7/docs/bubblewrap-backend-plan.md).
 It is history, not an instruction to replace current Docker defaults. A future
 alternative backend requires a concrete unmet need and separate acceptance.
 
 ## Implemented execution boundary
 
 Main's [Compose configuration](../docker-compose.yml) and
-[sandbox mode contract](../sandbox/types.go) default to `ARTEX_SANDBOX=required`.
+[sandbox mode contract](../sandbox/types.go) default to `SAFEGUARD_SANDBOX=required`.
 `off` is an explicit degraded mode with warnings, not a fallback when Docker fails.
-The panel authenticates to `artex-runner`; the runner controls Docker via its socket.
+The panel authenticates to `safeguard-runner`; the runner controls Docker via its socket.
 The worker receives neither that socket nor the runner's bearer token.
 
 For each task, [DockerBackend](../sandbox/docker.go) creates:
@@ -67,7 +67,7 @@ The larger budget contract is in the [main design](managed-execution-scope-and-a
 
 ## Lifecycle work now merged
 
-[PR #764](https://github.com/BaaRai/ARTEX/pull/764) is merged at this baseline.
+[PR #764](https://github.com/telagod/safeguard/pull/764) is merged at this baseline.
 It serializes task lifecycle changes, rejects unproven exec completion, removes
 the exact worker after timeout/cancellation/failure, preserves replacement workers
 from delayed cleanup, and removes workers before deleting their networks.
@@ -84,7 +84,7 @@ Relevant regressions: [exec cleanup](../sandbox/exec_cleanup_test.go),
 [concurrency](../sandbox/exec_concurrency_test.go),
 [delete/kill retry](../sandbox/docker_cleanup_test.go),
 [real Docker containment](../sandbox/docker_e2e_test.go) and
-[exec wrapper implementation](../cmd/artex-exec-wrap/main.go).
+[exec wrapper implementation](../cmd/safeguard-exec-wrap/main.go).
 
 ## Compatibility and qualification
 
