@@ -28,25 +28,62 @@ export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["ki
   }
 }
 
+function normalizeDomain(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^\*\./, "")
+    .replace(/^\.+|\.+$/g, "");
+}
+
+function isDomainKind(kind: TaskScopeRow["kind"]): boolean {
+  return kind === "root_domain" || kind === "subdomain";
+}
+
+function isDomainCovered(domain: string, approvedDomains: Set<string>): boolean {
+  let rem = normalizeDomain(domain);
+  while (rem) {
+    if (approvedDomains.has(rem)) return true;
+    const dot = rem.indexOf(".");
+    if (dot < 0 || dot + 1 >= rem.length) break;
+    rem = rem.slice(dot + 1);
+  }
+  return false;
+}
+
 // Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go);
 // an approved row inherited from a source task grants nothing, so it must not mask a pending
 // own row. A key approved here still clears identical inherited rows from the list.
 export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): ScopeApproval[] {
   const ownTaskID = Number(taskId);
-  const approved = new Set<string>();
+  const approvedKeys = new Set<string>();
+  const approvedDomains = new Set<string>();
   for (const row of rows) {
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
-    if (target) approved.add(`${target.kind}:${target.value}`);
+    if (!target) continue;
+    if (isDomainKind(target.kind)) {
+      const norm = normalizeDomain(target.value);
+      if (norm) approvedDomains.add(norm);
+    } else {
+      approvedKeys.add(`${target.kind}:${target.value}`);
+    }
   }
   const seen = new Set<string>();
   const pending: ScopeApproval[] = [];
   for (const row of rows) {
-    if (row.approved_by_operator === true) continue;
+    if (row.approved_by_operator === true || row.source === "auto") continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
-    const key = `${target.kind}:${target.value}`;
-    if (approved.has(key) || seen.has(key)) continue;
+    let key: string;
+    if (isDomainKind(target.kind)) {
+      if (isDomainCovered(target.value, approvedDomains)) continue;
+      key = `domain:${normalizeDomain(target.value)}`;
+    } else {
+      key = `${target.kind}:${target.value}`;
+      if (approvedKeys.has(key)) continue;
+    }
+    if (seen.has(key)) continue;
     seen.add(key);
     pending.push({
       key,

@@ -2861,5 +2861,7 @@
   "decisions from egress.jsonl": "decisões de egress.jsonl",
   "The per-task audit file is not being written yet.": "O arquivo de auditoria da tarefa ainda não está sendo gravado.",
   "No decisions recorded yet.": "Nenhuma decisão registrada ainda.",
-  "Older entries are not shown.": "Entradas mais antigas não são exibidas."
+  "Older entries are not shown.": "Entradas mais antigas não são exibidas.",
+  "Auto-review outbound scope (network_access)": "Revisão automática do escopo de saída (network_access)",
+  "Automatically review worker outbound host requests against task goals; hard-denied IPs and blocklists remain enforced.": "Analisa automaticamente solicitações de saída do worker com base nos objetivos da tarefa; IPs bloqueados e listas de bloqueio continuam aplicados."
 }

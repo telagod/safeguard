@@ -2861,5 +2861,7 @@
   "decisions from egress.jsonl": "egress.jsonl 中的决策",
   "The per-task audit file is not being written yet.": "任务的审计文件尚未写入。",
   "No decisions recorded yet.": "尚未记录任何决策。",
-  "Older entries are not shown.": "更早的条目未显示。"
+  "Older entries are not shown.": "更早的条目未显示。",
+  "Auto-review outbound scope (network_access)": "自动审批出网范围（network_access）",
+  "Automatically review worker outbound host requests against task goals; hard-denied IPs and blocklists remain enforced.": "结合任务目标自动审查 Worker 发起的出网域名/IP 申请；私网硬拒绝与全局黑名单仍强制生效。"
 }

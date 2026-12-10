@@ -1549,6 +1549,7 @@ export interface JudgeConfig {
   fail_action: "allow" | "ask" | "deny"; // fallback when the model errors/times out/is unparseable
   ask_timeout_seconds: number; // approval wait timeout after the model says ask and it goes to a human
   ask_timeout_action: "allow" | "deny"; // default action after the approval timeout
+  scope_review_enabled: boolean; // auto-review worker network_access declarations against task goals
 }
 
 // JudgeUsage: cumulative token usage of model fallback approval (the judge channel) + daily series for the last N days.

@@ -52,9 +52,9 @@ type scopeJudgeInput struct {
 	AgentReason          string   `json:"agent_reason"`
 }
 
-func scopeAIReviewEnabled() bool {
+func scopeAIReviewEnvDisabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(envScopeAIReview))) {
-	case "1", "true", "yes", "on":
+	case "0", "false", "no", "off":
 		return true
 	default:
 		return false
@@ -66,17 +66,19 @@ func (s *Server) wireCustomScopeJudge() {
 		return
 	}
 	s.engine.SetNetworkAccessReviewer(s.reviewNetworkAccessScope)
-	if scopeAIReviewEnabled() {
-		log.Printf("[scope-judge] AI network_access scope review enabled (coupled to llm_judge_enabled)")
+	if scopeAIReviewEnvDisabled() {
+		log.Printf("[scope-judge] AI network_access scope review disabled via %s", envScopeAIReview)
+		return
 	}
+	log.Printf("[scope-judge] AI network_access scope review wired (controlled by Model fallback approval -> scope_review_enabled)")
 }
 
 func (s *Server) reviewNetworkAccessScope(ctx context.Context, taskID int64, kind, host, reason string, scopeDomains, scopeCIDRs []string) agent.NetworkAccessDecision {
-	if !scopeAIReviewEnabled() || s == nil || s.m == nil || s.m.interceptor == nil {
+	if scopeAIReviewEnvDisabled() || s == nil || s.m == nil || s.m.interceptor == nil {
 		return agent.NetworkAccessDecision{Action: "ask"}
 	}
 	cfg := s.m.interceptor.GetJudgeConfig()
-	if !cfg.Enabled {
+	if !cfg.Enabled || !cfg.ScopeReviewEnabled {
 		return agent.NetworkAccessDecision{Action: "ask"}
 	}
 	prov, profileID, err := s.judgeProvider(cfg.ProfileID)

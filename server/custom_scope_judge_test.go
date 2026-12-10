@@ -6,24 +6,24 @@ import (
 	"testing"
 )
 
-func TestScopeAIReviewEnabled(t *testing.T) {
+func TestScopeAIReviewEnvDisabled(t *testing.T) {
 	cases := []struct {
 		val  string
 		want bool
 	}{
 		{"", false},
-		{"0", false},
-		{"false", false},
-		{"no", false},
-		{"off", false},
-		{"1", true},
-		{"true", true},
-		{"YES", true},
-		{" on ", true},
+		{"1", false},
+		{"true", false},
+		{"YES", false},
+		{" on ", false},
+		{"0", true},
+		{"false", true},
+		{"NO", true},
+		{" off ", true},
 	}
 	for _, tc := range cases {
 		t.Setenv(envScopeAIReview, tc.val)
-		if got := scopeAIReviewEnabled(); got != tc.want {
+		if got := scopeAIReviewEnvDisabled(); got != tc.want {
 			t.Fatalf("env=%q: got %v, want %v", tc.val, got, tc.want)
 		}
 	}
@@ -86,10 +86,16 @@ func TestParseScopeJudgeVerdict(t *testing.T) {
 }
 
 func TestCustomScopeJudgeDisabledEnvSkipsProvider(t *testing.T) {
-	t.Setenv(envScopeAIReview, "")
+	t.Setenv(envScopeAIReview, "0")
 	s := &Server{}
 	dec := s.reviewNetworkAccessScope(context.Background(), 7, "subdomain", "github.com", "search public repos", nil, nil)
 	if dec.Action != "ask" || dec.Reason != "" {
-		t.Fatalf("disabled env should return plain ask without provider, got %+v", dec)
+		t.Fatalf("disabled env kill-switch should return plain ask without provider, got %+v", dec)
+	}
+
+	t.Setenv(envScopeAIReview, "")
+	dec = s.reviewNetworkAccessScope(context.Background(), 7, "subdomain", "github.com", "search public repos", nil, nil)
+	if dec.Action != "ask" || dec.Reason != "" {
+		t.Fatalf("nil manager/interceptor should return plain ask without provider, got %+v", dec)
 	}
 }

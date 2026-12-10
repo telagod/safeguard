@@ -375,6 +375,21 @@ function JudgeCard() {
                     </SelectContent>
                   </Select>
                 </Field>
+                <div className="flex items-start justify-between gap-3 rounded-md border px-3 py-2.5">
+                  <div>
+                    <p className="text-xs font-medium">{t("Auto-review outbound scope (network_access)")}</p>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      {t(
+                        "Automatically review worker outbound host requests against task goals; hard-denied IPs and blocklists remain enforced.",
+                      )}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={cfg.scope_review_enabled ?? true}
+                    disabled={loading}
+                    onCheckedChange={(v) => patch({ scope_review_enabled: v })}
+                  />
+                </div>
               </div>
 
               <Separator />

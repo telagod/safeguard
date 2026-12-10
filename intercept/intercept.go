@@ -641,6 +641,7 @@ const (
 	settingJudgeAskTimeoutSecs   = "llm_judge_ask_timeout_seconds"
 	settingJudgeAskTimeoutAction = "llm_judge_ask_timeout_action"
 	settingJudgeMode             = "llm_judge_mode"
+	settingJudgeScopeReview      = "llm_judge_scope_review"
 )
 
 // Judge modes: closed asks the code-owned questions and decides in code;
@@ -662,14 +663,15 @@ const (
 // JudgeConfig is the resolved LLM-fallback-judge configuration. Prompt is always
 // non-empty (falls back to DefaultJudgePrompt).
 type JudgeConfig struct {
-	Enabled           bool   `json:"enabled"`
-	Mode              string `json:"mode"`       // closed|freeform
-	ProfileID         int64  `json:"profile_id"` // 0 = follow active/default
-	Prompt            string `json:"prompt"`
-	TimeoutSeconds    int    `json:"timeout_seconds"`
-	FailAction        string `json:"fail_action"` // allow|ask|deny
-	AskTimeoutSeconds int    `json:"ask_timeout_seconds"`
-	AskTimeoutAction  string `json:"ask_timeout_action"` // allow|deny
+	Enabled            bool   `json:"enabled"`
+	Mode               string `json:"mode"`       // closed|freeform
+	ProfileID          int64  `json:"profile_id"` // 0 = follow active/default
+	Prompt             string `json:"prompt"`
+	TimeoutSeconds     int    `json:"timeout_seconds"`
+	FailAction         string `json:"fail_action"` // allow|ask|deny
+	AskTimeoutSeconds  int    `json:"ask_timeout_seconds"`
+	AskTimeoutAction   string `json:"ask_timeout_action"` // allow|deny
+	ScopeReviewEnabled bool   `json:"scope_review_enabled"`
 }
 
 // judgeConfig reads the judge configuration from settings, applying defaults for
@@ -682,8 +684,9 @@ func (i *Interceptor) judgeConfig() JudgeConfig {
 		ProfileID:         int64(i.getSettingInt(settingJudgeProfileID, 0)),
 		TimeoutSeconds:    i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
 		FailAction:        i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
-		AskTimeoutSeconds: i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
-		AskTimeoutAction:  i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
+		AskTimeoutSeconds:  i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
+		AskTimeoutAction:   i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
+		ScopeReviewEnabled: i.db.GetBool(settingJudgeScopeReview, true),
 	}
 	// Prompt: stored value if non-empty, else the built-in template.
 	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
@@ -760,6 +763,9 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 		return err
 	}
 	if err := i.db.SetSetting(settingJudgeAskTimeoutAction, c.AskTimeoutAction); err != nil {
+		return err
+	}
+	if err := i.db.SetBool(settingJudgeScopeReview, c.ScopeReviewEnabled); err != nil {
 		return err
 	}
 	return nil

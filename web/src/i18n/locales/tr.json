@@ -2861,5 +2861,7 @@
   "decisions from egress.jsonl": "egress.jsonl içindeki kararlar",
   "The per-task audit file is not being written yet.": "Görev denetim dosyası henüz yazılmıyor.",
   "No decisions recorded yet.": "Henüz karar kaydedilmedi.",
-  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor."
+  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor.",
+  "Auto-review outbound scope (network_access)": "Giden kapsamı otomatik incele (network_access)",
+  "Automatically review worker outbound host requests against task goals; hard-denied IPs and blocklists remain enforced.": "Worker giden ana bilgisayar isteklerini görev hedeflerine göre otomatik inceler; kesin engellenen IP'ler ve engelleme listeleri uygulanmaya devam eder."
 }

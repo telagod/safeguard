@@ -17,6 +17,7 @@ export const defaultJudge = (): JudgeConfig => ({
   fail_action: "ask",
   ask_timeout_seconds: 300,
   ask_timeout_action: "deny",
+  scope_review_enabled: true,
 });
 
 export type JudgeCardState = {

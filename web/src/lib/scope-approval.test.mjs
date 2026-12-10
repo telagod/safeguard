@@ -159,3 +159,35 @@ test("label prefers the kind's own field", () => {
     ["acme manual", "api.example.com", "203.0.113.7", "10.0.0.0/8", "Globex"],
   );
 });
+
+test("approved subdomain or root_domain suppresses duplicate cross-kind and child rows", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "subdomain", domain: "github.com", source: "manual", approved_by_operator: true }),
+      row({ id: 2, kind: "root_domain", domain: "github.com", source: "agent", approved_by_operator: false }),
+      row({ id: 3, kind: "root_domain", domain: "example.com", source: "manual", approved_by_operator: true }),
+      row({ id: 4, kind: "subdomain", domain: "api.example.com", source: "agent", approved_by_operator: false }),
+      row({ id: 5, kind: "subdomain", domain: "other.example.org", source: "agent", approved_by_operator: false }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["other.example.org"],
+  );
+});
+
+test("auto coverage-only rows are ignored and unapproved cross-kind duplicates collapse", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "auto-only.test", source: "auto", approved_by_operator: false }),
+      row({ id: 2, kind: "subdomain", domain: "dup.test", source: "agent", approved_by_operator: false }),
+      row({ id: 3, kind: "root_domain", domain: "dup.test", source: "agent", approved_by_operator: false }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => ({ kind: p.kind, value: p.value })),
+    [{ kind: "subdomain", value: "dup.test" }],
+  );
+});
