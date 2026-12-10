@@ -168,4 +168,29 @@ func TestCustomPerfMetricsEndpoint(t *testing.T) {
 	if !ok || autoMap["mode"] != workerScaleModeAuto {
 		t.Fatalf("unexpected autoscaler payload: %v", decoded["autoscaler"])
 	}
+	runnerMap, ok := decoded["runner"].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected runner payload: %v", decoded["runner"])
+	}
+	if containers, ok := runnerMap["containers"].([]any); !ok || containers == nil {
+		t.Fatalf("runner.containers must serialize as JSON array [], got %T (%v)", runnerMap["containers"], runnerMap["containers"])
+	}
+	if tasks, ok := autoMap["tasks"].([]any); !ok || tasks == nil {
+		t.Fatalf("autoscaler.tasks must serialize as JSON array [], got %T (%v)", autoMap["tasks"], autoMap["tasks"])
+	}
+	if hist, ok := decoded["history"].([]any); !ok || hist == nil {
+		t.Fatalf("history must serialize as JSON array [], got %T (%v)", decoded["history"], decoded["history"])
+	}
+
+	statusBytes, err := json.Marshal(as.Status())
+	if err != nil {
+		t.Fatalf("marshal autoscaler Status: %v", err)
+	}
+	var statusMap map[string]any
+	if err := json.Unmarshal(statusBytes, &statusMap); err != nil {
+		t.Fatalf("unmarshal autoscaler Status: %v", err)
+	}
+	if tasks, ok := statusMap["tasks"].([]any); !ok || tasks == nil {
+		t.Fatalf("autoscaler.Status().tasks must serialize as JSON array [], got %T (%v)", statusMap["tasks"], statusMap["tasks"])
+	}
 }

@@ -742,11 +742,7 @@ func (a *workerAutoscaler) Status() AutoscalerStatus {
 	defer a.mu.RUnlock()
 	out := a.lastStatus
 	out.RateLimitedProfiles = rlCount
-	if out.Tasks == nil {
-		out.Tasks = []TaskAutoscalerStatus{}
-	} else {
-		out.Tasks = append([]TaskAutoscalerStatus(nil), out.Tasks...)
-	}
+	out.Tasks = append(make([]TaskAutoscalerStatus, 0, len(out.Tasks)), out.Tasks...)
 	return out
 }
 

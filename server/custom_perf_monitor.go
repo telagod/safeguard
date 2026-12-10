@@ -275,8 +275,8 @@ func (pm *perfMonitor) collectRunnerStatus(ctx context.Context) RunnerPerfStatus
 		st.RunningProxies = rm.RunningProxies
 		st.TotalCPUPercent = roundMetric2(rm.TotalCPUPercent)
 		st.TotalMemBytes = rm.TotalMemBytes
-		if rm.Containers != nil {
-			st.Containers = append([]sandbox.ContainerMetric(nil), rm.Containers...)
+		if len(rm.Containers) > 0 {
+			st.Containers = append(make([]sandbox.ContainerMetric, 0, len(rm.Containers)), rm.Containers...)
 		}
 		return st
 	}
@@ -494,16 +494,8 @@ func defaultHostPressure(h HostMetrics, cpuHigh, memHigh int) string {
 
 func cloneSystemMetricsSnapshot(base SystemMetricsSnapshot, history []PerfHistoryPoint) SystemMetricsSnapshot {
 	out := base
-	if base.Runner.Containers != nil {
-		out.Runner.Containers = append([]sandbox.ContainerMetric(nil), base.Runner.Containers...)
-	} else {
-		out.Runner.Containers = []sandbox.ContainerMetric{}
-	}
-	if base.Autoscaler.Tasks != nil {
-		out.Autoscaler.Tasks = append([]TaskAutoscalerStatus(nil), base.Autoscaler.Tasks...)
-	} else {
-		out.Autoscaler.Tasks = []TaskAutoscalerStatus{}
-	}
+	out.Runner.Containers = append(make([]sandbox.ContainerMetric, 0, len(base.Runner.Containers)), base.Runner.Containers...)
+	out.Autoscaler.Tasks = append(make([]TaskAutoscalerStatus, 0, len(base.Autoscaler.Tasks)), base.Autoscaler.Tasks...)
 	out.History = append(make([]PerfHistoryPoint, 0, len(history)), history...)
 	return out
 }

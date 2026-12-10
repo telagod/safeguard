@@ -124,7 +124,7 @@ export function ServerPerfPanel() {
   }, []);
 
   const chartData = React.useMemo(() => {
-    const hist = data?.history ?? [];
+    const hist = Array.isArray(data?.history) ? data.history : [];
     return hist.map((p) => ({
       ...p,
       time: fmtSampleTime(p.timestamp_unix),
@@ -135,6 +135,8 @@ export function ServerPerfPanel() {
   const proc = data?.process;
   const runner = data?.runner;
   const auto = data?.autoscaler;
+  const runnerContainers = runner?.containers ?? [];
+  const autoTasks = auto?.tasks ?? [];
   const pressure = host?.pressure ?? auto?.pressure ?? "normal";
   const effectiveMemPct = host ? Math.max(host.mem_percent, host.cgroup_mem_percent ?? 0) : 0;
 
@@ -432,7 +434,7 @@ export function ServerPerfPanel() {
                       {t("Worker scaling")}
                     </TabsTrigger>
                     <TabsTrigger value="containers" className="px-2.5 text-[11px]">
-                      {t("Sandbox containers")} ({runner?.containers.length ?? 0})
+                      {t("Sandbox containers")} ({runnerContainers.length})
                     </TabsTrigger>
                   </TabsList>
                   {proc && (
@@ -446,7 +448,7 @@ export function ServerPerfPanel() {
                 </div>
 
                 <TabsContent value="scaling" className="mt-0">
-                  {!auto || auto.tasks.length === 0 ? (
+                  {!auto || autoTasks.length === 0 ? (
                     <div className="flex h-36 flex-col items-center justify-center gap-1 rounded-md border border-dashed px-3 text-center">
                       <span className="text-xs text-muted-foreground">{t("No active tasks running")}</span>
                       {auto && (
@@ -464,7 +466,7 @@ export function ServerPerfPanel() {
                     </div>
                   ) : (
                     <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto pr-1">
-                      {auto.tasks.map((tk) => (
+                      {autoTasks.map((tk) => (
                         <Link
                           key={tk.task_id}
                           href={`/function/tasks?id=${tk.task_id}`}
@@ -520,7 +522,7 @@ export function ServerPerfPanel() {
                         </div>
                       );
                     }
-                    if (runner.containers.length === 0) {
+                    if (runnerContainers.length === 0) {
                       return (
                         <div className="flex h-36 items-center justify-center rounded-md border border-dashed px-3 text-center text-xs text-muted-foreground">
                           {t("No running sandbox containers")}
@@ -529,7 +531,7 @@ export function ServerPerfPanel() {
                     }
                     return (
                       <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto pr-1">
-                        {runner.containers.map((c) => (
+                        {runnerContainers.map((c) => (
                           <div
                             key={c.id}
                             className="flex items-center justify-between gap-2 rounded-md border bg-background/60 px-2.5 py-1.5 text-[11px]"
