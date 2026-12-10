@@ -36,6 +36,7 @@ services:
     # publish the tag this file would pull.
     build:
       context: .
+      dockerfile: ${SAFEGUARD_DOCKERFILE:-Dockerfile.slim}
       args:
         SAFEGUARD_VERSION: ${SAFEGUARD_VERSION:-dev}
         SAFEGUARD_REVISION: ${SAFEGUARD_REVISION:-}

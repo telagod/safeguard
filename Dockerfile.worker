@@ -12,13 +12,45 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/safeguard-exec-wrap ./cmd/safeguard-exec-wrap \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/safeguard-nmap ./cmd/safeguard-nmap
 
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools-fetch
+ARG TARGETARCH
+ARG HTTPX_VERSION=v1.12.0
+ARG HTTPX_SHA256_AMD64=9d8439e8b6c9aa7d1e2314817a392e00d5178da3af5652f7475f88868f418f76
+ARG HTTPX_SHA256_ARM64=fd7b123c1dfbc3d69f19f524e4eebcd6ec06b9a6cbd56813c76f11645197331e
+ARG FFUF_VERSION=v2.3.0
+ARG FFUF_SHA256_AMD64=b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb
+ARG FFUF_SHA256_ARM64=e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) ARCH=amd64; HTTPX_SUM="$HTTPX_SHA256_AMD64"; FFUF_SUM="$FFUF_SHA256_AMD64" ;; \
+      arm64) ARCH=arm64; HTTPX_SUM="$HTTPX_SHA256_ARM64"; FFUF_SUM="$FFUF_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /out; \
+    fetch() { url="$1"; asset="$2"; want="$3"; name="$4"; \
+      rm -rf /tmp/t; mkdir -p /tmp/t/x; \
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$url" -o "/tmp/t/$asset"; \
+      got="$(sha256sum "/tmp/t/$asset" | cut -d' ' -f1)"; \
+      [ "$want" = "$got" ] || { echo "checksum mismatch for $asset: want $want got $got" >&2; exit 1; }; \
+      case "$asset" in *.zip) unzip -q "/tmp/t/$asset" -d /tmp/t/x ;; *) tar -xzf "/tmp/t/$asset" -C /tmp/t/x ;; esac; \
+      find /tmp/t/x -type f -name "$name" -exec install -m 0755 {} /out/ \; ; \
+      [ -x "/out/$name" ] || { echo "$name not found in $asset" >&2; exit 1; }; \
+      rm -rf /tmp/t; }; \
+    gh="https://github.com"; \
+    fetch "$gh/projectdiscovery/httpx/releases/download/$HTTPX_VERSION/httpx_${HTTPX_VERSION#v}_linux_${ARCH}.zip" \
+      "httpx_${HTTPX_VERSION#v}_linux_${ARCH}.zip" "$HTTPX_SUM" httpx; \
+    fetch "$gh/ffuf/ffuf/releases/download/$FFUF_VERSION/ffuf_${FFUF_VERSION#v}_linux_${ARCH}.tar.gz" \
+      "ffuf_${FFUF_VERSION#v}_linux_${ARCH}.tar.gz" "$FFUF_SUM" ffuf
+
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 python3-requests python3-urllib3 procps ripgrep; \
-    rm -rf /var/lib/apt/lists/*; \
+      openssh-client perl python3 python3-requests python3-urllib3 procps ripgrep; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /usr/share/doc/* /usr/share/man/* /usr/share/info/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
     mkdir -p /workspace /home/exec; \
@@ -35,9 +67,13 @@ COPY --from=wrap-build /out/safeguard-exec-wrap /usr/local/bin/safeguard-exec-wr
 RUN chmod 0755 /usr/local/bin/safeguard-exec-wrap
 
 # nmap on the worker PATH is the task-proxy TCP connect scan (cmd/safeguard-nmap):
-# /usr/local/bin comes before /usr/bin, and the stock /usr/bin/nmap has no route.
+# /usr/local/bin comes before /usr/bin, so stock apt nmap is omitted cleanly.
 COPY --from=wrap-build /out/safeguard-nmap /usr/local/bin/nmap
 RUN chmod 0755 /usr/local/bin/nmap
+
+COPY --from=tools-fetch /out/ffuf /usr/local/bin/ffuf
+COPY --from=tools-fetch /out/httpx /usr/local/bin/httpx
+RUN HOME=/tmp ffuf -V >/dev/null && HOME=/tmp httpx -version >/dev/null
 
 # Bundled ffuf wordlists: the agent runs in this image, not in the panel.
 COPY wordlists/ /opt/wordlists/

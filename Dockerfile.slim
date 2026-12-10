@@ -1,0 +1,79 @@
+# syntax=docker/dockerfile:1
+#
+# Slim panel image for SAFEGUARD_SANDBOX=required deployments.
+# Retains the Go binary (with embedded UI), isolation probe deps (bash,
+# uid/gid 10001), ripgrep, Node 22, and pinned Playwright MCP + Chromium for the
+# shared browser MCP while omitting unreachable non-sandbox host tools (~6.3 GB).
+# Upstream Dockerfile stays untouched for clean merges and pin compatibility.
+
+# ---------------------------------------------------------------- frontend ---
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS web
+ENV NEXT_TELEMETRY_DISABLED=1
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN --mount=type=cache,destination=/root/.npm npm ci --ignore-scripts
+COPY web/ ./
+RUN --mount=type=cache,destination=/src/web/.next/cache npm run build:static
+
+# ------------------------------------------------------------- Go binary ---
+FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=web /src/web/out ./server/webui/dist
+ARG SAFEGUARD_VERSION=dev
+ARG SAFEGUARD_REVISION=
+ARG TARGETOS
+ARG TARGETARCH
+RUN --mount=type=cache,destination=/root/.cache/go-build \
+    SAFEGUARD_SKIP_FRONTEND=1 \
+    SAFEGUARD_SKIP_NPM_CI=1 \
+    SAFEGUARD_COMPRESS=0 \
+    SAFEGUARD_OUTPUT=/out/safeguard \
+    SAFEGUARD_BUILD_VERSION="${SAFEGUARD_VERSION}" \
+    SAFEGUARD_REVISION="${SAFEGUARD_REVISION}" \
+    bash ./build.sh --destination "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
+
+# ----------------------------------------------------------- slim runtime ---
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+
+ARG PLAYWRIGHT_MCP_VERSION=0.0.86
+ARG PLAYWRIGHT_VERSION=1.65.1
+ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates ripgrep; \
+    npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "playwright@${PLAYWRIGHT_VERSION}"; \
+    playwright install --with-deps chromium; \
+    "$(npm root -g)/@playwright/mcp/node_modules/.bin/playwright-core" install chromium; \
+    playwright-mcp --help >/dev/null || true; \
+    rm -rf /root/.npm /tmp/* /var/lib/apt/lists/* /var/cache/apt/archives/* /usr/share/doc/* /usr/share/man/* /usr/share/info/*
+
+WORKDIR /app
+RUN groupadd --gid 10001 safeguard-exec \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app/data/exec-home \
+       --shell /usr/sbin/nologin safeguard-exec
+
+COPY --from=build /out/safeguard /app/safeguard
+COPY start.sh /app/start.sh
+RUN chmod 0711 /app \
+    && chmod +x /app/safeguard /app/start.sh \
+    && mkdir -p -m 0700 /app/keys \
+    && chmod 0711 /root \
+    && chmod -R a+rX /root/.cache/ms-playwright
+
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+COPY skills/ /app/skills/
+
+ARG SAFEGUARD_VERSION=dev
+ARG SAFEGUARD_REVISION=
+LABEL org.opencontainers.image.title="SAFEGUARD" \
+      org.opencontainers.image.version="${SAFEGUARD_VERSION}" \
+      org.opencontainers.image.revision="${SAFEGUARD_REVISION}"
+
+VOLUME ["/app/data", "/app/keys"]
+EXPOSE 8787 8788
+ENTRYPOINT ["/app/start.sh"]
+CMD ["-addr", ":8787", "-proxy", ":8788"]

@@ -12,8 +12,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags="-s -w -X main.version=${SAFEGUARD_VERSION}" \
     -o /out/safeguard-runner ./cmd/safeguard-runner
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+RUN apk add --no-cache ca-certificates curl
 COPY --from=build /out/safeguard-runner /usr/local/bin/safeguard-runner
 EXPOSE 8789
 ENTRYPOINT ["/usr/local/bin/safeguard-runner"]
