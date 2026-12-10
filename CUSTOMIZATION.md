@@ -24,6 +24,7 @@ Never directly rewrite `agent/`, `sandbox/`, `intercept/`, or core server files 
 3. **L3 — Minimal Isolated Core Patches (Last Resort)**
    - Any unavoidable backend/frontend customizations must live in dedicated files (e.g., `server/custom_*.go`, `web/src/custom/*`) with minimal hooks into upstream files.
    - `server/custom_scope_judge.go` (controlled independently via UI **Model fallback approval → Auto-review outbound scope** / `llm_judge_scope_review`, default `true`, with optional `ARTEX_SCOPE_AI_REVIEW=0` kill-switch) synchronously reviews out-of-scope `network_access` requests through the configured `judge` model while keeping hard-deny IPs and operator block rules ahead of AI review, allowing general tool fallback (`llm_judge_enabled`) to stay off.
+   - `server/custom_execpriv_hardlink_unix.go` (3-line hook in `server/execpriv_unix.go`) skips already-executor-group-owned non-root hardlinks during the startup permission walk while preserving root-owned and cross-group hardlink refusal.
    - `sandbox` / `cmd/artex-runner` support `ARTEX_WORKER_MEMORY_MB` (default `2048`, clamped `256..65536`) to tune per-task worker container memory limits without modifying core execution logic.
    - `server/custom_archive_filter.go` (enabled via `ARTEX_ARCHIVE_SKIP_LARGE_ARTIFACTS=1`, size cap `ARTEX_ARCHIVE_MAX_WORKSPACE_FILE_MB`, default `20`) excludes re-downloadable packages/archives/binaries, cloned `.git/objects` stores, and oversized files from task workspace archives while preserving DB snapshots, transcripts, spills, scripts, and reports.
 
