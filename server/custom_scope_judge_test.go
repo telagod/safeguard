@@ -4,7 +4,38 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/intercept"
 )
+
+func TestScopeReviewActive(t *testing.T) {
+	cases := []struct {
+		name               string
+		env                string
+		enabled            bool
+		scopeReviewEnabled bool
+		want               bool
+	}{
+		{"both off", "", false, false, false},
+		{"tool judge off, scope review on", "", false, true, true},
+		{"tool judge on, scope review off", "", true, false, false},
+		{"both on", "", true, true, true},
+		{"env kill switch overrides both on", "0", true, true, false},
+		{"env kill switch overrides tool off scope on", "false", false, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envScopeAIReview, tc.env)
+			got := scopeReviewActive(intercept.JudgeConfig{
+				Enabled:            tc.enabled,
+				ScopeReviewEnabled: tc.scopeReviewEnabled,
+			})
+			if got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestScopeAIReviewEnvDisabled(t *testing.T) {
 	cases := []struct {

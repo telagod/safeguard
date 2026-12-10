@@ -79,3 +79,29 @@ func TestParseDNSList(t *testing.T) {
 		})
 	}
 }
+
+func TestParseWorkerMemoryMB(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  int64
+	}{
+		{"empty", "", 0},
+		{"whitespace", "   ", 0},
+		{"valid 3072", "3072", 3072},
+		{"valid trimmed", " 4096 ", 4096},
+		{"invalid string", "abc", 0},
+		{"zero below min", "0", 0},
+		{"too small", "100", 0},
+		{"too large", "999999", 0},
+		{"exact min", "256", 256},
+		{"exact max", "65536", 65536},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseWorkerMemoryMB(tc.input); got != tc.want {
+				t.Fatalf("parseWorkerMemoryMB(%q) = %d, want %d", tc.input, got, tc.want)
+			}
+		})
+	}
+}

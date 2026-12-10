@@ -61,6 +61,10 @@ func scopeAIReviewEnvDisabled() bool {
 	}
 }
 
+func scopeReviewActive(cfg intercept.JudgeConfig) bool {
+	return !scopeAIReviewEnvDisabled() && cfg.ScopeReviewEnabled
+}
+
 func (s *Server) wireCustomScopeJudge() {
 	if s == nil || s.engine == nil {
 		return
@@ -70,7 +74,7 @@ func (s *Server) wireCustomScopeJudge() {
 		log.Printf("[scope-judge] AI network_access scope review disabled via %s", envScopeAIReview)
 		return
 	}
-	log.Printf("[scope-judge] AI network_access scope review wired (controlled by Model fallback approval -> scope_review_enabled)")
+	log.Printf("[scope-judge] AI network_access scope review wired (controlled independently by scope_review_enabled)")
 }
 
 func (s *Server) reviewNetworkAccessScope(ctx context.Context, taskID int64, kind, host, reason string, scopeDomains, scopeCIDRs []string) agent.NetworkAccessDecision {
@@ -78,7 +82,7 @@ func (s *Server) reviewNetworkAccessScope(ctx context.Context, taskID int64, kin
 		return agent.NetworkAccessDecision{Action: "ask"}
 	}
 	cfg := s.m.interceptor.GetJudgeConfig()
-	if !cfg.Enabled || !cfg.ScopeReviewEnabled {
+	if !scopeReviewActive(cfg) {
 		return agent.NetworkAccessDecision{Action: "ask"}
 	}
 	prov, profileID, err := s.judgeProvider(cfg.ProfileID)

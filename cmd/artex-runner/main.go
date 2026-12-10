@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -45,6 +46,26 @@ func parseDNSList(v string) []string {
 	return out
 }
 
+// parseWorkerMemoryMB parses ARTEX_WORKER_MEMORY_MB (in MiB). Empty returns 0
+// so NewDockerBackend falls back to sandbox.DefaultWorkerMemoryMB; invalid or
+// out-of-range values log a warning and also return 0 rather than failing startup.
+func parseWorkerMemoryMB(v string) int64 {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		log.Printf("[runner] %s: ignoring invalid integer %q", sandbox.EnvWorkerMemoryMB, v)
+		return 0
+	}
+	if n < sandbox.MinWorkerMemoryMB || n > sandbox.MaxWorkerMemoryMB {
+		log.Printf("[runner] %s=%d out of range [%d..%d]; using default %d", sandbox.EnvWorkerMemoryMB, n, sandbox.MinWorkerMemoryMB, sandbox.MaxWorkerMemoryMB, sandbox.DefaultWorkerMemoryMB)
+		return 0
+	}
+	return n
+}
+
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
@@ -63,11 +84,17 @@ func buildBackend() (sandbox.Backend, error) {
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
 		}
-		log.Printf("[runner] backend=docker socket=%s", sock)
+		workerMemMB := parseWorkerMemoryMB(os.Getenv(sandbox.EnvWorkerMemoryMB))
+		effectiveMemMB := workerMemMB
+		if effectiveMemMB <= 0 {
+			effectiveMemMB = sandbox.DefaultWorkerMemoryMB
+		}
+		log.Printf("[runner] backend=docker socket=%s worker_memory_mb=%d", sock, effectiveMemMB)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
 			WorkerImage:       workerImage,
+			WorkerMemoryMB:    workerMemMB,
 			ProxyImage:        proxyImage,
 			WorkspaceRoot:     wsRoot,
 			HostWorkspaceRoot: envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot),

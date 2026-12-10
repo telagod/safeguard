@@ -28,6 +28,7 @@ type DockerConfig struct {
 	MCPProfiles       map[string]MCPProfile // administrator-owned; never populated from exec requests
 	SocketPath        string                // default /var/run/docker.sock
 	WorkerImage       string                // default artex-worker:local
+	WorkerMemoryMB    int64                 // per-worker container memory limit in MiB (0 = default 2048)
 	ProxyImage        string                // default artex-egress-proxy:local
 	WorkspaceRoot     string                // panel/runner path, default /app/data/tasks
 	HostWorkspaceRoot string                // host path used in Docker bind mounts (defaults to WorkspaceRoot)
@@ -86,6 +87,13 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 	}
 	if cfg.WorkerImage == "" {
 		cfg.WorkerImage = DefaultWorkerImage
+	}
+	if cfg.WorkerMemoryMB <= 0 {
+		cfg.WorkerMemoryMB = DefaultWorkerMemoryMB
+	} else if cfg.WorkerMemoryMB < MinWorkerMemoryMB {
+		cfg.WorkerMemoryMB = MinWorkerMemoryMB
+	} else if cfg.WorkerMemoryMB > MaxWorkerMemoryMB {
+		cfg.WorkerMemoryMB = MaxWorkerMemoryMB
 	}
 	if cfg.ProxyImage == "" {
 		cfg.ProxyImage = DefaultProxyImage
@@ -653,6 +661,14 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 	return b.ensureTaskState(ctx, tc, scopeDomains, scopeCIDRs, nil)
 }
 
+func (b *DockerBackend) workerMemoryBytes() int64 {
+	mb := b.cfg.WorkerMemoryMB
+	if mb <= 0 {
+		mb = DefaultWorkerMemoryMB
+	}
+	return mb << 20
+}
+
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
 func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
@@ -813,7 +829,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				"CapDrop":        []string{"ALL"},
 				"SecurityOpt":    []string{"no-new-privileges:true"},
 				"PidsLimit":      int64(512),
-				"Memory":         int64(2 << 30),
+				"Memory":         b.workerMemoryBytes(),
 				"NanoCpus":       int64(2_000_000_000),
 				// The pycache prefix mirrors absolute source paths. Only the subtrees for
 				// writable source directories are writable, so py_compile still works and

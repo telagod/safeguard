@@ -16,7 +16,12 @@ const (
 	EnvRunnerURL     = "ARTEX_RUNNER_URL"
 	EnvRunnerToken   = "ARTEX_RUNNER_TOKEN"
 	EnvWorkerImage   = "ARTEX_WORKER_IMAGE"
+	EnvWorkerMemoryMB = "ARTEX_WORKER_MEMORY_MB"
 	EnvProxyImage    = "ARTEX_EGRESS_PROXY_IMAGE"
+
+	DefaultWorkerMemoryMB = int64(2048)
+	MinWorkerMemoryMB     = int64(256)
+	MaxWorkerMemoryMB     = int64(65536)
 	EnvWorkspaceRoot = "ARTEX_WORKSPACE_ROOT"
 	EnvAuditRoot     = "ARTEX_AUDIT_ROOT"
 	EnvTaskNetPrefix = "ARTEX_TASK_NET_PREFIX"

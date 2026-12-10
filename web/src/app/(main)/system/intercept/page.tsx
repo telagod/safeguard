@@ -183,10 +183,10 @@ function JudgeCard() {
     void load();
   }, [load]);
 
-  // Once enabled (including when the first load reads the switch as true), fetch approval usage stats.
+  // Once enabled (or outbound scope auto-review is on), fetch approval usage stats.
   React.useEffect(() => {
-    if (cfg.enabled) void loadUsage();
-  }, [cfg.enabled, loadUsage]);
+    if (cfg.enabled || (cfg.scope_review_enabled ?? true)) void loadUsage();
+  }, [cfg.enabled, cfg.scope_review_enabled, loadUsage]);
 
   function patch(p: Partial<JudgeConfig>) {
     dispatch({ type: "configChanged", patch: p });
@@ -249,8 +249,39 @@ function JudgeCard() {
         </div>
       </div>
 
+      {/* Standalone outbound scope AI review switch — works even when general tool fallback is off */}
+      <div
+        className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 ${
+          (cfg.scope_review_enabled ?? true) ? "border-violet-400/50 bg-violet-50/40 dark:bg-violet-950/20" : "bg-muted/40"
+        }`}
+      >
+        <div className="flex items-center gap-2.5">
+          <BotIcon
+            className={`h-5 w-5 shrink-0 ${(cfg.scope_review_enabled ?? true) ? "text-violet-600" : "text-muted-foreground"}`}
+          />
+          <div>
+            <p className="text-sm font-semibold leading-tight">{t("Auto-review outbound scope (network_access)")}</p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {t(
+                "Automatically review worker outbound host requests against task goals; hard-denied IPs and blocklists remain enforced.",
+              )}
+            </p>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="text-xs text-muted-foreground">
+            {(cfg.scope_review_enabled ?? true) ? t("Enabled") : t("Disabled")}
+          </span>
+          <Switch
+            checked={cfg.scope_review_enabled ?? true}
+            disabled={loading}
+            onCheckedChange={(v) => patch({ scope_review_enabled: v })}
+          />
+        </div>
+      </div>
+
       {/* Approval token usage stats (global cumulative, independent of per-model configs) */}
-      {cfg.enabled && usage && (
+      {(cfg.enabled || (cfg.scope_review_enabled ?? true)) && usage && (
         <Card>
           <CardContent className="p-4">
             <div className="mb-3 flex items-center justify-between">
@@ -375,21 +406,6 @@ function JudgeCard() {
                     </SelectContent>
                   </Select>
                 </Field>
-                <div className="flex items-start justify-between gap-3 rounded-md border px-3 py-2.5">
-                  <div>
-                    <p className="text-xs font-medium">{t("Auto-review outbound scope (network_access)")}</p>
-                    <p className="mt-0.5 text-[11px] text-muted-foreground">
-                      {t(
-                        "Automatically review worker outbound host requests against task goals; hard-denied IPs and blocklists remain enforced.",
-                      )}
-                    </p>
-                  </div>
-                  <Switch
-                    checked={cfg.scope_review_enabled ?? true}
-                    disabled={loading}
-                    onCheckedChange={(v) => patch({ scope_review_enabled: v })}
-                  />
-                </div>
               </div>
 
               <Separator />
