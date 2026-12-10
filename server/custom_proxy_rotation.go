@@ -94,18 +94,20 @@ func (m *Manager) ProxyPoolRotationConfig() ProxyPoolRotationConfig {
 	if m == nil || m.pg == nil {
 		return def
 	}
-	if v, ok, err := m.pg.GetSetting(settingProxyPoolRotateMode); err == nil && ok {
+	if v, ok, err := m.pg.GetSettingCached(settingProxyPoolRotateMode, 3*time.Second); err == nil && ok {
 		mode := strings.ToLower(strings.TrimSpace(v))
 		if mode == proxyRotateModeOff || mode == proxyRotateModeInterval || mode == proxyRotateModePerRequest {
 			def.Mode = mode
 		}
 	}
-	if v, ok, err := m.pg.GetSetting(settingProxyPoolRotateIntervalSec); err == nil && ok {
+	if v, ok, err := m.pg.GetSettingCached(settingProxyPoolRotateIntervalSec, 3*time.Second); err == nil && ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= minProxyRotateIntervalSec && n <= maxProxyRotateIntervalSec {
 			def.IntervalSec = n
 		}
 	}
-	def.SkipUnhealthy = m.pg.GetBool(settingProxyPoolSkipUnhealthy, true)
+	if v, ok, err := m.pg.GetSettingCached(settingProxyPoolSkipUnhealthy, 3*time.Second); err == nil && ok {
+		def.SkipUnhealthy = v == "true" || v == "1"
+	}
 	return def
 }
 

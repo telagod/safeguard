@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -120,14 +119,16 @@ func ValidateUpstreamProxyConfig(cfg UpstreamProxyConfig) error {
 // UpstreamProxyStore watches a runner-managed upstream-proxy.json file inside
 // the egress-proxy container and enforces fail-closed upstream dialing.
 type UpstreamProxyStore struct {
-	path   string
-	mu     sync.RWMutex
-	cached UpstreamProxyConfig
-	parsed []*url.URL
-	hasMod bool
-	mod    time.Time
-	size   int64
-	rr     atomic.Uint64
+	path       string
+	mu         sync.RWMutex
+	cached     UpstreamProxyConfig
+	parsed     []*url.URL
+	hasMod     bool
+	mod        time.Time
+	size       int64
+	rr         atomic.Uint64
+	trMu       sync.Mutex
+	transports map[string]*http.Transport
 }
 
 // NewUpstreamProxyStore returns a store backed by path (empty -> always direct).
@@ -158,6 +159,7 @@ func (s *UpstreamProxyStore) snapshot() (UpstreamProxyConfig, []*url.URL, error)
 			s.parsed = nil
 			s.hasMod = false
 			s.mu.Unlock()
+			s.pruneTransports(nil)
 			return UpstreamProxyConfig{Mode: UpstreamProxyModeDirect}, nil, nil
 		}
 		return UpstreamProxyConfig{
@@ -183,6 +185,7 @@ func (s *UpstreamProxyStore) snapshot() (UpstreamProxyConfig, []*url.URL, error)
 			s.cached = UpstreamProxyConfig{Mode: UpstreamProxyModeDirect}
 			s.parsed = nil
 			s.hasMod = false
+			go s.pruneTransports(nil)
 			return s.cached, nil, nil
 		}
 		return UpstreamProxyConfig{
@@ -234,7 +237,9 @@ func (s *UpstreamProxyStore) snapshot() (UpstreamProxyConfig, []*url.URL, error)
 	s.mod = st2.ModTime()
 	s.size = st2.Size()
 	s.hasMod = true
-	return s.cached, s.parsed, nil
+	cachedCfg, cachedURLs := s.cached, s.parsed
+	go s.pruneTransports(cachedURLs)
+	return cachedCfg, cachedURLs, nil
 }
 
 func (s *UpstreamProxyStore) selectCandidates(cfg UpstreamProxyConfig, urls []*url.URL) []*url.URL {
@@ -321,7 +326,7 @@ func (s *UpstreamProxyStore) RoundTripPlainHTTP(ctx context.Context, req *http.R
 					attemptReq.Body = body
 				}
 			}
-			resp, err := roundTripOnceViaProxy(ctx, pu, attemptReq)
+			resp, err := s.roundTripOnceViaProxy(ctx, pu, attemptReq)
 			if err == nil {
 				return resp, nil
 			}
@@ -333,41 +338,81 @@ func (s *UpstreamProxyStore) RoundTripPlainHTTP(ctx context.Context, req *http.R
 	}
 }
 
-func roundTripOnceViaProxy(ctx context.Context, pu *url.URL, req *http.Request) (*http.Response, error) {
+func (s *UpstreamProxyStore) transportFor(pu *url.URL) *http.Transport {
+	if pu == nil {
+		return nil
+	}
+	key := pu.String()
+	if s == nil {
+		dialer := &net.Dialer{Timeout: upstreamDialTimeout, KeepAlive: 30 * time.Second}
+		return &http.Transport{
+			Proxy:                 http.ProxyURL(pu),
+			MaxIdleConns:          64,
+			MaxIdleConnsPerHost:   16,
+			IdleConnTimeout:       60 * time.Second,
+			DialContext:           dialer.DialContext,
+			TLSHandshakeTimeout:   upstreamDialTimeout,
+			ResponseHeaderTimeout: upstreamDialTimeout,
+		}
+	}
+	s.trMu.Lock()
+	defer s.trMu.Unlock()
+	if s.transports == nil {
+		s.transports = map[string]*http.Transport{}
+	}
+	if tr := s.transports[key]; tr != nil {
+		return tr
+	}
 	dialer := &net.Dialer{Timeout: upstreamDialTimeout, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		Proxy:                 http.ProxyURL(pu),
-		DisableKeepAlives:     true,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       60 * time.Second,
 		DialContext:           dialer.DialContext,
 		TLSHandshakeTimeout:   upstreamDialTimeout,
 		ResponseHeaderTimeout: upstreamDialTimeout,
 	}
+	s.transports[key] = tr
+	return tr
+}
+
+func (s *UpstreamProxyStore) pruneTransports(active []*url.URL) {
+	if s == nil {
+		return
+	}
+	keep := make(map[string]struct{}, len(active))
+	for _, u := range active {
+		if u != nil {
+			keep[u.String()] = struct{}{}
+		}
+	}
+	s.trMu.Lock()
+	var stale []*http.Transport
+	for k, tr := range s.transports {
+		if _, ok := keep[k]; !ok {
+			stale = append(stale, tr)
+			delete(s.transports, k)
+		}
+	}
+	s.trMu.Unlock()
+	for _, tr := range stale {
+		tr.CloseIdleConnections()
+	}
+}
+
+func (s *UpstreamProxyStore) roundTripOnceViaProxy(ctx context.Context, pu *url.URL, req *http.Request) (*http.Response, error) {
+	tr := s.transportFor(pu)
 	r := req.WithContext(ctx)
 	resp, err := tr.RoundTrip(r)
 	if err != nil {
-		tr.CloseIdleConnections()
 		return nil, sanitizeUpstreamErr(err)
 	}
 	if resp.StatusCode == http.StatusProxyAuthRequired {
 		_ = resp.Body.Close()
-		tr.CloseIdleConnections()
 		return nil, errors.New("upstream proxy authentication failed (407)")
 	}
-	resp.Body = &transportCloseBody{ReadCloser: resp.Body, tr: tr}
 	return resp, nil
-}
-
-type transportCloseBody struct {
-	io.ReadCloser
-	tr *http.Transport
-}
-
-func (b *transportCloseBody) Close() error {
-	err := b.ReadCloser.Close()
-	if b.tr != nil {
-		b.tr.CloseIdleConnections()
-	}
-	return err
 }
 
 func dialViaUpstreamProxy(ctx context.Context, proxyURL *url.URL, targetAddr string) (net.Conn, error) {

@@ -44,6 +44,9 @@ func (d *DB) SetSetting(key, value string) error {
 	_, err = d.Exec(`
 INSERT INTO settings(key, value) VALUES ($1, $2)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, value)
+	if err == nil {
+		d.invalidateSettingCache(key)
+	}
 	return err
 }
 
@@ -66,6 +69,9 @@ ON CONFLICT (key) DO NOTHING`, key, value)
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, err
+	}
+	if n > 0 {
+		d.invalidateSettingCache(key)
 	}
 	return n > 0, nil
 }
@@ -107,6 +113,7 @@ RETURNING value`, versionKey).Scan(&raw); err != nil {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	d.invalidateSettingCache(hashKey, versionKey)
 	return n, nil
 }
 
@@ -160,6 +167,7 @@ RETURNING value`, versionKey).Scan(&raw); err != nil {
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
 	}
+	d.invalidateSettingCache(hashKey, versionKey)
 	return version, true, nil
 }
 

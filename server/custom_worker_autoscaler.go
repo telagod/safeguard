@@ -91,18 +91,18 @@ func (m *Manager) WorkerScaleConfig() WorkerScaleConfig {
 	if m == nil || m.pg == nil {
 		return def
 	}
-	if v, ok, err := m.pg.GetSetting(settingWorkerScaleMode); err == nil && ok {
+	if v, ok, err := m.pg.GetSettingCached(settingWorkerScaleMode, 3*time.Second); err == nil && ok {
 		mode := strings.ToLower(strings.TrimSpace(v))
 		if mode == workerScaleModeAuto || mode == workerScaleModeFixed {
 			def.Mode = mode
 		}
 	}
-	if v, ok, err := m.pg.GetSetting(settingWorkerAutoMin); err == nil && ok {
+	if v, ok, err := m.pg.GetSettingCached(settingWorkerAutoMin, 3*time.Second); err == nil && ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 && n <= maxWorkerLimitCap {
 			def.MinWorkers = n
 		}
 	}
-	if v, ok, err := m.pg.GetSetting(settingWorkerAutoMax); err == nil && ok {
+	if v, ok, err := m.pg.GetSettingCached(settingWorkerAutoMax, 3*time.Second); err == nil && ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 && n <= maxWorkerLimitCap {
 			def.MaxWorkers = n
 		}
@@ -110,12 +110,12 @@ func (m *Manager) WorkerScaleConfig() WorkerScaleConfig {
 	if def.MaxWorkers < def.MinWorkers {
 		def.MaxWorkers = def.MinWorkers
 	}
-	if v, ok, err := m.pg.GetSetting(settingWorkerAutoCPUHigh); err == nil && ok {
+	if v, ok, err := m.pg.GetSettingCached(settingWorkerAutoCPUHigh, 3*time.Second); err == nil && ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 40 && n <= 98 {
 			def.CPUHighPercent = n
 		}
 	}
-	if v, ok, err := m.pg.GetSetting(settingWorkerAutoMemHigh); err == nil && ok {
+	if v, ok, err := m.pg.GetSettingCached(settingWorkerAutoMemHigh, 3*time.Second); err == nil && ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 40 && n <= 98 {
 			def.MemHighPercent = n
 		}
@@ -1203,13 +1203,6 @@ func (e *Engine) workerSlotLoop(ctx context.Context, t *Task, pool *taskWorkerPo
 		if slot.retired.Load() {
 			return
 		}
-		_, worker := e.snapshotFor(t)
-		if worker == nil {
-			if sleepCtxOrRetireOrWake(ctx, slot.retireCh, pool.workWakeCh, 1500*time.Millisecond) {
-				return
-			}
-			continue
-		}
 		if e.IsPaused(t.ID) {
 			if sleepCtxOrRetireOrWake(ctx, slot.retireCh, pool.workWakeCh, 1000*time.Millisecond) {
 				return
@@ -1233,6 +1226,13 @@ func (e *Engine) workerSlotLoop(ctx context.Context, t *Task, pool *taskWorkerPo
 		}
 		if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			if sleepCtxOrRetireOrWake(ctx, slot.retireCh, pool.workWakeCh, 1000*time.Millisecond) {
+				return
+			}
+			continue
+		}
+		_, worker := e.snapshotFor(t)
+		if worker == nil {
+			if sleepCtxOrRetireOrWake(ctx, slot.retireCh, pool.workWakeCh, 1500*time.Millisecond) {
 				return
 			}
 			continue

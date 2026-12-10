@@ -403,6 +403,7 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedTargetGateExemptions(); err != nil {
 		return fmt.Errorf("seed target-gate exemptions: %w", err)
 	}
+	d.invalidateAgentCache()
 	return nil
 }
 

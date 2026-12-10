@@ -426,6 +426,9 @@ func (d *DB) ActivateProxyPoolEntry(id int64, check func(address string) error) 
 		}
 		return writeGlobalProxy(tx, out.Address)
 	})
+	if err == nil {
+		d.invalidateSettingCache(GlobalProxySetting)
+	}
 	return out, err
 }
 
@@ -433,12 +436,16 @@ func (d *DB) ActivateProxyPoolEntry(id int64, check func(address string) error) 
 // deactivates the pool, in one transaction: a value typed in is never
 // attributed to a pool entry. An empty value means direct.
 func (d *DB) SetManualGlobalProxy(value string) error {
-	return d.proxyPoolTx(func(tx *sql.Tx) error {
+	err := d.proxyPoolTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`UPDATE proxy_pool SET active=false WHERE active`); err != nil {
 			return err
 		}
 		return writeGlobalProxy(tx, value)
 	})
+	if err == nil {
+		d.invalidateSettingCache(GlobalProxySetting)
+	}
+	return err
 }
 
 // ActiveProxyPoolEntry returns the active entry, nil when none is active.

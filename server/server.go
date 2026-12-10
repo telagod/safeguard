@@ -371,6 +371,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.discoverEmptyMCPsOnStartup()
 	s.initCustomPerfAndAutoscaler()
 	s.initCustomProxyRotation()
+	s.startCustomDBMaintenance()
 	s.restoreTaskRuntimes()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()

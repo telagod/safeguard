@@ -65,12 +65,29 @@ type EgressLogEntry struct {
 	Bytes      int64  `json:"bytes"`
 }
 
+const defaultEgressLogMaxMB = 10
+
+func resolveEgressLogMaxBytes() int64 {
+	raw := strings.TrimSpace(os.Getenv("SAFEGUARD_EGRESS_LOG_MAX_MB"))
+	if raw == "" {
+		return defaultEgressLogMaxMB << 20
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return defaultEgressLogMaxMB << 20
+	}
+	return n << 20
+}
+
 // EgressLogger writes JSONL connection records to stdout and optionally a per-task file.
 type EgressLogger struct {
-	mu     sync.Mutex
-	stdout io.Writer
-	file   *os.File
-	taskID string
+	mu       sync.Mutex
+	stdout   io.Writer
+	file     *os.File
+	logPath  string
+	written  int64
+	maxBytes int64
+	taskID   string
 }
 
 // NewEgressLogger creates a logger writing to stdout (or w) and optionally logPath.
@@ -78,14 +95,35 @@ func NewEgressLogger(taskID, logPath string, stdout io.Writer) *EgressLogger {
 	if stdout == nil {
 		stdout = os.Stdout
 	}
-	l := &EgressLogger{taskID: taskID, stdout: stdout}
-	if strings.TrimSpace(logPath) != "" {
-		_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
-		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+	l := &EgressLogger{
+		taskID:   taskID,
+		stdout:   stdout,
+		logPath:  strings.TrimSpace(logPath),
+		maxBytes: resolveEgressLogMaxBytes(),
+	}
+	if l.logPath != "" {
+		_ = os.MkdirAll(filepath.Dir(l.logPath), 0o755)
+		if f, err := os.OpenFile(l.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			l.file = f
+			if st, serr := f.Stat(); serr == nil {
+				l.written = st.Size()
+			}
 		}
 	}
 	return l
+}
+
+func (l *EgressLogger) rotateLocked() {
+	if l.file == nil || l.logPath == "" {
+		return
+	}
+	_ = l.file.Close()
+	l.file = nil
+	_ = os.Rename(l.logPath, l.logPath+".1")
+	if f, err := os.OpenFile(l.logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644); err == nil {
+		l.file = f
+		l.written = 0
+	}
 }
 
 // Close closes the underlying log file if open.
@@ -123,7 +161,12 @@ func (l *EgressLogger) Log(e EgressLogEntry) {
 		_, _ = l.stdout.Write(raw)
 	}
 	if l.file != nil {
-		_, _ = l.file.Write(raw)
+		if n, err := l.file.Write(raw); err == nil {
+			l.written += int64(n)
+			if l.maxBytes > 0 && l.written >= l.maxBytes {
+				l.rotateLocked()
+			}
+		}
 	}
 }
 
@@ -386,13 +429,18 @@ func WithResolver(ctx context.Context, fn func(ctx context.Context, host string)
 }
 
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
-	if p.Resolver != nil {
-		return p.Resolver(ctx, host)
+	var ips []netip.Addr
+	var err error
+	switch {
+	case p.Resolver != nil:
+		ips, err = p.Resolver(ctx, host)
+	default:
+		if fn, ok := ctx.Value(resolverCtxKey{}).(func(ctx context.Context, host string) ([]netip.Addr, error)); ok && fn != nil {
+			ips, err = fn(ctx, host)
+		} else {
+			ips, err = lookupCachedNetIP(ctx, host)
+		}
 	}
-	if fn, ok := ctx.Value(resolverCtxKey{}).(func(ctx context.Context, host string) ([]netip.Addr, error)); ok && fn != nil {
-		return fn(ctx, host)
-	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, err
 	}
