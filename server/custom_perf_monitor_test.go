@@ -7,7 +7,9 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/telagod/safeguard/sandbox"
 )
@@ -192,5 +194,54 @@ func TestCustomPerfMetricsEndpoint(t *testing.T) {
 	}
 	if tasks, ok := statusMap["tasks"].([]any); !ok || tasks == nil {
 		t.Fatalf("autoscaler.Status().tasks must serialize as JSON array [], got %T (%v)", statusMap["tasks"], statusMap["tasks"])
+	}
+}
+
+type countingRunnerMetricsClient struct {
+	stubSandboxClient
+	metricsCalls atomic.Int32
+}
+
+func (c *countingRunnerMetricsClient) Metrics(context.Context) (sandbox.RunnerMetrics, error) {
+	c.metricsCalls.Add(1)
+	return sandbox.RunnerMetrics{
+		OK:             true,
+		Docker:         true,
+		RunningWorkers: 2,
+		Containers:     []sandbox.ContainerMetric{},
+	}, nil
+}
+
+func TestCustomPerfRunnerMetricsThrottled15s(t *testing.T) {
+	client := &countingRunnerMetricsClient{}
+	pm := newPerfMonitor("/", sandbox.ModeRequired, client)
+	pm.sampleCPU = func() (cpuTimes, bool) { return cpuTimes{total: 1000, idle: 600}, true }
+	pm.sampleLoad = func() (float64, float64, float64, bool) { return 0.5, 0.4, 0.3, true }
+	pm.sampleMem = func() (procMemSnapshot, bool) {
+		return procMemSnapshot{totalBytes: 8 << 30, availableBytes: 4 << 30}, true
+	}
+	pm.sampleDisk = func(string) (uint64, uint64, uint64, float64) { return 100 << 30, 75 << 30, 25 << 30, 25.0 }
+	pm.sampleRSS = func() uint64 { return 32 << 20 }
+	pm.sampleCores = func() int { return 4 }
+
+	// Three immediate samples within 15s should only query runner Metrics() once.
+	for i := 0; i < 3; i++ {
+		snap := pm.collectSample(context.Background())
+		if !snap.Runner.Reachable || snap.Runner.RunningWorkers != 2 {
+			t.Fatalf("sample %d unexpected runner snapshot: %+v", i, snap.Runner)
+		}
+	}
+	if got := client.metricsCalls.Load(); got != 1 {
+		t.Fatalf("metricsCalls within 15s window = %d, want 1", got)
+	}
+
+	// Simulate cache older than perfRunnerRefreshInterval -> forces refresh.
+	pm.sampleMu.Lock()
+	pm.lastRunnerAt = time.Now().Add(-perfRunnerRefreshInterval - time.Second)
+	pm.sampleMu.Unlock()
+
+	pm.collectSample(context.Background())
+	if got := client.metricsCalls.Load(); got != 2 {
+		t.Fatalf("metricsCalls after cache expiry = %d, want 2", got)
 	}
 }

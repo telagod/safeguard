@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	metricsMaxContainers     = 64
-	metricsStatsConcurrency  = 8
-	metricsPerContainerWait  = 3 * time.Second
-	metricsHostInfoWait      = 2 * time.Second
+	metricsMaxContainers    = 64
+	metricsStatsConcurrency = 8
+	metricsPerContainerWait = 3 * time.Second
+	metricsHostInfoWait     = 2 * time.Second
+	metricsHostInfoTTL      = 10 * time.Minute
 )
 
 // ContainerMetric holds live resource usage for one runner-managed container.
@@ -68,6 +69,8 @@ type dockerCPUSample struct {
 type dockerCPUHistory struct {
 	mu      sync.Mutex
 	samples map[string]dockerCPUSample
+	info    dockerInfoPayload
+	infoAt  time.Time
 }
 
 var (
@@ -236,6 +239,26 @@ func containerDisplayName(c dockerContainerListItem) string {
 	return shortContainerID(c.ID)
 }
 
+func (b *DockerBackend) fetchDockerInfoCached(ctx context.Context) dockerInfoPayload {
+	hist := cpuHistoryForBackend(b)
+	hist.mu.Lock()
+	if !hist.infoAt.IsZero() && time.Since(hist.infoAt) < metricsHostInfoTTL && (hist.info.NCPU > 0 || hist.info.MemTotal > 0) {
+		info := hist.info
+		hist.mu.Unlock()
+		return info
+	}
+	hist.mu.Unlock()
+
+	info := b.fetchDockerInfo(ctx)
+	if info.NCPU > 0 || info.MemTotal > 0 {
+		hist.mu.Lock()
+		hist.info = info
+		hist.infoAt = time.Now()
+		hist.mu.Unlock()
+	}
+	return info
+}
+
 func (b *DockerBackend) fetchDockerInfo(ctx context.Context) dockerInfoPayload {
 	ictx, cancel := context.WithTimeout(ctx, metricsHostInfoWait)
 	defer cancel()
@@ -308,7 +331,7 @@ func (b *DockerBackend) Metrics(ctx context.Context) (RunnerMetrics, error) {
 		return strings.Compare(containerDisplayName(a), containerDisplayName(b))
 	})
 
-	info := b.fetchDockerInfo(ctx)
+	info := b.fetchDockerInfoCached(ctx)
 	out := RunnerMetrics{
 		OK:                true,
 		Docker:            true,

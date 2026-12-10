@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	perfSampleInterval    = 5 * time.Second
-	perfHistoryCap        = 60
-	perfRunnerTimeout     = 3 * time.Second
-	perfInitialCPUProbe   = 80 * time.Millisecond
-	perfEMAAlpha          = 0.5 // 3-sample EMA (~ 2/(N+1))
+	perfSampleInterval        = 5 * time.Second
+	perfRunnerRefreshInterval = 15 * time.Second
+	perfHistoryCap            = 60
+	perfRunnerTimeout         = 3 * time.Second
+	perfInitialCPUProbe       = 80 * time.Millisecond
+	perfEMAAlpha              = 0.5 // 3-sample EMA (~ 2/(N+1))
 )
 
 // HostMetrics captures OS-level CPU, load, memory, swap, disk, and cgroup bounds.
@@ -150,6 +151,8 @@ type perfMonitor struct {
 	hasSample      bool
 	hasPrevCPU     bool
 	prevCPU        cpuTimes
+	lastRunner     RunnerPerfStatus
+	lastRunnerAt   time.Time
 	cpuEMA         float64
 	memEMA         float64
 	hasEMA         bool
@@ -403,7 +406,14 @@ func (pm *perfMonitor) collectSample(ctx context.Context) SystemMetricsSnapshot 
 		RSSBytes:       pm.sampleRSS(),
 	}
 
-	runner := pm.collectRunnerStatus(ctx)
+	var runner RunnerPerfStatus
+	if pm.lastRunnerAt.IsZero() || now.Sub(pm.lastRunnerAt) >= perfRunnerRefreshInterval {
+		runner = pm.collectRunnerStatus(ctx)
+		pm.lastRunner = runner
+		pm.lastRunnerAt = now
+	} else {
+		runner = pm.lastRunner
+	}
 
 	// Publish host metrics before calling onSample so autoscaler sees the fresh host state.
 	pm.mu.Lock()

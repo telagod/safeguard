@@ -502,3 +502,115 @@ func TestDynamicWorkerPoolGracefulScaleAndDrain(t *testing.T) {
 		t.Fatalf("after StopTask: active=%d, want 0", active)
 	}
 }
+
+func TestWorkerAutoscalerDemandAwareAllocationAndBurstScale(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	m := &Manager{
+		tasks: map[string]*Task{
+			"1": {ID: "1", Name: "idle-task"},
+			"2": {ID: "2", Name: "busy-task"},
+		},
+	}
+	pm := newPerfMonitor("/", "off", nil)
+	pm.mu.Lock()
+	pm.hasSample = true
+	pm.latest.Host = HostMetrics{
+		CPUCores: 7, CPUEMA: 20, Load1: 1.0,
+		MemTotalBytes: 8 << 30, MemAvailableBytes: 5 << 30, MemEMA: 35,
+		DiskPercent: 30, Pressure: "normal",
+	}
+	pm.mu.Unlock()
+
+	s := &Server{
+		m:         m,
+		engine:    NewEngine(m),
+		llmHealth: llmpool.NewRegistry(nil, nil),
+	}
+	as := newWorkerAutoscaler(s, pm)
+	as.now = func() time.Time { return now }
+
+	demands := map[string]int{"1": 0, "2": 10}
+	as.demandFn = func(tk *Task) (int, bool) {
+		d, ok := demands[tk.ID]
+		return d, ok
+	}
+
+	// Direct allocation check with MaxWorkers=16 on 7 cores (budget=14):
+	// idle task receives floor 1, leaving remaining slots for busy task up to demand (10).
+	highCfg := defaultWorkerScaleConfig()
+	highCfg.MaxWorkers = 16
+	caps, pTier, _ := allocateDemandAwareCaps(pm.latest.Host, true, []*Task{m.tasks["1"], m.tasks["2"]}, []int{0, 10}, []bool{true, true}, []int{16, 16}, highCfg)
+	if pTier != "normal" || len(caps) != 2 || caps[0] != 1 || caps[1] != 10 {
+		t.Fatalf("allocateDemandAwareCaps = %v pressure=%q, want [1, 10] / normal", caps, pTier)
+	}
+
+	// Cold start via Reconcile (default MaxWorkers=8): idle task drops to 1;
+	// busy task starts at 4 and receives full ServerCap=8 (not split 7/7).
+	st1 := as.Reconcile()
+	if len(st1.Tasks) != 2 {
+		t.Fatalf("tasks = %d, want 2", len(st1.Tasks))
+	}
+	if st1.Tasks[0].DesiredWorkers != 1 || st1.Tasks[1].DesiredWorkers != 4 || st1.Tasks[1].ServerCap != 8 {
+		t.Fatalf("unexpected initial demand allocation: idle=%+v busy=%+v", st1.Tasks[0], st1.Tasks[1])
+	}
+
+	// After 9s (> autoscalerBurstScaleUpWait 8s), demanding task steps +2 to 6.
+	now = now.Add(9 * time.Second)
+	st2 := as.Reconcile()
+	if st2.Tasks[1].DesiredWorkers != 6 {
+		t.Fatalf("expected burst +2 scale up to 6, got %d", st2.Tasks[1].DesiredWorkers)
+	}
+
+	// Another 9s steps +2 to 8.
+	now = now.Add(9 * time.Second)
+	st3 := as.Reconcile()
+	if st3.Tasks[1].DesiredWorkers != 8 {
+		t.Fatalf("expected burst +2 scale up to 8, got %d", st3.Tasks[1].DesiredWorkers)
+	}
+}
+
+func TestWorkerPoolWakeWorkersInstantTrigger(t *testing.T) {
+	e := NewEngine(nil)
+	task := &Task{ID: "99", Name: "wake-test"}
+	e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
+		return nil, &agent.Worker{}
+	})
+	e.SetWorkerTargetResolver(func(*Task) int { return 1 })
+
+	var calls atomic.Int32
+	woke := make(chan struct{}, 1)
+	poolState := e.getOrCreateWorkerPoolState(task.ID)
+	poolState.mu.Lock()
+	poolState.stepFn = func(context.Context, *Task, string, *agent.Worker) bool {
+		if calls.Add(1) >= 2 {
+			select {
+			case woke <- struct{}{}:
+			default:
+			}
+		}
+		return false
+	}
+	poolState.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt := e.registerTaskRoutines(ctx, task.ID, 1)
+	runTaskRoutine(rt, func(loopCtx context.Context) { e.workerPoolLoop(loopCtx, task) })
+
+	// Wait for initial empty claim, then WakeWorkers should trigger call #2 far faster than the 3s fallback.
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) && calls.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	start := time.Now()
+	e.WakeWorkers(task.ID)
+	select {
+	case <-woke:
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("WakeWorkers took too long: %v", elapsed)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("WakeWorkers did not wake idle worker slot within 1s")
+	}
+	e.StopTask(task.ID)
+}

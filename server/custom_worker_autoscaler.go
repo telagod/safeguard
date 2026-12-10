@@ -32,10 +32,12 @@ const (
 	defaultWorkerAutoCPUHigh = 80
 	defaultWorkerAutoMemHigh = 85
 
-	maxWorkerLimitCap        = 32
-	autoscalerScaleUpWait    = 15 * time.Second
-	autoscalerBackoffDecay   = 60 * time.Second
-	workerPoolReconcileTick  = 2 * time.Second
+	maxWorkerLimitCap          = 32
+	autoscalerScaleUpWait      = 15 * time.Second
+	autoscalerBurstScaleUpWait = 8 * time.Second
+	autoscalerBackoffDecay     = 60 * time.Second
+	workerPoolReconcileTick    = 2 * time.Second
+	workerIdlePollInterval     = 3 * time.Second
 )
 
 var rateLimitErrorPattern = regexp.MustCompile(`(?i)(?:status\s*429\b|\bhttp\s*429\b|too many requests|rate[_\s-]*limit|ratelimit|\b(?:rpm|tpm)\b|requests?\s+per\s+(?:minute|second)|tokens?\s+per\s+(?:minute|second))`)
@@ -183,9 +185,10 @@ type taskProfileResolution struct {
 }
 
 type workerAutoscaler struct {
-	s    *Server
-	perf *perfMonitor
-	now  func() time.Time
+	s        *Server
+	perf     *perfMonitor
+	now      func() time.Time
+	demandFn func(*Task) (int, bool)
 
 	mu             sync.RWMutex
 	profileBackoff map[int64]*profileBackoffState
@@ -451,6 +454,104 @@ func computeServerCap(host HostMetrics, hasSample bool, activeTasks int, cfg Wor
 	}
 }
 
+func hostBudgetAndPressure(host HostMetrics, hasSample bool, activeTasks int, cfg WorkerScaleConfig) (globalBudget int, pressure string, reason string) {
+	cores := host.CPUCores
+	if cores <= 0 {
+		cores = hostCPUCores()
+	}
+	cpuBudget := cores * 2
+	memBudget := cfg.MaxWorkers * max(1, activeTasks)
+	if hasSample && host.MemTotalBytes > 0 {
+		availMB := host.MemAvailableBytes / (1 << 20)
+		if host.CgroupMemLimitBytes > 0 && host.CgroupMemLimitBytes >= host.CgroupMemUsedBytes {
+			cgAvailMB := (host.CgroupMemLimitBytes - host.CgroupMemUsedBytes) / (1 << 20)
+			if cgAvailMB < availMB {
+				availMB = cgAvailMB
+			}
+		}
+		memBudget = int(availMB / 256)
+	}
+	rawBudget := min(cpuBudget, memBudget)
+	if !hasSample {
+		return max(cfg.MinWorkers, rawBudget), "normal", "Host telemetry warming up"
+	}
+	pressure = defaultHostPressure(host, cfg.CPUHighPercent, cfg.MemHighPercent)
+	switch pressure {
+	case "critical":
+		return 0, pressure, fmt.Sprintf("Server critical (CPU %.0f%% / Mem %.0f%% / Disk %.0f%%)", host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent), host.DiskPercent)
+	case "high":
+		return max(cfg.MinWorkers, rawBudget/2), pressure, fmt.Sprintf("Server high pressure (CPU %.0f%% / Mem %.0f%%)", host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent))
+	case "elevated":
+		return max(cfg.MinWorkers, (rawBudget*3)/4), pressure, fmt.Sprintf("Server elevated (CPU %.0f%% / Mem %.0f%%)", host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent))
+	default:
+		return max(cfg.MinWorkers, rawBudget), pressure, fmt.Sprintf("Server healthy (%d cores, %.1f%% CPU, %.1f%% Mem)", cores, host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent))
+	}
+}
+
+func allocateDemandAwareCaps(
+	host HostMetrics,
+	hasSample bool,
+	tasks []*Task,
+	demands []int,
+	hasDemand []bool,
+	llmCaps []int,
+	cfg WorkerScaleConfig,
+) (serverCaps []int, pressure string, reason string) {
+	n := len(tasks)
+	serverCaps = make([]int, n)
+	if n == 0 {
+		_, pressure, reason = hostBudgetAndPressure(host, hasSample, 0, cfg)
+		return serverCaps, pressure, reason
+	}
+	globalBudget, pressure, reason := hostBudgetAndPressure(host, hasSample, n, cfg)
+
+	upper := make([]int, n)
+	totalFloor := 0
+	for i := 0; i < n; i++ {
+		serverCaps[i] = cfg.MinWorkers
+		totalFloor += cfg.MinWorkers
+		if pressure == "critical" {
+			upper[i] = cfg.MinWorkers
+			continue
+		}
+		u := cfg.MaxWorkers
+		if i < len(llmCaps) && llmCaps[i] > 0 {
+			u = min(u, llmCaps[i])
+		}
+		if i < len(hasDemand) && hasDemand[i] {
+			if demands[i] <= 0 {
+				u = cfg.MinWorkers
+			} else {
+				u = min(u, max(cfg.MinWorkers, demands[i]))
+			}
+		}
+		if u < cfg.MinWorkers {
+			u = cfg.MinWorkers
+		}
+		upper[i] = u
+	}
+
+	if pressure == "critical" {
+		return serverCaps, pressure, reason
+	}
+
+	rem := globalBudget - totalFloor
+	for rem > 0 {
+		progressed := false
+		for i := 0; i < n && rem > 0; i++ {
+			if serverCaps[i] < upper[i] {
+				serverCaps[i]++
+				rem--
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	return serverCaps, pressure, reason
+}
+
 func (a *workerAutoscaler) loadProfileCatalog() (map[int64]autoscalerProfile, *autoscalerProfile, *int64) {
 	profiles := map[int64]autoscalerProfile{}
 	var activeDef *autoscalerProfile
@@ -577,7 +678,11 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 	resolutions := make(map[string]taskProfileResolution, len(tasks))
 	sharingCount := map[int64]int{}
 	activeTaskSet := make(map[string]struct{}, len(tasks))
-	for _, t := range tasks {
+	demands := make([]int, len(tasks))
+	hasDemand := make([]bool, len(tasks))
+	activeWorkers := make([]int, len(tasks))
+	busyWorkers := make([]int, len(tasks))
+	for i, t := range tasks {
 		activeTaskSet[t.ID] = struct{}{}
 		res := a.resolveTaskProfiles(t, profiles, activeDef, workerBoundID)
 		resolutions[t.ID] = res
@@ -588,15 +693,25 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 				seen[p.ID] = true
 			}
 		}
+		if a.s.engine != nil {
+			activeWorkers[i], busyWorkers[i] = a.s.engine.workerPoolCounts(t.ID)
+		}
+		if a.demandFn != nil {
+			if d, ok := a.demandFn(t); ok {
+				hasDemand[i] = true
+				demands[i] = max(0, d)
+			}
+		} else if t.Store != nil {
+			if readyOpen, rerr := t.Store.CountReadyIntents(); rerr == nil {
+				hasDemand[i] = true
+				demands[i] = readyOpen + busyWorkers[i]
+			}
+		}
 	}
 
-	serverCap, srvPressure, srvReason := computeServerCap(host, hasHost, len(tasks), cfg)
-	if hasHost {
-		pressure = srvPressure
-	}
-
-	decisions := make([]TaskAutoscalerStatus, 0, len(tasks))
-	newDecisions := make(map[string]TaskAutoscalerStatus, len(tasks))
+	nTasks := len(tasks)
+	decisions := make([]TaskAutoscalerStatus, 0, nTasks)
+	newDecisions := make(map[string]TaskAutoscalerStatus, nTasks)
 	var totalActive, totalBusy, totalDesired int
 
 	a.mu.Lock()
@@ -607,15 +722,30 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 		}
 	}
 
-	for _, t := range tasks {
+	llmCaps := make([]int, nTasks)
+	backoffs := make([]int, nTasks)
+	effRPSs := make([]float64, nTasks)
+	effRPMs := make([]float64, nTasks)
+	llmReasons := make([]string, nTasks)
+	for i, t := range tasks {
+		llmCaps[i], backoffs[i], effRPSs[i], effRPMs[i], llmReasons[i] =
+			a.computeTaskLLMCapLocked(resolutions[t.ID], sharingCount, cfg, breakerOpen, now)
+	}
+
+	serverCaps, srvPressure, srvReason := allocateDemandAwareCaps(host, hasHost, tasks, demands, hasDemand, llmCaps, cfg)
+	if hasHost {
+		pressure = srvPressure
+	}
+
+	for i, t := range tasks {
 		res := resolutions[t.ID]
 		lc := t.lifecycleSnapshot()
-		activeW, busyW := 0, 0
-		if a.s.engine != nil {
-			activeW, busyW = a.s.engine.workerPoolCounts(t.ID)
+		activeW, busyW := activeWorkers[i], busyWorkers[i]
+		llmCap, backoff, effRPS, effRPM, llmReason := llmCaps[i], backoffs[i], effRPSs[i], effRPMs[i], llmReasons[i]
+		serverCap := cfg.MaxWorkers
+		if i < len(serverCaps) {
+			serverCap = serverCaps[i]
 		}
-
-		llmCap, backoff, effRPS, effRPM, llmReason := a.computeTaskLLMCapLocked(res, sharingCount, cfg, breakerOpen, now)
 
 		var desired int
 		var reason string
@@ -623,7 +753,11 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 			desired = fixedWorkers
 			reason = fmt.Sprintf("Fixed concurrency (%d workers)", fixedWorkers)
 		} else {
-			rawTarget := clampInt(min(llmCap, serverCap), cfg.MinWorkers, cfg.MaxWorkers)
+			cappedTarget := min(llmCap, serverCap)
+			if hasDemand[i] && demands[i] == 0 {
+				cappedTarget = cfg.MinWorkers
+			}
+			rawTarget := clampInt(cappedTarget, cfg.MinWorkers, cfg.MaxWorkers)
 			st := a.taskStates[t.ID]
 			if st == nil {
 				coldStart := max(cfg.MinWorkers, min(4, cfg.MaxWorkers))
@@ -636,14 +770,22 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 					st.desired = desired
 					st.lastScaledAt = now
 				} else if rawTarget > st.desired {
-					if pressure == "normal" && now.Sub(st.lastScaledAt) >= autoscalerScaleUpWait {
-						desired = min(rawTarget, st.desired+1)
+					wait := autoscalerScaleUpWait
+					step := 1
+					if hasDemand[i] && demands[i] > st.desired {
+						wait = autoscalerBurstScaleUpWait
+						step = 2
+					}
+					if pressure == "normal" && now.Sub(st.lastScaledAt) >= wait {
+						desired = min(rawTarget, st.desired+step)
 						st.desired = desired
 						st.lastScaledAt = now
 					}
 				}
 			}
-			if llmCap <= serverCap {
+			if hasDemand[i] && demands[i] == 0 {
+				reason = "No open/running intents (idle floor)"
+			} else if llmCap <= serverCap {
 				reason = llmReason
 			} else {
 				reason = srvReason
@@ -829,18 +971,37 @@ func (w *workerSlot) retire() {
 }
 
 type taskWorkerPoolState struct {
-	mu       sync.Mutex
-	active   int
-	busy     int
-	slots    map[int]*workerSlot
-	notifyCh chan struct{}
-	stepFn   func(context.Context, *Task, string, *agent.Worker) bool
+	mu         sync.Mutex
+	active     int
+	busy       int
+	slots      map[int]*workerSlot
+	notifyCh   chan struct{}
+	workWakeCh chan struct{}
+	stepFn     func(context.Context, *Task, string, *agent.Worker) bool
 }
 
 func newTaskWorkerPoolState() *taskWorkerPoolState {
 	return &taskWorkerPoolState{
-		slots:    map[int]*workerSlot{},
-		notifyCh: make(chan struct{}, 1),
+		slots:      map[int]*workerSlot{},
+		notifyCh:   make(chan struct{}, 1),
+		workWakeCh: make(chan struct{}, 1),
+	}
+}
+
+// WakeWorkers wakes any idle worker slots on taskID immediately (e.g. when a
+// planning round emits new intents) instead of waiting for the idle poll timer.
+func (e *Engine) WakeWorkers(taskID string) {
+	if e == nil {
+		return
+	}
+	v, ok := e.workerMetrics.Load(taskID)
+	if !ok {
+		return
+	}
+	st := v.(*taskWorkerPoolState)
+	select {
+	case st.workWakeCh <- struct{}{}:
+	default:
 	}
 }
 
@@ -887,6 +1048,10 @@ func (e *Engine) nudgeWorkerPool(taskID string) {
 	case st.notifyCh <- struct{}{}:
 	default:
 	}
+	select {
+	case st.workWakeCh <- struct{}{}:
+	default:
+	}
 }
 
 func (e *Engine) workerPoolCounts(taskID string) (active int, busy int) {
@@ -909,7 +1074,7 @@ func (e *Engine) workerPoolCounts(taskID string) (active int, busy int) {
 	return active, busy
 }
 
-func sleepCtxOrRetire(ctx context.Context, retireCh <-chan struct{}, d time.Duration) bool {
+func sleepCtxOrRetireOrWake(ctx context.Context, retireCh, wakeCh <-chan struct{}, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() != nil
 	}
@@ -920,6 +1085,8 @@ func sleepCtxOrRetire(ctx context.Context, retireCh <-chan struct{}, d time.Dura
 		return true
 	case <-retireCh:
 		return true
+	case <-wakeCh:
+		return false
 	case <-timer.C:
 		return false
 	}
@@ -1038,13 +1205,13 @@ func (e *Engine) workerSlotLoop(ctx context.Context, t *Task, pool *taskWorkerPo
 		}
 		_, worker := e.snapshotFor(t)
 		if worker == nil {
-			if sleepCtxOrRetire(ctx, slot.retireCh, 1500*time.Millisecond) {
+			if sleepCtxOrRetireOrWake(ctx, slot.retireCh, pool.workWakeCh, 1500*time.Millisecond) {
 				return
 			}
 			continue
 		}
 		if e.IsPaused(t.ID) {
-			if sleepCtxOrRetire(ctx, slot.retireCh, 1000*time.Millisecond) {
+			if sleepCtxOrRetireOrWake(ctx, slot.retireCh, pool.workWakeCh, 1000*time.Millisecond) {
 				return
 			}
 			continue
@@ -1053,19 +1220,19 @@ func (e *Engine) workerSlotLoop(ctx context.Context, t *Task, pool *taskWorkerPo
 			return
 		}
 		if e.isSettling(t.ID) {
-			if sleepCtxOrRetire(ctx, slot.retireCh, 1000*time.Millisecond) {
+			if sleepCtxOrRetireOrWake(ctx, slot.retireCh, pool.workWakeCh, 1000*time.Millisecond) {
 				return
 			}
 			continue
 		}
 		if e.budgetBlocksClaim(t.ID) {
-			if sleepCtxOrRetire(ctx, slot.retireCh, 1000*time.Millisecond) {
+			if sleepCtxOrRetireOrWake(ctx, slot.retireCh, pool.workWakeCh, 1000*time.Millisecond) {
 				return
 			}
 			continue
 		}
 		if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
-			if sleepCtxOrRetire(ctx, slot.retireCh, 1000*time.Millisecond) {
+			if sleepCtxOrRetireOrWake(ctx, slot.retireCh, pool.workWakeCh, 1000*time.Millisecond) {
 				return
 			}
 			continue
@@ -1091,7 +1258,7 @@ func (e *Engine) workerSlotLoop(ctx context.Context, t *Task, pool *taskWorkerPo
 		if slot.retired.Load() {
 			return
 		}
-		if !claimed && sleepCtxOrRetire(ctx, slot.retireCh, 800*time.Millisecond) {
+		if !claimed && sleepCtxOrRetireOrWake(ctx, slot.retireCh, pool.workWakeCh, workerIdlePollInterval) {
 			return
 		}
 	}

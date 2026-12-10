@@ -76,7 +76,9 @@ func run() int {
 
 	select {
 	case err := <-waitCh:
-		return exitCodeFrom(err)
+		code := exitCodeFrom(err)
+		terminateOrphanGroup(pgid, 500*time.Millisecond)
+		return code
 	case <-timer.C:
 		terminateGroup(pgid, waitCh, 5*time.Second)
 		return 124
@@ -84,6 +86,26 @@ func run() int {
 		terminateGroup(pgid, waitCh, 5*time.Second)
 		return 143
 	}
+}
+
+// terminateOrphanGroup terminates any lingering background processes left in pgid
+// after the foreground command exits normally (zero overhead when none exist).
+func terminateOrphanGroup(pgid int, grace time.Duration) {
+	if pgid <= 0 {
+		return
+	}
+	if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+		return
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 }
 
 // runInit runs as PID 1 inside the worker container, reaping any orphaned

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +31,9 @@ type DockerConfig struct {
 	SocketPath        string                // default /var/run/docker.sock
 	WorkerImage       string                // default safeguard-worker:local
 	WorkerMemoryMB    int64                 // per-worker container memory limit in MiB (0 = default 2048)
+	WorkerCPUs        float64               // per-worker container vCPU limit (0 = default 2.0)
+	ProxyCPUs         float64               // per-task egress-proxy vCPU limit (0 = default 0.5)
+	WorkerIdleTimeout time.Duration         // idle worker container reap timeout (<=0 disables)
 	ProxyImage        string                // default safeguard-egress-proxy:local
 	WorkspaceRoot     string                // panel/runner path, default /app/data/tasks
 	HostWorkspaceRoot string                // host path used in Docker bind mounts (defaults to WorkspaceRoot)
@@ -46,13 +51,17 @@ type DockerConfig struct {
 }
 
 type taskContainers struct {
-	mcps      map[string]*mcpContainer // protected by cleanupMu
-	mcpEpoch  uint64                   // protected by mu; invalidates calls arriving before pause/delete
-	taskID    string
-	workerID  string
-	proxyID   string
-	netName   string
-	scopeHash string
+	mcps           map[string]*mcpContainer // protected by cleanupMu
+	mcpEpoch       uint64                   // protected by mu; invalidates calls arriving before pause/delete
+	taskID         string
+	workerID       string
+	proxyID        string
+	netName        string
+	scopeHash      string
+	verifiedAt     time.Time    // protected by cleanupMu
+	syncedProxyGen uint64       // protected by cleanupMu
+	activeExecs    atomic.Int64 // live Exec calls using workerID
+	lastExecAt     atomic.Int64 // last Exec/recovery timestamp in unix nanos
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -80,6 +89,7 @@ type DockerBackend struct {
 	tasks         map[string]*taskContainers
 	upstreamMu    sync.RWMutex
 	upstreamProxy UpstreamProxyConfig
+	upstreamGen   atomic.Uint64
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -96,6 +106,20 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		cfg.WorkerMemoryMB = MinWorkerMemoryMB
 	} else if cfg.WorkerMemoryMB > MaxWorkerMemoryMB {
 		cfg.WorkerMemoryMB = MaxWorkerMemoryMB
+	}
+	if math.IsNaN(cfg.WorkerCPUs) || math.IsInf(cfg.WorkerCPUs, 0) || cfg.WorkerCPUs <= 0 {
+		cfg.WorkerCPUs = DefaultWorkerCPUs
+	} else if cfg.WorkerCPUs < MinWorkerCPUs {
+		cfg.WorkerCPUs = MinWorkerCPUs
+	} else if cfg.WorkerCPUs > MaxWorkerCPUs {
+		cfg.WorkerCPUs = MaxWorkerCPUs
+	}
+	if math.IsNaN(cfg.ProxyCPUs) || math.IsInf(cfg.ProxyCPUs, 0) || cfg.ProxyCPUs <= 0 {
+		cfg.ProxyCPUs = DefaultProxyCPUs
+	} else if cfg.ProxyCPUs < MinProxyCPUs {
+		cfg.ProxyCPUs = MinProxyCPUs
+	} else if cfg.ProxyCPUs > MaxProxyCPUs {
+		cfg.ProxyCPUs = MaxProxyCPUs
 	}
 	if cfg.ProxyImage == "" {
 		cfg.ProxyImage = DefaultProxyImage
@@ -162,6 +186,7 @@ func (b *DockerBackend) SetUpstreamProxy(_ context.Context, cfg UpstreamProxyCon
 	b.upstreamMu.Lock()
 	b.upstreamProxy = norm
 	b.upstreamMu.Unlock()
+	b.upstreamGen.Add(1)
 
 	seen := map[string]bool{}
 	b.mu.Lock()
@@ -266,6 +291,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		tc := b.tasks[tid]
 		if tc == nil {
 			tc = &taskContainers{taskID: tid, netName: b.cfg.TaskNetPrefix + tid}
+			tc.lastExecAt.Store(time.Now().UnixNano())
 			b.tasks[tid] = tc
 		}
 		switch c.Labels[LabelComponent] {
@@ -743,6 +769,19 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	proxyName := "safeguard-egress-" + taskID
 	workerName := "safeguard-worker-" + taskID
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
+	curGen := b.upstreamGen.Load()
+
+	// Fast path: reuse verified live worker & proxy within TTL without Docker HTTP round-trips.
+	if tc.scopeHash == sh && tc.proxyID != "" && tc.workerID != "" && !tc.verifiedAt.IsZero() && time.Since(tc.verifiedAt) < taskVerifyTTL {
+		if tc.syncedProxyGen != curGen {
+			ucfg := b.currentUpstreamProxy()
+			if err := b.syncTaskUpstreamProxyFile(taskID, ucfg); err != nil && normalizeUpstreamProxyMode(ucfg.Mode) != UpstreamProxyModeDirect {
+				return nil, fmt.Errorf("sync upstream proxy for task %s: %w", taskID, err)
+			}
+			tc.syncedProxyGen = curGen
+		}
+		return tc, nil
+	}
 
 	if tc.scopeHash == sh {
 		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
@@ -751,14 +790,18 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 			tc.proxyID = ""
 		}
 		if proxyOK {
-			ucfg := b.currentUpstreamProxy()
-			if err := b.syncTaskUpstreamProxyFile(taskID, ucfg); err != nil && normalizeUpstreamProxyMode(ucfg.Mode) != UpstreamProxyModeDirect {
-				return nil, fmt.Errorf("sync upstream proxy for task %s: %w", taskID, err)
+			if tc.syncedProxyGen != curGen || tc.verifiedAt.IsZero() {
+				ucfg := b.currentUpstreamProxy()
+				if err := b.syncTaskUpstreamProxyFile(taskID, ucfg); err != nil && normalizeUpstreamProxyMode(ucfg.Mode) != UpstreamProxyModeDirect {
+					return nil, fmt.Errorf("sync upstream proxy for task %s: %w", taskID, err)
+				}
+				tc.syncedProxyGen = curGen
 			}
 			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
 				return nil, err
 			}
 			if tc.workerID != "" {
+				tc.verifiedAt = time.Now()
 				return tc, nil
 			}
 		}
@@ -823,7 +866,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				"SecurityOpt":    []string{"no-new-privileges:true"},
 				"PidsLimit":      int64(128),
 				"Memory":         int64(256 << 20),
-				"NanoCpus":       int64(500_000_000),
+				"NanoCpus":       b.proxyNanoCPUs(),
 				"NetworkMode":    netName,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
 			},
@@ -894,7 +937,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				"SecurityOpt":    []string{"no-new-privileges:true"},
 				"PidsLimit":      int64(512),
 				"Memory":         b.workerMemoryBytes(),
-				"NanoCpus":       int64(2_000_000_000),
+				"NanoCpus":       b.workerNanoCPUs(),
 				// The pycache prefix mirrors absolute source paths. Only the subtrees for
 				// writable source directories are writable, so py_compile still works and
 				// the prebuilt stdlib entries stay on the read-only rootfs.
@@ -918,8 +961,11 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 			return nil, err
 		}
 		tc.workerID = wid
+		tc.lastExecAt.CompareAndSwap(0, time.Now().UnixNano())
 	}
 
+	tc.verifiedAt = time.Now()
+	tc.syncedProxyGen = curGen
 	return tc, nil
 }
 
@@ -944,18 +990,33 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if ucfg := b.currentUpstreamProxy(); normalizeUpstreamProxyMode(ucfg.Mode) == UpstreamProxyModeBlocked {
 		return ExecResponse{}, blockedProxyError(ucfg.Reason)
 	}
-	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
-	if err != nil {
-		return ExecResponse{}, err
-	}
-	tc.cleanupMu.Lock()
-	workerID := tc.workerID
-	tc.cleanupMu.Unlock()
-	if workerID == "" {
-		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
-	}
+	for attempt := 0; attempt < 2; attempt++ {
+		tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
+		if err != nil {
+			return ExecResponse{}, err
+		}
+		tc.cleanupMu.Lock()
+		workerID := tc.workerID
+		tc.cleanupMu.Unlock()
+		if workerID == "" {
+			return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
+		}
 
-	return b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) })
+		tc.activeExecs.Add(1)
+		tc.lastExecAt.Store(time.Now().UnixNano())
+		resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) })
+		tc.lastExecAt.Store(time.Now().UnixNano())
+		tc.activeExecs.Add(-1)
+		if attempt == 0 && errors.Is(err, errExecContainerStale) && ctx.Err() == nil {
+			tc.cleanupMu.Lock()
+			tc.verifiedAt = time.Time{}
+			b.clearWorkerID(tc, workerID)
+			tc.cleanupMu.Unlock()
+			continue
+		}
+		return resp, err
+	}
+	return ExecResponse{}, errors.New("exec attempts exhausted")
 }
 
 func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error) (ExecResponse, error) {
@@ -992,6 +1053,9 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	defer createResp.Body.Close()
 	if createResp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(createResp.Body, 4096))
+		if createResp.StatusCode == http.StatusNotFound || createResp.StatusCode == http.StatusConflict {
+			return ExecResponse{}, fmt.Errorf("%w: create exec: HTTP %d: %s", errExecContainerStale, createResp.StatusCode, string(raw))
+		}
 		return ExecResponse{}, fmt.Errorf("create exec: HTTP %d: %s", createResp.StatusCode, string(raw))
 	}
 	var created struct {
@@ -1075,6 +1139,7 @@ func (b *DockerBackend) removeExecWorker(ctx context.Context, tc *taskContainers
 		return fmt.Errorf("exec cleanup for task %s: %w", tc.taskID, err)
 	}
 	b.clearWorkerID(tc, workerID)
+	tc.verifiedAt = time.Time{}
 	return nil
 }
 
@@ -1118,6 +1183,7 @@ func (b *DockerBackend) killCaptured(ctx context.Context, tc *taskContainers) er
 	if errors.Is(err, ErrNotFound) {
 		// The worker container is gone: nothing can survive it.
 		b.clearWorkerID(tc, workerID)
+		tc.verifiedAt = time.Time{}
 		return nil
 	}
 
@@ -1133,6 +1199,7 @@ func (b *DockerBackend) killCaptured(ctx context.Context, tc *taskContainers) er
 		return fmt.Errorf("kill task %s: proc scan: %v; %w", tc.taskID, err, rerr)
 	}
 	b.clearWorkerID(tc, workerID)
+	tc.verifiedAt = time.Time{}
 	return nil
 }
 
@@ -1231,6 +1298,7 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 		return fmt.Errorf("delete task %s worker: %w", taskID, err)
 	}
 	b.clearWorkerID(tc, workerID)
+	tc.verifiedAt = time.Time{}
 
 	var errs []error
 	if err := b.removeContainer(cctx, tc.proxyID); err != nil {

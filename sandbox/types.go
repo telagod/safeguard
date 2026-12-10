@@ -15,13 +15,23 @@ const (
 	EnvSandboxMode   = "SAFEGUARD_SANDBOX"
 	EnvRunnerURL     = "SAFEGUARD_RUNNER_URL"
 	EnvRunnerToken   = "SAFEGUARD_RUNNER_TOKEN"
-	EnvWorkerImage   = "SAFEGUARD_WORKER_IMAGE"
+	EnvWorkerImage    = "SAFEGUARD_WORKER_IMAGE"
 	EnvWorkerMemoryMB = "SAFEGUARD_WORKER_MEMORY_MB"
-	EnvProxyImage    = "SAFEGUARD_EGRESS_PROXY_IMAGE"
+	EnvWorkerCPUs     = "SAFEGUARD_WORKER_CPUS"
+	EnvProxyCPUs      = "SAFEGUARD_PROXY_CPUS"
+	EnvWorkerIdleSec  = "SAFEGUARD_WORKER_IDLE_SEC"
+	EnvProxyImage     = "SAFEGUARD_EGRESS_PROXY_IMAGE"
 
 	DefaultWorkerMemoryMB = int64(2048)
 	MinWorkerMemoryMB     = int64(256)
 	MaxWorkerMemoryMB     = int64(65536)
+	DefaultWorkerCPUs     = 2.0
+	MinWorkerCPUs         = 0.5
+	MaxWorkerCPUs         = 32.0
+	DefaultProxyCPUs      = 0.5
+	MinProxyCPUs          = 0.25
+	MaxProxyCPUs          = 8.0
+	DefaultWorkerIdleSec  = 600
 	EnvWorkspaceRoot = "SAFEGUARD_WORKSPACE_ROOT"
 	EnvAuditRoot     = "SAFEGUARD_AUDIT_ROOT"
 	EnvTaskNetPrefix = "SAFEGUARD_TASK_NET_PREFIX"

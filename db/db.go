@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,7 +41,32 @@ const schemaMigrationLockKey int64 = 7337741001
 // application's own nested checkout depth (the startup schema advisory lock
 // lets seedBuiltins check out another connection while holding one), so it
 // never deadlocks itself.
-const maxOpenConns = 32
+const (
+	defaultPGMaxOpenConns    = 16
+	minPGMaxOpenConns        = 4
+	maxPGMaxOpenConns        = 64
+	defaultPGMaxIdleConns    = 4
+	defaultPGConnMaxIdleTime = 60 * time.Second
+)
+
+func resolvePGPoolLimits() (maxOpen, maxIdle int, maxIdleTime time.Duration) {
+	maxOpen = defaultPGMaxOpenConns
+	if raw := strings.TrimSpace(os.Getenv("SAFEGUARD_PG_MAX_OPEN_CONNS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			maxOpen = min(maxPGMaxOpenConns, max(minPGMaxOpenConns, n))
+		}
+	}
+	maxIdle = defaultPGMaxIdleConns
+	if raw := strings.TrimSpace(os.Getenv("SAFEGUARD_PG_MAX_IDLE_CONNS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			maxIdle = max(1, n)
+		}
+	}
+	if maxIdle > maxOpen {
+		maxIdle = maxOpen
+	}
+	return maxOpen, maxIdle, defaultPGConnMaxIdleTime
+}
 
 var schemaDeadlockRetryDelays = [...]time.Duration{
 	100 * time.Millisecond,
@@ -198,10 +224,11 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 	// and callers no longer have to distinguish "cannot read" from "not there".
 	// maxOpenConns must leave headroom for psql / reset-password.sh and any
 	// coexisting instances; if max_connections is lowered, lower this too.
-	sqlDB.SetMaxOpenConns(maxOpenConns)
-	sqlDB.SetMaxIdleConns(maxOpenConns)
+	maxOpen, maxIdle, maxIdleTime := resolvePGPoolLimits()
+	sqlDB.SetMaxOpenConns(maxOpen)
+	sqlDB.SetMaxIdleConns(maxIdle)
 	sqlDB.SetConnMaxLifetime(30 * time.Minute)
-	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+	sqlDB.SetConnMaxIdleTime(maxIdleTime)
 	if err := sqlDB.Ping(); err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)

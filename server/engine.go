@@ -482,6 +482,7 @@ func (e *Engine) Resume(t *Task) {
 	}
 	e.paused.Delete(t.ID)
 	t.Notify()
+	e.WakeWorkers(t.ID)
 }
 
 // ResumePlanning clears the planner recovery state (planner_progress) and
@@ -1239,6 +1240,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
 		e.EndLLMCall(t.ID)
+		e.WakeWorkers(t.ID)
 		lastRoundEnd = time.Now()
 		// A Resume during this round cleared the recovery state, and the
 		// round's failure may have written it back afterwards. The operator's
@@ -1714,6 +1716,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if errors.Is(stateErr, db.ErrIntentClaimLost) {
 			return true // taken over: the intent is not finished, its new claimer reports the result
 		}
+	}
+	if (state == "done" || state == "exhausted" || state == "stopped") && e.m != nil && e.m.dir != "" {
+		cleanupIntentLargeArtifacts(e.m.dir, t.ID, intent.ID)
 	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)

@@ -66,6 +66,36 @@ func parseWorkerMemoryMB(v string) int64 {
 	return n
 }
 
+func parseFloatRange(envName, raw string, minVal, maxVal, defVal float64) float64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return defVal
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		log.Printf("[runner] %s: ignoring invalid float %q", envName, raw)
+		return defVal
+	}
+	if v < minVal || v > maxVal {
+		log.Printf("[runner] %s=%g out of range [%g..%g]; using default %g", envName, v, minVal, maxVal, defVal)
+		return defVal
+	}
+	return v
+}
+
+func parseIdleSec(raw string, defSec int) int {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return defSec
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		log.Printf("[runner] %s: ignoring invalid integer %q; using default %d", sandbox.EnvWorkerIdleSec, raw, defSec)
+		return defSec
+	}
+	return n
+}
+
 // buildBackend selects the container backend from SAFEGUARD_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
@@ -89,12 +119,19 @@ func buildBackend() (sandbox.Backend, error) {
 		if effectiveMemMB <= 0 {
 			effectiveMemMB = sandbox.DefaultWorkerMemoryMB
 		}
-		log.Printf("[runner] backend=docker socket=%s worker_memory_mb=%d", sock, effectiveMemMB)
+		workerCPUs := parseFloatRange(sandbox.EnvWorkerCPUs, os.Getenv(sandbox.EnvWorkerCPUs), sandbox.MinWorkerCPUs, sandbox.MaxWorkerCPUs, sandbox.DefaultWorkerCPUs)
+		proxyCPUs := parseFloatRange(sandbox.EnvProxyCPUs, os.Getenv(sandbox.EnvProxyCPUs), sandbox.MinProxyCPUs, sandbox.MaxProxyCPUs, sandbox.DefaultProxyCPUs)
+		idleSec := parseIdleSec(os.Getenv(sandbox.EnvWorkerIdleSec), sandbox.DefaultWorkerIdleSec)
+		log.Printf("[runner] backend=docker socket=%s worker_memory_mb=%d worker_cpus=%.2f proxy_cpus=%.2f idle_sec=%d",
+			sock, effectiveMemMB, workerCPUs, proxyCPUs, idleSec)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
 			WorkerImage:       workerImage,
 			WorkerMemoryMB:    workerMemMB,
+			WorkerCPUs:        workerCPUs,
+			ProxyCPUs:         proxyCPUs,
+			WorkerIdleTimeout: time.Duration(idleSec) * time.Second,
 			ProxyImage:        proxyImage,
 			WorkspaceRoot:     wsRoot,
 			HostWorkspaceRoot: envOr("SAFEGUARD_HOST_WORKSPACE_ROOT", wsRoot),
@@ -140,6 +177,9 @@ func main() {
 		log.Printf("[runner] startup container recovery warning: %v", err)
 	} else {
 		log.Printf("[runner] recovered %d managed task container(s) by label", n)
+	}
+	if r, ok := backend.(interface{ StartIdleReaper(context.Context) }); ok {
+		r.StartIdleReaper(ctx)
 	}
 
 	rs, err := sandbox.NewRunnerServer(token, version, backend)
