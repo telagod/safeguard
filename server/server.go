@@ -1423,6 +1423,10 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.applyTaskControl(t, req.Action)
 	if err != nil {
+		if errors.Is(err, ErrProxyUnavailable) {
+			writeErr(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		writeErr(w, 409, err.Error())
 		return
 	}
@@ -2001,6 +2005,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.checkSandboxReady(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if err := s.checkProxyIsolationReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
@@ -4112,6 +4120,12 @@ func (s *Server) settingsPayload() map[string]any {
 	}
 	scaleCfg := s.m.WorkerScaleConfig()
 	rotCfg := s.m.ProxyPoolRotationConfig()
+	isolation := ProxyIsolationStatus{Configured: s.m.IsProxyIsolationActive(), Status: "direct"}
+	if s.proxyRotator != nil {
+		isolation = s.proxyRotator.IsolationStatus()
+	} else if isolation.Configured {
+		isolation.Status = "unverified"
+	}
 	limits := notifyLimits(s.m.pg)
 	return map[string]any{
 		"traffic_capture":                s.m.TrafficEnabled(),
@@ -4132,6 +4146,8 @@ func (s *Server) settingsPayload() map[string]any {
 		"proxy_pool_rotate_mode":         rotCfg.Mode,
 		"proxy_pool_rotate_interval_sec": rotCfg.IntervalSec,
 		"proxy_pool_skip_unhealthy":      rotCfg.SkipUnhealthy,
+		"proxy_isolation_status":         isolation.Status,
+		"proxy_isolation_error":          isolation.Error,
 		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
 		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
 		"worker_scale_mode":        scaleCfg.Mode,
@@ -4339,6 +4355,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		nextRotCfg = &norm
 	}
+	if nextRotCfg != nil && nextRotCfg.Mode != proxyRotateModeOff && s.m.pg != nil {
+		entries, err := s.m.pg.ListProxyPool()
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if _, _, ok := selectNextProxyPoolCandidate(entries, nextRotCfg.SkipUnhealthy); !ok {
+			writeErr(w, http.StatusServiceUnavailable, "cannot enable proxy pool rotation: all enabled proxy entries are unavailable or none enabled")
+			return
+		}
+	}
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
 	req.WebSearchProxy, req.GlobalProxy = keepIfMasked(req.WebSearchProxy), keepIfMasked(req.GlobalProxy)
@@ -4531,6 +4558,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if s.proxyRotator != nil {
+			s.proxyRotator.ClearManualProxyCheckIfChanged(*req.GlobalProxy)
+		}
 		s.syncCustomProxyRotation()
 		changed = true // capture-off egress is baked into agents at build time → rebuild
 	}
@@ -4667,56 +4697,29 @@ func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxy := strings.TrimSpace(req.Proxy)
-	if isMaskedSecret(proxy) {
+	testingSaved := isMaskedSecret(proxy)
+	if testingSaved {
 		proxy = s.m.GlobalProxy()
+	} else if s != nil && s.m != nil && proxy != "" && proxy == s.m.GlobalProxy() {
+		testingSaved = true
 	}
-	if proxy == "" {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "no proxy configured"})
-		return
-	}
-	pu, err := traffic.ValidateProxyURL(proxy)
-	if err != nil {
-		// The validation error quotes the raw address, credentials included.
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "invalid proxy address: use http://, https:// or socks5://host:port"})
-		return
-	}
-	tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
-	defer tr.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, globalProxyTestURL, nil)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	start := time.Now()
-	resp, err := (&http.Client{Transport: tr}).Do(hreq)
-	if err != nil {
-		// Never echo err.Error(): it can carry the proxy address or a proxy
-		// response line (for example a 407 on an HTTPS CONNECT comes back here).
-		msg := "could not connect through the proxy"
-		if errors.Is(err, context.DeadlineExceeded) {
-			msg = "proxy did not respond within 15s"
+	ok, latency, ip, errMsg := probeProxyAddress(r.Context(), proxy)
+	if testingSaved && s != nil && s.proxyRotator != nil {
+		s.proxyRotator.RecordManualProxyCheck(proxy, ok, errMsg)
+		s.syncCustomProxyRotation()
+		if !ok {
+			if st := s.proxyRotator.IsolationStatus(); st.Status == "unavailable" {
+				s.pauseTasksForProxyUnavailable(fmt.Errorf("%w (%s)", ErrProxyUnavailable, st.Error))
+			}
 		}
-		writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
-		return
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
-	latency := time.Since(start).Milliseconds()
-	if resp.StatusCode != http.StatusOK {
-		// A plain-HTTP proxy surfaces 407 here. Map it to a fixed message so the
-		// raw proxy response line never reaches the UI.
-		if resp.StatusCode == http.StatusProxyAuthRequired {
-			writeJSON(w, 200, map[string]any{"ok": false, "error": "proxy authentication failed", "latency_ms": latency})
-			return
+	if !ok {
+		resp := map[string]any{"ok": false, "error": errMsg}
+		if latency > 0 {
+			resp["latency_ms"] = latency
 		}
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "unexpected response: " + resp.Status, "latency_ms": latency})
+		writeJSON(w, 200, resp)
 		return
-	}
-	ip := ""
-	if addr, err := netip.ParseAddr(strings.TrimSpace(string(body))); err == nil {
-		ip = addr.String()
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "latency_ms": latency, "ip": ip})
 }

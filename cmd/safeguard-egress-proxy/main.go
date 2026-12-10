@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -51,6 +52,13 @@ func main() {
 		policy.Never = append(policy.Never, pfx.Masked())
 	}
 	proxy := sandbox.NewEgressProxy(policy)
+	upstreamFile := strings.TrimSpace(os.Getenv(sandbox.EnvUpstreamProxyFile))
+	if upstreamFile == "" && logPath != "" {
+		upstreamFile = filepath.Join(filepath.Dir(logPath), sandbox.UpstreamProxyFileName)
+	}
+	if upstreamFile != "" {
+		proxy.Upstream = sandbox.NewUpstreamProxyStore(upstreamFile)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

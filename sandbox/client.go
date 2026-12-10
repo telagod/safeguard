@@ -85,6 +85,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 			return fmt.Errorf("%w: %s", ErrNotFound, msg)
 		case http.StatusConflict:
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
+		case http.StatusBadGateway:
+			return fmt.Errorf("%w: %s", ErrProxyBlocked, msg)
 		default:
 			return fmt.Errorf("%w: HTTP %d: %s", ErrRunnerUnavailable, resp.StatusCode, msg)
 		}
@@ -132,4 +134,9 @@ func (c *Client) Delete(ctx context.Context, taskID string) (DeleteResponse, err
 	var out DeleteResponse
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID), nil, &out)
 	return out, err
+}
+
+// SetUpstreamProxy pushes the current upstream egress proxy configuration to safeguard-runner.
+func (c *Client) SetUpstreamProxy(ctx context.Context, cfg UpstreamProxyConfig) error {
+	return c.doJSON(ctx, http.MethodPut, "/v1/upstream-proxy", cfg, nil)
 }

@@ -146,6 +146,9 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	if scopeErr != nil {
 		return sandbox.ExecResponse{}, scopeErr
 	}
+	if err := CheckProxyIsolation(ctx); err != nil {
+		return sandbox.ExecResponse{}, err
+	}
 	if ex.Runner == nil {
 		err := fmt.Errorf("%w: runner client is not configured", sandbox.ErrRunnerUnavailable)
 		if ex.OnUnavailable != nil {
@@ -178,6 +181,9 @@ type sandboxBashTool struct {
 
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if !SandboxRequired() {
+		if err := CheckProxyIsolation(ctx); err != nil {
+			return actool.Errorf("Error: proxy isolation blocked Bash: " + err.Error()), nil
+		}
 		return t.CoreTool.Call(ctx, input, tc)
 	}
 	var in struct {

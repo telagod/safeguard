@@ -27,10 +27,11 @@ type proxyPoolDTO struct {
 	AddressSet  bool       `json:"address_set"`
 	Enabled     bool       `json:"enabled"`
 	Active      bool       `json:"active"`
-	EgressIP    *string    `json:"egress_ip"`     // null: never checked
-	LastCheckAt *time.Time `json:"last_check_at"` // null: never checked
-	LastCheckOK *bool      `json:"last_check_ok"` // null: never checked
-	CreatedAt   time.Time  `json:"created_at"`
+	EgressIP       *string    `json:"egress_ip"`     // null: never checked
+	LastCheckAt    *time.Time `json:"last_check_at"` // null: never checked
+	LastCheckOK    *bool      `json:"last_check_ok"` // null: never checked
+	LastCheckError string     `json:"last_check_error,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
 	// Applied reports how the global proxy was applied, when the call
 	// changed it (activation, or a new address on the active entry).
@@ -90,7 +91,7 @@ func (s *Server) proxyPoolList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]proxyPoolDTO, 0, len(entries))
 	for _, e := range entries {
-		out = append(out, proxyPoolEntryDTO(e))
+		out = append(out, s.proxyPoolEntryDTOWithError(e))
 	}
 	writeJSON(w, 200, map[string]any{"entries": out})
 }
@@ -156,13 +157,30 @@ func (s *Server) proxyPoolUpdate(w http.ResponseWriter, r *http.Request) {
 // reported in applied. Existing upstream connections and tunnels drain on the
 // proxy they were opened with.
 func (s *Server) proxyPoolActivate(w http.ResponseWriter, r *http.Request) {
-	if s.pg(w) == nil {
+	pg := s.pg(w)
+	if pg == nil {
 		return
 	}
 	id, ok := pathInt(r, "id")
 	if !ok {
 		writeErr(w, 400, "bad proxy pool entry id")
 		return
+	}
+	if cur, err := pg.GetProxyPoolEntry(id); err == nil && cur.LastCheckOK != nil && !*cur.LastCheckOK {
+		probeOK, _, ip, errMsg := probeProxyAddress(r.Context(), cur.Address)
+		if _, recErr := pg.RecordProxyPoolCheck(id, probeOK, ip); recErr != nil {
+			proxyPoolWriteErr(w, recErr)
+			return
+		}
+		if s.proxyRotator != nil {
+			s.proxyRotator.SetEntryError(id, probeOK, errMsg)
+		}
+		if !probeOK {
+			s.syncCustomProxyRotation()
+			log.Printf("[proxy-pool] activate id=%d label=%q refused: probe failed (%s)", cur.ID, cur.Label, errMsg)
+			writeErr(w, http.StatusServiceUnavailable, "proxy node is unavailable ("+errMsg+"): refusing to activate")
+			return
+		}
 	}
 	e, applied, err := s.m.ActivateProxyPoolEntry(id)
 	if err != nil {
@@ -174,7 +192,7 @@ func (s *Server) proxyPoolActivate(w http.ResponseWriter, r *http.Request) {
 		s.proxyRotator.markRotated()
 	}
 	s.syncCustomProxyRotation()
-	out := proxyPoolEntryDTO(e)
+	out := s.proxyPoolEntryDTOWithError(e)
 	out.Applied = &applied
 	writeJSON(w, 200, out)
 }

@@ -65,6 +65,8 @@ export default function SystemSettingsPage() {
     globalProxySet,
     globalProxyPoolEntry,
     proxyRotation,
+    proxyIsolationStatus,
+    proxyIsolationError,
     runtime,
     requests,
   } = state;
@@ -460,6 +462,8 @@ export default function SystemSettingsPage() {
               globalProxySet={globalProxySet}
               globalProxyPoolEntry={globalProxyPoolEntry}
               proxyRotation={proxyRotation}
+              proxyIsolationStatus={proxyIsolationStatus}
+              proxyIsolationError={proxyIsolationError}
               savingGlobalProxy={savingGlobalProxy}
               testingGlobalProxy={testingGlobalProxy}
               savingRotation={savingRotation}

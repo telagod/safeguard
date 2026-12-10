@@ -127,10 +127,11 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if err := s.m.ApplyTaskPause(t.ID); err != nil {
 			// A safety pause must remain fail-closed if persistence fails. The
 			// operator can retry pause or explicitly resume after recovery.
-			if !wasEnginePaused && !wasQueued && !errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
+			isFailClosed := errors.Is(pauseCause, agent.AbortSandboxUnavailable) || errors.Is(pauseCause, agent.AbortProxyUnavailable)
+			if !wasEnginePaused && !wasQueued && !isFailClosed {
 				s.engine.Resume(t)
 			}
-			if errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
+			if isFailClosed {
 				s.cancelTaskChat(t.ID, pauseCause)
 			}
 			return out, err
@@ -142,6 +143,11 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		out.Paused, out.Status = true, "paused"
 		go s.reconcileConcurrency()
 	case "resume":
+		// Verify proxy isolation readiness BEFORE admitting/resuming the task (and
+		// before taking concMu) so all-failed proxies refuse resume immediately.
+		if err := s.checkProxyIsolationReady(s.ctx); err != nil {
+			return out, err
+		}
 		// Admission lifts the pause through Engine.Resume, or keeps it as the
 		// queue barrier until the task is dequeued. Then the operator's resume
 		// also clears the planner recovery state.

@@ -3032,5 +3032,18 @@
   "New proxy address (optional)": "Địa chỉ proxy mới (tùy chọn)",
   "Leave empty to keep stored address": "Để trống để giữ nguyên địa chỉ đang lưu",
   "Delete proxy node?": "Xóa node proxy?",
-  "This removes {label} from the proxy pool.": "Thao tác này sẽ xóa {label} khỏi proxy pool."
+  "This removes {label} from the proxy pool.": "Thao tác này sẽ xóa {label} khỏi proxy pool.",
+  "Proxy authentication failed (407)": "Xác thực proxy thất bại (407)",
+  "Proxy did not respond within 15s": "Proxy không phản hồi trong 15 giây",
+  "Proxy connection refused": "Kết nối đến proxy bị từ chối",
+  "Proxy host DNS lookup failed": "Phân giải DNS máy chủ proxy thất bại",
+  "SOCKS5 proxy handshake/auth failed": "Bắt tay/xác thực SOCKS5 thất bại",
+  "TLS handshake failed through proxy": "Bắt tay TLS qua proxy thất bại",
+  "Could not connect through the proxy": "Không thể kết nối qua proxy",
+  "No enabled proxy pool entries configured": "Không có node proxy nào đang bật trong pool",
+  "All enabled proxies failed health check": "Tất cả proxy đang bật đều kiểm tra thất bại",
+  "All {checked} nodes failed ({error}) — outbound traffic blocked": "Toàn bộ {checked} node đều lỗi ({error}) — đã chặn lưu lượng ra ngoài",
+  "Proxy IP isolation enforced — outbound traffic blocked": "Đang bật cô lập IP proxy — đã chặn lưu lượng ra ngoài",
+  "All configured egress proxies are currently unavailable. Task startup, resume, and outbound requests are refused with no direct connection fallback until at least one proxy recovers or you switch to direct connection.": "Tất cả proxy đầu ra đã cấu hình hiện đều không khả dụng. Để bảo toàn cô lập IP, việc khởi tạo/tiếp tục tác vụ và mọi yêu cầu ra ngoài đều bị từ chối (không quay về kết nối trực tiếp) cho tới khi có ít nhất một proxy hoạt động lại hoặc bạn chuyển sang kết nối trực tiếp.",
+  "Reason: {reason}": "Lý do: {reason}"
 }

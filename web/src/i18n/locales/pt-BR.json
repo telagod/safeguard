@@ -3032,5 +3032,18 @@
   "New proxy address (optional)": "Novo endereço de proxy (opcional)",
   "Leave empty to keep stored address": "Deixe vazio para manter o endereço salvo",
   "Delete proxy node?": "Excluir nó de proxy?",
-  "This removes {label} from the proxy pool.": "Isso removerá {label} do pool de proxies."
+  "This removes {label} from the proxy pool.": "Isso removerá {label} do pool de proxies.",
+  "Proxy authentication failed (407)": "Falha na autenticação do proxy (407)",
+  "Proxy did not respond within 15s": "O proxy não respondeu em 15s",
+  "Proxy connection refused": "Conexão ao proxy recusada",
+  "Proxy host DNS lookup failed": "Falha na resolução DNS do host do proxy",
+  "SOCKS5 proxy handshake/auth failed": "Falha no handshake/autenticação SOCKS5",
+  "TLS handshake failed through proxy": "Falha no handshake TLS pelo proxy",
+  "Could not connect through the proxy": "Não foi possível conectar pelo proxy",
+  "No enabled proxy pool entries configured": "Nenhum nó ativo configurado no pool de proxies",
+  "All enabled proxies failed health check": "Todos os proxies ativos falharam na verificação",
+  "All {checked} nodes failed ({error}) — outbound traffic blocked": "Todos os {checked} nós falharam ({error}) — tráfego de saída bloqueado",
+  "Proxy IP isolation enforced — outbound traffic blocked": "Isolamento de IP por proxy ativo — tráfego de saída bloqueado",
+  "All configured egress proxies are currently unavailable. Task startup, resume, and outbound requests are refused with no direct connection fallback until at least one proxy recovers or you switch to direct connection.": "Todos os proxies de saída configurados estão indisponíveis no momento. O início/retomada de tarefas e requisições de saída estão bloqueados sem fallback direto até que um proxy se recupere ou você altere para conexão direta.",
+  "Reason: {reason}": "Motivo: {reason}"
 }

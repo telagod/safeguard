@@ -1063,6 +1063,8 @@ export interface Settings {
   proxy_pool_rotate_mode?: ProxyPoolRotateMode;
   proxy_pool_rotate_interval_sec?: number;
   proxy_pool_skip_unhealthy?: boolean;
+  proxy_isolation_status?: ProxyIsolationStatus;
+  proxy_isolation_error?: string;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
   workers?: number; // concurrent worker agent count in fixed mode (default 3)
   worker_scale_mode?: "auto" | "fixed"; // default "auto"
@@ -1098,6 +1100,8 @@ export interface Settings {
 
 export type ProxyPoolRotateMode = "off" | "interval" | "per_request";
 
+export type ProxyIsolationStatus = "direct" | "healthy" | "unverified" | "unavailable";
+
 export interface ProxyPoolApply {
   saved: boolean;
   recorder: string;
@@ -1115,6 +1119,7 @@ export interface ProxyPoolEntry {
   egress_ip: string | null;
   last_check_at: string | null;
   last_check_ok: boolean | null;
+  last_check_error?: string;
   created_at: string;
   updated_at: string;
   applied?: ProxyPoolApply;
@@ -1133,6 +1138,8 @@ export interface ProxyPoolCheckAllResult {
   checked: number;
   ok_count: number;
   failed_count: number;
+  errors?: Record<string, string>;
+  all_failed?: boolean;
 }
 
 export interface ProxyPoolRotateResult {

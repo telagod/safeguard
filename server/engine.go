@@ -171,6 +171,7 @@ type Engine struct {
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness     func() bool
+	proxyCheck    func(context.Context) error
 	workerTarget  func(t *Task) int
 	workerMetrics sync.Map // taskID -> *taskWorkerPoolState
 }
@@ -200,6 +201,12 @@ func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
 	e.sandboxClient = client
 	e.sandboxMode = mode
 	e.sandboxDataDir = dataDir
+}
+
+// SetProxyCheck installs an optional preflight proxy-isolation check invoked
+// before starting a task's execution loops.
+func (e *Engine) SetProxyCheck(fn func(context.Context) error) {
+	e.proxyCheck = fn
 }
 
 // SetNetworkAccessReviewer installs an optional synchronous reviewer for
@@ -980,6 +987,20 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 			Kind:    "system",
 			Summary: "sandbox=off: task running without container sandbox (SAFEGUARD_SANDBOX=off)",
 		})
+	}
+	if e.proxyCheck != nil {
+		if err := e.proxyCheck(ctx); err != nil {
+			log.Printf("[proxy-isolation] refusing to start task %s: %v", t.ID, err)
+			e.paused.Store(t.ID, true)
+			if t.Store != nil {
+				_, _ = t.Store.AppendActivity(db.Activity{
+					Kind:    "system",
+					IsError: true,
+					Summary: fmt.Sprintf("Proxy IP isolation blocked task startup (%v): task paused without direct fallback", err),
+				})
+			}
+			return
+		}
 	}
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {

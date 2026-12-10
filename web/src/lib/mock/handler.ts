@@ -2383,7 +2383,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       e.egress_ip ||= `203.0.113.${10 + e.id}`;
       okCount++;
     }
-    return { entries: mockProxyPool, checked: okCount + failedCount, ok_count: okCount, failed_count: failedCount };
+    return {
+      entries: mockProxyPool,
+      checked: okCount + failedCount,
+      ok_count: okCount,
+      failed_count: failedCount,
+      errors: {},
+      all_failed: false,
+    };
   }
   if (path === "/proxy-pool/rotate" && m === "POST") {
     const enabled = mockProxyPool.filter((e) => e.enabled);

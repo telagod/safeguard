@@ -3032,5 +3032,18 @@
   "New proxy address (optional)": "新代理地址（可选）",
   "Leave empty to keep stored address": "留空则保留当前已存储的地址",
   "Delete proxy node?": "确认删除代理节点？",
-  "This removes {label} from the proxy pool.": "这将从代理池中移除节点 {label}。"
+  "This removes {label} from the proxy pool.": "这将从代理池中移除节点 {label}。",
+  "Proxy authentication failed (407)": "代理认证失败 (407)",
+  "Proxy did not respond within 15s": "代理在 15 秒内未响应",
+  "Proxy connection refused": "代理连接被拒绝",
+  "Proxy host DNS lookup failed": "代理主机域名解析失败",
+  "SOCKS5 proxy handshake/auth failed": "SOCKS5 代理握手或认证失败",
+  "TLS handshake failed through proxy": "通过代理进行 TLS 握手失败",
+  "Could not connect through the proxy": "无法通过代理建立连接",
+  "No enabled proxy pool entries configured": "没有已启用的代理池节点",
+  "All enabled proxies failed health check": "所有已启用代理均未通过健康检查",
+  "All {checked} nodes failed ({error}) — outbound traffic blocked": "全部 {checked} 个节点检测失败（{error}）— 已阻断出站流量",
+  "Proxy IP isolation enforced — outbound traffic blocked": "已触发代理 IP 隔离 — 出站流量与任务执行已阻断",
+  "All configured egress proxies are currently unavailable. Task startup, resume, and outbound requests are refused with no direct connection fallback until at least one proxy recovers or you switch to direct connection.": "当前所有已配置的出站代理均不可用。为保证 IP 隔离，已拒绝新建/恢复任务及一切出站请求且绝不回退直连，直至至少一个代理恢复或手动切回直连模式。",
+  "Reason: {reason}": "原因：{reason}"
 }

@@ -3032,5 +3032,18 @@
   "New proxy address (optional)": "Yeni proxy adresi (isteğe bağlı)",
   "Leave empty to keep stored address": "Kayıtlı adresi korumak için boş bırakın",
   "Delete proxy node?": "Proxy düğümü silinsin mi?",
-  "This removes {label} from the proxy pool.": "Bu işlem {label} düğümünü proxy havuzundan kaldırır."
+  "This removes {label} from the proxy pool.": "Bu işlem {label} düğümünü proxy havuzundan kaldırır.",
+  "Proxy authentication failed (407)": "Proxy kimlik doğrulaması başarısız (407)",
+  "Proxy did not respond within 15s": "Proxy 15 sn içinde yanıt vermedi",
+  "Proxy connection refused": "Proxy bağlantısı reddedildi",
+  "Proxy host DNS lookup failed": "Proxy ana bilgisayar DNS çözümlemesi başarısız",
+  "SOCKS5 proxy handshake/auth failed": "SOCKS5 proxy el sıkışma/kimlik doğrulama başarısız",
+  "TLS handshake failed through proxy": "Proxy üzerinden TLS el sıkışması başarısız",
+  "Could not connect through the proxy": "Proxy üzerinden bağlanılamadı",
+  "No enabled proxy pool entries configured": "Etkinleştirilmiş proxy havuzu düğümü yok",
+  "All enabled proxies failed health check": "Etkin tüm proxyler sağlık kontrolünden başarısız oldu",
+  "All {checked} nodes failed ({error}) — outbound traffic blocked": "Tüm {checked} düğüm başarısız ({error}) — giden trafik engellendi",
+  "Proxy IP isolation enforced — outbound traffic blocked": "Proxy IP yalıtımı devrede — giden trafik engellendi",
+  "All configured egress proxies are currently unavailable. Task startup, resume, and outbound requests are refused with no direct connection fallback until at least one proxy recovers or you switch to direct connection.": "Yapılandırılmış tüm çıkış proxyleri şu anda kullanılamıyor. IP yalıtımını korumak için en az bir proxy düzelene veya doğrudan bağlantıya geçilene kadar görev başlatma, sürdürme ve tüm giden istekler doğrudan geri dönüş olmadan reddedilir.",
+  "Reason: {reason}": "Neden: {reason}"
 }

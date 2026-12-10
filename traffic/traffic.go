@@ -277,9 +277,9 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
-	// upstreamPicker optionally chooses a per-request upstream proxy (used for
-	// multi-IP proxy pool per-request rotation). Evaluated before upstream when set.
-	upstreamPicker atomic.Pointer[func(*http.Request) *url.URL]
+	// upstreamPicker optionally chooses a per-request upstream proxy (or fails
+	// closed with an error to refuse direct fallback). Evaluated before upstream when set.
+	upstreamPicker atomic.Pointer[func(*http.Request) (*url.URL, error)]
 	// rewriteRules is the compiled snapshot of the rewrite rules, replaced as a
 	// whole by SetRewriteRules and applied by the sink (rewrite_flow.go).
 	rewriteRules atomic.Pointer[rewrite.Set]
@@ -556,8 +556,9 @@ func (t *Traffic) SetUpstreamProxy(raw string) error {
 }
 
 // SetUpstreamProxyPicker installs an optional per-request upstream selector
-// evaluated before the static upstream proxy. Passing nil restores the static upstream.
-func (t *Traffic) SetUpstreamProxyPicker(fn func(*http.Request) *url.URL) {
+// evaluated before the static upstream proxy. Returning an error fails closed
+// without falling back to the static upstream or direct dialing. Passing nil restores the static upstream.
+func (t *Traffic) SetUpstreamProxyPicker(fn func(*http.Request) (*url.URL, error)) {
 	if fn == nil {
 		t.upstreamPicker.Store(nil)
 		return
@@ -565,9 +566,29 @@ func (t *Traffic) SetUpstreamProxyPicker(fn func(*http.Request) *url.URL) {
 	t.upstreamPicker.Store(&fn)
 }
 
+// UpstreamProxyRequired reports whether an upstream egress proxy (static or
+// per-request/fail-closed picker) is configured on t.
+func (t *Traffic) UpstreamProxyRequired() bool {
+	return t != nil && (t.upstreamPicker.Load() != nil || t.upstream.Load() != nil)
+}
+
+// CheckUpstreamProxy evaluates the active upstream proxy policy for req without
+// opening a connection.
+func (t *Traffic) CheckUpstreamProxy(req *http.Request) (*url.URL, error) {
+	if t == nil {
+		return nil, nil
+	}
+	return t.resolveUpstreamProxy(req)
+}
+
 func (t *Traffic) resolveUpstreamProxy(req *http.Request) (*url.URL, error) {
 	if fn := t.upstreamPicker.Load(); fn != nil {
-		if u := (*fn)(req); u != nil {
+		u, err := (*fn)(req)
+		if err != nil {
+			// Fail closed: never fall back to static upstream or direct dial.
+			return nil, err
+		}
+		if u != nil {
 			return u, nil
 		}
 	}

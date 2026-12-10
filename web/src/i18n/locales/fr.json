@@ -3032,5 +3032,18 @@
   "New proxy address (optional)": "Nouvelle adresse de proxy (optionnel)",
   "Leave empty to keep stored address": "Laisser vide pour conserver l'adresse enregistrée",
   "Delete proxy node?": "Supprimer ce nœud proxy ?",
-  "This removes {label} from the proxy pool.": "Cette action supprimera {label} du pool de proxys."
+  "This removes {label} from the proxy pool.": "Cette action supprimera {label} du pool de proxys.",
+  "Proxy authentication failed (407)": "Échec de l'authentification proxy (407)",
+  "Proxy did not respond within 15s": "Le proxy n'a pas répondu dans les 15s",
+  "Proxy connection refused": "Connexion au proxy refusée",
+  "Proxy host DNS lookup failed": "Échec de la résolution DNS de l'hôte proxy",
+  "SOCKS5 proxy handshake/auth failed": "Échec de négociation/authentification SOCKS5",
+  "TLS handshake failed through proxy": "Échec du handshake TLS via le proxy",
+  "Could not connect through the proxy": "Impossible de se connecter via le proxy",
+  "No enabled proxy pool entries configured": "Aucun nœud actif dans le pool de proxys",
+  "All enabled proxies failed health check": "Tous les proxys actifs ont échoué au contrôle de santé",
+  "All {checked} nodes failed ({error}) — outbound traffic blocked": "Tous les {checked} nœuds ont échoué ({error}) — trafic sortant bloqué",
+  "Proxy IP isolation enforced — outbound traffic blocked": "Isolation IP proxy appliquée — trafic sortant bloqué",
+  "All configured egress proxies are currently unavailable. Task startup, resume, and outbound requests are refused with no direct connection fallback until at least one proxy recovers or you switch to direct connection.": "Tous les proxys sortants configurés sont actuellement indisponibles. Le démarrage/reprise des tâches et toutes les requêtes sortantes sont refusés sans repli direct jusqu'au rétablissement d'un proxy ou passage en mode direct.",
+  "Reason: {reason}": "Raison : {reason}"
 }

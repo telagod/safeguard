@@ -47,6 +47,7 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 		mux:     http.NewServeMux(),
 	}
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
+	rs.mux.HandleFunc("PUT /v1/upstream-proxy", rs.withAuth(rs.handleSetUpstreamProxy))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
 	rs.mux.HandleFunc("GET /v1/metrics", rs.withAuth(rs.handleMetrics))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
@@ -157,10 +158,39 @@ func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 		writeRunnerErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrDockerUnavailable):
 		writeRunnerErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrProxyBlocked):
+		writeRunnerErr(w, http.StatusBadGateway, err.Error())
 	default:
 		log.Printf("[runner] backend error: %v", err)
 		writeRunnerErr(w, http.StatusInternalServerError, fmt.Sprintf("runner error: %v", err))
 	}
+}
+
+type upstreamProxyBackend interface {
+	SetUpstreamProxy(ctx context.Context, cfg UpstreamProxyConfig) error
+}
+
+func (rs *RunnerServer) handleSetUpstreamProxy(w http.ResponseWriter, r *http.Request) {
+	var cfg UpstreamProxyConfig
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	if err := dec.Decode(&cfg); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := ValidateUpstreamProxyConfig(cfg); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ub, ok := rs.backend.(upstreamProxyBackend)
+	if !ok {
+		writeRunnerErr(w, http.StatusNotImplemented, "upstream proxy backend unsupported")
+		return
+	}
+	if err := ub.SetUpstreamProxy(r.Context(), cfg); err != nil {
+		rs.writeBackendErr(w, err)
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func writeRunnerJSON(w http.ResponseWriter, code int, v any) {

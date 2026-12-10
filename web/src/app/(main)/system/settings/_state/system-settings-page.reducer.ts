@@ -6,7 +6,7 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
-import type { ProxyPoolRotateMode, Settings } from "@/lib/types";
+import type { ProxyIsolationStatus, ProxyPoolRotateMode, Settings } from "@/lib/types";
 
 /** On/off switches that save immediately (optimistic, reverted on failure). */
 export type SettingsSwitches = {
@@ -74,6 +74,8 @@ export type SystemSettingsPageState = {
   globalProxySet: boolean;
   globalProxyPoolEntry: { id: number; label: string } | null;
   proxyRotation: ProxyRotationSettings;
+  proxyIsolationStatus: ProxyIsolationStatus;
+  proxyIsolationError: string;
   runtime: RuntimeSettings;
   requests: Requests<SettingsRequest>;
 };
@@ -113,6 +115,8 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     intervalSec: "300",
     skipUnhealthy: true,
   },
+  proxyIsolationStatus: "direct",
+  proxyIsolationError: "",
   runtime: {
     pythonInterpreter: "",
     workers: "3",
@@ -194,6 +198,14 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
       skipUnhealthy: s.proxy_pool_skip_unhealthy !== false,
     }),
   );
+  const isoStatus: ProxyIsolationStatus =
+    s.proxy_isolation_status === "healthy" ||
+    s.proxy_isolation_status === "unverified" ||
+    s.proxy_isolation_status === "unavailable"
+      ? s.proxy_isolation_status
+      : "direct";
+  next = setSlice(next, "proxyIsolationStatus", isoStatus);
+  next = setSlice(next, "proxyIsolationError", s.proxy_isolation_error ?? "");
   return setSlice(
     next,
     "runtime",

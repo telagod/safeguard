@@ -3518,6 +3518,8 @@ export const settings: Settings = {
   proxy_pool_rotate_mode: "interval",
   proxy_pool_rotate_interval_sec: 300,
   proxy_pool_skip_unhealthy: true,
+  proxy_isolation_status: "healthy",
+  proxy_isolation_error: "",
   python_interpreter: "/usr/bin/python3",
   workers: 3,
   worker_scale_mode: "auto",

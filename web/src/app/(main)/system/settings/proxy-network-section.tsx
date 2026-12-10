@@ -52,7 +52,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { ProxyPoolEntry, ProxyPoolRotateMode, Settings } from "@/lib/types";
+import type { ProxyIsolationStatus, ProxyPoolEntry, ProxyPoolRotateMode, Settings } from "@/lib/types";
 
 import type { ProxyRotationSettings, SystemSettingsPageAction } from "./_state/system-settings-page.reducer";
 
@@ -117,6 +117,32 @@ function rotationSummary(mode: ProxyPoolRotateMode, intervalSec: string): string
   return t("Manual activation");
 }
 
+function formatProxyCheckError(raw?: string): string {
+  const s = (raw ?? "").trim();
+  switch (s) {
+    case "proxy authentication failed":
+      return t("Proxy authentication failed (407)");
+    case "proxy did not respond within 15s":
+      return t("Proxy did not respond within 15s");
+    case "proxy connection refused":
+      return t("Proxy connection refused");
+    case "proxy host DNS lookup failed":
+      return t("Proxy host DNS lookup failed");
+    case "SOCKS5 proxy handshake/auth failed":
+      return t("SOCKS5 proxy handshake/auth failed");
+    case "TLS handshake failed through proxy":
+      return t("TLS handshake failed through proxy");
+    case "could not connect through the proxy":
+      return t("Could not connect through the proxy");
+    case "no enabled proxy pool entries configured":
+      return t("No enabled proxy pool entries configured");
+    case "all enabled proxies failed health check":
+      return t("All enabled proxies failed health check");
+    default:
+      return s;
+  }
+}
+
 interface ProxyNetworkSectionProps {
   loaded: boolean;
   trafficCapture: boolean;
@@ -126,6 +152,8 @@ interface ProxyNetworkSectionProps {
   globalProxySet: boolean;
   globalProxyPoolEntry: { id: number; label: string } | null;
   proxyRotation: ProxyRotationSettings;
+  proxyIsolationStatus: ProxyIsolationStatus;
+  proxyIsolationError: string;
   savingGlobalProxy: boolean;
   testingGlobalProxy: boolean;
   savingRotation: boolean;
@@ -144,6 +172,8 @@ export function ProxyNetworkSection({
   globalProxySet,
   globalProxyPoolEntry,
   proxyRotation,
+  proxyIsolationStatus,
+  proxyIsolationError,
   savingGlobalProxy,
   testingGlobalProxy,
   savingRotation,
@@ -251,7 +281,11 @@ export function ProxyNetworkSection({
     try {
       const r = await api.testGlobalProxy(globalProxyInput.trim());
       if (!r.ok) {
-        toast.error(t("Proxy test failed: {error}", { error: r.error || t("unknown error") }));
+        toast.error(
+          t("Proxy test failed: {error}", {
+            error: formatProxyCheckError(r.error) || t("unknown error"),
+          }),
+        );
       } else if (r.ip) {
         toast.success(
           t("Proxy test succeeded · {latency} ms · egress IP {ip}", { latency: r.latency_ms ?? 0, ip: r.ip }),
@@ -259,6 +293,10 @@ export function ProxyNetworkSection({
       } else {
         toast.success(t("Proxy test succeeded · {latency} ms", { latency: r.latency_ms ?? 0 }));
       }
+      api
+        .settings()
+        .then(onApplySettings)
+        .catch(() => undefined);
     } catch (e) {
       toast.error(t("Proxy test failed: {error}", { error: (e as Error).message }));
     } finally {
@@ -311,13 +349,35 @@ export function ProxyNetworkSection({
     try {
       const res = await api.checkAllProxyPoolEntries();
       setPoolEntries(Array.isArray(res.entries) ? res.entries : []);
-      toast.success(
-        t("Checked {checked} nodes · {ok} healthy · {failed} failed", {
-          checked: res.checked,
-          ok: res.ok_count,
-          failed: res.failed_count,
-        }),
-      );
+      api
+        .settings()
+        .then(onApplySettings)
+        .catch(() => undefined);
+      if (res.checked > 0 && res.ok_count === 0) {
+        const firstReason = Object.values(res.errors ?? {})[0];
+        toast.error(
+          t("All {checked} nodes failed ({error}) — outbound traffic blocked", {
+            checked: res.checked,
+            error: formatProxyCheckError(firstReason) || t("All enabled proxies failed health check"),
+          }),
+        );
+      } else if (res.failed_count > 0) {
+        toast.warning(
+          t("Checked {checked} nodes · {ok} healthy · {failed} failed", {
+            checked: res.checked,
+            ok: res.ok_count,
+            failed: res.failed_count,
+          }),
+        );
+      } else {
+        toast.success(
+          t("Checked {checked} nodes · {ok} healthy · {failed} failed", {
+            checked: res.checked,
+            ok: res.ok_count,
+            failed: res.failed_count,
+          }),
+        );
+      }
     } catch (e) {
       toast.error(t("Proxy pool check failed: {error}", { error: (e as Error).message }));
     } finally {
@@ -343,6 +403,10 @@ export function ProxyNetworkSection({
     try {
       const res = await api.checkProxyPoolEntry(entry.id);
       setPoolEntries((prev) => prev.map((item) => (item.id === entry.id ? res.entry : item)));
+      api
+        .settings()
+        .then(onApplySettings)
+        .catch(() => undefined);
       if (res.ok) {
         if (res.ip) {
           toast.success(
@@ -355,7 +419,11 @@ export function ProxyNetworkSection({
           toast.success(t("Proxy test succeeded · {latency} ms", { latency: res.latency_ms ?? 0 }));
         }
       } else {
-        toast.error(t("Proxy test failed: {error}", { error: res.error || t("unknown error") }));
+        toast.error(
+          t("Proxy test failed: {error}", {
+            error: formatProxyCheckError(res.error) || t("unknown error"),
+          }),
+        );
       }
     } catch (e) {
       toast.error(t("Proxy test failed: {error}", { error: (e as Error).message }));
@@ -488,6 +556,28 @@ export function ProxyNetworkSection({
 
   return (
     <div className="space-y-4">
+      {proxyIsolationStatus === "unavailable" && (
+        <div
+          role="alert"
+          className="border-destructive/50 bg-destructive/10 text-destructive flex items-start gap-3 rounded-lg border p-4 text-sm"
+        >
+          <TriangleAlertIcon className="mt-0.5 size-5 shrink-0" />
+          <div className="space-y-1">
+            <p className="font-semibold">{t("Proxy IP isolation enforced — outbound traffic blocked")}</p>
+            <p className="text-xs leading-relaxed opacity-90">
+              {t(
+                "All configured egress proxies are currently unavailable. Task startup, resume, and outbound requests are refused with no direct connection fallback until at least one proxy recovers or you switch to direct connection.",
+              )}
+            </p>
+            {proxyIsolationError && (
+              <p className="font-mono text-xs">
+                {t("Reason: {reason}", { reason: formatProxyCheckError(proxyIsolationError) })}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Three clearly separated egress channels */}
       <Card>
         <CardHeader>
@@ -899,7 +989,7 @@ export function ProxyNetworkSection({
                                 </div>
                               </TableCell>
                               <TableCell>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-col items-start gap-1">
                                   {!entry.enabled ? (
                                     <Badge variant="outline">{t("Disabled")}</Badge>
                                   ) : entry.last_check_ok === true ? (
@@ -910,7 +1000,14 @@ export function ProxyNetworkSection({
                                       {t("Healthy")}
                                     </Badge>
                                   ) : entry.last_check_ok === false ? (
-                                    <Badge variant="destructive">{t("Failed")}</Badge>
+                                    <>
+                                      <Badge variant="destructive">{t("Failed")}</Badge>
+                                      {entry.last_check_error && (
+                                        <span className="text-destructive text-[11px] leading-tight">
+                                          {formatProxyCheckError(entry.last_check_error)}
+                                        </span>
+                                      )}
+                                    </>
                                   ) : (
                                     <Badge variant="outline">{t("Unchecked")}</Badge>
                                   )}

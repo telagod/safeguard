@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/sandbox"
 	"github.com/telagod/safeguard/traffic"
 )
 
@@ -32,8 +36,22 @@ const (
 	minProxyRotateIntervalSec     = 30
 	maxProxyRotateIntervalSec     = 86400
 	proxyRotateTickInterval       = 10 * time.Second
+	proxyWatchdogInterval         = 60 * time.Second
+	proxyHealthCacheTTL           = 5 * time.Minute
+	proxyRecheckCooldown          = 30 * time.Second
 	proxyCheckAllConcurrency      = 4
 )
+
+// ErrProxyUnavailable indicates global proxy or proxy pool IP isolation is active
+// and every configured proxy is currently unavailable (fail-closed, no direct fallback).
+var ErrProxyUnavailable = errors.New("all configured proxies are unavailable")
+
+// ProxyIsolationStatus summarizes the effective egress isolation posture.
+type ProxyIsolationStatus struct {
+	Configured bool   `json:"configured"`
+	Status     string `json:"status"` // "direct" | "healthy" | "unverified" | "unavailable"
+	Error      string `json:"error,omitempty"`
+}
 
 // ProxyPoolRotationConfig holds multi-IP proxy pool rotation settings persisted in settings.
 type ProxyPoolRotationConfig struct {
@@ -109,6 +127,33 @@ func (m *Manager) SetProxyPoolRotationConfig(cfg ProxyPoolRotationConfig) error 
 	return m.pg.SetBool(settingProxyPoolSkipUnhealthy, norm.SkipUnhealthy)
 }
 
+// classifyProxyProbeError maps Go HTTP/SOCKS/TLS transport errors into fixed
+// sanitized diagnostic strings without exposing hostnames or credentials.
+func classifyProxyProbeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "proxy did not respond within 15s"
+	}
+	low := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(low, "proxy authentication required") || strings.Contains(low, "407"):
+		// Keep exact string compatibility with TestTestGlobalProxyMapsProxyAuthRequired.
+		return "proxy authentication failed"
+	case strings.Contains(low, "connection refused"):
+		return "proxy connection refused"
+	case strings.Contains(low, "no such host"):
+		return "proxy host DNS lookup failed"
+	case strings.Contains(low, "socks"):
+		return "SOCKS5 proxy handshake/auth failed"
+	case strings.Contains(low, "tls:") || strings.Contains(low, "x509:"):
+		return "TLS handshake failed through proxy"
+	default:
+		return "could not connect through the proxy"
+	}
+}
+
 // probeProxyAddress checks connectivity and detects the egress IP through rawProxy.
 // Raw proxy URLs, credentials, and raw transport errors are never returned.
 func probeProxyAddress(ctx context.Context, rawProxy string) (ok bool, latencyMS int64, ip string, errMsg string) {
@@ -132,11 +177,7 @@ func probeProxyAddress(ctx context.Context, rawProxy string) (ok bool, latencyMS
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	latencyMS = time.Since(start).Milliseconds()
 	if err != nil {
-		msg := "could not connect through the proxy"
-		if errors.Is(err, context.DeadlineExceeded) {
-			msg = "proxy did not respond within 15s"
-		}
-		return false, latencyMS, "", msg
+		return false, latencyMS, "", classifyProxyProbeError(err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
@@ -152,14 +193,25 @@ func probeProxyAddress(ctx context.Context, rawProxy string) (ok bool, latencyMS
 	return true, latencyMS, ip, ""
 }
 
+// filterEligibleProxyEntries selects enabled entries eligible for routing or rotation.
+// Fails closed (returns nil) if no enabled entry exists OR if every enabled entry
+// has failed its latest health check.
 func filterEligibleProxyEntries(entries []db.ProxyPoolEntry, skipUnhealthy bool) []db.ProxyPoolEntry {
 	enabled := make([]db.ProxyPoolEntry, 0, len(entries))
+	hasHealthyOrUntested := false
 	for _, e := range entries {
-		if e.Enabled {
-			enabled = append(enabled, e)
+		if !e.Enabled {
+			continue
+		}
+		enabled = append(enabled, e)
+		if e.LastCheckOK == nil || *e.LastCheckOK {
+			hasHealthyOrUntested = true
 		}
 	}
-	if len(enabled) == 0 || !skipUnhealthy {
+	if len(enabled) == 0 || !hasHealthyOrUntested {
+		return nil
+	}
+	if !skipUnhealthy {
 		return enabled
 	}
 	healthy := make([]db.ProxyPoolEntry, 0, len(enabled))
@@ -168,12 +220,7 @@ func filterEligibleProxyEntries(entries []db.ProxyPoolEntry, skipUnhealthy bool)
 			healthy = append(healthy, e)
 		}
 	}
-	// Fall back to all enabled entries if every enabled node failed its last check,
-	// so temporary probe failures never strand rotation permanently.
-	if len(healthy) > 0 {
-		return healthy
-	}
-	return enabled
+	return healthy
 }
 
 // selectNextProxyPoolCandidate selects the next enabled pool entry in rotation order.
@@ -209,20 +256,45 @@ func eligiblePerRequestProxyURLs(entries []db.ProxyPoolEntry, skipUnhealthy bool
 	return urls
 }
 
+func proxyAddrFingerprint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+type upstreamProxySyncClient interface {
+	SetUpstreamProxy(ctx context.Context, cfg sandbox.UpstreamProxyConfig) error
+}
+
 type proxyPoolRotator struct {
 	s *Server
 
-	mu            sync.Mutex
-	lastRotatedAt time.Time
-	rotateMu      sync.Mutex
-	syncMu        sync.Mutex
-	rrCounter     atomic.Uint64
+	mu              sync.Mutex
+	lastRotatedAt   time.Time
+	entryErrors     map[int64]string
+	manualHash      string
+	manualCheckedAt time.Time
+	manualOK        *bool
+	manualErr       string
+	lastWatchdogAt  time.Time
+
+	rotateMu        sync.Mutex
+	syncMu          sync.Mutex
+	runnerSyncMu    sync.Mutex
+	probeMu         sync.Mutex
+	rrCounter       atomic.Uint64
+	configGen       atomic.Uint64
+	syncedRunnerGen atomic.Uint64
 }
 
 func newProxyPoolRotator(s *Server) *proxyPoolRotator {
 	return &proxyPoolRotator{
 		s:             s,
 		lastRotatedAt: time.Now(),
+		entryErrors:   map[int64]string{},
 	}
 }
 
@@ -232,7 +304,19 @@ func (s *Server) initCustomProxyRotation() {
 	}
 	s.proxyRotator = newProxyPoolRotator(s)
 	s.proxyRotator.Sync()
+	if s.engine != nil {
+		s.engine.SetProxyCheck(s.checkProxyIsolationForEngine)
+	}
+	agent.SetProxyIsolationGuard(&agent.ProxyIsolationGuard{
+		IsConfigured:  s.m.IsProxyIsolationActive,
+		Check:         s.checkProxyIsolationForTool,
+		OnUnavailable: s.pauseTaskForProxyUnavailable,
+	})
+	if s.m.enrich != nil {
+		s.m.enrich.SetProxyGuard(s.checkProxyIsolationForTool)
+	}
 	if s.ctx != nil {
+		go s.proxyRotator.verifyOnStartup(s.ctx)
 		go s.proxyRotator.loop(s.ctx)
 	}
 }
@@ -243,53 +327,611 @@ func (s *Server) syncCustomProxyRotation() {
 	}
 }
 
+func (r *proxyPoolRotator) SetEntryError(id int64, ok bool, errMsg string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if ok || strings.TrimSpace(errMsg) == "" {
+		delete(r.entryErrors, id)
+	} else {
+		r.entryErrors[id] = strings.TrimSpace(errMsg)
+	}
+	r.mu.Unlock()
+}
+
+func (r *proxyPoolRotator) EntryLastError(id int64) string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.entryErrors[id]
+}
+
+func (r *proxyPoolRotator) RecordManualProxyCheck(raw string, ok bool, errMsg string) {
+	if r == nil {
+		return
+	}
+	fp := proxyAddrFingerprint(raw)
+	if fp == "" {
+		return
+	}
+	okVal := ok
+	r.mu.Lock()
+	r.manualHash = fp
+	r.manualCheckedAt = time.Now()
+	r.manualOK = &okVal
+	if ok {
+		r.manualErr = ""
+	} else {
+		r.manualErr = strings.TrimSpace(errMsg)
+	}
+	r.mu.Unlock()
+}
+
+func (r *proxyPoolRotator) ClearManualProxyCheckIfChanged(raw string) {
+	if r == nil {
+		return
+	}
+	fp := proxyAddrFingerprint(raw)
+	r.mu.Lock()
+	if fp == "" || r.manualHash != fp {
+		r.manualHash = ""
+		r.manualCheckedAt = time.Time{}
+		r.manualOK = nil
+		r.manualErr = ""
+	}
+	r.mu.Unlock()
+}
+
+func (r *proxyPoolRotator) IsolationStatus() ProxyIsolationStatus {
+	if r == nil || r.s == nil || r.s.m == nil {
+		return ProxyIsolationStatus{Status: "direct"}
+	}
+	cfg := r.s.m.ProxyPoolRotationConfig()
+	globalProxy := strings.TrimSpace(r.s.m.GlobalProxy())
+	var entries []db.ProxyPoolEntry
+	var listErr error
+	if r.s.m.pg != nil {
+		entries, listErr = r.s.m.pg.ListProxyPool()
+	}
+	return r.computeIsolationStatus(cfg, globalProxy, entries, listErr)
+}
+
+func (r *proxyPoolRotator) computeIsolationStatus(cfg ProxyPoolRotationConfig, globalProxy string, entries []db.ProxyPoolEntry, listErr error) ProxyIsolationStatus {
+	hasActiveEntry := false
+	for _, e := range entries {
+		if e.Active {
+			hasActiveEntry = true
+			break
+		}
+	}
+	poolMode := hasActiveEntry || cfg.Mode != proxyRotateModeOff
+	configured := globalProxy != "" || poolMode
+	if !configured {
+		return ProxyIsolationStatus{Configured: false, Status: "direct"}
+	}
+	if listErr != nil && poolMode {
+		return ProxyIsolationStatus{
+			Configured: true,
+			Status:     "unavailable",
+			Error:      "failed to read proxy pool",
+		}
+	}
+	if poolMode {
+		enabledCount := 0
+		hasHealthy := false
+		var firstErr string
+		r.mu.Lock()
+		for _, e := range entries {
+			if !e.Enabled {
+				continue
+			}
+			enabledCount++
+			if e.LastCheckOK != nil && *e.LastCheckOK {
+				hasHealthy = true
+			} else if e.LastCheckOK != nil && !*e.LastCheckOK && firstErr == "" {
+				firstErr = r.entryErrors[e.ID]
+			}
+		}
+		r.mu.Unlock()
+		if enabledCount == 0 {
+			return ProxyIsolationStatus{
+				Configured: true,
+				Status:     "unavailable",
+				Error:      "no enabled proxy pool entries configured",
+			}
+		}
+		eligible := filterEligibleProxyEntries(entries, cfg.SkipUnhealthy)
+		if len(eligible) == 0 {
+			if firstErr == "" {
+				firstErr = "all enabled proxies failed health check"
+			}
+			return ProxyIsolationStatus{
+				Configured: true,
+				Status:     "unavailable",
+				Error:      firstErr,
+			}
+		}
+		if hasHealthy {
+			return ProxyIsolationStatus{Configured: true, Status: "healthy"}
+		}
+		return ProxyIsolationStatus{Configured: true, Status: "unverified"}
+	}
+
+	// Single manual proxy mode.
+	if _, err := traffic.ValidateProxyURL(globalProxy); err != nil {
+		return ProxyIsolationStatus{
+			Configured: true,
+			Status:     "unavailable",
+			Error:      "configured global proxy is invalid",
+		}
+	}
+	fp := proxyAddrFingerprint(globalProxy)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.manualHash == fp && r.manualOK != nil {
+		if *r.manualOK {
+			return ProxyIsolationStatus{Configured: true, Status: "healthy"}
+		}
+		errMsg := r.manualErr
+		if errMsg == "" {
+			errMsg = "proxy check failed"
+		}
+		return ProxyIsolationStatus{
+			Configured: true,
+			Status:     "unavailable",
+			Error:      errMsg,
+		}
+	}
+	return ProxyIsolationStatus{Configured: true, Status: "unverified"}
+}
+
+func failClosedUpstreamPicker(reason string) func(*http.Request) (*url.URL, error) {
+	msg := strings.TrimSpace(reason)
+	if msg == "" {
+		msg = "all configured proxies are unavailable"
+	}
+	err := fmt.Errorf("%w (%s): direct connection refused for IP isolation", ErrProxyUnavailable, msg)
+	return func(*http.Request) (*url.URL, error) {
+		return nil, err
+	}
+}
+
+func (r *proxyPoolRotator) pushRunnerUpstreamProxy(ctx context.Context, gen uint64, cfg sandbox.UpstreamProxyConfig) error {
+	if r == nil || r.s == nil || r.s.sandboxClient == nil {
+		r.syncedRunnerGen.Store(gen)
+		return nil
+	}
+	client, ok := r.s.sandboxClient.(upstreamProxySyncClient)
+	if !ok {
+		r.syncedRunnerGen.Store(gen)
+		return nil
+	}
+	r.runnerSyncMu.Lock()
+	defer r.runnerSyncMu.Unlock()
+	if gen < r.configGen.Load() {
+		// Newer generation already queued/applied.
+		return nil
+	}
+	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := client.SetUpstreamProxy(sctx, cfg); err != nil {
+		log.Printf("[proxy-isolation] failed to sync upstream proxy config (mode=%s) to runner: %v", cfg.Mode, err)
+		return err
+	}
+	r.syncedRunnerGen.Store(gen)
+	return nil
+}
+
 func (r *proxyPoolRotator) Sync() {
 	if r == nil || r.s == nil || r.s.m == nil {
 		return
 	}
 	t := r.s.m.Traffic()
-	if t == nil || r.s.m.pg == nil {
-		if t != nil {
-			t.SetUpstreamProxyPicker(nil)
-		}
-		return
-	}
-	r.syncMu.Lock()
-	defer r.syncMu.Unlock()
 
+	r.syncMu.Lock()
+	gen := r.configGen.Add(1)
 	cfg := r.s.m.ProxyPoolRotationConfig()
-	if cfg.Mode != proxyRotateModePerRequest {
-		t.SetUpstreamProxyPicker(nil)
+	globalProxy := strings.TrimSpace(r.s.m.GlobalProxy())
+	var entries []db.ProxyPoolEntry
+	var listErr error
+	if r.s.m.pg != nil {
+		entries, listErr = r.s.m.pg.ListProxyPool()
+	}
+	st := r.computeIsolationStatus(cfg, globalProxy, entries, listErr)
+	hasActiveEntry := false
+	for _, e := range entries {
+		if e.Active {
+			hasActiveEntry = true
+			break
+		}
+	}
+	poolMode := hasActiveEntry || cfg.Mode != proxyRotateModeOff
+
+	var picker func(*http.Request) (*url.URL, error)
+	var runnerCfg sandbox.UpstreamProxyConfig
+
+	switch {
+	case !st.Configured:
+		picker = nil
+		runnerCfg = sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeDirect}
+	case st.Status == "unavailable":
+		picker = failClosedUpstreamPicker(st.Error)
+		runnerCfg = sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: st.Error}
+		log.Printf("[proxy-isolation] BLOCKED: all configured proxies unavailable (%s); direct fallback refused", st.Error)
+	case poolMode && cfg.Mode == proxyRotateModePerRequest:
+		urls := eligiblePerRequestProxyURLs(entries, cfg.SkipUnhealthy)
+		if len(urls) == 0 {
+			reason := st.Error
+			if reason == "" {
+				reason = "no healthy proxy pool entries available"
+			}
+			picker = failClosedUpstreamPicker(reason)
+			runnerCfg = sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: reason}
+		} else {
+			n := uint64(len(urls))
+			picker = func(*http.Request) (*url.URL, error) {
+				idx := r.rrCounter.Add(1) - 1
+				return urls[idx%n], nil
+			}
+			rawList := make([]string, 0, len(urls))
+			for _, u := range urls {
+				rawList = append(rawList, u.String())
+			}
+			runnerCfg = sandbox.UpstreamProxyConfig{
+				Mode:       sandbox.UpstreamProxyModeProxy,
+				RotateMode: proxyRotateModePerRequest,
+				Proxies:    rawList,
+			}
+		}
+	default:
+		if _, err := traffic.ValidateProxyURL(globalProxy); err != nil {
+			picker = failClosedUpstreamPicker("configured global proxy is invalid")
+			runnerCfg = sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: "configured global proxy is invalid"}
+		} else {
+			picker = nil // Traffic.upstream already holds globalProxy
+			runnerCfg = sandbox.UpstreamProxyConfig{
+				Mode:       sandbox.UpstreamProxyModeProxy,
+				RotateMode: cfg.Mode,
+				Proxies:    []string{globalProxy},
+			}
+		}
+	}
+	if t != nil {
+		t.SetUpstreamProxyPicker(picker)
+	}
+	r.syncMu.Unlock()
+
+	ctx := r.s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_ = r.pushRunnerUpstreamProxy(ctx, gen, runnerCfg)
+}
+
+func (r *proxyPoolRotator) currentRunnerConfig() sandbox.UpstreamProxyConfig {
+	cfg := r.s.m.ProxyPoolRotationConfig()
+	globalProxy := strings.TrimSpace(r.s.m.GlobalProxy())
+	var entries []db.ProxyPoolEntry
+	var listErr error
+	if r.s.m.pg != nil {
+		entries, listErr = r.s.m.pg.ListProxyPool()
+	}
+	st := r.computeIsolationStatus(cfg, globalProxy, entries, listErr)
+	hasActiveEntry := false
+	for _, e := range entries {
+		if e.Active {
+			hasActiveEntry = true
+			break
+		}
+	}
+	poolMode := hasActiveEntry || cfg.Mode != proxyRotateModeOff
+	if !st.Configured {
+		return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeDirect}
+	}
+	if st.Status == "unavailable" {
+		return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: st.Error}
+	}
+	if poolMode && cfg.Mode == proxyRotateModePerRequest {
+		urls := eligiblePerRequestProxyURLs(entries, cfg.SkipUnhealthy)
+		if len(urls) == 0 {
+			return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: "no healthy proxy pool entries available"}
+		}
+		rawList := make([]string, 0, len(urls))
+		for _, u := range urls {
+			rawList = append(rawList, u.String())
+		}
+		return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeProxy, RotateMode: proxyRotateModePerRequest, Proxies: rawList}
+	}
+	if _, err := traffic.ValidateProxyURL(globalProxy); err != nil {
+		return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: "configured global proxy is invalid"}
+	}
+	return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeProxy, RotateMode: cfg.Mode, Proxies: []string{globalProxy}}
+}
+
+func (r *proxyPoolRotator) lastCheckTiming(poolMode bool, globalProxy string, entries []db.ProxyPoolEntry) (newestCheck, newestOK time.Time) {
+	if poolMode {
+		for _, e := range entries {
+			if !e.Enabled || e.LastCheckAt == nil {
+				continue
+			}
+			if e.LastCheckAt.After(newestCheck) {
+				newestCheck = *e.LastCheckAt
+			}
+			if e.LastCheckOK != nil && *e.LastCheckOK && e.LastCheckAt.After(newestOK) {
+				newestOK = *e.LastCheckAt
+			}
+		}
+		return newestCheck, newestOK
+	}
+	fp := proxyAddrFingerprint(globalProxy)
+	r.mu.Lock()
+	if r.manualHash == fp && r.manualOK != nil {
+		newestCheck = r.manualCheckedAt
+		if *r.manualOK {
+			newestOK = r.manualCheckedAt
+		}
+	}
+	r.mu.Unlock()
+	return newestCheck, newestOK
+}
+
+// EnsureProxyAvailable enforces fail-closed proxy IP isolation before starting,
+// resuming, or executing outbound operations whenever a proxy or pool is configured.
+func (r *proxyPoolRotator) EnsureProxyAvailable(ctx context.Context, allowRecheck bool) error {
+	if r == nil || r.s == nil || r.s.m == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !r.s.m.IsProxyIsolationActive() {
+		return nil
+	}
+
+	checkFreshness := func() (st ProxyIsolationStatus, poolMode bool, globalProxy string, entries []db.ProxyPoolEntry, newestCheck, newestOK time.Time) {
+		cfg := r.s.m.ProxyPoolRotationConfig()
+		globalProxy = strings.TrimSpace(r.s.m.GlobalProxy())
+		var listErr error
+		if r.s.m.pg != nil {
+			entries, listErr = r.s.m.pg.ListProxyPool()
+		}
+		for _, e := range entries {
+			if e.Active {
+				poolMode = true
+				break
+			}
+		}
+		if cfg.Mode != proxyRotateModeOff {
+			poolMode = true
+		}
+		st = r.computeIsolationStatus(cfg, globalProxy, entries, listErr)
+		newestCheck, newestOK = r.lastCheckTiming(poolMode, globalProxy, entries)
 		return
 	}
-	entries, err := r.s.m.pg.ListProxyPool()
-	if err != nil {
-		log.Printf("[proxy-pool] list entries for per-request rotation: %v", err)
-		t.SetUpstreamProxyPicker(nil)
+
+	st, _, _, _, newestCheck, newestOK := checkFreshness()
+	if !st.Configured {
+		return nil
+	}
+	if st.Status == "unavailable" {
+		if !allowRecheck || (!newestCheck.IsZero() && time.Since(newestCheck) < proxyRecheckCooldown) {
+			return fmt.Errorf("%w (%s): direct connection refused to protect IP isolation", ErrProxyUnavailable, st.Error)
+		}
+	}
+	if st.Status == "healthy" && !newestOK.IsZero() && time.Since(newestOK) <= proxyHealthCacheTTL {
+		if agent.SandboxRequired() && r.s.sandboxClient != nil && r.syncedRunnerGen.Load() < r.configGen.Load() {
+			gen := r.configGen.Load()
+			if err := r.pushRunnerUpstreamProxy(ctx, gen, r.currentRunnerConfig()); err != nil {
+				return fmt.Errorf("sandbox upstream proxy sync failed; refusing execution to preserve IP isolation: %w", err)
+			}
+		}
+		return nil
+	}
+
+	r.probeMu.Lock()
+	defer r.probeMu.Unlock()
+
+	var poolMode bool
+	var globalProxy string
+	var entries []db.ProxyPoolEntry
+	st, poolMode, globalProxy, entries, newestCheck, newestOK = checkFreshness()
+	if !st.Configured {
+		return nil
+	}
+	if st.Status == "unavailable" && (!allowRecheck || (!newestCheck.IsZero() && time.Since(newestCheck) < proxyRecheckCooldown)) {
+		return fmt.Errorf("%w (%s): direct connection refused to protect IP isolation", ErrProxyUnavailable, st.Error)
+	}
+	if st.Status == "healthy" && !newestOK.IsZero() && time.Since(newestOK) <= proxyHealthCacheTTL {
+		if agent.SandboxRequired() && r.s.sandboxClient != nil && r.syncedRunnerGen.Load() < r.configGen.Load() {
+			gen := r.configGen.Load()
+			if err := r.pushRunnerUpstreamProxy(ctx, gen, r.currentRunnerConfig()); err != nil {
+				return fmt.Errorf("sandbox upstream proxy sync failed; refusing execution to preserve IP isolation: %w", err)
+			}
+		}
+		return nil
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	if !poolMode {
+		ok, _, _, errMsg := probeProxyAddress(pctx, globalProxy)
+		r.RecordManualProxyCheck(globalProxy, ok, errMsg)
+		r.Sync()
+		if !ok {
+			outErr := fmt.Errorf("%w (%s): direct connection refused to protect IP isolation", ErrProxyUnavailable, errMsg)
+			go r.s.pauseTasksForProxyUnavailable(outErr)
+			return outErr
+		}
+		return nil
+	}
+
+	var enabled []db.ProxyPoolEntry
+	var active *db.ProxyPoolEntry
+	for i := range entries {
+		if entries[i].Enabled {
+			enabled = append(enabled, entries[i])
+			if entries[i].Active {
+				cp := entries[i]
+				active = &cp
+			}
+		}
+	}
+	if len(enabled) == 0 {
+		r.Sync()
+		outErr := fmt.Errorf("%w (no enabled proxy pool entries configured): direct connection refused to protect IP isolation", ErrProxyUnavailable)
+		go r.s.pauseTasksForProxyUnavailable(outErr)
+		return outErr
+	}
+
+	// Probe active entry first when present.
+	var firstHealthy *db.ProxyPoolEntry
+	var firstErr string
+	if active != nil {
+		probeOK, _, ip, errMsg := probeProxyAddress(pctx, active.Address)
+		if _, recErr := r.s.m.pg.RecordProxyPoolCheck(active.ID, probeOK, ip); recErr != nil {
+			log.Printf("[proxy-pool] record active check id=%d failed: %v", active.ID, recErr)
+		}
+		r.SetEntryError(active.ID, probeOK, errMsg)
+		if probeOK {
+			r.Sync()
+			return nil
+		}
+		firstErr = errMsg
+	}
+
+	// Active entry missing or unhealthy: probe remaining enabled entries concurrently.
+	type outcome struct {
+		entry  db.ProxyPoolEntry
+		ok     bool
+		ip     string
+		errMsg string
+	}
+	var remaining []db.ProxyPoolEntry
+	for _, e := range enabled {
+		if active != nil && e.ID == active.ID {
+			continue
+		}
+		remaining = append(remaining, e)
+	}
+	outcomes := make([]outcome, len(remaining))
+	sem := make(chan struct{}, proxyCheckAllConcurrency)
+	var wg sync.WaitGroup
+	for i, e := range remaining {
+		wg.Add(1)
+		go func(idx int, item db.ProxyPoolEntry) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-pctx.Done():
+				outcomes[idx] = outcome{entry: item, ok: false, errMsg: classifyProxyProbeError(pctx.Err())}
+				return
+			}
+			ok, _, ip, errMsg := probeProxyAddress(pctx, item.Address)
+			outcomes[idx] = outcome{entry: item, ok: ok, ip: ip, errMsg: errMsg}
+		}(i, e)
+	}
+	wg.Wait()
+
+	for _, o := range outcomes {
+		if o.entry.ID == 0 {
+			continue
+		}
+		if _, recErr := r.s.m.pg.RecordProxyPoolCheck(o.entry.ID, o.ok, o.ip); recErr != nil {
+			log.Printf("[proxy-pool] record check id=%d failed: %v", o.entry.ID, recErr)
+		}
+		r.SetEntryError(o.entry.ID, o.ok, o.errMsg)
+		if o.ok && firstHealthy == nil {
+			cp := o.entry
+			firstHealthy = &cp
+		} else if !o.ok && firstErr == "" {
+			firstErr = o.errMsg
+		}
+	}
+
+	if firstHealthy != nil {
+		if _, _, err := r.s.m.ActivateProxyPoolEntry(firstHealthy.ID); err != nil {
+			log.Printf("[proxy-pool] failover activate id=%d failed: %v", firstHealthy.ID, err)
+		} else {
+			_ = r.s.rebuildAgentsForProxy()
+			log.Printf("[proxy-pool] auto-failover activated healthy proxy id=%d label=%q", firstHealthy.ID, firstHealthy.Label)
+		}
+		r.Sync()
+		return nil
+	}
+
+	r.Sync()
+	if firstErr == "" {
+		firstErr = "all enabled proxies failed health check"
+	}
+	outErr := fmt.Errorf("%w (%s): direct connection refused to protect IP isolation", ErrProxyUnavailable, firstErr)
+	go r.s.pauseTasksForProxyUnavailable(outErr)
+	return outErr
+}
+
+func (r *proxyPoolRotator) hasActiveRunningTasks() bool {
+	if r == nil || r.s == nil || r.s.m == nil {
+		return false
+	}
+	for _, task := range r.s.m.List() {
+		lc := task.lifecycleSnapshot()
+		if !lc.Paused && !isTerminalStatus(lc.Status) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *proxyPoolRotator) verifyOnStartup(ctx context.Context) {
+	if r == nil || r.s == nil || r.s.m == nil || !r.s.m.IsProxyIsolationActive() {
 		return
 	}
-	urls := eligiblePerRequestProxyURLs(entries, cfg.SkipUnhealthy)
-	if len(urls) == 0 {
-		t.SetUpstreamProxyPicker(nil)
-		return
+	// Populate in-memory sanitized failure reasons on startup and pause any live tasks if all proxies fail.
+	if err := r.EnsureProxyAvailable(ctx, true); err != nil {
+		log.Printf("[proxy-isolation] startup verification blocked: %v", err)
+		r.s.pauseTasksForProxyUnavailable(err)
 	}
-	n := uint64(len(urls))
-	t.SetUpstreamProxyPicker(func(*http.Request) *url.URL {
-		idx := r.rrCounter.Add(1) - 1
-		return urls[idx%n]
-	})
 }
 
 func (r *proxyPoolRotator) loop(ctx context.Context) {
 	ticker := time.NewTicker(proxyRotateTickInterval)
 	defer ticker.Stop()
+	r.mu.Lock()
+	r.lastWatchdogAt = time.Now()
+	r.mu.Unlock()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			r.tick()
+			r.watchdogTick(ctx)
 		}
+	}
+}
+
+func (r *proxyPoolRotator) watchdogTick(ctx context.Context) {
+	if r == nil || r.s == nil || r.s.m == nil || !r.s.m.IsProxyIsolationActive() {
+		return
+	}
+	r.mu.Lock()
+	due := time.Since(r.lastWatchdogAt) >= proxyWatchdogInterval
+	if due {
+		r.lastWatchdogAt = time.Now()
+	}
+	r.mu.Unlock()
+	if !due {
+		return
+	}
+	if !r.hasActiveRunningTasks() {
+		return
+	}
+	if err := r.EnsureProxyAvailable(ctx, false); err != nil {
+		r.s.pauseTasksForProxyUnavailable(err)
 	}
 }
 
@@ -336,15 +978,20 @@ func (r *proxyPoolRotator) tick() {
 		return
 	}
 	next, count, ok := selectNextProxyPoolCandidate(entries, cfg.SkipUnhealthy)
-	if !ok || (count <= 1 && next.Active) {
+	if !ok {
+		r.Sync()
+		r.s.pauseTasksForProxyUnavailable(ErrProxyUnavailable)
 		r.markRotated()
 		return
 	}
-	if _, applied, err := r.s.m.ActivateProxyPoolEntry(next.ID); err != nil {
+	if count <= 1 && next.Active {
+		r.markRotated()
+		return
+	}
+	if _, _, err := r.s.m.ActivateProxyPoolEntry(next.ID); err != nil {
 		log.Printf("[proxy-pool] timed rotation activate id=%d failed: %v", next.ID, err)
 		return
 	} else {
-		_ = applied
 		_ = r.s.rebuildAgentsForProxy()
 		log.Printf("[proxy-pool] rotated active proxy to id=%d label=%q", next.ID, next.Label)
 	}
@@ -390,6 +1037,83 @@ func (s *Server) activateFirstEligiblePoolEntry(skipUnhealthy bool) (activated b
 	return true, nil
 }
 
+func (s *Server) checkProxyIsolationReady(ctx context.Context) error {
+	if s == nil || s.m == nil || !s.m.IsProxyIsolationActive() {
+		return nil
+	}
+	if s.proxyRotator == nil {
+		return nil
+	}
+	return s.proxyRotator.EnsureProxyAvailable(ctx, true)
+}
+
+func (s *Server) checkProxyIsolationForEngine(ctx context.Context) error {
+	if s == nil || s.m == nil || !s.m.IsProxyIsolationActive() {
+		return nil
+	}
+	if s.proxyRotator == nil {
+		return nil
+	}
+	return s.proxyRotator.EnsureProxyAvailable(ctx, false)
+}
+
+func (s *Server) checkProxyIsolationForTool(ctx context.Context) error {
+	if s == nil || s.m == nil || !s.m.IsProxyIsolationActive() {
+		return nil
+	}
+	if s.proxyRotator == nil {
+		return nil
+	}
+	return s.proxyRotator.EnsureProxyAvailable(ctx, false)
+}
+
+func (s *Server) pauseTaskForProxyUnavailable(taskID string, proxyErr error) {
+	if s == nil || s.m == nil {
+		return
+	}
+	task, ok := s.m.Task(taskID)
+	if !ok || task == nil {
+		return
+	}
+	lc := task.lifecycleSnapshot()
+	if lc.Paused || isTerminalStatus(lc.Status) {
+		return
+	}
+	log.Printf("[proxy-isolation] pausing task %s (%v): direct connection fallback refused", taskID, proxyErr)
+	if _, err := s.applyTaskControlWithCause(task, "pause", agent.AbortProxyUnavailable); err != nil {
+		log.Printf("[proxy-isolation] task %s pause: %v", taskID, err)
+		return
+	}
+	if task.Store != nil {
+		reason := "all configured proxies are unavailable"
+		if proxyErr != nil {
+			reason = proxyErr.Error()
+		}
+		_, _ = task.Store.AppendActivity(db.Activity{
+			Kind:    "system",
+			IsError: true,
+			Summary: fmt.Sprintf("Proxy IP isolation blocked execution (%s): task paused without direct fallback", reason),
+		})
+	}
+}
+
+func (s *Server) pauseTasksForProxyUnavailable(proxyErr error) {
+	if s == nil || s.m == nil {
+		return
+	}
+	for _, task := range s.m.List() {
+		s.pauseTaskForProxyUnavailable(task.ID, proxyErr)
+	}
+}
+
+func (s *Server) proxyPoolEntryDTOWithError(e db.ProxyPoolEntry) proxyPoolDTO {
+	dto := proxyPoolEntryDTO(e)
+	if e.LastCheckOK != nil && !*e.LastCheckOK && s != nil && s.proxyRotator != nil {
+		dto.LastCheckError = s.proxyRotator.EntryLastError(e.ID)
+	}
+	return dto
+}
+
 func (s *Server) proxyPoolCheck(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -411,10 +1135,19 @@ func (s *Server) proxyPoolCheck(w http.ResponseWriter, r *http.Request) {
 		proxyPoolWriteErr(w, err)
 		return
 	}
+	if s.proxyRotator != nil {
+		s.proxyRotator.SetEntryError(id, probeOK, errMsg)
+	}
+	log.Printf("[proxy-pool] check id=%d label=%q ok=%v latency_ms=%d error=%q", e.ID, e.Label, probeOK, latencyMS, errMsg)
 	s.syncCustomProxyRotation()
+	if s.proxyRotator != nil {
+		if st := s.proxyRotator.IsolationStatus(); st.Status == "unavailable" {
+			s.pauseTasksForProxyUnavailable(fmt.Errorf("%w (%s)", ErrProxyUnavailable, st.Error))
+		}
+	}
 	resp := map[string]any{
 		"ok":         probeOK,
-		"entry":      proxyPoolEntryDTO(updated),
+		"entry":      s.proxyPoolEntryDTOWithError(updated),
 		"latency_ms": latencyMS,
 	}
 	if ip != "" {
@@ -443,9 +1176,11 @@ func (s *Server) proxyPoolCheckAll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	type probeOutcome struct {
-		id int64
-		ok bool
-		ip string
+		id     int64
+		label  string
+		ok     bool
+		ip     string
+		errMsg string
 	}
 	outcomes := make([]probeOutcome, len(toCheck))
 	sem := make(chan struct{}, proxyCheckAllConcurrency)
@@ -458,15 +1193,17 @@ func (s *Server) proxyPoolCheckAll(w http.ResponseWriter, r *http.Request) {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-r.Context().Done():
+				outcomes[idx] = probeOutcome{id: item.ID, label: item.Label, ok: false, errMsg: classifyProxyProbeError(r.Context().Err())}
 				return
 			}
-			probeOK, _, ip, _ := probeProxyAddress(r.Context(), item.Address)
-			outcomes[idx] = probeOutcome{id: item.ID, ok: probeOK, ip: ip}
+			probeOK, _, ip, errMsg := probeProxyAddress(r.Context(), item.Address)
+			outcomes[idx] = probeOutcome{id: item.ID, label: item.Label, ok: probeOK, ip: ip, errMsg: errMsg}
 		}(i, e)
 	}
 	wg.Wait()
 
 	var okCount, failedCount int
+	errMap := map[string]string{}
 	for _, res := range outcomes {
 		if res.id == 0 {
 			continue
@@ -475,13 +1212,26 @@ func (s *Server) proxyPoolCheckAll(w http.ResponseWriter, r *http.Request) {
 			proxyPoolStoreErr(w, err)
 			return
 		}
+		if s.proxyRotator != nil {
+			s.proxyRotator.SetEntryError(res.id, res.ok, res.errMsg)
+		}
 		if res.ok {
 			okCount++
 		} else {
 			failedCount++
+			if res.errMsg != "" {
+				errMap[strconv.FormatInt(res.id, 10)] = res.errMsg
+			}
+			log.Printf("[proxy-pool] check id=%d label=%q failed: %s", res.id, res.label, res.errMsg)
 		}
 	}
+	log.Printf("[proxy-pool] check-all summary: checked=%d ok=%d failed=%d", okCount+failedCount, okCount, failedCount)
 	s.syncCustomProxyRotation()
+	if s.proxyRotator != nil {
+		if st := s.proxyRotator.IsolationStatus(); st.Status == "unavailable" {
+			s.pauseTasksForProxyUnavailable(fmt.Errorf("%w (%s)", ErrProxyUnavailable, st.Error))
+		}
+	}
 
 	latest, err := pg.ListProxyPool()
 	if err != nil {
@@ -490,13 +1240,15 @@ func (s *Server) proxyPoolCheckAll(w http.ResponseWriter, r *http.Request) {
 	}
 	dtos := make([]proxyPoolDTO, 0, len(latest))
 	for _, e := range latest {
-		dtos = append(dtos, proxyPoolEntryDTO(e))
+		dtos = append(dtos, s.proxyPoolEntryDTOWithError(e))
 	}
 	writeJSON(w, 200, map[string]any{
 		"entries":      dtos,
 		"checked":      okCount + failedCount,
 		"ok_count":     okCount,
 		"failed_count": failedCount,
+		"errors":       errMap,
+		"all_failed":   okCount+failedCount > 0 && okCount == 0,
 	})
 }
 
@@ -517,6 +1269,22 @@ func (s *Server) proxyPoolRotate(w http.ResponseWriter, r *http.Request) {
 	cfg := s.m.ProxyPoolRotationConfig()
 	next, count, hasCandidate := selectNextProxyPoolCandidate(entries, cfg.SkipUnhealthy)
 	if !hasCandidate {
+		enabledCount := 0
+		for _, e := range entries {
+			if e.Enabled {
+				enabledCount++
+			}
+		}
+		if enabledCount > 0 {
+			errReason := "all enabled entries failed health check"
+			if s.proxyRotator != nil {
+				if st := s.proxyRotator.IsolationStatus(); st.Error != "" {
+					errReason = st.Error
+				}
+			}
+			writeErr(w, http.StatusServiceUnavailable, fmt.Sprintf("%s (%s): refusing to rotate or fall back to direct connection", ErrProxyUnavailable.Error(), errReason))
+			return
+		}
 		writeErr(w, 409, "no enabled proxy pool entries available")
 		return
 	}
@@ -534,7 +1302,7 @@ func (s *Server) proxyPoolRotate(w http.ResponseWriter, r *http.Request) {
 		s.proxyRotator.markRotated()
 	}
 	s.syncCustomProxyRotation()
-	dto := proxyPoolEntryDTO(e)
+	dto := s.proxyPoolEntryDTOWithError(e)
 	dto.Applied = &applied
 	writeJSON(w, 200, map[string]any{
 		"rotated": true,

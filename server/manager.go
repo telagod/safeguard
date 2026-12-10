@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -538,10 +539,15 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			m.traffic = tr
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind SAFEGUARD_TAMPER_HOOKS_ENABLED=1
-			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
-				// Neither the stored value nor err (which quotes it) is logged: both
-				// can carry the proxy credentials.
-				log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
+			if m.globalProxy != "" {
+				if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
+					// Neither the stored value nor err (which quotes it) is logged: both
+					// can carry the proxy credentials. Fail closed so direct egress is refused.
+					log.Printf("[proxy] global proxy %q invalid, installing fail-closed block; set it again in Settings", proxyWithoutCredentials(m.globalProxy))
+					m.traffic.SetUpstreamProxyPicker(func(*http.Request) (*url.URL, error) {
+						return nil, errors.New("configured global proxy is invalid; direct connection refused for IP isolation")
+					})
+				}
 			}
 			if scfg, ok := traffic.SOCKS5ConfigFromEnv(); ok {
 				scfg.DialContext = m.interceptor.DialSOCKS5
@@ -1029,6 +1035,26 @@ func (m *Manager) GlobalProxy() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.globalProxy
+}
+
+// IsProxyIsolationActive reports whether a global egress proxy or proxy pool
+// is configured so outbound destination traffic must never fall back to direct.
+func (m *Manager) IsProxyIsolationActive() bool {
+	if m == nil {
+		return false
+	}
+	if strings.TrimSpace(m.GlobalProxy()) != "" {
+		return true
+	}
+	if m.ProxyPoolRotationConfig().Mode != proxyRotateModeOff {
+		return true
+	}
+	if m.pg != nil {
+		if _, _, ok, err := m.pg.ActiveProxyPoolEntryLabel(); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }
 
 // SetGlobalProxy validates, persists and applies a global egress proxy set by

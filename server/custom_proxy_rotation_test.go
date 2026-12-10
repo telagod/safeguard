@@ -2,12 +2,19 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/sandbox"
+	"github.com/telagod/safeguard/traffic"
 )
 
 func boolPtr(v bool) *bool { return &v }
@@ -58,24 +65,26 @@ func TestCustomProxySelectNextCandidate(t *testing.T) {
 		t.Fatalf("got next=%d count=%d ok=%v, want next=4 count=2 ok=true", next.ID, count, ok)
 	}
 
-	// skipUnhealthy=false includes p2-down and advances p1 -> p2.
+	// skipUnhealthy=false includes p2-down as long as at least one healthy/untested node remains.
 	next, count, ok = selectNextProxyPoolCandidate(entries, false)
 	if !ok || count != 3 || next.ID != 2 {
 		t.Fatalf("got next=%d count=%d ok=%v, want next=2 count=3 ok=true", next.ID, count, ok)
 	}
 
-	// Active node unhealthy while another healthy node exists -> jumps to healthy node even if count=1.
+	// Active node unhealthy while another healthy/untested node exists -> jumps to node 4.
 	entries[0].LastCheckOK = boolPtr(false)
 	next, count, ok = selectNextProxyPoolCandidate(entries, true)
 	if !ok || count != 1 || next.ID != 4 || next.Active {
-		t.Fatalf("expected switch to healthy non-active node 4, got next=%+v count=%d ok=%v", next, count, ok)
+		t.Fatalf("expected switch to eligible node 4, got next=%+v count=%d ok=%v", next, count, ok)
 	}
 
-	// When all enabled entries failed health checks, fallback still rotates among enabled entries.
+	// Fail-closed: when ALL enabled entries failed health checks, BOTH skipUnhealthy=true
+	// and skipUnhealthy=false return no candidate (never rotate through a dead pool).
 	entries[3].LastCheckOK = boolPtr(false)
-	next, count, ok = selectNextProxyPoolCandidate(entries, true)
-	if !ok || count != 3 || next.ID != 2 {
-		t.Fatalf("fallback expected next=2 count=3, got next=%d count=%d ok=%v", next.ID, count, ok)
+	for _, skip := range []bool{true, false} {
+		if _, count, ok := selectNextProxyPoolCandidate(entries, skip); ok || count != 0 {
+			t.Fatalf("skipUnhealthy=%v with all failed: got count=%d ok=%v, want count=0 ok=false", skip, count, ok)
+		}
 	}
 
 	// All disabled -> no candidate.
@@ -108,7 +117,7 @@ func TestCustomProxyProbeAddressSuccessAndHidesSecrets(t *testing.T) {
 		t.Fatal("expected Proxy-Authorization header to be forwarded")
 	}
 
-	// Unreachable proxy must fail without leaking credentials.
+	// Unreachable proxy must fail with connection refused without leaking credentials.
 	ok, _, _, errMsg = probeProxyAddress(context.Background(), "http://u:topsecretpw@127.0.0.1:1")
 	if ok || errMsg == "" {
 		t.Fatalf("expected error for unreachable proxy, got ok=%v err=%q", ok, errMsg)
@@ -116,4 +125,157 @@ func TestCustomProxyProbeAddressSuccessAndHidesSecrets(t *testing.T) {
 	if strings.Contains(errMsg, "topsecretpw") {
 		t.Fatalf("error message leaked credentials: %q", errMsg)
 	}
+
+	// HTTP 407 on CONNECT / plain GET classifies to "proxy authentication failed".
+	proxy407 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer proxy407.Close()
+	addr407 := strings.Replace(proxy407.URL, "http://", "http://u:topsecretpw@", 1)
+	ok, _, _, errMsg = probeProxyAddress(context.Background(), addr407)
+	if ok || errMsg != "proxy authentication failed" {
+		t.Fatalf("407 probe got ok=%v err=%q, want proxy authentication failed", ok, errMsg)
+	}
+
+	if got := classifyProxyProbeError(errors.New("CONNECT tunnel failed: 407 Proxy Authentication Required")); got != "proxy authentication failed" {
+		t.Fatalf("classify CONNECT 407 = %q", got)
+	}
+	if got := classifyProxyProbeError(context.DeadlineExceeded); got != "proxy did not respond within 15s" {
+		t.Fatalf("classify timeout = %q", got)
+	}
 }
+
+type mockUpstreamSyncSandbox struct {
+	mu      sync.Mutex
+	configs []sandbox.UpstreamProxyConfig
+}
+
+func (m *mockUpstreamSyncSandbox) Health(context.Context) (sandbox.HealthResponse, error) {
+	return sandbox.HealthResponse{OK: true, Docker: true}, nil
+}
+func (m *mockUpstreamSyncSandbox) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	return sandbox.ExecResponse{}, nil
+}
+func (m *mockUpstreamSyncSandbox) Kill(context.Context, string) (sandbox.KillResponse, error) {
+	return sandbox.KillResponse{}, nil
+}
+func (m *mockUpstreamSyncSandbox) Delete(context.Context, string) (sandbox.DeleteResponse, error) {
+	return sandbox.DeleteResponse{}, nil
+}
+func (m *mockUpstreamSyncSandbox) SetUpstreamProxy(_ context.Context, cfg sandbox.UpstreamProxyConfig) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.configs = append(m.configs, cfg)
+	return nil
+}
+func (m *mockUpstreamSyncSandbox) last() sandbox.UpstreamProxyConfig {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.configs) == 0 {
+		return sandbox.UpstreamProxyConfig{}
+	}
+	return m.configs[len(m.configs)-1]
+}
+
+func TestCustomProxyIsolationSyncAndEngineFailClosed(t *testing.T) {
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("traffic.Open: %v", err)
+	}
+	defer tr.Close()
+
+	// Point globalProxy at a closed port (deterministic connection refused).
+	deadProxy := "http://u:s3cret@127.0.0.1:1"
+	if err := tr.SetUpstreamProxy(deadProxy); err != nil {
+		t.Fatal(err)
+	}
+	sb := &mockUpstreamSyncSandbox{}
+	m := &Manager{traffic: tr, globalProxy: deadProxy}
+	eng := NewEngine(m)
+	s := &Server{m: m, engine: eng, sandboxClient: sb}
+	r := newProxyPoolRotator(s)
+	s.proxyRotator = r
+	eng.SetProxyCheck(s.checkProxyIsolationForEngine)
+
+	// 1. Live EnsureProxyAvailable detects failure, locks traffic picker + runner into blocked,
+	// and refuses execution with ErrProxyUnavailable.
+	if err := r.EnsureProxyAvailable(context.Background(), true); !errors.Is(err, ErrProxyUnavailable) {
+		t.Fatalf("EnsureProxyAvailable = %v, want ErrProxyUnavailable", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
+	if u, perr := tr.CheckUpstreamProxy(req); !errors.Is(perr, ErrProxyUnavailable) || u != nil {
+		t.Fatalf("CheckUpstreamProxy after failure = (%v, %v), want ErrProxyUnavailable", u, perr)
+	}
+	if got := sb.last(); got.Mode != sandbox.UpstreamProxyModeBlocked {
+		t.Fatalf("runner upstream config mode = %q, want blocked", got.Mode)
+	}
+
+	// 2. Engine.Run refuses to start task loops when proxyCheck fails.
+	task := &Task{ID: "iso-task-1"}
+	eng.Run(context.Background(), task)
+	if !eng.IsPaused(task.ID) {
+		t.Fatal("expected Engine.Run to pause task when proxy isolation blocks startup")
+	}
+
+	// 3. Recovery with a live mock proxy restores runner mode=proxy and clears error picker.
+	goodProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("203.0.113.99\n"))
+	}))
+	defer goodProxy.Close()
+	oldURL := globalProxyTestURL
+	globalProxyTestURL = "http://egress-check.test/"
+	defer func() { globalProxyTestURL = oldURL }()
+
+	m.mu.Lock()
+	m.globalProxy = goodProxy.URL
+	m.mu.Unlock()
+	_ = tr.SetUpstreamProxy(goodProxy.URL)
+	r.ClearManualProxyCheckIfChanged(goodProxy.URL)
+
+	if err := r.EnsureProxyAvailable(context.Background(), true); err != nil {
+		t.Fatalf("EnsureProxyAvailable(healthy) = %v", err)
+	}
+	if u, perr := tr.CheckUpstreamProxy(req); perr != nil || u == nil || u.String() != goodProxy.URL {
+		t.Fatalf("CheckUpstreamProxy(healthy) = (%v, %v), want %s", u, perr, goodProxy.URL)
+	}
+	if got := sb.last(); got.Mode != sandbox.UpstreamProxyModeProxy || len(got.Proxies) != 1 || got.Proxies[0] != goodProxy.URL {
+		t.Fatalf("runner upstream config = %+v", got)
+	}
+
+	// 4. Clearing proxy transitions back to direct.
+	m.mu.Lock()
+	m.globalProxy = ""
+	m.mu.Unlock()
+	_ = tr.SetUpstreamProxy("")
+	r.ClearManualProxyCheckIfChanged("")
+	r.Sync()
+	if got := sb.last(); got.Mode != sandbox.UpstreamProxyModeDirect {
+		t.Fatalf("runner upstream config after direct = %+v", got)
+	}
+}
+
+func TestCustomWorkspaceDeniesEgressAudit(t *testing.T) {
+	root := t.TempDir()
+	denied := filepath.Join(root, "egress-audit", "upstream-proxy.json")
+	if !workspacePathDenied(root, denied) {
+		t.Fatalf("workspacePathDenied(%q) = false, want true", denied)
+	}
+}
+
+func TestCustomHTTPToolProxyFollowsGlobalIsolation(t *testing.T) {
+	s := &Server{m: &Manager{globalProxy: "http://127.0.0.1:8080"}}
+	// Even when use_recording_proxy=false, global proxy must NOT be bypassed.
+	got := s.chooseHTTPToolProxy(httpExec{URL: "https://example.com/"})
+	if got.err != "" || got.url != "http://127.0.0.1:8080" || got.own != "" {
+		t.Fatalf("chooseHTTPToolProxy(global active) = %+v", got)
+	}
+	// Invalid spec.Proxy must fail closed instead of falling back to direct.
+	bad := s.chooseHTTPToolProxy(httpExec{URL: "https://example.com/", Proxy: "ftp://bad:21"})
+	if bad.err == "" || bad.url != "" {
+		t.Fatalf("chooseHTTPToolProxy(bad proxy) = %+v, want non-empty err", bad)
+	}
+}
+
+// Keep unused json import only if needed, check compile cleanly.
+var _ = json.Marshal
+var _ = time.Second

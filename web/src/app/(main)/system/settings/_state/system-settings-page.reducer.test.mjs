@@ -79,6 +79,8 @@ test("settingsLoaded populates proxy pool entry and rotation config with identit
         proxy_pool_rotate_mode: "per_request",
         proxy_pool_rotate_interval_sec: 180,
         proxy_pool_skip_unhealthy: false,
+        proxy_isolation_status: "unavailable",
+        proxy_isolation_error: "proxy authentication failed",
       },
     },
   ]);
@@ -100,9 +102,13 @@ test("settingsLoaded populates proxy pool entry and rotation config with identit
       proxy_pool_rotate_mode: "per_request",
       proxy_pool_rotate_interval_sec: 180,
       proxy_pool_skip_unhealthy: false,
+      proxy_isolation_status: "unavailable",
+      proxy_isolation_error: "proxy authentication failed",
     },
   });
   assert.equal(again, withPool);
+  assert.equal(withPool.proxyIsolationStatus, "unavailable");
+  assert.equal(withPool.proxyIsolationError, "proxy authentication failed");
 
   const updatedRot = systemSettingsPageReducer(withPool, {
     type: "proxyRotationChanged",

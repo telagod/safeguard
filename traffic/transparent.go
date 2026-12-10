@@ -430,6 +430,10 @@ func (s *transparentServer) recoverOriginalDst(client net.Conn) (net.IP, int, er
 }
 
 func (s *transparentServer) dialTarget(targetAddr string) (net.Conn, error) {
+	if s.t != nil && s.t.UpstreamProxyRequired() {
+		// Fail closed: direct transparent TCP listener cannot chain via upstream proxy; refuse rather than leak host IP.
+		return nil, errors.New("egress blocked: global proxy is configured; direct SOCKS5/transparent dial refused for IP isolation")
+	}
 	baseCtx := context.Background()
 	if s.cfg.BaseContext != nil {
 		if ctx := s.cfg.BaseContext(); ctx != nil {

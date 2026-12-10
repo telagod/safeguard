@@ -30,6 +30,7 @@ import (
 	"github.com/telagod/safeguard/intercept"
 	"github.com/telagod/safeguard/notify"
 	"github.com/telagod/safeguard/sandbox"
+	"github.com/telagod/safeguard/traffic"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -736,6 +737,14 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// the tool's own proxy with a check or a pinned dialer that was skipped
 	// because another read saw the recording or global proxy.
 	toolProxy := s.chooseHTTPToolProxy(spec)
+	if toolProxy.err != "" {
+		return actool.Errorf("proxy isolation blocked http tool: " + toolProxy.err), nil
+	}
+	if toolProxy.own == "" {
+		if err := s.checkProxyIsolationForTool(ctx); err != nil {
+			return actool.Errorf("proxy isolation blocked http tool: " + err.Error()), nil
+		}
+	}
 	// SAFEGUARD_SANDBOX=required: the request leaves from the panel process, not from
 	// the task's worker container and its egress proxy. The task's egress policy,
 	// the one WebFetch enforces, applies here to the URL, to every redirect hop
@@ -823,16 +832,22 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		httpToolTransportHook()
 	}
 	if sbPolicy != nil {
-		// The gate is not read here: in a call with a destination scope the tool's
-		// own proxy is always dialled through the pinned dialer, which reads the
-		// gate at the dial and, with the gate off there, dials the address the
-		// sandbox allowed. A gate switched off now and back on before the
-		// connection cannot leave the proxy dialled without it.
-		var proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)
-		if _, scoped := intercept.TargetScopeFromContext(ctx); scoped && toolProxy.own != "" {
-			proxyDial = intercept.PinnedDialerDirectAt(key)
+		if toolProxy.url != "" && toolProxy.own == "" {
+			if tr != nil {
+				tr.DisableKeepAlives = true
+			}
+		} else {
+			// The gate is not read here: in a call with a destination scope the tool's
+			// own proxy is always dialled through the pinned dialer, which reads the
+			// gate at the dial and, with the gate off there, dials the address the
+			// sandbox allowed. A gate switched off now and back on before the
+			// connection cannot leave the proxy dialled without it.
+			var proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)
+			if _, scoped := intercept.TargetScopeFromContext(ctx); scoped && toolProxy.own != "" {
+				proxyDial = intercept.PinnedDialerDirectAt(key)
+			}
+			tr = sandboxHTTPTransport(tr, policyFn, proxyDial)
 		}
-		tr = sandboxHTTPTransport(tr, policyFn, proxyDial)
 	}
 	if tr != nil {
 		base = tr
@@ -1085,6 +1100,7 @@ type httpToolProxy struct {
 	url    string // the proxy URL, "" when the call is direct
 	caFile string // the recording proxy's CA certificate, when url is that proxy
 	own    string // url when it is the tool's own exec.proxy, else ""
+	err    string // non-empty when configured proxy is invalid/unavailable (fail closed)
 }
 
 // chooseHTTPToolProxy chooses the proxy of an http tool call from its exec
@@ -1094,7 +1110,7 @@ type httpToolProxy struct {
 // through it, "" when the call is direct or goes through the recording or
 // global proxy, endpoints the gate exempts as configured.
 func (s *Server) chooseHTTPToolProxy(spec httpExec) httpToolProxy {
-	if spec.UseRecordingProxy {
+	if spec.UseRecordingProxy && s != nil && s.m != nil {
 		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
 			return httpToolProxy{url: proxyURLString(tr.ProxyAddr()), caFile: tr.CACertPath()}
 		}
@@ -1102,11 +1118,22 @@ func (s *Server) chooseHTTPToolProxy(spec httpExec) httpToolProxy {
 			return httpToolProxy{url: addr}
 		}
 	}
-	proxy := proxyURLString(spec.Proxy)
-	if _, err := url.Parse(proxy); err != nil {
-		return httpToolProxy{} // direct
+	if proxy := proxyURLString(spec.Proxy); proxy != "" {
+		if _, err := traffic.ValidateProxyURL(proxy); err != nil {
+			return httpToolProxy{err: "invalid custom http tool proxy URL"}
+		}
+		return httpToolProxy{url: proxy, own: proxy}
 	}
-	return httpToolProxy{url: proxy, own: proxy}
+	if s != nil && s.m != nil && s.m.IsProxyIsolationActive() {
+		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
+			return httpToolProxy{url: proxyURLString(tr.ProxyAddr()), caFile: tr.CACertPath()}
+		}
+		if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
+			return httpToolProxy{url: addr}
+		}
+		return httpToolProxy{err: ErrProxyUnavailable.Error()}
+	}
+	return httpToolProxy{} // direct
 }
 
 // httpProxyTransport builds a Transport for the call's proxy, or nil (direct).

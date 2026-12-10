@@ -72,6 +72,8 @@ type Engine struct {
 	// sandboxPolicy returns the task's egress policy while the panel runs in
 	// SAFEGUARD_SANDBOX=required mode, nil otherwise. It is set once, before jobs.
 	sandboxPolicy func(context.Context) *sandbox.EgressPolicy
+	proxyFn       func() string
+	proxyGuard    func(context.Context) error
 
 	jobs   chan job
 	cool   sync.Map // dedup/cooldown: "kind:id" -> time.Time (last run)
@@ -95,11 +97,12 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 	}
 	resolv := newResolver(os.Getenv(dnsResolversEnv), os.ReadFile)
 	e := &Engine{
-		as:     as,
-		resolv: resolv,
-		client: buildClient(proxy),
-		jobs:   make(chan job, queueSize),
-		closed: make(chan struct{}),
+		as:      as,
+		resolv:  resolv,
+		client:  buildClient(proxy),
+		proxyFn: proxy,
+		jobs:    make(chan job, queueSize),
+		closed:  make(chan struct{}),
 	}
 	for i := 0; i < workers; i++ {
 		go e.worker()
@@ -451,6 +454,12 @@ func (e *Engine) doDNS(id int64, host string) {
 var reTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
 func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
+	if e.proxyGuard != nil {
+		if err := e.proxyGuard(ctx); err != nil {
+			slog.Warn("[enrich] HTTP probe blocked by proxy isolation", "url", rawURL, "err", err)
+			return
+		}
+	}
 	host := hostOf(rawURL)
 	if host == "" {
 		return
@@ -467,7 +476,11 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 				slog.Warn("[enrich] HTTP probe blocked by sandbox egress policy", "url", rawURL, "err", err)
 				return
 			}
-			client = sandboxClient(policy)
+			if e.proxyFn != nil && strings.TrimSpace(e.proxyFn()) != "" {
+				client = sandboxProxyClient(e.proxyFn)
+			} else {
+				client = sandboxClient(policy)
+			}
 		}
 	}
 	resp, err := client.Do(req)

@@ -30,7 +30,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	gated := scoped && scope.Enabled != nil && scope.Enabled()
 	dialer := intercept.PinnedDialer("WebFetch", scoped)
-	disableDirect := gated
+	disableDirect := gated || ProxyIsolationRequired()
 	checkRedirect := intercept.RedirectCheck("WebFetch")
 	var policyFn func(context.Context) *sandbox.EgressPolicy
 	if SandboxRequired() {
@@ -69,6 +69,9 @@ type governedFetch struct {
 }
 
 func (f governedFetch) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if err := CheckProxyIsolation(ctx); err != nil {
+		return actool.Errorf("Error: proxy isolation blocked WebFetch: " + err.Error()), nil
+	}
 	var in struct {
 		URL string `json:"url"`
 	}

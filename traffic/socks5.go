@@ -375,6 +375,10 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		return
 	}
 	if cmd == socks5CmdUDPAssociate {
+		if s.t != nil && s.t.UpstreamProxyRequired() {
+			_ = writeSOCKS5Reply(client, socks5RepNotAllowed, nil)
+			return
+		}
 		s.handleUDPAssociate(client, atyp, host, port)
 		return
 	}
@@ -645,6 +649,10 @@ func writeSOCKS5Reply(conn net.Conn, rep byte, bindAddr net.Addr) error {
 }
 
 func (s *socks5Server) dialTarget(host string, port int, targetAddr string) (net.Conn, byte) {
+	if s.t != nil && s.t.UpstreamProxyRequired() {
+		// Fail closed: direct SOCKS5 listener cannot chain via upstream proxy; refuse rather than leak host IP.
+		return nil, socks5RepNotAllowed
+	}
 	baseCtx := context.Background()
 	if s.cfg.BaseContext != nil {
 		if ctx := s.cfg.BaseContext(); ctx != nil {

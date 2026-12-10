@@ -74,10 +74,12 @@ func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // DockerBackend implements Backend using Docker Engine's Unix socket REST API.
 type DockerBackend struct {
-	cfg   DockerConfig
-	http  *http.Client
-	mu    sync.Mutex
-	tasks map[string]*taskContainers
+	cfg           DockerConfig
+	http          *http.Client
+	mu            sync.Mutex
+	tasks         map[string]*taskContainers
+	upstreamMu    sync.RWMutex
+	upstreamProxy UpstreamProxyConfig
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -125,10 +127,64 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		},
 	}
 	return &DockerBackend{
-		cfg:   cfg,
-		http:  &http.Client{Transport: tr},
-		tasks: map[string]*taskContainers{},
+		cfg:           cfg,
+		http:          &http.Client{Transport: tr},
+		tasks:         map[string]*taskContainers{},
+		upstreamProxy: loadRunnerUpstreamProxyConfig(cfg.AuditRoot),
 	}
+}
+
+func (b *DockerBackend) currentUpstreamProxy() UpstreamProxyConfig {
+	b.upstreamMu.RLock()
+	defer b.upstreamMu.RUnlock()
+	return b.upstreamProxy
+}
+
+func (b *DockerBackend) syncTaskUpstreamProxyFile(taskID string, cfg UpstreamProxyConfig) error {
+	if strings.TrimSpace(b.cfg.AuditRoot) == "" {
+		return nil
+	}
+	p := filepath.Join(b.localAuditDir(taskID), UpstreamProxyFileName)
+	return writeUpstreamProxyFile(p, cfg, true)
+}
+
+// SetUpstreamProxy validates, persists, and fans out the runner-wide upstream proxy config.
+func (b *DockerBackend) SetUpstreamProxy(_ context.Context, cfg UpstreamProxyConfig) error {
+	if err := ValidateUpstreamProxyConfig(cfg); err != nil {
+		return err
+	}
+	norm := normalizeUpstreamProxyConfig(cfg)
+	if strings.TrimSpace(b.cfg.AuditRoot) != "" {
+		if err := writeUpstreamProxyFile(filepath.Join(b.cfg.AuditRoot, RunnerUpstreamProxyFile), norm, false); err != nil {
+			return err
+		}
+	}
+	b.upstreamMu.Lock()
+	b.upstreamProxy = norm
+	b.upstreamMu.Unlock()
+
+	seen := map[string]bool{}
+	b.mu.Lock()
+	for tid := range b.tasks {
+		seen[tid] = true
+	}
+	b.mu.Unlock()
+	if strings.TrimSpace(b.cfg.AuditRoot) != "" {
+		if entries, err := os.ReadDir(b.cfg.AuditRoot); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() && !strings.HasPrefix(ent.Name(), "_") && !strings.HasPrefix(ent.Name(), ".") {
+					seen[ent.Name()] = true
+				}
+			}
+		}
+	}
+	var errs []error
+	for tid := range seen {
+		if err := b.syncTaskUpstreamProxyFile(tid, norm); err != nil {
+			errs = append(errs, fmt.Errorf("task %s: %w", tid, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (b *DockerBackend) dockerDo(ctx context.Context, method, path string, body any) (*http.Response, error) {
@@ -695,6 +751,10 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 			tc.proxyID = ""
 		}
 		if proxyOK {
+			ucfg := b.currentUpstreamProxy()
+			if err := b.syncTaskUpstreamProxyFile(taskID, ucfg); err != nil && normalizeUpstreamProxyMode(ucfg.Mode) != UpstreamProxyModeDirect {
+				return nil, fmt.Errorf("sync upstream proxy for task %s: %w", taskID, err)
+			}
 			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
 				return nil, err
 			}
@@ -717,6 +777,10 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		log.Printf("[runner] mkdir audit %s: %v", localAudit, err)
 	} else {
 		_ = os.Chown(localAudit, WorkerUID, WorkerGID)
+	}
+	ucfg := b.currentUpstreamProxy()
+	if err := b.syncTaskUpstreamProxyFile(taskID, ucfg); err != nil && normalizeUpstreamProxyMode(ucfg.Mode) != UpstreamProxyModeDirect {
+		return nil, fmt.Errorf("write upstream proxy for task %s: %w", taskID, err)
 	}
 
 	// Ensure per-task internal network (no direct egress) and shared egress-net for the proxy.
@@ -877,6 +941,9 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/safeguard-exec-wrap
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
+	if ucfg := b.currentUpstreamProxy(); normalizeUpstreamProxyMode(ucfg.Mode) == UpstreamProxyModeBlocked {
+		return ExecResponse{}, blockedProxyError(ucfg.Reason)
+	}
 	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
 	if err != nil {
 		return ExecResponse{}, err
