@@ -588,9 +588,17 @@ async fn run_shell_cmd(
         return (format!("create workspace failed: {e}"), true);
     }
 
-    let mut command = crate::process::build_sandboxed_shell_command(
+    let scope = if let Some(rid) = ctx.retest_id {
+        format!("retest-{rid}")
+    } else if let Some(iid) = ctx.owner_node_id {
+        format!("intent-{iid}")
+    } else {
+        format!("worker-{}", ctx.worker_name)
+    };
+    let mut command = crate::process::build_sandboxed_shell_command_scoped(
         cmd,
         &ws_root,
+        Some(&scope),
         Some(&ctx.data_dir),
         ctx.proxy_addr.as_deref(),
         ctx.ca_pem_path.as_deref(),

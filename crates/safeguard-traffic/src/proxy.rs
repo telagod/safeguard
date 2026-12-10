@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
@@ -34,11 +34,100 @@ const MAX_CONCURRENT_CONNS: usize = 256;
 const MAX_FAILED_MITM_HOSTS: usize = 128;
 const FAILED_MITM_TTL: Duration = Duration::from_secs(600);
 const BATCH_WRITE_SIZE: usize = 64;
+const UPSTREAM_PROXY_BREAKER_MS: u64 = 5 * 60 * 1000;
+const UPSTREAM_WARN_INTERVAL_MS: u64 = 30 * 1000;
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn redact_proxy_secrets(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(scheme_pos) = rest.find("://") {
+        let split_at = scheme_pos + 3;
+        out.push_str(&rest[..split_at]);
+        rest = &rest[split_at..];
+        let auth_end = rest
+            .find(|c: char| {
+                c == '/'
+                    || c == '?'
+                    || c == '#'
+                    || c.is_whitespace()
+                    || c == ')'
+                    || c == ']'
+                    || c == '"'
+            })
+            .unwrap_or(rest.len());
+        let authority = &rest[..auth_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            out.push_str("***@");
+            out.push_str(&authority[at_pos + 1..]);
+        } else {
+            out.push_str(authority);
+        }
+        rest = &rest[auth_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+struct UpstreamState {
+    configured: ArcSwap<Client>,
+    direct: Client,
+    has_proxy: AtomicBool,
+    breaker_until_ms: AtomicU64,
+    fallback_count: AtomicU64,
+    last_warn_ms: AtomicU64,
+}
+
+impl UpstreamState {
+    fn new(configured: Client, direct: Client, has_proxy: bool) -> Self {
+        Self {
+            configured: ArcSwap::from_pointee(configured),
+            direct,
+            has_proxy: AtomicBool::new(has_proxy),
+            breaker_until_ms: AtomicU64::new(0),
+            fallback_count: AtomicU64::new(0),
+            last_warn_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn should_use_proxy(&self) -> bool {
+        self.has_proxy.load(Ordering::Acquire)
+            && now_epoch_ms() >= self.breaker_until_ms.load(Ordering::Acquire)
+    }
+
+    fn is_fallback_active(&self) -> bool {
+        self.has_proxy.load(Ordering::Acquire)
+            && now_epoch_ms() < self.breaker_until_ms.load(Ordering::Acquire)
+    }
+
+    fn trip_breaker(&self) -> u64 {
+        let until = now_epoch_ms().saturating_add(UPSTREAM_PROXY_BREAKER_MS);
+        self.breaker_until_ms.store(until, Ordering::Release);
+        self.fallback_count.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn should_log_warn(&self) -> bool {
+        let now = now_epoch_ms();
+        let prev = self.last_warn_ms.load(Ordering::Acquire);
+        if now.saturating_sub(prev) < UPSTREAM_WARN_INTERVAL_MS {
+            return false;
+        }
+        self.last_warn_ms
+            .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
 
 pub struct TrafficProxyHandle {
     pub listen_addr: SocketAddr,
     pub ca_pem_path: PathBuf,
-    upstream: Arc<ArcSwap<Client>>,
+    upstream: Arc<UpstreamState>,
     capture_enabled: Arc<AtomicBool>,
     dropped_captures: Arc<AtomicU64>,
     shutdown_tx: watch::Sender<bool>,
@@ -75,13 +164,23 @@ impl TrafficProxyHandle {
         self.dropped_captures.load(Ordering::Relaxed)
     }
 
+    pub fn upstream_proxy_fallback_active(&self) -> bool {
+        self.upstream.is_fallback_active()
+    }
+
+    pub fn upstream_proxy_fallbacks(&self) -> u64 {
+        self.upstream.fallback_count.load(Ordering::Relaxed)
+    }
+
     pub fn set_upstream_proxy(&self, proxy: Option<&str>) -> Result<(), String> {
         let clean = match proxy {
             Some(raw) => validate_proxy_url(raw)?,
             None => None,
         };
         let client = build_upstream_client(clean.as_deref())?;
-        self.upstream.store(Arc::new(client));
+        self.upstream.configured.store(Arc::new(client));
+        self.upstream.has_proxy.store(clean.is_some(), Ordering::Release);
+        self.upstream.breaker_until_ms.store(0, Ordering::Release);
         Ok(())
     }
 
@@ -120,6 +219,8 @@ pub fn build_upstream_client(global_proxy: Option<&str>) -> Result<Client, Strin
     if let Some(p) = global_proxy.map(str::trim).filter(|s| !s.is_empty()) {
         let proxy = reqwest::Proxy::all(p).map_err(|e| format!("upstream proxy: {e}"))?;
         builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
     }
     builder.build().map_err(|e| format!("upstream client: {e}"))
 }
@@ -281,7 +382,9 @@ pub async fn start_proxy_with_bypass(
         );
     }
 
-    let upstream = Arc::new(ArcSwap::from_pointee(build_upstream_client(None)?));
+    let direct_client = build_upstream_client(None)?;
+    let configured_client = build_upstream_client(None)?;
+    let upstream = Arc::new(UpstreamState::new(configured_client, direct_client, false));
     let capture_enabled = Arc::new(AtomicBool::new(true));
     let dropped_captures = Arc::new(AtomicU64::new(0));
     let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
@@ -393,7 +496,7 @@ async fn serve_connection(
     ca: Arc<CertAuthority>,
     filter: Arc<ProxyFilterState>,
     storage: Arc<Storage>,
-    upstream: Arc<ArcSwap<Client>>,
+    upstream: Arc<UpstreamState>,
     capture_enabled: Arc<AtomicBool>,
     tx: mpsc::Sender<CapturedTraffic>,
     dropped: Arc<AtomicU64>,
@@ -508,7 +611,7 @@ async fn handle_connect(
     ca: Arc<CertAuthority>,
     filter: Arc<ProxyFilterState>,
     storage: Arc<Storage>,
-    upstream: Arc<ArcSwap<Client>>,
+    upstream: Arc<UpstreamState>,
     capture_enabled: Arc<AtomicBool>,
     tx: mpsc::Sender<CapturedTraffic>,
     dropped: Arc<AtomicU64>,
@@ -624,13 +727,43 @@ async fn handle_connect(
     Ok(text_response(StatusCode::OK, Bytes::new()))
 }
 
+fn is_upstream_proxy_error(err: &reqwest::Error) -> bool {
+    let detail = format!("{err:?} {err}").to_ascii_lowercase();
+    detail.contains("407")
+        || detail.contains("proxy authentication")
+        || detail.contains("tunnel")
+        || detail.contains("proxy")
+}
+
+async fn send_upstream_once(
+    client: &Client,
+    req_method: reqwest::Method,
+    full_url: &str,
+    req_headers: &HeaderMap,
+    req_conn_hops: &HashSet<String>,
+    body_bytes: &Bytes,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut rb = client.request(req_method, full_url);
+    for (k, v) in req_headers {
+        let kl = k.as_str().to_ascii_lowercase();
+        if is_hop_header(&kl) || req_conn_hops.contains(&kl) || k == http::header::HOST {
+            continue;
+        }
+        rb = rb.header(k.as_str(), v.as_bytes());
+    }
+    if !body_bytes.is_empty() {
+        rb = rb.body(body_bytes.clone());
+    }
+    rb.send().await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_http(
     req: Request<Incoming>,
     scheme: &str,
     default_authority: Option<String>,
     storage: Arc<Storage>,
-    upstream: Arc<ArcSwap<Client>>,
+    upstream: Arc<UpstreamState>,
     capture_enabled: Arc<AtomicBool>,
     tx: mpsc::Sender<CapturedTraffic>,
     dropped: Arc<AtomicU64>,
@@ -710,27 +843,100 @@ async fn handle_http(
 
     let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
         .unwrap_or(reqwest::Method::GET);
-    let client = upstream.load_full();
-    let mut rb = client.request(req_method, &full_url);
     let req_conn_hops = parse_connection_hop_headers(&req_headers);
-    for (k, v) in &req_headers {
-        let kl = k.as_str().to_ascii_lowercase();
-        if is_hop_header(&kl) || req_conn_hops.contains(&kl) || k == http::header::HOST {
-            continue;
-        }
-        rb = rb.header(k.as_str(), v.as_bytes());
-    }
-    if !body_bytes.is_empty() {
-        rb = rb.body(body_bytes.clone());
-    }
 
-    let mut resp = match rb.send().await {
+    let send_res = if upstream.should_use_proxy() {
+        let proxy_client = upstream.configured.load_full();
+        match send_upstream_once(
+            &proxy_client,
+            req_method.clone(),
+            &full_url,
+            &req_headers,
+            &req_conn_hops,
+            &body_bytes,
+        )
+        .await
+        {
+            Ok(r) if r.status() == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
+                let fallbacks = upstream.trip_breaker();
+                if upstream.should_log_warn() {
+                    warn!(
+                        target_host = %host,
+                        scheme = %scheme,
+                        fallbacks,
+                        breaker_secs = UPSTREAM_PROXY_BREAKER_MS / 1000,
+                        "configured global_proxy returned HTTP 407 Proxy Authentication Required; tripping circuit-breaker and falling back to direct egress"
+                    );
+                }
+                send_upstream_once(
+                    &upstream.direct,
+                    req_method,
+                    &full_url,
+                    &req_headers,
+                    &req_conn_hops,
+                    &body_bytes,
+                )
+                .await
+            }
+            Ok(r) => Ok(r),
+            Err(e) if is_upstream_proxy_error(&e) || e.is_connect() => {
+                let proxy_err_flagged = is_upstream_proxy_error(&e);
+                let redacted = redact_proxy_secrets(&e.to_string());
+                let direct_res = send_upstream_once(
+                    &upstream.direct,
+                    req_method,
+                    &full_url,
+                    &req_headers,
+                    &req_conn_hops,
+                    &body_bytes,
+                )
+                .await;
+                if proxy_err_flagged || direct_res.is_ok() {
+                    let fallbacks = upstream.trip_breaker();
+                    if upstream.should_log_warn() {
+                        warn!(
+                            target_host = %host,
+                            scheme = %scheme,
+                            fallbacks,
+                            breaker_secs = UPSTREAM_PROXY_BREAKER_MS / 1000,
+                            error = %redacted,
+                            "configured global_proxy upstream request failed; tripping circuit-breaker and falling back to direct egress"
+                        );
+                    }
+                }
+                direct_res
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        send_upstream_once(
+            &upstream.direct,
+            req_method,
+            &full_url,
+            &req_headers,
+            &req_conn_hops,
+            &body_bytes,
+        )
+        .await
+    };
+
+    let mut resp = match send_res {
         Ok(r) => r,
         Err(e) => {
-            debug!(error = %e, "proxy upstream request failed");
+            let redacted = redact_proxy_secrets(&e.to_string());
+            if upstream.should_log_warn() {
+                warn!(
+                    target_host = %host,
+                    scheme = %scheme,
+                    error = %redacted,
+                    "proxy upstream request failed"
+                );
+            } else {
+                debug!(target_host = %host, error = %redacted, "proxy upstream request failed");
+            }
             return Ok(text_response(
                 StatusCode::BAD_GATEWAY,
-                "proxy upstream request failed",
+                format!("proxy upstream request failed: {redacted}"),
             ));
         }
     };

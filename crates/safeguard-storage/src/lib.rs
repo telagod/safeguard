@@ -558,6 +558,26 @@ mod tests {
         assert!(!st.token_stats_by_model(Some(t2.id)).unwrap().is_empty());
         assert!(!st.daily_token_stats(7).unwrap().is_empty());
 
+        // Backdate an old LLM call record and verify payload stripping keeps token aggregates intact
+        let old_ts = Storage::now_ts() - 5 * 86400;
+        st.with_writer(|conn| {
+            conn.execute(
+                "UPDATE llm_call_records SET created_at = ?1 WHERE id = ?2",
+                rusqlite::params![old_ts, rec_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let (stripped, deleted) = st
+            .prune_llm_call_records_retention(3 * 86400, 30 * 86400, 100)
+            .unwrap();
+        assert_eq!(stripped, 1);
+        assert_eq!(deleted, 0);
+        let stripped_rec = st.get_llm_call_record(rec_id).unwrap().unwrap();
+        assert_eq!(stripped_rec.req_json, "");
+        assert_eq!(stripped_rec.resp_json, "");
+        assert_eq!(st.task_total_tokens(t2.id).unwrap(), 1500);
+
         // 5. Conversations, Prompts, Custom Tools, Missing Skills
         let conv = st.create_conversation("Sec Review", None, Some(t2.id)).unwrap();
         st.append_conversation_message(conv.id, "user", "Check RCE").unwrap();

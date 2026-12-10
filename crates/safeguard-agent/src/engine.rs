@@ -524,6 +524,7 @@ impl ExplorationEngine {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 eng_cleanup.processes.reap_task(task_id).await;
                 eng_cleanup.processes.remove_task_cgroup(task_id);
+                crate::workspace::cleanup_workspace_tmp(&eng_cleanup.data_dir, task_id);
             });
             self.promote_queued().await;
             info!(task_id, "task timed out cleanly via deadline coordinator");
@@ -806,6 +807,7 @@ impl ExplorationEngine {
         }
         self.processes.reap_task(task_id).await;
         self.processes.remove_task_cgroup(task_id);
+        crate::workspace::cleanup_workspace_tmp(&self.data_dir, task_id);
         self.promote_queued().await;
         Ok(())
     }
@@ -1795,6 +1797,10 @@ impl ExplorationEngine {
                                     tokio::time::sleep(Duration::from_millis(250)).await;
                                     eng_cleanup.processes.reap_task(task_id).await;
                                     eng_cleanup.processes.remove_task_cgroup(task_id);
+                                    crate::workspace::cleanup_workspace_tmp(
+                                        &eng_cleanup.data_dir,
+                                        task_id,
+                                    );
 
                                     let auto_rpt = eng_cleanup
                                         .storage
@@ -2245,14 +2251,31 @@ impl ExplorationEngine {
                         break;
                     }
                     Err(e) if e.transient && attempt < 2 && !*ic_rx.borrow() => {
+                        #[cfg(test)]
+                        const WORKER_RETRY_SECS: [u64; 2] = [0, 0];
+                        #[cfg(not(test))]
+                        const WORKER_RETRY_SECS: [u64; 2] = [5, 15];
+                        let delay_secs = WORKER_RETRY_SECS[attempt as usize];
                         warn!(
                             task_id,
                             intent_id = intent.id,
                             attempt = attempt + 1,
+                            delay_secs,
                             error = %e,
                             "transient worker LLM error, retrying"
                         );
-                        tokio::time::sleep(Duration::from_secs(attempt + 1)).await;
+                        let mut sleep_cancel_rx = ic_rx.clone();
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(delay_secs)) => {}
+                            _ = crate::process::wait_cancelled(&mut sleep_cancel_rx) => {
+                                last_res = Some(Err(e));
+                                break;
+                            }
+                        }
+                        if *ic_rx.borrow() {
+                            last_res = Some(Err(e));
+                            break;
+                        }
                         let (new_tx, new_rx) = mpsc::channel(8);
                         self.intent_steer.insert(intent.id, new_tx);
                         steer_opt = Some(new_rx);
@@ -2268,6 +2291,11 @@ impl ExplorationEngine {
             drop(_intent_guard);
             self.shells.close_for_intent(intent.id).await;
             self.processes.reap_intent(intent.id).await;
+            crate::workspace::cleanup_workspace_scratch_scope(
+                &self.data_dir,
+                task_id,
+                &format!("intent-{}", intent.id),
+            );
 
             let paused_abort = self
                 .storage

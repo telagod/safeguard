@@ -385,6 +385,33 @@ impl Storage {
         })
     }
 
+    pub fn prune_llm_call_records_retention(
+        &self,
+        strip_payload_older_secs: i64,
+        delete_older_secs: i64,
+        keep_full_recent: usize,
+    ) -> Result<(usize, usize)> {
+        let now = Self::now_ts();
+        let strip_cutoff = now.saturating_sub(strip_payload_older_secs.max(3600));
+        let delete_cutoff = now.saturating_sub(delete_older_secs.max(86400));
+        let keep_n = keep_full_recent.clamp(100, 100_000) as i64;
+        self.with_writer(|conn| {
+            let stripped = conn.execute(
+                "UPDATE llm_call_records
+                 SET req_zstd = NULL, resp_zstd = NULL
+                 WHERE (req_zstd IS NOT NULL OR resp_zstd IS NOT NULL)
+                   AND (created_at < ?1
+                        OR id NOT IN (SELECT id FROM llm_call_records ORDER BY id DESC LIMIT ?2))",
+                params![strip_cutoff, keep_n],
+            )?;
+            let deleted = conn.execute(
+                "DELETE FROM llm_call_records WHERE created_at < ?1",
+                params![delete_cutoff],
+            )?;
+            Ok((stripped, deleted))
+        })
+    }
+
     pub fn daily_token_stats(&self, days: usize) -> Result<Vec<DailyTokenStat>> {
         let cap = days.clamp(1, 90) as i64;
         self.with_reader(|conn| {

@@ -493,6 +493,7 @@ async fn run_finding_retest_inner(
         .map(|a| a.name.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "漏洞复测专家".to_string());
+    let data_dir_cleanup = data_dir.clone();
     let ctx = Arc::new(ToolContext {
         storage: storage.clone(),
         guard,
@@ -574,6 +575,11 @@ async fn run_finding_retest_inner(
     ))
     .await;
     shells.close_all().await;
+    crate::workspace::cleanup_workspace_scratch_scope(
+        &data_dir_cleanup,
+        task_id,
+        &format!("retest-{}", retest.id),
+    );
 
     let child_traces = match &res {
         Ok(rep) => rep.tool_traces.clone(),

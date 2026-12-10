@@ -50,7 +50,7 @@ pub fn bwrap_available() -> bool {
 
 /// Build a `sh -c <cmd>` command with scrubbed environment variables and (on Linux with `bwrap`)
 /// read-only host filesystem isolation that hides `data_dir` (`safeguard.db`, `jwt.key`, `ca.key`)
-/// while granting read-write access strictly to `ws_root`.
+/// while granting read-write access strictly to `ws_root` (with disk-backed `/tmp` scratch isolation).
 pub fn build_sandboxed_shell_command(
     shell_cmd: &str,
     ws_root: &Path,
@@ -59,25 +59,51 @@ pub fn build_sandboxed_shell_command(
     ca_pem: Option<&Path>,
     extra_envs: &[(String, String)],
 ) -> Command {
+    build_sandboxed_shell_command_scoped(
+        shell_cmd, ws_root, None, data_dir, proxy_addr, ca_pem, extra_envs,
+    )
+}
+
+pub fn build_sandboxed_shell_command_scoped(
+    shell_cmd: &str,
+    ws_root: &Path,
+    scratch_scope: Option<&str>,
+    data_dir: Option<&Path>,
+    proxy_addr: Option<&str>,
+    ca_pem: Option<&Path>,
+    extra_envs: &[(String, String)],
+) -> Command {
     let ws_canon = std::fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
-    let ws_tmp = ws_canon.join(".tmp");
+    let ws_tmp = if let Some(sc) = scratch_scope.filter(|s| !s.trim().is_empty()) {
+        ws_canon
+            .join(".tmp")
+            .join(crate::workspace::sanitize_scratch_scope(sc))
+    } else {
+        ws_canon.join(".tmp")
+    };
     let _ = std::fs::create_dir_all(&ws_tmp);
 
-    let mut command = if bwrap_available() {
+    let ca_canon = ca_pem.and_then(|ca| std::fs::canonicalize(ca).ok());
+    let dd_canon = data_dir.map(|dd| std::fs::canonicalize(dd).unwrap_or_else(|_| dd.to_path_buf()));
+    let bwrap_on = bwrap_available();
+    let under_system_tmp = ws_canon.starts_with("/tmp")
+        || ca_canon.as_ref().is_some_and(|p| p.starts_with("/tmp"))
+        || dd_canon.as_ref().is_some_and(|p| p.starts_with("/tmp"));
+
+    let mut command = if bwrap_on {
         let mut c = Command::new("bwrap");
         c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
-        c.args(["--tmpfs", "/tmp"]);
+        if under_system_tmp {
+            c.args(["--tmpfs", "/tmp"]);
+        }
         // Hide Safeguard's data directory (DB, jwt.key, ca.key) completely from child processes.
-        if let Some(dd) = data_dir {
-            let dd_canon = std::fs::canonicalize(dd).unwrap_or_else(|_| dd.to_path_buf());
-            c.arg("--tmpfs").arg(&dd_canon);
+        if let Some(ref dd) = dd_canon {
+            c.arg("--tmpfs").arg(dd);
         }
         // Re-bind only the task workspace writable (and CA cert read-only if present inside data_dir).
         c.arg("--bind").arg(&ws_canon).arg(&ws_canon);
-        if let Some(ca) = ca_pem
-            && let Ok(ca_canon) = std::fs::canonicalize(ca)
-        {
-            c.arg("--ro-bind").arg(&ca_canon).arg(&ca_canon);
+        if let Some(ref ca) = ca_canon {
+            c.arg("--ro-bind").arg(ca).arg(ca);
         }
         // Hide user home dotfiles (~/.ssh, ~/.config, ~/.aws, etc.) when HOME != ws_canon.
         if let Ok(home) = std::env::var("HOME")
@@ -85,6 +111,11 @@ pub fn build_sandboxed_shell_command(
             && !ws_canon.starts_with(&home)
         {
             c.arg("--tmpfs").arg(&home);
+        }
+        // Outside /tmp-based tests, bind disk-backed scoped `.tmp` onto `/tmp` so host tmpfs RAM
+        // is never consumed by worker downloads or artifacts.
+        if !under_system_tmp {
+            c.arg("--bind").arg(&ws_tmp).arg("/tmp");
         }
         c.arg("--chdir").arg(&ws_canon);
         c.arg("--die-with-parent");
@@ -100,10 +131,15 @@ pub fn build_sandboxed_shell_command(
     command.env_clear();
     let safe_path = std::env::var("PATH")
         .unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into());
+    let tmpdir_env: &Path = if bwrap_on && !under_system_tmp {
+        Path::new("/tmp")
+    } else {
+        &ws_tmp
+    };
     command
         .env("PATH", safe_path)
         .env("HOME", &ws_canon)
-        .env("TMPDIR", &ws_tmp)
+        .env("TMPDIR", tmpdir_env)
         .env("LANG", "C.UTF-8")
         .env("TERM", "xterm-256color")
         .env("NO_PROXY", "")
@@ -145,26 +181,26 @@ pub struct ExecLimits {
 impl ExecLimits {
     pub fn for_command() -> Self {
         let host_ram = host_mem_total_bytes();
-        let mem = (host_ram / 4).clamp(256 * MIB, GIB);
+        let mem = (host_ram / 4).clamp(256 * MIB, 1536 * MIB);
         Self {
-            pids_max: 64,
+            pids_max: 96,
             memory_max_bytes: mem,
-            swap_max_bytes: 0,
+            swap_max_bytes: 512 * MIB,
             cpu_quota_pct: 200,
         }
     }
 
     pub fn for_task() -> Self {
         let host_ram = host_mem_total_bytes();
-        let mem = (host_ram.saturating_mul(40) / 100).clamp(512 * MIB, 2 * GIB);
+        let mem = (host_ram.saturating_mul(55) / 100).clamp(768 * MIB, 4 * GIB);
         let cpus = std::thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(2);
         let quota = cpus.saturating_sub(1).saturating_mul(100).clamp(200, 400);
         Self {
-            pids_max: 256,
+            pids_max: 512,
             memory_max_bytes: mem,
-            swap_max_bytes: 0,
+            swap_max_bytes: GIB,
             cpu_quota_pct: quota,
         }
     }
@@ -175,7 +211,7 @@ impl ExecLimits {
         Self {
             pids_max: 32,
             memory_max_bytes: mem,
-            swap_max_bytes: 0,
+            swap_max_bytes: 256 * MIB,
             cpu_quota_pct: 100,
         }
     }
@@ -471,10 +507,14 @@ impl ProcessSupervisor {
         if let Some(ref cg) = cgroup {
             info!(
                 cgroup_root = %cg.exec_root.display(),
+                bwrap_active = bwrap_available(),
                 "process sandbox initialized with Linux cgroup v2 atomic isolation"
             );
         } else {
-            info!("process sandbox initialized in PGID + /proc environ fallback mode");
+            info!(
+                bwrap_active = bwrap_available(),
+                "process sandbox initialized in PGID + /proc environ fallback mode"
+            );
         }
         Self {
             instance_id,

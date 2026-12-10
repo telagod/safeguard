@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,8 +8,8 @@ use safeguard_agent::evolution::{
     analyze_and_propose_report, repair_corrupted_custom_scripts, run_evolution_hygiene,
 };
 use safeguard_agent::plain_report::{generate_plain_report, is_negative_conclusion_finding};
-use safeguard_agent::retester::run_finding_retest;
-use safeguard_core::exploration::{FindingLiveness, FindingStage, Severity, ValueTier};
+use safeguard_agent::retester::run_finding_retest_with_context;
+use safeguard_core::exploration::{FindingLiveness, FindingStage, Severity, TaskStatus, ValueTier};
 use safeguard_storage::Storage;
 use safeguard_storage::funnel::FindingVerificationUpdate;
 use safeguard_verifier::{
@@ -280,6 +280,8 @@ pub struct SweepOptions {
     pub min_deep_severity: String,
     #[serde(default = "default_skip_retested_hours")]
     pub skip_recently_retested_hours: Option<u64>,
+    #[serde(default)]
+    pub skip_paused_tasks: bool,
     #[serde(default = "default_true")]
     pub refresh_reports: bool,
     #[serde(default)]
@@ -324,6 +326,7 @@ impl Default for SweepOptions {
             deep_concurrency: default_deep_concurrency(),
             min_deep_severity: default_min_deep_severity(),
             skip_recently_retested_hours: default_skip_retested_hours(),
+            skip_paused_tasks: false,
             refresh_reports: true,
             stale_hours: None,
             max_findings: default_max_findings(),
@@ -366,6 +369,7 @@ pub struct SweepStatus {
 pub struct FunnelSweeper {
     running: AtomicBool,
     cancel: AtomicBool,
+    cancel_tx: Mutex<tokio::sync::watch::Sender<bool>>,
     status: Mutex<SweepStatus>,
 }
 
@@ -377,9 +381,11 @@ impl Default for FunnelSweeper {
 
 impl FunnelSweeper {
     pub fn new() -> Self {
+        let (cancel_tx, _) = tokio::sync::watch::channel(false);
         Self {
             running: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
+            cancel_tx: Mutex::new(cancel_tx),
             status: Mutex::new(SweepStatus {
                 phase: "idle".into(),
                 ..Default::default()
@@ -401,10 +407,27 @@ impl FunnelSweeper {
     pub fn request_stop(&self) -> bool {
         if self.running.load(Ordering::SeqCst) {
             self.cancel.store(true, Ordering::SeqCst);
+            if let Ok(tx) = self.cancel_tx.lock() {
+                let _ = tx.send(true);
+            }
             true
         } else {
             false
         }
+    }
+
+    fn reset_cancel_watch(&self) {
+        let (tx, _) = tokio::sync::watch::channel(false);
+        if let Ok(mut guard) = self.cancel_tx.lock() {
+            *guard = tx;
+        }
+    }
+
+    fn subscribe_cancel_watch(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.cancel_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .subscribe()
     }
 
     fn update<F: FnOnce(&mut SweepStatus)>(&self, f: F) {
@@ -423,6 +446,7 @@ impl FunnelSweeper {
             return (false, self.snapshot());
         }
         self.cancel.store(false, Ordering::SeqCst);
+        self.reset_cancel_watch();
         let now = Storage::now_ts();
         self.update(|s| {
             *s = SweepStatus {
@@ -451,6 +475,7 @@ impl FunnelSweeper {
             return self.snapshot();
         }
         self.cancel.store(false, Ordering::SeqCst);
+        self.reset_cancel_watch();
         let now = Storage::now_ts();
         self.update(|s| {
             *s = SweepStatus {
@@ -465,6 +490,20 @@ impl FunnelSweeper {
     }
 
     async fn run_sweep_inner(&self, state: AppState, opts: SweepOptions) {
+        let cancel_rx = self.subscribe_cancel_watch();
+        let inactive_task_ids: HashSet<i64> = if opts.skip_paused_tasks {
+            state
+                .storage
+                .list_tasks()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|t| matches!(t.status, TaskStatus::Paused | TaskStatus::Stopped))
+                .map(|t| t.id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+
         state.logs.push(
             "info",
             "safeguard::sweeper",
@@ -626,7 +665,7 @@ impl FunnelSweeper {
             let mut results_stream = stream::iter(finding_ids.into_iter().map(|(fid, sev)| {
                 let v = verifier.clone();
                 async move {
-                    let res = v.verify_finding_now(fid, None).await;
+                    let res = v.verify_finding_with_opts(fid, None, false).await;
                     (fid, sev, res)
                 }
             }))
@@ -689,7 +728,11 @@ impl FunnelSweeper {
                         });
 
                         let sev_rank = severity_rank(sev);
+                        let task_inactive = updated
+                            .task_id
+                            .is_some_and(|tid| inactive_task_ids.contains(&tid));
                         if !marked_internal_unreachable
+                            && !task_inactive
                             && updated.stage == FindingStage::NeedsReview.as_str()
                             && outcome.liveness != FindingLiveness::Unreachable
                             && sev_rank <= min_sev_rank
@@ -768,11 +811,13 @@ impl FunnelSweeper {
                     let ca = ca_pem_path.clone();
                     let sd = state.cfg.skill_dir.clone();
                     let dd = state.cfg.data_dir.clone();
+                    let ev = Some(state.events.clone());
+                    let c_rx = cancel_rx.clone();
                     async move {
                         let Ok(Some(f)) = st.get_finding(fid) else {
                             return None;
                         };
-                        let rt = run_finding_retest(
+                        let rt = run_finding_retest_with_context(
                             st.clone(),
                             gd,
                             pr,
@@ -784,6 +829,10 @@ impl FunnelSweeper {
                             ca,
                             sd,
                             dd,
+                            ev,
+                            None,
+                            None,
+                            Some(c_rx),
                         )
                         .await
                         .ok()?;

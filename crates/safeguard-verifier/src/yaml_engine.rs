@@ -34,15 +34,86 @@ fn default_domain() -> String {
     "general".into()
 }
 
+fn deserialize_string_or_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct StringOrVecVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for StringOrVecVisitor {
+        type Value = Vec<String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of strings or a delimiter-separated string")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                return Ok(Vec::new());
+            }
+            let split_items = |sep: char| -> Vec<String> {
+                trimmed
+                    .split(sep)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            if trimmed.contains('|') {
+                Ok(split_items('|'))
+            } else if trimmed.contains(',') {
+                Ok(split_items(','))
+            } else {
+                Ok(vec![trimmed.to_string()])
+            }
+        }
+
+        fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            self.visit_str(&v)
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut out = Vec::new();
+            while let Some(elem) = seq.next_element::<String>()? {
+                let t = elem.trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_any(StringOrVecVisitor)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct YamlMatcher {
     #[serde(default)]
     pub secret_regex: Option<String>,
     #[serde(default)]
     pub target_regex: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     pub vuln_types: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     pub keywords: Vec<String>,
     #[serde(default)]
     pub requires_secret: bool,
@@ -1025,5 +1096,49 @@ mod tests {
             detect_captcha_or_waf_challenge(200, "awswaf-captcha", &HashMap::new()),
             None
         );
+    }
+
+    #[test]
+    fn yaml_matcher_accepts_both_string_and_sequence_for_keywords_and_vuln_types() {
+        let yaml_str = r#"
+id: test_pipe_keywords
+name: Pipe Keywords Test
+domain: general
+match:
+  vuln_types: "info_leak, misconfig"
+  keywords: "admin|actuator|swagger"
+steps:
+  - id: probe
+    method: GET
+    url: "{{base_url}}/health"
+classify:
+  - when: "probe.status == 200"
+    liveness: live
+"#;
+        let spec = parse_and_validate_yaml_verifier(yaml_str).expect("string matcher parses");
+        assert_eq!(spec.matcher.vuln_types, vec!["info_leak", "misconfig"]);
+        assert_eq!(
+            spec.matcher.keywords,
+            vec!["admin", "actuator", "swagger"]
+        );
+
+        let yaml_seq = r#"
+id: test_seq_keywords
+name: Seq Keywords Test
+domain: general
+match:
+  vuln_types: ["rce"]
+  keywords: ["alpha", "beta"]
+steps:
+  - id: probe
+    method: GET
+    url: "{{base_url}}/health"
+classify:
+  - when: "probe.status == 200"
+    liveness: live
+"#;
+        let spec2 = parse_and_validate_yaml_verifier(yaml_seq).expect("seq matcher parses");
+        assert_eq!(spec2.matcher.vuln_types, vec!["rce"]);
+        assert_eq!(spec2.matcher.keywords, vec!["alpha", "beta"]);
     }
 }

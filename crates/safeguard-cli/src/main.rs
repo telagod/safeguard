@@ -1329,6 +1329,7 @@ async fn handle_funnel(cfg: AppConfig, action: FunnelCmd) -> Result<()> {
                 deep_concurrency: concurrency,
                 min_deep_severity: min_severity,
                 skip_recently_retested_hours: skip_retested_hours,
+                skip_paused_tasks: false,
                 refresh_reports: !no_refresh_reports,
                 stale_hours,
                 max_findings,

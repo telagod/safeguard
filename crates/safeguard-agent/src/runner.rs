@@ -445,20 +445,71 @@ pub async fn run_agent_loop_with_messages(
             )
             .to_string()
         };
-        let mut llm_c_rx = cancel_rx.clone();
-        let llm_res = tokio::select! {
-            res = provider.complete_traced(&req) => res,
-            _ = wait_cancelled(&mut llm_c_rx) => {
-                return Ok(RunReport {
-                    final_text,
-                    usage: total_usage,
-                    counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
-                    aborted: true,
-                    tool_traces,
-                    messages,
-                });
+        #[cfg(test)]
+        const TURN_LLM_RETRY_DELAYS_MS: [u64; 2] = [10, 25];
+        #[cfg(not(test))]
+        const TURN_LLM_RETRY_DELAYS_MS: [u64; 4] = [1500, 4000, 10_000, 20_000];
+
+        let mut llm_res = Err(LlmError::transport("unreachable"));
+        for (retry_idx, delay_opt) in TURN_LLM_RETRY_DELAYS_MS
+            .iter()
+            .copied()
+            .map(Some)
+            .chain(std::iter::once(None))
+            .enumerate()
+        {
+            let mut llm_c_rx = cancel_rx.clone();
+            let attempt_res = tokio::select! {
+                res = provider.complete_traced(&req) => res,
+                _ = wait_cancelled(&mut llm_c_rx) => {
+                    return Ok(RunReport {
+                        final_text,
+                        usage: total_usage,
+                        counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
+                        aborted: true,
+                        tool_traces,
+                        messages,
+                    });
+                }
+            };
+            match attempt_res {
+                Ok(ok) => {
+                    llm_res = Ok(ok);
+                    break;
+                }
+                Err(e) if e.transient && delay_opt.is_some() => {
+                    let delay_ms = delay_opt.unwrap_or(0);
+                    tracing::warn!(
+                        session_id = %opts.session_id,
+                        turn = turn + 1,
+                        attempt = retry_idx + 1,
+                        status = ?e.status,
+                        delay_ms,
+                        error = %e,
+                        "transient LLM error in agent turn; backing off and retrying in-place"
+                    );
+                    let mut wait_c_rx = cancel_rx.clone();
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                        _ = wait_cancelled(&mut wait_c_rx) => {
+                            return Ok(RunReport {
+                                final_text,
+                                usage: total_usage,
+                                counters: ctx.counters.lock().map(|g| g.clone()).unwrap_or_default(),
+                                aborted: true,
+                                tool_traces,
+                                messages,
+                            });
+                        }
+                    }
+                    llm_res = Err(e);
+                }
+                Err(e) => {
+                    llm_res = Err(e);
+                    break;
+                }
             }
-        };
+        }
         let (resp, llm_lat_ms) = match llm_res {
             Ok((r, meta)) => {
                 let lat = call_t0.elapsed().as_millis() as i64;
@@ -2987,5 +3038,64 @@ mod tests {
         assert_eq!(rep2.final_text, "无权限，实测 403。");
         drop(storage2);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[tokio::test]
+    async fn in_turn_transient_llm_error_retries_without_losing_messages() {
+        struct Transient502Mock {
+            calls: Arc<Mutex<usize>>,
+        }
+        impl LlmProvider for Transient502Mock {
+            fn complete<'a>(
+                &'a self,
+                _req: &'a LlmRequest,
+            ) -> BoxFuture<'a, Result<LlmResponse, LlmError>> {
+                Box::pin(async move {
+                    let mut c = self.calls.lock().unwrap();
+                    *c += 1;
+                    if *c <= 2 {
+                        return Err(LlmError::http(502, "bad gateway"));
+                    }
+                    Ok(LlmResponse {
+                        message: Message::assistant_text("recovered_after_502"),
+                        usage: Usage {
+                            input_tokens: 10,
+                            output_tokens: 5,
+                            cache_read_tokens: 0,
+                        },
+                        stop_reason: "stop".into(),
+                    })
+                })
+            }
+        }
+
+        let (dir, storage, ctx, c_rx) = make_runner_test_ctx("in_turn_502_retry", None);
+        let calls = Arc::new(Mutex::new(0));
+        let prov: DynProvider = Arc::new(Transient502Mock {
+            calls: calls.clone(),
+        });
+
+        let rep = run_agent_loop(
+            prov,
+            "sys".into(),
+            "hello".into(),
+            vec![],
+            ctx,
+            RunOptions {
+                max_turns: 2,
+                timeout: Duration::from_secs(10),
+                session_id: "sess-502".into(),
+                ..Default::default()
+            },
+            None,
+            c_rx,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*calls.lock().unwrap(), 3);
+        assert_eq!(rep.final_text, "recovered_after_502");
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

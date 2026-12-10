@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use reqwest::Client;
 use safeguard_core::exploration::{
-    Finding, FindingLiveness, FindingStage, ServerEvent, ValueTier,
+    Finding, FindingLiveness, FindingStage, ServerEvent, TaskStatus, ValueTier,
 };
 use safeguard_storage::Storage;
 use safeguard_storage::exploration::NewActivity;
@@ -82,8 +82,13 @@ impl VerificationDispatcher {
             .redirect(reqwest::redirect::Policy::limited(3))
             .danger_accept_invalid_certs(true)
             .user_agent("Safeguard-Verifier/2.0");
-        if let Some(p) = proxy_url.filter(|s| !s.trim().is_empty()) {
-            if let Ok(proxy) = reqwest::Proxy::all(p.trim()) {
+        if let Some(p) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+            let normalized = if p.contains("://") {
+                p.to_string()
+            } else {
+                format!("http://{p}")
+            };
+            if let Ok(proxy) = reqwest::Proxy::all(&normalized) {
                 builder = builder.proxy(proxy);
             }
         } else {
@@ -287,6 +292,16 @@ impl VerificationDispatcher {
         finding_id: i64,
         force_verifier_id: Option<&str>,
     ) -> Result<(Finding, VerificationOutcome), String> {
+        self.verify_finding_with_opts(finding_id, force_verifier_id, true)
+            .await
+    }
+
+    pub async fn verify_finding_with_opts(
+        &self,
+        finding_id: i64,
+        force_verifier_id: Option<&str>,
+        allow_deep_handoff: bool,
+    ) -> Result<(Finding, VerificationOutcome), String> {
         let finding = self
             .storage
             .get_finding(finding_id)
@@ -391,7 +406,7 @@ impl VerificationDispatcher {
             self.emit_finding_verified(&updated, &outcome);
 
             // If Stage 2 was inconclusive (unverified), hand off to Stage 3 Deep Retester
-            if stage == FindingStage::NeedsReview {
+            if allow_deep_handoff && stage == FindingStage::NeedsReview {
                 self.handoff_deep_retest(
                     finding_id,
                     ctx.task_id,
@@ -433,12 +448,14 @@ impl VerificationDispatcher {
 
         self.emit_finding_verified(&updated, &outcome);
 
-        self.handoff_deep_retest(
-            finding_id,
-            ctx.task_id,
-            &ctx.domain,
-            "No deterministic Stage 2 verifier matched; requires Stage 3 specialist",
-        );
+        if allow_deep_handoff {
+            self.handoff_deep_retest(
+                finding_id,
+                ctx.task_id,
+                &ctx.domain,
+                "No deterministic Stage 2 verifier matched; requires Stage 3 specialist",
+            );
+        }
 
         Ok((updated, outcome))
     }
@@ -556,6 +573,12 @@ impl VerificationDispatcher {
     }
 
     fn handoff_deep_retest(&self, finding_id: i64, task_id: Option<i64>, domain: &str, reason: &str) {
+        if let Some(tid) = task_id
+            && let Ok(Some(t)) = self.storage.get_task(tid)
+            && t.status != TaskStatus::Running
+        {
+            return;
+        }
         if let Some(ref dtx) = self.deep_tx {
             let _ = dtx.try_send(DeepRetestRequest {
                 finding_id,

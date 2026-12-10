@@ -22,7 +22,9 @@ pub use yaml_engine::{
 mod tests {
     use super::*;
     use safeguard_core::asset::{AssetInput, AssetKind};
-    use safeguard_core::exploration::{FindingLiveness, FindingStage, Severity, ValueTier};
+    use safeguard_core::exploration::{
+        FindingLiveness, FindingStage, Severity, TaskStatus, ValueTier,
+    };
     use safeguard_storage::Storage;
     use safeguard_storage::assets::BatchUpsertOptions;
     use safeguard_storage::funnel::NewCandidateFinding;
@@ -218,6 +220,81 @@ mod tests {
         assert_eq!(out4.verifier_id, "gate1:placeholder_secret");
         assert_eq!(v4.stage, "archived_dead");
         assert_eq!(v4.status, "false_positive");
+
+        drop(dispatcher);
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn verify_finding_with_opts_and_paused_task_skip_deep_handoff() {
+        let dir = temp_dir("deep_handoff_gate");
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+        let (deep_tx, mut deep_rx) = tokio::sync::mpsc::channel(8);
+        let dispatcher =
+            VerificationDispatcher::spawn_with_opts(Arc::clone(&st), None, Some(deep_tx), true);
+
+        let t_running = st.create_task("RunningTask", "g", "", 1, &[]).unwrap();
+        st.update_task_status(t_running.id, TaskStatus::Running).unwrap();
+        let t_paused = st.create_task("PausedTask", "g", "", 1, &[]).unwrap();
+        st.update_task_status(t_paused.id, TaskStatus::Paused).unwrap();
+
+        let (f_run, _) = st
+            .create_candidate_finding(&NewCandidateFinding {
+                task_id: Some(t_running.id),
+                node_id: None,
+                asset_id: None,
+                title: "Custom Unknown Vuln on 93.184.216.34:59999".into(),
+                severity: Severity::High,
+                vuln_type: "custom_unknown_xyz".into(),
+                summary: "Unmatched service on 93.184.216.34:59999".into(),
+                evidence: serde_json::json!({"host": "93.184.216.34", "port": 59999}),
+                domain: "general".into(),
+                stage: FindingStage::Candidate,
+                liveness: FindingLiveness::Unverified,
+                value_tier: ValueTier::P2,
+                lineage: serde_json::json!({}),
+            })
+            .unwrap();
+        let (f_paused, _) = st
+            .create_candidate_finding(&NewCandidateFinding {
+                task_id: Some(t_paused.id),
+                node_id: None,
+                asset_id: None,
+                title: "Paused Unknown Vuln on 93.184.216.34:59998".into(),
+                severity: Severity::High,
+                vuln_type: "custom_unknown_xyz".into(),
+                summary: "Paused service on 93.184.216.34:59998".into(),
+                evidence: serde_json::json!({"host": "93.184.216.34", "port": 59998}),
+                domain: "general".into(),
+                stage: FindingStage::Candidate,
+                liveness: FindingLiveness::Unverified,
+                value_tier: ValueTier::P2,
+                lineage: serde_json::json!({}),
+            })
+            .unwrap();
+
+        // 1. Disabling allow_deep_handoff prevents handoff even on a Running task.
+        dispatcher
+            .verify_finding_with_opts(f_run.id, None, false)
+            .await
+            .unwrap();
+        assert!(deep_rx.try_recv().is_err());
+
+        // 2. Enabling allow_deep_handoff on a Paused task still skips deep handoff.
+        dispatcher
+            .verify_finding_with_opts(f_paused.id, None, true)
+            .await
+            .unwrap();
+        assert!(deep_rx.try_recv().is_err());
+
+        // 3. Enabling allow_deep_handoff on a Running task enqueues deep handoff.
+        dispatcher
+            .verify_finding_with_opts(f_run.id, None, true)
+            .await
+            .unwrap();
+        let req = deep_rx.try_recv().unwrap();
+        assert_eq!(req.finding_id, f_run.id);
 
         drop(dispatcher);
         drop(st);

@@ -210,9 +210,11 @@ impl ShellManager {
         std::fs::create_dir_all(work_dir)
             .map_err(|e| format!("create shell work_dir: {e}"))?;
 
-        let mut cmd = crate::process::build_sandboxed_shell_command(
+        let scope = intent_id.map(|id| format!("intent-{id}"));
+        let mut cmd = crate::process::build_sandboxed_shell_command_scoped(
             command,
             work_dir,
+            scope.as_deref(),
             data_dir,
             proxy_addr,
             ca_pem,

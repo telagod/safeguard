@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
@@ -12,6 +13,95 @@ pub struct WorkspaceEntry {
     pub name: String,
     pub is_dir: bool,
     pub size: u64,
+}
+
+pub fn sanitize_scratch_scope(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        "shared".to_string()
+    } else {
+        clean
+    }
+}
+
+pub fn cleanup_workspace_scratch_scope(data_dir: &Path, task_id: i64, scope: &str) {
+    let dir = task_workspace_root(data_dir, task_id)
+        .join(".tmp")
+        .join(sanitize_scratch_scope(scope));
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+pub fn cleanup_workspace_tmp(data_dir: &Path, task_id: i64) {
+    let dir = task_workspace_root(data_dir, task_id).join(".tmp");
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn path_has_recent_activity(path: &Path, cutoff: SystemTime, depth: u8) -> bool {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if let Ok(mtime) = meta.modified()
+            && mtime >= cutoff
+        {
+            return true;
+        }
+        if meta.is_dir() && depth < 3
+            && let Ok(rd) = std::fs::read_dir(path)
+        {
+            for entry in rd.flatten() {
+                if path_has_recent_activity(&entry.path(), cutoff, depth + 1) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn prune_stale_workspace_tmp(data_dir: &Path, max_age: Duration) -> usize {
+    let Some(cutoff) = SystemTime::now().checked_sub(max_age) else {
+        return 0;
+    };
+    let workspaces_dir = data_dir.join("workspaces");
+    let Ok(ws_entries) = std::fs::read_dir(&workspaces_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for ws_entry in ws_entries.flatten() {
+        let tmp_dir = ws_entry.path().join(".tmp");
+        if !tmp_dir.is_dir() {
+            continue;
+        }
+        let Ok(tmp_entries) = std::fs::read_dir(&tmp_dir) else {
+            continue;
+        };
+        for child in tmp_entries.flatten() {
+            let p = child.path();
+            if !path_has_recent_activity(&p, cutoff, 0) {
+                let ok = if p.is_dir() {
+                    std::fs::remove_dir_all(&p).is_ok()
+                } else {
+                    std::fs::remove_file(&p).is_ok()
+                };
+                if ok {
+                    removed += 1;
+                }
+            }
+        }
+        if std::fs::read_dir(&tmp_dir)
+            .ok()
+            .is_some_and(|mut it| it.next().is_none())
+        {
+            let _ = std::fs::remove_dir(&tmp_dir);
+        }
+    }
+    removed
 }
 
 pub fn task_workspace_root(data_dir: &Path, task_id: i64) -> PathBuf {
@@ -207,6 +297,43 @@ mod tests {
             read_file(&ws, "/etc/passwd", 0, 64).unwrap_err(),
             "path traversal outside task workspace is forbidden"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scratch_scope_cleanup_and_stale_tmp_prune_work() {
+        assert_eq!(sanitize_scratch_scope("../intent-42/../../x"), "intent-42x");
+        assert_eq!(sanitize_scratch_scope("///"), "shared");
+
+        let dir = std::env::temp_dir().join(format!(
+            "sg_ws_prune_{}",
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let scope_dir = task_workspace_root(&dir, 7)
+            .join(".tmp")
+            .join(sanitize_scratch_scope("intent-9"));
+        std::fs::create_dir_all(&scope_dir).unwrap();
+        std::fs::write(scope_dir.join("probe.bin"), b"payload").unwrap();
+        assert!(scope_dir.exists());
+
+        cleanup_workspace_scratch_scope(&dir, 7, "intent-9");
+        assert!(!scope_dir.exists());
+
+        std::fs::create_dir_all(task_workspace_root(&dir, 8).join(".tmp/old_scope")).unwrap();
+        std::fs::write(
+            task_workspace_root(&dir, 8).join(".tmp/old_scope/f.txt"),
+            b"old",
+        )
+        .unwrap();
+        // Fresh files are NOT removed when max_age = 1h
+        assert_eq!(prune_stale_workspace_tmp(&dir, Duration::from_secs(3600)), 0);
+        // Zero max_age prunes existing scratch entries cleanly
+        assert!(prune_stale_workspace_tmp(&dir, Duration::ZERO) >= 1);
+        cleanup_workspace_tmp(&dir, 7);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

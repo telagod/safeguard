@@ -188,4 +188,71 @@ mod tests {
         h.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn upstream_proxy_407_trips_breaker_and_falls_back_to_direct() {
+        use axum::routing::get;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = temp_dir("upstream_407");
+        let st = Arc::new(Storage::open(&dir, 8, 8).unwrap());
+
+        let target_app = Router::new().route("/ok", get(|| async { "direct_fallback_ok" }));
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(target_listener, target_app).await;
+        });
+
+        let mock_proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_proxy_addr = mock_proxy_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = mock_proxy_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 512];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Restricted\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let handle = start_proxy("127.0.0.1:0", dir.join("ca"), st.clone())
+            .await
+            .unwrap();
+        let dirty_proxy = format!("http://baduser:secretpass@{mock_proxy_addr}");
+        handle.set_upstream_proxy(Some(&dirty_proxy)).unwrap();
+
+        let redacted = proxy::redact_proxy_secrets(&format!("upstream error via {dirty_proxy}/path"));
+        assert!(!redacted.contains("secretpass"));
+        assert!(!redacted.contains("baduser"));
+        assert!(redacted.contains("***@"));
+
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::http(format!("http://{}", handle.listen_addr)).unwrap())
+            .build()
+            .unwrap();
+        let resp = client
+            .get(format!("http://{target_addr}/ok"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(resp.text().await.unwrap(), "direct_fallback_ok");
+        assert!(handle.upstream_proxy_fallback_active());
+        assert!(handle.upstream_proxy_fallbacks() >= 1);
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let rows = st.list_traffic(&TrafficFilter::default()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, 200);
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

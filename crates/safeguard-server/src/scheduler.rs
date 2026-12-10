@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dashmap::DashMap;
@@ -170,10 +171,14 @@ pub async fn run_scheduled_job_now(
 
 pub fn spawn_scheduler(state: AppState) -> (watch::Sender<bool>, JoinHandle<()>) {
     let (tx, mut rx) = watch::channel(false);
+    let maint_running = Arc::new(AtomicBool::new(false));
     let handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
+        let mut ticks = 0u64;
         let mut auto_sweep_checked_boot = false;
         let mut last_periodic_sweep_ts: i64 = 0;
+        let mut storage_maint_boot_done = false;
+        let mut last_storage_maint_ts: i64 = 0;
         // Skip immediate initial tick so server boot finishes cleanly first
         interval.tick().await;
         loop {
@@ -184,10 +189,59 @@ pub fn spawn_scheduler(state: AppState) -> (watch::Sender<bool>, JoinHandle<()>)
                     }
                 }
                 _ = interval.tick() => {
+                    ticks += 1;
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map(|d| d.as_secs() as i64)
                         .unwrap_or(0);
+
+                    if ticks >= 2
+                        && (!storage_maint_boot_done || now - last_storage_maint_ts >= 6 * 3600)
+                        && maint_running
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                    {
+                        storage_maint_boot_done = true;
+                        last_storage_maint_ts = now;
+                        let st_maint = state.storage.clone();
+                        let dd_maint = state.cfg.data_dir.clone();
+                        let guard_flag = maint_running.clone();
+                        tokio::spawn(async move {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let (stripped, deleted) = st_maint
+                                    .prune_llm_call_records_retention(3 * 86400, 30 * 86400, 2000)
+                                    .unwrap_or((0, 0));
+                                let traffic_pruned =
+                                    st_maint.prune_traffic_to_quota(None).unwrap_or(0);
+                                let tmp_pruned = safeguard_agent::workspace::prune_stale_workspace_tmp(
+                                    &dd_maint,
+                                    Duration::from_secs(2 * 3600),
+                                );
+                                let mut term_tmp_cleaned = 0usize;
+                                for t in st_maint.list_tasks().unwrap_or_default() {
+                                    if t.status.is_terminal() {
+                                        safeguard_agent::workspace::cleanup_workspace_tmp(
+                                            &dd_maint,
+                                            t.id,
+                                        );
+                                        term_tmp_cleaned += 1;
+                                    }
+                                }
+                                if stripped + deleted + traffic_pruned + tmp_pruned > 0 {
+                                    info!(
+                                        llm_stripped = stripped,
+                                        llm_deleted = deleted,
+                                        traffic_pruned,
+                                        tmp_pruned,
+                                        term_tmp_cleaned,
+                                        "periodic storage & workspace lifecycle cleanup finished"
+                                    );
+                                }
+                            })
+                            .await;
+                            guard_flag.store(false, Ordering::SeqCst);
+                        });
+                    }
 
                     // Automatic self-healing legacy & stale verification sweep:
                     // 1) Once on boot (30s after start) if unverified legacy findings exist
@@ -204,14 +258,23 @@ pub fn spawn_scheduler(state: AppState) -> (watch::Sender<bool>, JoinHandle<()>)
                         } else if !auto_sweep_checked_boot {
                             auto_sweep_checked_boot = true;
                             if let Ok(stats) = state.storage.funnel_stats(None)
-                                && (stats.candidate > 0 || stats.unverified > 0)
+                                && stats.candidate > 0
                             {
                                 info!(
                                     unverified = stats.unverified,
                                     candidates = stats.candidate,
                                     "auto-triggering startup legacy verification sweep"
                                 );
-                                let _ = state.sweeper.spawn_sweep(state.clone(), SweepOptions::default());
+                                let _ = state.sweeper.spawn_sweep(
+                                    state.clone(),
+                                    SweepOptions {
+                                        reclassify_assets: false,
+                                        include_deep_retest: false,
+                                        refresh_reports: false,
+                                        skip_paused_tasks: true,
+                                        ..SweepOptions::default()
+                                    },
+                                );
                                 last_periodic_sweep_ts = now;
                             }
                         } else if now - last_periodic_sweep_ts >= 6 * 3600 {
@@ -220,9 +283,11 @@ pub fn spawn_scheduler(state: AppState) -> (watch::Sender<bool>, JoinHandle<()>)
                                 state.clone(),
                                 SweepOptions {
                                     reclassify_assets: false,
-                                    deep_limit: 8,
+                                    include_deep_retest: false,
+                                    deep_limit: 0,
                                     stale_hours: Some(24),
                                     max_findings: 1000,
+                                    skip_paused_tasks: true,
                                     refresh_reports: false,
                                     ..SweepOptions::default()
                                 },
