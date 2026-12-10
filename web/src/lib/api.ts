@@ -117,6 +117,8 @@ import type {
   TaskTemplate,
   TokenTotal,
   TokenUsage,
+  TokenUsageOverview,
+  TokenUsageRange,
   Tool,
   ToolStat,
   TrafficDetail,
@@ -531,6 +533,12 @@ export const api = {
   taskCoverageGraph: (id: string) => get<CoverageGraphData>(`/tasks/${id}/coverage-graph`),
   // Global llm_usage aggregate (the dashboard's new token view): totals per profile + daily buckets.
   usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
+  // Redesigned dashboard token overview sourced exclusively from llm_usage.
+  tokenUsageOverview: (range: TokenUsageRange = "7d", profile = "") => {
+    const qs = new URLSearchParams({ range });
+    if (profile) qs.set("profile", profile);
+    return get<TokenUsageOverview>(`/tokens/usage/overview?${qs.toString()}`);
+  },
   // ---- Goal management (overview) ----
   // All goals of this task (text/vulnclass/state).
   taskGoals: (id: string) =>

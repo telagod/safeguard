@@ -871,6 +871,63 @@ export interface UsageStats {
   daily: ProfileDayUsage[];
 }
 
+export type TokenUsageRange = "24h" | "7d" | "30d" | "90d" | "365d" | "all";
+
+export interface TokenUsageSummary {
+  total_tokens: number;
+  input_tokens: number;
+  uncached_input: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cache_hit_rate: number;
+  calls: number;
+  error_calls: number;
+  tasks: number;
+  avg_latency_ms: number;
+  cost_eur?: number | null;
+}
+
+export interface TokenUsageBucket {
+  ts: string;
+  uncached_input: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  calls: number;
+  error_calls: number;
+}
+
+export interface TokenUsageDimension {
+  key: string;
+  calls: number;
+  error_calls: number;
+  tasks: number;
+  input_tokens: number;
+  uncached_input: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  total_tokens: number;
+  cache_hit_rate: number;
+  avg_latency_ms: number;
+  cost_eur?: number | null;
+}
+
+// Response of GET /api/tokens/usage/overview — redesigned llm_usage-only dashboard panel.
+export interface TokenUsageOverview {
+  range: TokenUsageRange;
+  granularity: "hour" | "day";
+  profile: string;
+  all_time: TokenUsageSummary;
+  summary: TokenUsageSummary;
+  series: TokenUsageBucket[];
+  profiles: TokenUsageDimension[];
+  by_model: TokenUsageDimension[];
+  by_worker: TokenUsageDimension[];
+}
+
 // Per-model token usage for one task (GET /api/llm/records/by-model), from the
 // always-on llm_usage metering ledger. calls = number of LLM calls on this model.
 export interface ModelTokenStat {

@@ -968,6 +968,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tokens/daily", perm.Authenticated, s.tokenDailyStats)
 	s.handle(mux, "GET /api/tokens/conversations", perm.Authenticated, s.conversationTokens)
 	s.handle(mux, "GET /api/tokens/usage", perm.Authenticated, s.pgUsageStats) // global llm_usage aggregation (new dashboard view)
+	s.handle(mux, "GET /api/tokens/usage/overview", perm.Authenticated, s.customTokenUsageOverview)
 
 	s.handle(mux, "GET /api/audit", perm.Authenticated, s.getAudit)
 	s.handle(mux, "POST /api/gc", perm.Authenticated, s.gc)

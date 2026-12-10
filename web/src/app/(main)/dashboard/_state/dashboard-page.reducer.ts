@@ -1,8 +1,6 @@
-import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type {
   Activity,
   Agent,
-  ConvTokenSummary,
   Finding,
   InterceptPending,
   LLMProfile,
@@ -11,16 +9,9 @@ import type {
   SkillItem,
   Stats,
   Task,
-  TokenTotal,
   Tool,
   TrafficExchange,
-  UsageStats,
 } from "@/lib/types";
-
-export type TokenVersion = "old" | "new";
-/** "all" = every profile; a number (or null for the default bucket) = one profile. */
-export type TokenTab = number | null | "all";
-export type TokenDays = 7 | 30 | 90 | 180 | 365;
 
 /** Fast-poll sources (every 5s), fetched together and applied in one dispatch. */
 export type DashboardLive = {
@@ -29,8 +20,6 @@ export type DashboardLive = {
   settings: Settings | null;
   pending: InterceptPending[];
   activity: Activity[];
-  tokens: TokenTotal | null;
-  convTokens: ConvTokenSummary[];
 };
 
 /** Slow-poll sources (every 15s): traffic, assets and mostly static system config. */
@@ -42,14 +31,6 @@ export type DashboardSystem = {
   skills: SkillItem[];
   tools: Tool[];
   llmProfiles: LLMProfile[];
-  usageStats: UsageStats | null;
-};
-
-export type TokenView = {
-  /** Data source: old = activity (task.tokens + conversations), new = the llm_usage metering ledger. */
-  version: TokenVersion;
-  tab: TokenTab;
-  days: TokenDays;
 };
 
 export type DashboardPageState = {
@@ -57,14 +38,12 @@ export type DashboardPageState = {
   tasks: Task[];
   live: DashboardLive;
   system: DashboardSystem;
-  tokenView: TokenView;
 };
 
 export type DashboardPageAction =
   | { type: "tasksLoaded"; tasks: Task[] }
   | { type: "liveLoaded"; live: DashboardLive }
-  | { type: "systemLoaded"; system: DashboardSystem }
-  | { type: "tokenViewChanged"; patch: Partial<TokenView> };
+  | { type: "systemLoaded"; system: DashboardSystem };
 
 export const initialDashboardPageState: DashboardPageState = {
   tasks: [],
@@ -74,8 +53,6 @@ export const initialDashboardPageState: DashboardPageState = {
     settings: null,
     pending: [],
     activity: [],
-    tokens: null,
-    convTokens: [],
   },
   system: {
     traffic: [],
@@ -85,9 +62,7 @@ export const initialDashboardPageState: DashboardPageState = {
     skills: [],
     tools: [],
     llmProfiles: [],
-    usageStats: null,
   },
-  tokenView: { version: "old", tab: "all", days: 30 },
 };
 
 export function dashboardPageReducer(state: DashboardPageState, action: DashboardPageAction): DashboardPageState {
@@ -100,7 +75,5 @@ export function dashboardPageReducer(state: DashboardPageState, action: Dashboar
       return JSON.stringify(action.system) === JSON.stringify(state.system)
         ? state
         : { ...state, system: action.system };
-    case "tokenViewChanged":
-      return setSlice(state, "tokenView", mergePatch(state.tokenView, action.patch));
   }
 }

@@ -1598,6 +1598,152 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { ok: true };
   }
 
+  if (path === "/tokens/usage/overview") {
+    const rawRange = q.get("range") ?? "7d";
+    const range = (["24h", "7d", "30d", "90d", "365d", "all"].includes(rawRange) ? rawRange : "7d") as
+      | "24h"
+      | "7d"
+      | "30d"
+      | "90d"
+      | "365d"
+      | "all";
+    const profile = (q.get("profile") ?? "").trim();
+    const granularity = range === "24h" ? "hour" : "day";
+    const allSummary = {
+      total_tokens: 1_680_000,
+      input_tokens: 1_570_000,
+      uncached_input: 310_000,
+      output_tokens: 110_000,
+      cache_read_tokens: 1_120_000,
+      cache_write_tokens: 140_000,
+      cache_hit_rate: 71.3,
+      calls: 60,
+      error_calls: 1,
+      tasks: 4,
+      avg_latency_ms: 4820,
+    };
+    const emptySummary = {
+      total_tokens: 0,
+      input_tokens: 0,
+      uncached_input: 0,
+      output_tokens: 0,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      cache_hit_rate: 0,
+      calls: 0,
+      error_calls: 0,
+      tasks: 0,
+      avg_latency_ms: 0,
+    };
+    const matchesDefault = !profile || profile === "default";
+    return {
+      range,
+      granularity,
+      profile,
+      all_time: allSummary,
+      summary: matchesDefault ? allSummary : emptySummary,
+      series: matchesDefault
+        ? [
+            {
+              ts: granularity === "hour" ? "2026-08-20T10:00:00Z" : "2026-08-18",
+              uncached_input: 100_000,
+              cache_read_tokens: 370_000,
+              cache_write_tokens: 50_000,
+              output_tokens: 38_000,
+              total_tokens: 558_000,
+              calls: 20,
+              error_calls: 0,
+            },
+            {
+              ts: granularity === "hour" ? "2026-08-20T11:00:00Z" : "2026-08-19",
+              uncached_input: 120_000,
+              cache_read_tokens: 460_000,
+              cache_write_tokens: 60_000,
+              output_tokens: 45_000,
+              total_tokens: 685_000,
+              calls: 24,
+              error_calls: 1,
+            },
+            {
+              ts: granularity === "hour" ? "2026-08-20T12:00:00Z" : "2026-08-20",
+              uncached_input: 90_000,
+              cache_read_tokens: 290_000,
+              cache_write_tokens: 30_000,
+              output_tokens: 27_000,
+              total_tokens: 437_000,
+              calls: 16,
+              error_calls: 0,
+            },
+          ]
+        : [],
+      profiles: [{ key: "default", ...allSummary }],
+      by_model: matchesDefault
+        ? [
+            {
+              key: "claude-opus-4-6",
+              calls: 42,
+              error_calls: 1,
+              tasks: 4,
+              input_tokens: 1_250_000,
+              uncached_input: 190_000,
+              output_tokens: 86_000,
+              cache_read_tokens: 940_000,
+              cache_write_tokens: 120_000,
+              total_tokens: 1_336_000,
+              cache_hit_rate: 75.2,
+              avg_latency_ms: 5600,
+            },
+            {
+              key: "claude-haiku-4-5",
+              calls: 18,
+              error_calls: 0,
+              tasks: 4,
+              input_tokens: 320_000,
+              uncached_input: 120_000,
+              output_tokens: 24_000,
+              cache_read_tokens: 180_000,
+              cache_write_tokens: 20_000,
+              total_tokens: 344_000,
+              cache_hit_rate: 56.3,
+              avg_latency_ms: 2150,
+            },
+          ]
+        : [],
+      by_worker: matchesDefault
+        ? [
+            {
+              key: "worker",
+              calls: 40,
+              error_calls: 1,
+              tasks: 4,
+              input_tokens: 1_150_000,
+              uncached_input: 190_000,
+              output_tokens: 72_000,
+              cache_read_tokens: 860_000,
+              cache_write_tokens: 100_000,
+              total_tokens: 1_222_000,
+              cache_hit_rate: 74.8,
+              avg_latency_ms: 5200,
+            },
+            {
+              key: "judge",
+              calls: 14,
+              error_calls: 0,
+              tasks: 4,
+              input_tokens: 240_000,
+              uncached_input: 60_000,
+              output_tokens: 20_000,
+              cache_read_tokens: 160_000,
+              cache_write_tokens: 20_000,
+              total_tokens: 260_000,
+              cache_hit_rate: 66.7,
+              avg_latency_ms: 2400,
+            },
+          ]
+        : [],
+    };
+  }
+
   // ── Global llm_usage aggregation (new dashboard view, demo) ──
   if (path === "/tokens/usage")
     return {
