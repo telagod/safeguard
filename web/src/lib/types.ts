@@ -1058,6 +1058,11 @@ export interface Settings {
   // Global egress proxy (http/https/socks5, may carry user:pass) that all destination traffic goes
   // through. Acts as the MITM upstream when traffic capture is on; injected directly into the agent's bash/WebFetch when capture is off. Empty = direct.
   global_proxy?: string;
+  global_proxy_set?: boolean;
+  global_proxy_pool_entry?: { id: number; label: string } | null;
+  proxy_pool_rotate_mode?: ProxyPoolRotateMode;
+  proxy_pool_rotate_interval_sec?: number;
+  proxy_pool_skip_unhealthy?: boolean;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
   workers?: number; // concurrent worker agent count in fixed mode (default 3)
   worker_scale_mode?: "auto" | "fixed"; // default "auto"
@@ -1089,6 +1094,50 @@ export interface Settings {
   notify_assets_max_shown?: number; // asset names listed per finding, 0-50, default 3
   // Destination noise profile; the stored setting wins over SAFEGUARD_NOISE_PROFILE. Applies to the next request.
   noise_profile?: NoiseProfileName;
+}
+
+export type ProxyPoolRotateMode = "off" | "interval" | "per_request";
+
+export interface ProxyPoolApply {
+  saved: boolean;
+  recorder: string;
+  browser_sync: string;
+  agents: string;
+}
+
+export interface ProxyPoolEntry {
+  id: number;
+  label: string;
+  address: string;
+  address_set: boolean;
+  enabled: boolean;
+  active: boolean;
+  egress_ip: string | null;
+  last_check_at: string | null;
+  last_check_ok: boolean | null;
+  created_at: string;
+  updated_at: string;
+  applied?: ProxyPoolApply;
+}
+
+export interface ProxyPoolCheckResult {
+  ok: boolean;
+  entry: ProxyPoolEntry;
+  latency_ms?: number;
+  ip?: string;
+  error?: string;
+}
+
+export interface ProxyPoolCheckAllResult {
+  entries: ProxyPoolEntry[];
+  checked: number;
+  ok_count: number;
+  failed_count: number;
+}
+
+export interface ProxyPoolRotateResult {
+  rotated: boolean;
+  entry: ProxyPoolEntry;
 }
 
 export type NoiseProfileName = "off" | "quiet" | "balanced" | "aggressive";

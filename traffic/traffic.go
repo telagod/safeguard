@@ -277,6 +277,9 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// upstreamPicker optionally chooses a per-request upstream proxy (used for
+	// multi-IP proxy pool per-request rotation). Evaluated before upstream when set.
+	upstreamPicker atomic.Pointer[func(*http.Request) *url.URL]
 	// rewriteRules is the compiled snapshot of the rewrite rules, replaced as a
 	// whole by SetRewriteRules and applied by the sink (rewrite_flow.go).
 	rewriteRules atomic.Pointer[rewrite.Set]
@@ -383,7 +386,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	p.SetUpstreamProxy(t.resolveUpstreamProxy)
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the destination instead of being killed.
@@ -550,6 +553,25 @@ func (t *Traffic) SetUpstreamProxy(raw string) error {
 	}
 	t.upstream.Store(u)
 	return nil
+}
+
+// SetUpstreamProxyPicker installs an optional per-request upstream selector
+// evaluated before the static upstream proxy. Passing nil restores the static upstream.
+func (t *Traffic) SetUpstreamProxyPicker(fn func(*http.Request) *url.URL) {
+	if fn == nil {
+		t.upstreamPicker.Store(nil)
+		return
+	}
+	t.upstreamPicker.Store(&fn)
+}
+
+func (t *Traffic) resolveUpstreamProxy(req *http.Request) (*url.URL, error) {
+	if fn := t.upstreamPicker.Load(); fn != nil {
+		if u := (*fn)(req); u != nil {
+			return u, nil
+		}
+	}
+	return t.upstream.Load(), nil
 }
 
 // SetRewriteRules publishes a compiled snapshot of the rewrite rules. The swap

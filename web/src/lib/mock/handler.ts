@@ -43,6 +43,8 @@ const mockInterceptHistory = structuredClone(D.interceptHistory);
 const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
+const mockSettings = structuredClone(D.settings);
+const mockProxyPool = structuredClone(D.proxyPoolEntries);
 
 export function getMockTargetGatePosture(
   tasks: readonly (Pick<Task, "status" | "target_gate"> & { target_gate_opt_out?: boolean })[],
@@ -2328,8 +2330,120 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       message_total: items.filter((message) => message.direction !== "meta").length,
     };
   }
-  if (path === "/settings" && m === "GET") return D.settings;
-  if (path === "/settings" && m === "PUT") return { ...D.settings, ...b };
+  if (path === "/settings" && m === "GET") return mockSettings;
+  if (path === "/settings" && m === "PUT") {
+    Object.assign(mockSettings, b);
+    if (b?.global_proxy !== undefined && b.global_proxy !== "__masked__") {
+      mockSettings.global_proxy_set = Boolean(String(b.global_proxy).trim());
+      mockSettings.global_proxy = mockSettings.global_proxy_set ? "__masked__" : "";
+      mockSettings.global_proxy_pool_entry = null;
+      for (const entry of mockProxyPool) entry.active = false;
+      if (b.proxy_pool_rotate_mode === undefined) {
+        mockSettings.proxy_pool_rotate_mode = "off";
+      }
+    }
+    if (b?.proxy_pool_rotate_mode && b.proxy_pool_rotate_mode !== "off" && !mockSettings.global_proxy_pool_entry) {
+      const first = mockProxyPool.find((e) => e.enabled) ?? null;
+      if (first) {
+        for (const entry of mockProxyPool) entry.active = entry.id === first.id;
+        mockSettings.global_proxy = "__masked__";
+        mockSettings.global_proxy_set = true;
+        mockSettings.global_proxy_pool_entry = { id: first.id, label: first.label };
+      }
+    }
+    return mockSettings;
+  }
+  if (path === "/proxy-pool" && m === "GET") return { entries: mockProxyPool };
+  if (path === "/proxy-pool" && m === "POST") {
+    const id = mockProxyPool.reduce((mx, e) => Math.max(mx, e.id), 0) + 1;
+    const entry = {
+      id,
+      label: String(b?.label || `Proxy #${id}`),
+      address: "__masked__",
+      address_set: true,
+      enabled: b?.enabled !== false,
+      active: false,
+      egress_ip: null,
+      last_check_at: null,
+      last_check_ok: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    mockProxyPool.push(entry);
+    return entry;
+  }
+  if (path === "/proxy-pool/check-all" && m === "POST") {
+    const now = new Date().toISOString();
+    let okCount = 0;
+    const failedCount = 0;
+    for (const e of mockProxyPool) {
+      if (!e.enabled) continue;
+      e.last_check_at = now;
+      e.last_check_ok = true;
+      e.egress_ip ||= `203.0.113.${10 + e.id}`;
+      okCount++;
+    }
+    return { entries: mockProxyPool, checked: okCount + failedCount, ok_count: okCount, failed_count: failedCount };
+  }
+  if (path === "/proxy-pool/rotate" && m === "POST") {
+    const enabled = mockProxyPool.filter((e) => e.enabled);
+    if (!enabled.length) return { error: "no enabled proxy pool entries available" };
+    const idx = enabled.findIndex((e) => e.active);
+    const next = idx < 0 ? enabled[0] : enabled[(idx + 1) % enabled.length];
+    for (const e of mockProxyPool) e.active = e.id === next.id;
+    mockSettings.global_proxy = "__masked__";
+    mockSettings.global_proxy_set = true;
+    mockSettings.global_proxy_pool_entry = { id: next.id, label: next.label };
+    return {
+      rotated: true,
+      entry: { ...next, applied: { saved: true, recorder: "ok", browser_sync: "ok", agents: "ok" } },
+    };
+  }
+  const ppCheck = /^\/proxy-pool\/(\d+)\/check$/.exec(path);
+  if (ppCheck && m === "POST") {
+    const entry = mockProxyPool.find((e) => e.id === Number(ppCheck[1]));
+    if (entry) {
+      entry.last_check_at = new Date().toISOString();
+      entry.last_check_ok = true;
+      entry.egress_ip ||= `203.0.113.${10 + entry.id}`;
+      return { ok: true, entry, latency_ms: 95, ip: entry.egress_ip };
+    }
+  }
+  const ppActivate = /^\/proxy-pool\/(\d+)\/activate$/.exec(path);
+  if (ppActivate && m === "POST") {
+    const target = mockProxyPool.find((e) => e.id === Number(ppActivate[1]));
+    if (target) {
+      for (const e of mockProxyPool) e.active = e.id === target.id;
+      mockSettings.global_proxy = "__masked__";
+      mockSettings.global_proxy_set = true;
+      mockSettings.global_proxy_pool_entry = { id: target.id, label: target.label };
+      return { ...target, applied: { saved: true, recorder: "ok", browser_sync: "ok", agents: "ok" } };
+    }
+  }
+  const ppEntry = /^\/proxy-pool\/(\d+)$/.exec(path);
+  if (ppEntry && m === "PATCH") {
+    const entry = mockProxyPool.find((e) => e.id === Number(ppEntry[1]));
+    if (entry) {
+      if (b?.label !== undefined) entry.label = String(b.label);
+      if (b?.enabled !== undefined) entry.enabled = Boolean(b.enabled);
+      if (b?.address !== undefined && b.address !== "__masked__") {
+        entry.last_check_at = null;
+        entry.last_check_ok = null;
+        entry.egress_ip = null;
+      }
+      entry.updated_at = new Date().toISOString();
+      if (entry.active && mockSettings.global_proxy_pool_entry?.id === entry.id) {
+        mockSettings.global_proxy_pool_entry = { id: entry.id, label: entry.label };
+      }
+      return entry;
+    }
+  }
+  if (ppEntry && m === "DELETE") {
+    const id = Number(ppEntry[1]);
+    const idx = mockProxyPool.findIndex((e) => e.id === id);
+    if (idx >= 0) mockProxyPool.splice(idx, 1);
+    return { deleted: id };
+  }
   if (path === "/system/metrics" && m === "GET") {
     const now = Math.floor(Date.now() / 1000);
     return {
@@ -2444,7 +2558,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       })),
     };
   }
-  if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: D.settings.web_search_backend };
+  if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: mockSettings.web_search_backend };
   if (path === "/settings/global-proxy/test") return { ok: true, latency_ms: 120, ip: "203.0.113.7" };
   if (path === "/settings/python/detect") return { python_interpreter: "/usr/bin/python3" };
   if (path === "/chat")

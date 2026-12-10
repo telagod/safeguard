@@ -117,6 +117,7 @@ func (s *Server) proxyPoolCreate(w http.ResponseWriter, r *http.Request) {
 		proxyPoolWriteErr(w, err)
 		return
 	}
+	s.syncCustomProxyRotation()
 	writeJSON(w, 200, proxyPoolEntryDTO(e))
 }
 
@@ -145,6 +146,7 @@ func (s *Server) proxyPoolUpdate(w http.ResponseWriter, r *http.Request) {
 		applied.Agents = s.rebuildAgentsForProxy()
 		out.Applied = applied
 	}
+	s.syncCustomProxyRotation()
 	writeJSON(w, 200, out)
 }
 
@@ -168,6 +170,10 @@ func (s *Server) proxyPoolActivate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	applied.Agents = s.rebuildAgentsForProxy()
+	if s.proxyRotator != nil {
+		s.proxyRotator.markRotated()
+	}
+	s.syncCustomProxyRotation()
 	out := proxyPoolEntryDTO(e)
 	out.Applied = &applied
 	writeJSON(w, 200, out)
@@ -203,6 +209,7 @@ func (s *Server) proxyPoolDelete(w http.ResponseWriter, r *http.Request) {
 		proxyPoolWriteErr(w, err)
 		return
 	}
+	s.syncCustomProxyRotation()
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 

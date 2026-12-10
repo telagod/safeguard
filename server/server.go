@@ -187,6 +187,7 @@ type Server struct {
 	side            *sideQuestionState
 	perfMonitor     *perfMonitor
 	autoscaler      *workerAutoscaler
+	proxyRotator    *proxyPoolRotator
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -369,6 +370,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// seeded browser MCP on first run). Async so it never blocks startup.
 	go s.discoverEmptyMCPsOnStartup()
 	s.initCustomPerfAndAutoscaler()
+	s.initCustomProxyRotation()
 	s.restoreTaskRuntimes()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
@@ -1123,6 +1125,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolUpdate)
 	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolDelete)
 	s.handle(mux, "POST /api/proxy-pool/{id}/activate", perm.Authenticated, s.proxyPoolActivate)
+	s.handle(mux, "POST /api/proxy-pool/check-all", perm.Authenticated, s.proxyPoolCheckAll)
+	s.handle(mux, "POST /api/proxy-pool/rotate", perm.Authenticated, s.proxyPoolRotate)
+	s.handle(mux, "POST /api/proxy-pool/{id}/check", perm.Authenticated, s.proxyPoolCheck)
 
 	// capture-proxy constrained Go tampering hooks (P4.2, operator-only, opt-in via SAFEGUARD_TAMPER_HOOKS_ENABLED)
 	s.handle(mux, "GET /api/traffic/hooks", perm.Authenticated, s.tamperListHooks)
@@ -4106,23 +4111,27 @@ func (s *Server) settingsPayload() map[string]any {
 		concLimit = defaultConcurrencyLimit // when off, still echo a sane default to the UI
 	}
 	scaleCfg := s.m.WorkerScaleConfig()
+	rotCfg := s.m.ProxyPoolRotationConfig()
 	limits := notifyLimits(s.m.pg)
 	return map[string]any{
-		"traffic_capture":          s.m.TrafficEnabled(),
-		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
-		"triage_profile_id":        s.triageProfileID(),
-		"triage_min_confidence":    s.triageMinConfidence(),
-		"llm_record":               s.m.LLMRecordEnabled(),
-		"web_search_enabled":       on,
-		"web_search_backend":       backend,
-		"brave_key_set":            strings.TrimSpace(braveKey) != "",
-		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
-		"keenable_key_set":         strings.TrimSpace(keenableKey) != "",
-		"web_search_proxy":         maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
-		"web_search_proxy_set":     proxy != "",
-		"global_proxy":             maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
-		"global_proxy_set":         globalProxy != "",
-		"global_proxy_pool_entry":  poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"traffic_capture":                s.m.TrafficEnabled(),
+		"agent_traffic_binding":          s.m.pg.GetBool(settingAgentTrafficBinding, false),
+		"triage_profile_id":              s.triageProfileID(),
+		"triage_min_confidence":          s.triageMinConfidence(),
+		"llm_record":                     s.m.LLMRecordEnabled(),
+		"web_search_enabled":             on,
+		"web_search_backend":             backend,
+		"brave_key_set":                  strings.TrimSpace(braveKey) != "",
+		"tavily_key_set":                 strings.TrimSpace(tavilyKey) != "",
+		"keenable_key_set":               strings.TrimSpace(keenableKey) != "",
+		"web_search_proxy":               maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
+		"web_search_proxy_set":           proxy != "",
+		"global_proxy":                   maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
+		"global_proxy_set":               globalProxy != "",
+		"global_proxy_pool_entry":        poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"proxy_pool_rotate_mode":         rotCfg.Mode,
+		"proxy_pool_rotate_interval_sec": rotCfg.IntervalSec,
+		"proxy_pool_skip_unhealthy":      rotCfg.SkipUnhealthy,
 		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
 		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
 		"worker_scale_mode":        scaleCfg.Mode,
@@ -4206,7 +4215,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TavilyKey        *string `json:"tavily_search_api_key"`
 		KeenableKey      *string `json:"keenable_search_api_key"`
 		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
-		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
+		GlobalProxy                *string `json:"global_proxy"` // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
+		ProxyPoolRotateMode        *string `json:"proxy_pool_rotate_mode"`
+		ProxyPoolRotateIntervalSec *int    `json:"proxy_pool_rotate_interval_sec"`
+		ProxyPoolSkipUnhealthy     *bool   `json:"proxy_pool_skip_unhealthy"`
 		PythonInterp       *string `json:"python_interpreter"` // python interpreter path for the custom script tool
 		Workers            *int    `json:"workers"`            // number of concurrent worker agents (>0); applies in fixed mode
 		WorkerScaleMode    *string `json:"worker_scale_mode"`
@@ -4307,6 +4319,25 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		nextScaleCfg = &norm
+	}
+	var nextRotCfg *ProxyPoolRotationConfig
+	if req.ProxyPoolRotateMode != nil || req.ProxyPoolRotateIntervalSec != nil || req.ProxyPoolSkipUnhealthy != nil {
+		cur := s.m.ProxyPoolRotationConfig()
+		if req.ProxyPoolRotateMode != nil {
+			cur.Mode = *req.ProxyPoolRotateMode
+		}
+		if req.ProxyPoolRotateIntervalSec != nil {
+			cur.IntervalSec = *req.ProxyPoolRotateIntervalSec
+		}
+		if req.ProxyPoolSkipUnhealthy != nil {
+			cur.SkipUnhealthy = *req.ProxyPoolSkipUnhealthy
+		}
+		norm, err := validateProxyPoolRotationConfig(cur)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		nextRotCfg = &norm
 	}
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
@@ -4473,6 +4504,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		s.syncCustomProxyRotation()
 		changed = true
 	}
 	if req.GlobalProxy != nil {
@@ -4489,7 +4521,35 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, "the global proxy could not be saved or applied")
 			return
 		}
+		if nextRotCfg == nil {
+			curRot := s.m.ProxyPoolRotationConfig()
+			if curRot.Mode != proxyRotateModeOff {
+				curRot.Mode = proxyRotateModeOff
+				if err := s.m.SetProxyPoolRotationConfig(curRot); err != nil {
+					writeErr(w, 500, err.Error())
+					return
+				}
+			}
+		}
+		s.syncCustomProxyRotation()
 		changed = true // capture-off egress is baked into agents at build time → rebuild
+	}
+	if nextRotCfg != nil {
+		if err := s.m.SetProxyPoolRotationConfig(*nextRotCfg); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if nextRotCfg.Mode != proxyRotateModeOff && s.m.pg != nil {
+			activated, err := s.activateFirstEligiblePoolEntry(nextRotCfg.SkipUnhealthy)
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			if activated {
+				changed = true
+			}
+		}
+		s.syncCustomProxyRotation()
 	}
 	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil || req.WebSearchProxy != nil {
 		// Fill unspecified fields from current state so a partial PUT doesn't reset them.

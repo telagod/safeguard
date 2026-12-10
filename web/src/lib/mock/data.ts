@@ -3512,7 +3512,12 @@ export const settings: Settings = {
   tavily_key_set: true,
   keenable_key_set: false,
   web_search_proxy: "",
-  global_proxy: "",
+  global_proxy: "__masked__",
+  global_proxy_set: true,
+  global_proxy_pool_entry: { id: 1, label: "US-East Residential #1" },
+  proxy_pool_rotate_mode: "interval",
+  proxy_pool_rotate_interval_sec: 300,
+  proxy_pool_skip_unhealthy: true,
   python_interpreter: "/usr/bin/python3",
   workers: 3,
   worker_scale_mode: "auto",
@@ -3524,6 +3529,48 @@ export const settings: Settings = {
   llm_pool_bind_fallback: false,
   noa_compaction: false,
 };
+
+export const proxyPoolEntries: import("../types").ProxyPoolEntry[] = [
+  {
+    id: 1,
+    label: "US-East Residential #1",
+    address: "__masked__",
+    address_set: true,
+    enabled: true,
+    active: true,
+    egress_ip: "203.0.113.11",
+    last_check_at: "2026-12-10T16:15:00Z",
+    last_check_ok: true,
+    created_at: "2026-12-08T10:00:00Z",
+    updated_at: "2026-12-10T16:15:00Z",
+  },
+  {
+    id: 2,
+    label: "EU-West ISP #2",
+    address: "__masked__",
+    address_set: true,
+    enabled: true,
+    active: false,
+    egress_ip: "198.51.100.24",
+    last_check_at: "2026-12-10T16:15:00Z",
+    last_check_ok: true,
+    created_at: "2026-12-08T10:05:00Z",
+    updated_at: "2026-12-10T16:15:00Z",
+  },
+  {
+    id: 3,
+    label: "AP-SG Mobile #3",
+    address: "__masked__",
+    address_set: true,
+    enabled: true,
+    active: false,
+    egress_ip: "192.0.2.88",
+    last_check_at: "2026-12-10T15:40:00Z",
+    last_check_ok: false,
+    created_at: "2026-12-08T10:10:00Z",
+    updated_at: "2026-12-10T15:40:00Z",
+  },
+];
 
 // ── LLM polling (failover)──────────────────────────────────────────────────────
 // Demo: the active configuration is fine; the standby was just circuit-broken due to insufficient balance and is cooling down.

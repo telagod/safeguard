@@ -6,7 +6,7 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
-import type { Settings } from "@/lib/types";
+import type { ProxyPoolRotateMode, Settings } from "@/lib/types";
 
 /** On/off switches that save immediately (optimistic, reverted on failure). */
 export type SettingsSwitches = {
@@ -42,6 +42,12 @@ export type RuntimeSettings = {
   workerAutoMemHigh: string;
 };
 
+export type ProxyRotationSettings = {
+  mode: ProxyPoolRotateMode;
+  intervalSec: string;
+  skipUnhealthy: boolean;
+};
+
 /**
  * "save" covers the shared busy flag (traffic switches, web search, Python interpreter);
  * the rest each guard their own input.
@@ -54,6 +60,7 @@ export type SettingsRequest =
   | "proxy"
   | "globalProxy"
   | "globalProxyTest"
+  | "proxyRotation"
   | "workers"
   | "test";
 
@@ -64,6 +71,9 @@ export type SystemSettingsPageState = {
   webSearch: WebSearchSettings;
   apiKeys: Record<ApiKeyProvider, ApiKeyField>;
   globalProxy: string;
+  globalProxySet: boolean;
+  globalProxyPoolEntry: { id: number; label: string } | null;
+  proxyRotation: ProxyRotationSettings;
   runtime: RuntimeSettings;
   requests: Requests<SettingsRequest>;
 };
@@ -77,6 +87,7 @@ export type SystemSettingsPageAction =
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
   | { type: "apiKeySaved"; provider: ApiKeyProvider; settings: Settings }
   | { type: "globalProxyChanged"; value: string }
+  | { type: "proxyRotationChanged"; patch: Partial<ProxyRotationSettings> }
   | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> };
 
 export const initialSystemSettingsPageState: SystemSettingsPageState = {
@@ -95,6 +106,13 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     keenable: { set: false, input: "" },
   },
   globalProxy: "",
+  globalProxySet: false,
+  globalProxyPoolEntry: null,
+  proxyRotation: {
+    mode: "off",
+    intervalSec: "300",
+    skipUnhealthy: true,
+  },
   runtime: {
     pythonInterpreter: "",
     workers: "3",
@@ -112,6 +130,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     "proxy",
     "globalProxy",
     "globalProxyTest",
+    "proxyRotation",
     "workers",
     "test",
   ]),
@@ -148,6 +167,33 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   next = setApiKey(next, "tavily", { set: !!s.tavily_key_set });
   next = setApiKey(next, "keenable", { set: !!s.keenable_key_set });
   next = setSlice(next, "globalProxy", s.global_proxy ?? "");
+  next = setSlice(
+    next,
+    "globalProxySet",
+    s.global_proxy_set !== undefined ? !!s.global_proxy_set : Boolean(s.global_proxy?.trim()),
+  );
+  const incomingEntry = s.global_proxy_pool_entry ?? null;
+  const nextPoolEntry = incomingEntry
+    ? next.globalProxyPoolEntry &&
+      next.globalProxyPoolEntry.id === incomingEntry.id &&
+      next.globalProxyPoolEntry.label === incomingEntry.label
+      ? next.globalProxyPoolEntry
+      : { id: incomingEntry.id, label: incomingEntry.label }
+    : null;
+  next = setSlice(next, "globalProxyPoolEntry", nextPoolEntry);
+  const rotMode: ProxyPoolRotateMode =
+    s.proxy_pool_rotate_mode === "interval" || s.proxy_pool_rotate_mode === "per_request"
+      ? s.proxy_pool_rotate_mode
+      : "off";
+  next = setSlice(
+    next,
+    "proxyRotation",
+    mergePatch(next.proxyRotation, {
+      mode: rotMode,
+      intervalSec: String(s.proxy_pool_rotate_interval_sec ?? 300),
+      skipUnhealthy: s.proxy_pool_skip_unhealthy !== false,
+    }),
+  );
   return setSlice(
     next,
     "runtime",
@@ -185,6 +231,8 @@ export function systemSettingsPageReducer(
       return setApiKey(applySettings(state, action.settings), action.provider, { input: "" });
     case "globalProxyChanged":
       return setSlice(state, "globalProxy", action.value);
+    case "proxyRotationChanged":
+      return setSlice(state, "proxyRotation", mergePatch(state.proxyRotation, action.patch));
     case "runtimeChanged":
       return setSlice(state, "runtime", mergePatch(state.runtime, action.patch));
   }

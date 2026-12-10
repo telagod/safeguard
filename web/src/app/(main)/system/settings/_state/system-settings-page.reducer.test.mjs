@@ -66,3 +66,48 @@ test("settingsLoaded populates worker autoscaler fields with auto defaults and o
   assert.equal(custom.runtime.workerAutoCpuHigh, "75");
   assert.equal(custom.runtime.workerAutoMemHigh, "82");
 });
+
+test("settingsLoaded populates proxy pool entry and rotation config with identity stability", () => {
+  const withPool = reduce([
+    {
+      type: "settingsLoaded",
+      settings: {
+        ...settings,
+        global_proxy: "__masked__",
+        global_proxy_set: true,
+        global_proxy_pool_entry: { id: 7, label: "NL - isp" },
+        proxy_pool_rotate_mode: "per_request",
+        proxy_pool_rotate_interval_sec: 180,
+        proxy_pool_skip_unhealthy: false,
+      },
+    },
+  ]);
+  assert.equal(withPool.globalProxySet, true);
+  assert.deepEqual(withPool.globalProxyPoolEntry, { id: 7, label: "NL - isp" });
+  assert.deepEqual(withPool.proxyRotation, {
+    mode: "per_request",
+    intervalSec: "180",
+    skipUnhealthy: false,
+  });
+
+  const again = systemSettingsPageReducer(withPool, {
+    type: "settingsLoaded",
+    settings: {
+      ...settings,
+      global_proxy: "__masked__",
+      global_proxy_set: true,
+      global_proxy_pool_entry: { id: 7, label: "NL - isp" },
+      proxy_pool_rotate_mode: "per_request",
+      proxy_pool_rotate_interval_sec: 180,
+      proxy_pool_skip_unhealthy: false,
+    },
+  });
+  assert.equal(again, withPool);
+
+  const updatedRot = systemSettingsPageReducer(withPool, {
+    type: "proxyRotationChanged",
+    patch: { mode: "interval", intervalSec: "600" },
+  });
+  assert.equal(updatedRot.proxyRotation.mode, "interval");
+  assert.equal(updatedRot.proxyRotation.intervalSec, "600");
+});

@@ -79,6 +79,10 @@ import type {
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  ProxyPoolCheckAllResult,
+  ProxyPoolCheckResult,
+  ProxyPoolEntry,
+  ProxyPoolRotateResult,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -1119,6 +1123,18 @@ export const api = {
     post<{ ok: boolean; error?: string; latency_ms?: number; ip?: string }>(`/settings/global-proxy/test`, {
       global_proxy,
     }),
+
+  // ---- proxy pool (multi-IP egress pool & rotation) ----
+  proxyPool: () => get<{ entries: ProxyPoolEntry[] }>(`/proxy-pool`),
+  createProxyPoolEntry: (body: { label: string; address: string; enabled?: boolean }) =>
+    post<ProxyPoolEntry>(`/proxy-pool`, body),
+  updateProxyPoolEntry: (id: number, body: { label?: string; address?: string; enabled?: boolean }) =>
+    patch<ProxyPoolEntry>(`/proxy-pool/${id}`, body),
+  deleteProxyPoolEntry: (id: number) => del<{ deleted: number }>(`/proxy-pool/${id}`),
+  activateProxyPoolEntry: (id: number) => post<ProxyPoolEntry>(`/proxy-pool/${id}/activate`),
+  checkProxyPoolEntry: (id: number) => post<ProxyPoolCheckResult>(`/proxy-pool/${id}/check`),
+  checkAllProxyPoolEntries: () => post<ProxyPoolCheckAllResult>(`/proxy-pool/check-all`),
+  rotateProxyPool: () => post<ProxyPoolRotateResult>(`/proxy-pool/rotate`),
 
   // ---- Weakness IM push ----
   // Channels are multi-instance resources (several bots of the same kind, each with its own

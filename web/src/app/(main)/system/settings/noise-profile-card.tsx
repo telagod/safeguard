@@ -94,7 +94,7 @@ export function NoiseProfileCard() {
   const loading = reading.state === "loading";
   const current = profiles.find((p) => p.value === status?.profile);
   return (
-    <Card className="mb-4 break-inside-avoid md:mb-6">
+    <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <GaugeIcon className="size-4" />
