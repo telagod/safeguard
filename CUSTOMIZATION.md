@@ -24,6 +24,7 @@ Never directly rewrite `agent/`, `sandbox/`, `intercept/`, or core server files 
 3. **L3 — Minimal Isolated Core Patches (Last Resort)**
    - Any unavoidable backend/frontend customizations must live in dedicated files (e.g., `server/custom_*.go`, `web/src/custom/*`) with minimal hooks into upstream files.
    - `server/custom_scope_judge.go` (enabled via `ARTEX_SCOPE_AI_REVIEW=1` + UI `llm_judge_enabled`) synchronously reviews out-of-scope `network_access` requests through the configured `judge` model while keeping hard-deny IPs and operator block rules ahead of AI review.
+   - `server/custom_archive_filter.go` (enabled via `ARTEX_ARCHIVE_SKIP_LARGE_ARTIFACTS=1`, size cap `ARTEX_ARCHIVE_MAX_WORKSPACE_FILE_MB`, default `20`) excludes re-downloadable packages/archives/binaries, cloned `.git/objects` stores, and oversized files from task workspace archives while preserving DB snapshots, transcripts, spills, scripts, and reports.
 
 ## Privacy & Hardening Deployment Defaults
 

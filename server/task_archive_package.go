@@ -661,11 +661,19 @@ func stageTaskArchivePackageDelete(archivePath string, archiveID int64) (string,
 }
 
 func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchiveSnapshot) (originalSize, compressedSize int64, checksum string, err error) {
+	originalSize, compressedSize, checksum, _, err = writeTaskArchivePackageWithReport(path, payloadDir, snapshot, loadCustomArchiveFilter())
+	return originalSize, compressedSize, checksum, err
+}
+
+func writeTaskArchivePackageWithReport(path, payloadDir string, snapshot *pgdb.TaskArchiveSnapshot, filter *customArchiveFilter) (originalSize, compressedSize int64, checksum string, skipReport *customArchiveSkipReport, err error) {
 	if snapshot == nil {
-		return 0, 0, "", errors.New("nil task archive snapshot")
+		return 0, 0, "", nil, errors.New("nil task archive snapshot")
+	}
+	if filter != nil {
+		skipReport = &customArchiveSkipReport{}
 	}
 	if err = os.MkdirAll(filepath.Dir(path), archiveDirMode); err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	manifestFile, err := os.OpenFile(
 		filepath.Join(payloadDir, "manifest.json"),
@@ -673,7 +681,7 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 		archiveFileMode,
 	)
 	if err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	encodeErr := json.NewEncoder(manifestFile).Encode(snapshot)
 	var syncErr error
@@ -681,13 +689,13 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 		syncErr = manifestFile.Sync()
 	}
 	if err := errors.Join(encodeErr, syncErr, manifestFile.Close()); err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	temporary := path + ".partial"
 	_ = os.Remove(temporary)
 	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, archiveFileMode)
 	if err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	committed := false
 	defer func() {
@@ -703,7 +711,7 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 		zstd.WithEncoderCRC(true),
 	)
 	if err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	// Code running as the executor uid can keep a working directory inside the moved run
 	// directory and swap a directory for a symlink after it was listed. Walk and open
@@ -711,7 +719,7 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 	// each opened file is the one the walk saw.
 	root, err := os.OpenRoot(payloadDir)
 	if err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	defer root.Close()
 	tarWriter := tar.NewWriter(encoder)
@@ -739,6 +747,20 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 			// a writer appears, tar refuses a socket, and the unpacker refuses the rest.
 			log.Printf("[task-archive] skipping a file that is not regular (unsupported by the archive): %s", current)
 			return nil
+		}
+		if filter != nil {
+			if entry.IsDir() {
+				if reason, skip := filter.shouldSkipDir(relative); skip {
+					skipReport.recordDir(relative, reason)
+					return fs.SkipDir
+				}
+			} else if reason, skip := filter.shouldSkipFile(relative, info.Size()); skip {
+				skipReport.recordFile(relative, info.Size(), reason)
+				return nil
+			} else if tid, ok := isTaskWorkspaceRelPath(relative); ok &&
+				relative == "files/tasks/"+tid+"/"+archiveExcludedManifestName {
+				skipReport.hasExistingManifest = true
+			}
 		}
 		header, err := tar.FileInfoHeader(info, "")
 		if err != nil {
@@ -774,35 +796,45 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 	if walkErr != nil {
 		_ = tarWriter.Close()
 		_ = encoder.Close()
-		return 0, 0, "", walkErr
+		return 0, 0, "", nil, walkErr
+	}
+	if skipReport != nil && skipReport.HasSkips() {
+		written, mErr := skipReport.WriteManifestToTar(tarWriter)
+		if mErr != nil {
+			_ = tarWriter.Close()
+			_ = encoder.Close()
+			return 0, 0, "", nil, mErr
+		}
+		originalSize += written
+		log.Printf("[task-archive] %s", skipReport.WarningMessage())
 	}
 	if err := tarWriter.Close(); err != nil {
 		_ = encoder.Close()
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	if err := encoder.Close(); err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	if err := file.Sync(); err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	if err := file.Close(); err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	stat, err := os.Stat(temporary)
 	if err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	compressedSize = stat.Size()
 	checksum = hex.EncodeToString(hasher.Sum(nil))
 	if err := os.Rename(temporary, path); err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	if err := os.Chmod(path, archiveFileMode); err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", nil, err
 	}
 	committed = true
-	return originalSize, compressedSize, checksum, nil
+	return originalSize, compressedSize, checksum, skipReport, nil
 }
 
 // walkTaskArchiveRoot walks dir inside root like fs.WalkDir, in lexical order, with
@@ -827,6 +859,9 @@ func walkTaskArchiveRoot(root *os.Root, dir string, fn fs.WalkDirFunc) error {
 			name = dir + "/" + name
 		}
 		if err := fn(name, entry, nil); err != nil {
+			if errors.Is(err, fs.SkipDir) && entry.IsDir() {
+				continue
+			}
 			return err
 		}
 		if entry.IsDir() {

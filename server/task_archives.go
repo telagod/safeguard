@@ -47,6 +47,7 @@ func (s *Server) initTaskArchiveStore() {
 	} else if s.archiveStore != nil {
 		log.Printf("[task-archive] new archives use S3 object storage with full SHA-256 readback verification")
 	}
+	logCustomArchiveFilter()
 }
 
 func (s *Server) startTaskArchiveWorker() {
@@ -231,7 +232,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		return err
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "compress", 50)
-	originalSize, compressedSize, checksum, err := writeTaskArchivePackage(archivePath, fileStage.payload, snapshot)
+	originalSize, compressedSize, checksum, skipReport, err := writeTaskArchivePackageWithReport(archivePath, fileStage.payload, snapshot, loadCustomArchiveFilter())
 	if err != nil {
 		return err
 	}
@@ -274,6 +275,9 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		return err
 	}
 	committed = true
+	if skipReport != nil && skipReport.HasSkips() {
+		_ = s.m.pg.AppendTaskArchiveWarning(job.ID, skipReport.WarningMessage())
+	}
 	removePackage = s.archiveStore != nil
 	if remoteJournal != "" {
 		// The journal also covers a crash after database commit but before local
