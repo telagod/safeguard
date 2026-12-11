@@ -11,11 +11,11 @@ import (
 )
 
 func TestDiscoveryQualityGateTableDriven(t *testing.T) {
-	// 1. Curated wordlist exists in skills/api-recon/wordlists/api.txt and NO fake skills/wordlists skill exists.
+	// 1. Curated wordlist exists in wordlists/api.txt and NO fake skills/wordlists skill exists.
 	if _, err := os.Stat(filepath.Join("..", "skills", "wordlists")); !os.IsNotExist(err) {
-		t.Fatalf("unexpected fake skills/wordlists directory; expected wordlist under skills/api-recon/wordlists/api.txt (err=%v)", err)
+		t.Fatalf("unexpected fake skills/wordlists directory; expected wordlist under wordlists/api.txt (err=%v)", err)
 	}
-	wlPath := filepath.Join("..", "skills", "api-recon", "wordlists", "api.txt")
+	wlPath := filepath.Join("..", "wordlists", "api.txt")
 	rawWL, err := os.ReadFile(wlPath)
 	if err != nil {
 		t.Fatalf("expected curated wordlist at %s: %v", wlPath, err)
@@ -102,7 +102,7 @@ func TestDiscoveryQualityGateTableDriven(t *testing.T) {
 		"outcome": "no_issue_found",
 		"evidence": "ran partial wordlist only",
 		"discovery_artifact": {
-			"wordlist_run": {"wordlist": "skills/api-recon/wordlists/api.txt", "entries_tested": 120},
+			"wordlist_run": {"wordlist": "wordlists/api.txt", "entries_tested": 120},
 			"nested_paths": []
 		}
 	}`)
@@ -118,7 +118,7 @@ func TestDiscoveryQualityGateTableDriven(t *testing.T) {
 		"outcome": "no_issue_found",
 		"evidence": "full 5-part discovery complete",
 		"discovery_artifact": {
-			"wordlist_run": {"wordlist": "skills/api-recon/wordlists/api.txt", "entries_tested": 120, "discovered": ["/api/v1/users"]},
+			"wordlist_run": {"wordlist": "wordlists/api.txt", "entries_tested": 120, "discovered": ["/api/v1/users"]},
 			"nested_paths": ["/api/v1/users/profile", "/api/v1/users/keys"],
 			"parameters_tested": ["id", "role", "page"],
 			"method_matrix": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],

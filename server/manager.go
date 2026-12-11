@@ -303,6 +303,10 @@ type Manager struct {
 	tavilyKey        string
 	keenableKey      string
 	webSearchProxy   string
+	// Shodan intelligence settings (off by default; settings.shodan_*).
+	shodanEnabled bool
+	shodanAPIKey  string
+	shodanProxy   string
 	// globalProxy is the egress proxy all destination traffic routes through
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
@@ -325,6 +329,9 @@ const (
 	settingTavilyKey           = "tavily_search_api_key"
 	settingKeenableKey         = "keenable_search_api_key"
 	settingWebSearchProxy      = "web_search_proxy"
+	settingShodanEnabled       = "shodan_enabled"
+	settingShodanAPIKey        = "shodan_api_key"
+	settingShodanProxy         = "shodan_proxy"
 	// settingGlobalProxy is the global egress proxy for all destination traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -600,6 +607,13 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
 	}
+	m.shodanEnabled = pg.GetBool(settingShodanEnabled, false)
+	if v, ok, _ := pg.GetSetting(settingShodanAPIKey); ok {
+		m.shodanAPIKey = v
+	}
+	if v, ok, _ := pg.GetSetting(settingShodanProxy); ok {
+		m.shodanProxy = v
+	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Panel-side asset probes are agent-triggered: while the sandbox is required,
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
@@ -807,6 +821,45 @@ func (m *Manager) SetWebSearch(on bool, backend string, braveKey, tavilyKey, kee
 		}
 		m.mu.Lock()
 		m.webSearchProxy = p
+		m.mu.Unlock()
+	}
+	return nil
+}
+
+// Shodan returns the current Shodan config: enabled flag, stored API key, and
+// optional dedicated proxy URL.
+func (m *Manager) Shodan() (enabled bool, apiKey, proxy string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.shodanEnabled, m.shodanAPIKey, m.shodanProxy
+}
+
+// SetShodan persists and applies the Shodan settings. apiKey and proxy are left
+// untouched when nil (pass a pointer to "" to clear). Callers must rebuild agents
+// (applyLLM) afterwards so shodan_query tool availability reflects the change.
+func (m *Manager) SetShodan(enabled bool, apiKey, proxy *string) error {
+	if err := m.pg.SetBool(settingShodanEnabled, enabled); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.shodanEnabled = enabled
+	m.mu.Unlock()
+	if apiKey != nil {
+		k := strings.TrimSpace(*apiKey)
+		if err := m.pg.SetSetting(settingShodanAPIKey, k); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		m.shodanAPIKey = k
+		m.mu.Unlock()
+	}
+	if proxy != nil {
+		p := strings.TrimSpace(*proxy)
+		if err := m.pg.SetSetting(settingShodanProxy, p); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		m.shodanProxy = p
 		m.mu.Unlock()
 	}
 	return nil
@@ -1248,6 +1301,10 @@ func (m *Manager) targetGateEndpoints() []string {
 	on, backend, _, _, _, searchProxy := m.WebSearch()
 	if on {
 		out = append(out, searchBackendEndpoints[backend])
+	}
+	shodanOn, _, shodanProxy := m.Shodan()
+	if shodanOn {
+		out = append(out, "https://api.shodan.io", "https://internetdb.shodan.io", shodanProxy)
 	}
 	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy())
 }

@@ -1,5 +1,5 @@
 ---
-name: satcom-enumeration
+name: satcom-recon
 description: 评估卫星通信相关目标时调用——VSAT/卫星调制解调器与地面站的管理面（IP 可达的 Web/SNMP/SSH 管理口）、以及用 SDR 对下行信号做被动捕获与解调分析（Iridium/Inmarsat/VSAT/AIS/ADS-B/ACARS 等）。默认被动接收 + 管理面测试，不发射。
 ---
 

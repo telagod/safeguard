@@ -117,3 +117,41 @@ test("settingsLoaded populates proxy pool entry and rotation config with identit
   assert.equal(updatedRot.proxyRotation.mode, "interval");
   assert.equal(updatedRot.proxyRotation.intervalSec, "600");
 });
+
+test("settingsLoaded and actions handle Shodan settings and API key cleanly", () => {
+  const loaded = reduce([
+    {
+      type: "settingsLoaded",
+      settings: {
+        ...settings,
+        shodan_enabled: true,
+        shodan_key_set: true,
+        shodan_proxy: "__masked__",
+        shodan_proxy_set: true,
+      },
+    },
+    { type: "apiKeyInputChanged", provider: "shodan", input: "shodan-secret" },
+  ]);
+  assert.deepEqual(loaded.shodan, { enabled: true, proxy: "__masked__", proxySet: true });
+  assert.deepEqual(loaded.apiKeys.shodan, { set: true, input: "shodan-secret" });
+
+  const saved = systemSettingsPageReducer(loaded, {
+    type: "apiKeySaved",
+    provider: "shodan",
+    settings: {
+      ...settings,
+      shodan_enabled: true,
+      shodan_key_set: true,
+      shodan_proxy: "__masked__",
+      shodan_proxy_set: true,
+    },
+  });
+  assert.deepEqual(saved.apiKeys.shodan, { set: true, input: "" });
+
+  const patched = systemSettingsPageReducer(saved, {
+    type: "shodanChanged",
+    patch: { enabled: false, proxy: "" },
+  });
+  assert.equal(patched.shodan.enabled, false);
+  assert.equal(patched.shodan.proxy, "");
+});

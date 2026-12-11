@@ -15,7 +15,7 @@ import (
 const MinDiscoveryWordlistEntries = 50
 
 // DiscoveryWordlistRun captures criterion (a): at least one curated/real
-// wordlist run (such as skills/api-recon/wordlists/api.txt).
+// wordlist run (such as ./wordlists/api.txt).
 type DiscoveryWordlistRun struct {
 	Wordlist      string   `json:"wordlist"`
 	EntriesTested int      `json:"entries_tested"`
@@ -283,5 +283,5 @@ func missingDiscoveryCoverageErrorForClaim(ts *db.ExplorationStore, claimText st
 	if len(hosts) > 0 {
 		scopeNote = fmt.Sprintf(" matching destination host/surface %s", strings.Join(hosts, ", "))
 	}
-	return fmt.Errorf("route space cannot be declared exhausted without a complete record_coverage discovery_artifact%s covering all 5 checks: (a) wordlist_run (e.g. skills/api-recon/wordlists/api.txt, entries_tested >= %d), (b) nested_paths under discovered routes, (c) parameters_tested, (d) method_matrix, (e) static_docs_js_reviewed; a shallow 404 on root nouns is not exhaustive", scopeNote, MinDiscoveryWordlistEntries)
+	return fmt.Errorf("route space cannot be declared exhausted without a complete record_coverage discovery_artifact%s covering all 5 checks: (a) wordlist_run (e.g. ./wordlists/api.txt, entries_tested >= %d), (b) nested_paths under discovered routes, (c) parameters_tested, (d) method_matrix, (e) static_docs_js_reviewed; a shallow 404 on root nouns is not exhaustive", scopeNote, MinDiscoveryWordlistEntries)
 }

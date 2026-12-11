@@ -1112,6 +1112,12 @@ export interface Settings {
   keenable_search_api_key?: string;
   // Dedicated egress proxy (http/https/socks5) for reaching search endpoints; unrelated to the MITM proxy that records traffic. Empty = direct.
   web_search_proxy?: string;
+  // Shodan intelligence & asset mapping. shodan_key_set / shodan_proxy_set reflect stored state; shodan_api_key is write-only.
+  shodan_enabled?: boolean;
+  shodan_key_set?: boolean;
+  shodan_api_key?: string;
+  shodan_proxy?: string;
+  shodan_proxy_set?: boolean;
   // Global egress proxy (http/https/socks5, may carry user:pass) that all destination traffic goes
   // through. Acts as the MITM upstream when traffic capture is on; injected directly into the agent's bash/WebFetch when capture is off. Empty = direct.
   global_proxy?: string;
@@ -1715,6 +1721,72 @@ export interface SSTask {
   progress?: number;
   creatTime?: string;
   endTime?: string;
+}
+
+// ── Asset sync / intelligence (Shodan) ──────────────────────────────────────────────
+export interface ShodanTestResult {
+  ok: boolean;
+  error?: string;
+  plan?: string;
+  query_credits?: number;
+  scan_credits?: number;
+  monitored_ips?: number;
+  unlocked?: boolean;
+}
+
+export interface ShodanStatus {
+  configured: boolean;
+  enabled: boolean;
+  reachable: boolean;
+  proxy_set: boolean;
+  proxy?: string;
+  plan?: string;
+  query_credits?: number;
+  scan_credits?: number;
+  monitored_ips?: number;
+  error?: string;
+}
+
+export interface ShodanMatchRow {
+  ip: string;
+  port: number;
+  transport?: string;
+  hostnames: string[];
+  domains: string[];
+  org?: string;
+  isp?: string;
+  asn?: string;
+  os?: string;
+  product?: string;
+  version?: string;
+  title?: string;
+  http_status?: number;
+  server?: string;
+  ssl_cn?: string;
+  components?: string[];
+  module?: string;
+  vulns: string[];
+  tags: string[];
+  banner?: string;
+  timestamp?: string;
+  is_http: boolean;
+}
+
+export interface ShodanSearchResult {
+  total: number;
+  page: number;
+  matches: ShodanMatchRow[];
+  facets?: Record<string, { value: string; count: number }[]>;
+}
+
+export interface ShodanSyncResult {
+  synced: Record<string, number>;
+  total: number;
+  imported: number;
+  truncated: boolean;
+  company?: string;
+  warnings: string[] | null;
+  errors: string[] | null;
 }
 
 // ConvTokenSummary — one conversation's token total (+ profile/date) for merging

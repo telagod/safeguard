@@ -1,6 +1,7 @@
 ---
 name: playwright-cli
 description: Automate browser interactions, test web pages and work with Playwright tests.
+allowed-tools: Bash(playwright-cli:*) Bash(npx:*) Bash(npm:*)
 ---
 
 # Browser Automation with playwright-cli
@@ -168,7 +169,7 @@ playwright-cli video-start video.webm
 playwright-cli video-chapter "Chapter Title" --description="Details" --duration=2000
 playwright-cli video-stop
 
-# annotate each subsequent action (click, type, ...) with a callout naming the action and highlighting the destination
+# annotate each subsequent action (click, type, ...) with a callout naming the action and highlighting the target
 playwright-cli video-show-actions --duration=600 --position=top-right
 playwright-cli video-hide-actions
 
@@ -181,7 +182,7 @@ playwright-cli generate-locator e5 --raw
 # show a persistent highlight overlay for an element, optionally with a custom style
 playwright-cli highlight e5
 playwright-cli highlight e5 --style="outline: 3px dashed red"
-# hide a single element highlight, or all page highlights when no destination is given
+# hide a single element highlight, or all page highlights when no target is given
 playwright-cli highlight e5 --hide
 playwright-cli highlight --hide
 ```
@@ -347,7 +348,11 @@ If global `playwright-cli` command is not available, try a local version via `np
 npx --no-install playwright --version
 ```
 
-When a local project version is available, use `npx --no-install playwright cli`; otherwise use the preinstalled `playwright-cli` binary if present in the environment (`command -v playwright-cli`). Do not run `npm install -g` inside sandboxed worker containers (which do not ship Node/Playwright or allow global installs).
+When local version is available, use `npx playwright cli` in all commands. Otherwise, install `playwright-cli` as a global command:
+
+```bash
+npm install -g @playwright/cli@latest
+```
 
 ## Example: Form submission
 
@@ -391,6 +396,15 @@ playwright-cli click e4
 playwright-cli fill e7 "test"
 playwright-cli tracing-stop
 playwright-cli close
+```
+
+## Example: Interactive session
+
+Ask the user for UI review or design feedback. The user draws boxes on the live page and types comments; you receive the annotated screenshot, the snapshot of the marked region, and the user's notes. Use this whenever the user asks for "UI review", "design feedback", or to "ask the user what they think / want / mean":
+
+```bash
+playwright-cli open https://example.com
+playwright-cli show --annotate
 ```
 
 ## Specific tasks

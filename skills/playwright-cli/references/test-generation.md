@@ -89,7 +89,7 @@ Generated code captures actions but not assertions. Add expectations in your tes
 - `toBeChecked() / toBeUnchecked()` — checkbox state matches
 - `toMatchAriaSnapshot(snapshot)` — page (or locator) matches a partial accessibility snapshot
 
-Use `playwright-cli generate-locator <destination>` to produce the locator expression for the assertion, and the snapshot/eval commands to capture the expected value.
+Use `playwright-cli generate-locator <target>` to produce the locator expression for the assertion, and the snapshot/eval commands to capture the expected value.
 
 When asserting text content, make sure that generated locator does not contain text from the element itself. `getByTestId()` or `getByLabel()` usually work well with asserting text. When locator is text-based, prefer `toBeVisible()` instead.
 
@@ -153,11 +153,10 @@ test -f playwright.config.ts || test -f playwright.config.js
 npx --no-install playwright --version
 ```
 
-If there is no Playwright install, add the test runner at the version SAFEGUARD ships (its Chromium is already installed in the image), then write a minimal `playwright.config.ts` with `testDir: './tests'`:
+If there is no Playwright install, bootstrap one and let the user pick the defaults:
 
 ```bash
-npm init -y
-npm install --save-dev --save-exact @playwright/test@1.65.1
+npm init playwright@latest
 ```
 
 ### 1.2 Prerequisite: seed test
@@ -286,12 +285,12 @@ Goal: take a spec file and produce Playwright test files. Optionally update the 
 ### 2.1 Inputs
 
 - **Spec file**, e.g. `specs/basic-operations.plan.md`.
-- **Destination**: either a single scenario (e.g. `1.2`), a whole group (`1`), or all.
+- **Target**: either a single scenario (e.g. `1.2`), a whole group (`1`), or all.
 - **Seed file**, read from the `**Seed:**` line of the scenario's group.
 
 ### 2.2 Generate one scenario
 
-For each destination scenario, in sequence (never in parallel — scenarios share the seed session):
+For each target scenario, in sequence (never in parallel — scenarios share the seed session):
 
 ```bash
 PLAYWRIGHT_HTML_OPEN=never npx playwright test <seed-file> --debug=cli   # background

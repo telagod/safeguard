@@ -1126,6 +1126,8 @@ export const api = {
     tavily_search_api_key?: string;
     keenable_search_api_key?: string;
   }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
+  testShodan: (patch: { shodan_api_key?: string; shodan_proxy?: string }) =>
+    post<import("@/lib/types").ShodanTestResult>(`/settings/shodan/test`, patch),
   // Fetch a public endpoint through the given (or, when masked, the saved) global proxy. Saves nothing.
   testGlobalProxy: (global_proxy: string) =>
     post<{ ok: boolean; error?: string; latency_ms?: number; ip?: string }>(`/settings/global-proxy/test`, {
@@ -1507,6 +1509,15 @@ export const api = {
       warnings: string[] | null;
       errors: string[] | null;
     }>("/sync/scopesentry/sync", body),
+
+  // ---- asset sync (Shodan data source) ----
+  shodanStatus: () => get<import("@/lib/types").ShodanStatus>("/sync/shodan/status"),
+  shodanConfig: (body: { enabled?: boolean; api_key?: string; proxy?: string }) =>
+    post<import("@/lib/types").ShodanStatus>("/sync/shodan/config", body),
+  shodanSearch: (body: { query: string; page?: number; facets?: string }) =>
+    post<import("@/lib/types").ShodanSearchResult>("/sync/shodan/search", body),
+  shodanSync: (body: { query: string; max_results?: number; company_name?: string; create_company?: boolean }) =>
+    post<import("@/lib/types").ShodanSyncResult>("/sync/shodan/sync", body),
 
   // ---- skills (file system) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),

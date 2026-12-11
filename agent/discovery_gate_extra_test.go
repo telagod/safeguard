@@ -33,7 +33,7 @@ func TestDiscoveryCoverageCrossHostAndMinimumWordlist(t *testing.T) {
 		"outcome": "no_issue_found",
 		"evidence": "tested 1 path",
 		"discovery_artifact": {
-			"wordlist_run": {"wordlist": "skills/api-recon/wordlists/api.txt", "entries_tested": 1},
+			"wordlist_run": {"wordlist": "wordlists/api.txt", "entries_tested": 1},
 			"nested_paths": ["/api/v1"],
 			"parameters_tested": ["id"],
 			"method_matrix": ["GET", "POST"],
@@ -52,7 +52,7 @@ func TestDiscoveryCoverageCrossHostAndMinimumWordlist(t *testing.T) {
 		"outcome": "no_issue_found",
 		"evidence": "full 5-part discovery on main",
 		"discovery_artifact": {
-			"wordlist_run": {"wordlist": "skills/api-recon/wordlists/api.txt", "entries_tested": 126, "discovered": ["/api/v1/users"]},
+			"wordlist_run": {"wordlist": "wordlists/api.txt", "entries_tested": 126, "discovered": ["/api/v1/users"]},
 			"nested_paths": ["/api/v1/users/profile"],
 			"parameters_tested": ["id", "role"],
 			"method_matrix": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],

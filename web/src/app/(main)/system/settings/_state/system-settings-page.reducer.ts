@@ -27,7 +27,13 @@ export type WebSearchSettings = {
   proxy: string;
 };
 
-export type ApiKeyProvider = "brave" | "tavily" | "keenable";
+export type ShodanSettings = {
+  enabled: boolean;
+  proxy: string;
+  proxySet: boolean;
+};
+
+export type ApiKeyProvider = "brave" | "tavily" | "keenable" | "shodan";
 
 /** A write-only search API key: whether one is stored, and what is typed into the input. */
 export type ApiKeyField = { set: boolean; input: string };
@@ -57,6 +63,10 @@ export type SettingsRequest =
   | "braveKey"
   | "tavilyKey"
   | "keenableKey"
+  | "shodanSave"
+  | "shodanKey"
+  | "shodanProxy"
+  | "shodanTest"
   | "proxy"
   | "globalProxy"
   | "globalProxyTest"
@@ -69,6 +79,7 @@ export type SystemSettingsPageState = {
   loaded: boolean;
   switches: SettingsSwitches;
   webSearch: WebSearchSettings;
+  shodan: ShodanSettings;
   apiKeys: Record<ApiKeyProvider, ApiKeyField>;
   globalProxy: string;
   globalProxySet: boolean;
@@ -86,6 +97,7 @@ export type SystemSettingsPageAction =
   | { type: "loadFinished" }
   | { type: "switchChanged"; key: SettingsSwitch; value: boolean }
   | { type: "webSearchChanged"; patch: Partial<WebSearchSettings> }
+  | { type: "shodanChanged"; patch: Partial<ShodanSettings> }
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
   | { type: "apiKeySaved"; provider: ApiKeyProvider; settings: Settings }
   | { type: "globalProxyChanged"; value: string }
@@ -102,10 +114,12 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     noaCompaction: false,
   },
   webSearch: { enabled: false, backend: "ddgs", proxy: "" },
+  shodan: { enabled: false, proxy: "", proxySet: false },
   apiKeys: {
     brave: { set: false, input: "" },
     tavily: { set: false, input: "" },
     keenable: { set: false, input: "" },
+    shodan: { set: false, input: "" },
   },
   globalProxy: "",
   globalProxySet: false,
@@ -131,6 +145,10 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     "braveKey",
     "tavilyKey",
     "keenableKey",
+    "shodanSave",
+    "shodanKey",
+    "shodanProxy",
+    "shodanTest",
     "proxy",
     "globalProxy",
     "globalProxyTest",
@@ -167,9 +185,19 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
       proxy: s.web_search_proxy ?? "",
     }),
   );
+  next = setSlice(
+    next,
+    "shodan",
+    mergePatch(next.shodan, {
+      enabled: !!s.shodan_enabled,
+      proxy: s.shodan_proxy ?? "",
+      proxySet: s.shodan_proxy_set !== undefined ? !!s.shodan_proxy_set : Boolean(s.shodan_proxy?.trim()),
+    }),
+  );
   next = setApiKey(next, "brave", { set: !!s.brave_key_set });
   next = setApiKey(next, "tavily", { set: !!s.tavily_key_set });
   next = setApiKey(next, "keenable", { set: !!s.keenable_key_set });
+  next = setApiKey(next, "shodan", { set: !!s.shodan_key_set });
   next = setSlice(next, "globalProxy", s.global_proxy ?? "");
   next = setSlice(
     next,
@@ -237,6 +265,8 @@ export function systemSettingsPageReducer(
       return setSlice(state, "switches", mergePatch(state.switches, { [action.key]: action.value }));
     case "webSearchChanged":
       return setSlice(state, "webSearch", mergePatch(state.webSearch, action.patch));
+    case "shodanChanged":
+      return setSlice(state, "shodan", mergePatch(state.shodan, action.patch));
     case "apiKeyInputChanged":
       return setApiKey(state, action.provider, { input: action.input });
     case "apiKeySaved":

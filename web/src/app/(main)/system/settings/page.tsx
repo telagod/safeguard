@@ -2,11 +2,15 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
   CpuIcon,
+  ExternalLinkIcon,
   FlaskConicalIcon,
   GlobeIcon,
   KeyboardIcon,
+  RadarIcon,
   RadioTowerIcon,
   SearchIcon,
   ShieldAlertIcon,
@@ -60,6 +64,7 @@ export default function SystemSettingsPage() {
     loaded,
     switches,
     webSearch: webSearchState,
+    shodan: shodanState,
     apiKeys,
     globalProxy: globalProxyInput,
     globalProxySet,
@@ -72,9 +77,11 @@ export default function SystemSettingsPage() {
   } = state;
   const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
   const { enabled: webSearch, backend, proxy: proxyInput } = webSearchState;
+  const { enabled: shodanEnabled, proxy: shodanProxyInput } = shodanState;
   const { set: braveKeySet, input: braveKeyInput } = apiKeys.brave;
   const { set: tavilyKeySet, input: tavilyKeyInput } = apiKeys.tavily;
   const { set: keenableKeySet, input: keenableKeyInput } = apiKeys.keenable;
+  const { set: shodanKeySet, input: shodanKeyInput } = apiKeys.shodan;
   const {
     pythonInterpreter: pyInterp,
     workers,
@@ -88,6 +95,10 @@ export default function SystemSettingsPage() {
   const savingKey = requests.braveKey.pending;
   const savingTavilyKey = requests.tavilyKey.pending;
   const savingKeenableKey = requests.keenableKey.pending;
+  const savingShodan = requests.shodanSave.pending;
+  const savingShodanKey = requests.shodanKey.pending;
+  const savingShodanProxy = requests.shodanProxy.pending;
+  const testingShodan = requests.shodanTest.pending;
   const savingProxy = requests.proxy.pending;
   const savingGlobalProxy = requests.globalProxy.pending;
   const savingRotation = requests.proxyRotation.pending;
@@ -356,6 +367,84 @@ export default function SystemSettingsPage() {
       .finally(() => dispatch({ type: "request/finished", key: "test" }));
   };
 
+  const toggleShodan = (v: boolean) => {
+    dispatch({ type: "shodanChanged", patch: { enabled: v } });
+    dispatch({ type: "request/started", key: "shodanSave" });
+    api
+      .setSettings({ shodan_enabled: v })
+      .then((s) => {
+        apply(s);
+        toast.success(t("Saved Shodan config"));
+      })
+      .catch((e) => {
+        dispatch({ type: "shodanChanged", patch: { enabled: !v } });
+        toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+      })
+      .finally(() => dispatch({ type: "request/finished", key: "shodanSave" }));
+  };
+
+  const saveShodanKey = () => {
+    dispatch({ type: "request/started", key: "shodanKey" });
+    api
+      .setSettings({ shodan_api_key: shodanKeyInput.trim() })
+      .then((s) => {
+        dispatch({ type: "apiKeySaved", provider: "shodan", settings: s });
+        toast.success(t("Saved Shodan API Key"));
+      })
+      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
+      .finally(() => dispatch({ type: "request/finished", key: "shodanKey" }));
+  };
+
+  const clearShodanKey = () => {
+    dispatch({ type: "request/started", key: "shodanKey" });
+    api
+      .setSettings({ shodan_api_key: "" })
+      .then((s) => {
+        dispatch({ type: "apiKeySaved", provider: "shodan", settings: s });
+        toast.success(t("Cleared Shodan API Key"));
+      })
+      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
+      .finally(() => dispatch({ type: "request/finished", key: "shodanKey" }));
+  };
+
+  const saveShodanProxy = () => {
+    dispatch({ type: "request/started", key: "shodanProxy" });
+    api
+      .setSettings({ shodan_proxy: shodanProxyInput.trim() })
+      .then((s) => {
+        apply(s);
+        toast.success(
+          shodanProxyInput.trim() ? t("Saved Shodan proxy") : t("Cleared Shodan proxy (uses global proxy / direct)"),
+        );
+      })
+      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
+      .finally(() => dispatch({ type: "request/finished", key: "shodanProxy" }));
+  };
+
+  const runShodanTest = () => {
+    dispatch({ type: "request/started", key: "shodanTest" });
+    api
+      .testShodan({
+        shodan_api_key: shodanKeyInput.trim(),
+        shodan_proxy: shodanProxyInput.trim(),
+      })
+      .then((r) => {
+        if (r.ok) {
+          toast.success(
+            t("Shodan connected · plan {plan} · {query} query / {scan} scan credits", {
+              plan: r.plan ?? "unknown",
+              query: r.query_credits ?? 0,
+              scan: r.scan_credits ?? 0,
+            }),
+          );
+        } else {
+          toast.error(t("Shodan test failed: {error}", { error: r.error || t("unknown error") }));
+        }
+      })
+      .catch((e) => toast.error(t("Shodan test failed: {error}", { error: (e as Error).message })))
+      .finally(() => dispatch({ type: "request/finished", key: "shodanTest" }));
+  };
+
   const braveNeedsKey = webSearch && backend === "brave-free" && !braveKeySet;
   const proxyBadgeLabel =
     globalProxyPoolEntry || proxyRotation.mode !== "off" ? t("Pool") : globalProxySet ? t("Single") : t("Direct");
@@ -390,10 +479,10 @@ export default function SystemSettingsPage() {
     },
     {
       key: "search",
-      label: t("Web Search"),
-      description: t("Search backend, API keys & search proxy"),
+      label: t("Search & Shodan"),
+      description: t("Web search backend, Shodan API & proxies"),
       icon: SearchIcon,
-      badge: webSearch ? t("On") : t("Off"),
+      badge: webSearch || shodanEnabled ? t("On") : t("Off"),
     },
     {
       key: "agent",
@@ -733,219 +822,364 @@ export default function SystemSettingsPage() {
           )}
 
           {activeCategory === "search" && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <SearchIcon className="size-4" />
-                  {t("Web search")}
-                </CardTitle>
-                <CardDescription>
-                  {rich(
-                    t(
-                      "This is the web search <b>master switch + source config</b>. Only when it is enabled can <b>each agent's config</b> separately choose whether to enable <b>web_search</b> (returns only titles/links/snippets without fetching bodies; fetching is handled by WebFetch). Web search does <b>not</b> go through the recording proxy and is independent of traffic capture.",
-                    ),
-                  )}
-                  <br />
-                  {rich(
-                    t(
-                      "Sources: <b>DuckDuckGo (ddgs)</b> (no key needed), <b>Brave (free tier)</b> (requires a Brave API Key), <b>Tavily</b> (requires a Tavily API Key) or <b>DeepSeek</b> (reuses the current LLM config). When the master switch is off, the per-agent web search switches are unavailable.",
-                    ),
-                  )}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-4">
-                <div className="flex items-center justify-between gap-4">
-                  <Label htmlFor="web-search" className="text-sm font-normal text-muted-foreground">
-                    {webSearch
-                      ? t("Master switch on · can be enabled per agent config")
-                      : t("Off · agents cannot enable web search")}
-                  </Label>
-                  <Switch
-                    id="web-search"
-                    checked={webSearch}
-                    disabled={!loaded || saving}
-                    onCheckedChange={(v) => {
-                      dispatch({ type: "webSearchChanged", patch: { enabled: v } }); // optimistic
-                      saveWebSearch({ web_search_enabled: v });
-                    }}
-                  />
-                </div>
-
-                {webSearch && (
+            <div className="space-y-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <SearchIcon className="size-4" />
+                    {t("Web search")}
+                  </CardTitle>
+                  <CardDescription>
+                    {rich(
+                      t(
+                        "This is the web search <b>master switch + source config</b>. Only when it is enabled can <b>each agent's config</b> separately choose whether to enable <b>web_search</b> (returns only titles/links/snippets without fetching bodies; fetching is handled by WebFetch). Web search does <b>not</b> go through the recording proxy and is independent of traffic capture.",
+                      ),
+                    )}
+                    <br />
+                    {rich(
+                      t(
+                        "Sources: <b>DuckDuckGo (ddgs)</b> (no key needed), <b>Brave (free tier)</b> (requires a Brave API Key), <b>Tavily</b> (requires a Tavily API Key) or <b>DeepSeek</b> (reuses the current LLM config). When the master switch is off, the per-agent web search switches are unavailable.",
+                      ),
+                    )}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-4">
                   <div className="flex items-center justify-between gap-4">
-                    <Label className="text-sm font-normal text-muted-foreground">{t("Search source")}</Label>
-                    <Select
-                      value={backend}
+                    <Label htmlFor="web-search" className="text-sm font-normal text-muted-foreground">
+                      {webSearch
+                        ? t("Master switch on · can be enabled per agent config")
+                        : t("Off · agents cannot enable web search")}
+                    </Label>
+                    <Switch
+                      id="web-search"
+                      checked={webSearch}
                       disabled={!loaded || saving}
-                      onValueChange={(v) => {
-                        dispatch({ type: "webSearchChanged", patch: { backend: v } }); // optimistic
-                        saveWebSearch({ web_search_backend: v });
+                      onCheckedChange={(v) => {
+                        dispatch({ type: "webSearchChanged", patch: { enabled: v } }); // optimistic
+                        saveWebSearch({ web_search_enabled: v });
                       }}
-                    >
-                      <SelectTrigger className="w-56 shrink-0">
-                        <SelectValue placeholder={t("Choose a source")} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="ddgs">{t("DuckDuckGo (ddgs · free, no key)")}</SelectItem>
-                        <SelectItem value="brave-free">{t("Brave (free tier · requires key)")}</SelectItem>
-                        <SelectItem value="tavily">{t("Tavily (requires key)")}</SelectItem>
-                        <SelectItem value="keenable">{t("Keenable (keyless, optional key)")}</SelectItem>
-                        <SelectItem value="deepseek">{t("DeepSeek (official)")}</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    />
                   </div>
-                )}
 
-                {webSearch && backend === "deepseek" && (
-                  <div className="border-border/60 bg-muted/30 flex flex-col gap-2 rounded-md border p-3">
-                    <p className="text-sm font-medium">{t("DeepSeek official web search")}</p>
-                    <p className="text-muted-foreground text-xs leading-relaxed">
+                  {webSearch && (
+                    <div className="flex items-center justify-between gap-4">
+                      <Label className="text-sm font-normal text-muted-foreground">{t("Search source")}</Label>
+                      <Select
+                        value={backend}
+                        disabled={!loaded || saving}
+                        onValueChange={(v) => {
+                          dispatch({ type: "webSearchChanged", patch: { backend: v } }); // optimistic
+                          saveWebSearch({ web_search_backend: v });
+                        }}
+                      >
+                        <SelectTrigger className="w-56 shrink-0">
+                          <SelectValue placeholder={t("Choose a source")} />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="ddgs">{t("DuckDuckGo (ddgs · free, no key)")}</SelectItem>
+                          <SelectItem value="brave-free">{t("Brave (free tier · requires key)")}</SelectItem>
+                          <SelectItem value="tavily">{t("Tavily (requires key)")}</SelectItem>
+                          <SelectItem value="keenable">{t("Keenable (keyless, optional key)")}</SelectItem>
+                          <SelectItem value="deepseek">{t("DeepSeek (official)")}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+
+                  {webSearch && backend === "deepseek" && (
+                    <div className="border-border/60 bg-muted/30 flex flex-col gap-2 rounded-md border p-3">
+                      <p className="text-sm font-medium">{t("DeepSeek official web search")}</p>
+                      <p className="text-muted-foreground text-xs leading-relaxed">
+                        {rich(
+                          t(
+                            "This source directly reuses the <b>currently active LLM config</b>. It therefore supports <b>official DeepSeek models only</b>, and that config <b>must use the anthropic protocol</b> — DeepSeek's OpenAI-protocol endpoint does not support server-side search. This source may stop working after switching LLM configs.",
+                          ),
+                        )}
+                      </p>
+                      <p className="text-muted-foreground text-xs leading-relaxed">
+                        {rich(
+                          t(
+                            "Unlike other sources, the search runs <b>server-side on DeepSeek</b>: each search consumes an extra model call (incurring token costs), search requests <b>do not go through the egress proxy above</b> and are <b>not recorded as traffic</b>; results contain <b>titles and links only</b> (no snippets); use WebFetch when you need the page body.",
+                          ),
+                        )}
+                      </p>
+                      <p className="text-muted-foreground text-xs leading-relaxed">
+                        {t(
+                          'Verify these conditions yourself; the system does not block on them. Use the "Test search" button below to run a real search and check.',
+                        )}
+                      </p>
+                    </div>
+                  )}
+
+                  {webSearch && backend === "brave-free" && (
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="brave-key" className="text-sm font-normal text-muted-foreground">
+                        Brave Search API Key
+                        {braveKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                      </Label>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="brave-key"
+                          type="password"
+                          autoComplete="off"
+                          placeholder={braveKeySet ? t("Configured (leave empty to keep)") : t("Enter Brave API Key")}
+                          value={braveKeyInput}
+                          disabled={!loaded || savingKey}
+                          onChange={(e) =>
+                            dispatch({ type: "apiKeyInputChanged", provider: "brave", input: e.target.value })
+                          }
+                        />
+                        <Button
+                          type="button"
+                          onClick={saveBraveKey}
+                          disabled={!loaded || savingKey || braveKeyInput.trim() === ""}
+                        >
+                          {t("Save")}
+                        </Button>
+                      </div>
+                      {braveNeedsKey && (
+                        <p className="text-xs text-amber-500">
+                          {t(
+                            "Brave is selected but no key is configured — the search tool stays disabled until you save one.",
+                          )}
+                        </p>
+                      )}
+                      <p className="text-muted-foreground text-xs">
+                        {t(
+                          "The free tier allows about 2,000 queries/month. Get a key at https://brave.com/search/api/.",
+                        )}
+                      </p>
+                    </div>
+                  )}
+
+                  {webSearch && backend === "tavily" && (
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="tavily-key" className="text-sm font-normal text-muted-foreground">
+                        Tavily Search API Key
+                        {tavilyKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                      </Label>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="tavily-key"
+                          type="password"
+                          autoComplete="off"
+                          placeholder={
+                            tavilyKeySet ? t("Configured (leave empty to keep)") : t("Enter Tavily API Key (tvly-…)")
+                          }
+                          value={tavilyKeyInput}
+                          disabled={!loaded || savingTavilyKey}
+                          onChange={(e) =>
+                            dispatch({ type: "apiKeyInputChanged", provider: "tavily", input: e.target.value })
+                          }
+                        />
+                        <Button
+                          type="button"
+                          onClick={saveTavilyKey}
+                          disabled={!loaded || savingTavilyKey || tavilyKeyInput.trim() === ""}
+                        >
+                          {t("Save")}
+                        </Button>
+                      </div>
+                      {webSearch && backend === "tavily" && !tavilyKeySet && (
+                        <p className="text-xs text-amber-500">
+                          {t(
+                            "Tavily is selected but no key is configured — the search tool stays disabled until you save one.",
+                          )}
+                        </p>
+                      )}
+                      <p className="text-muted-foreground text-xs">
+                        {t("Register and get an API key at https://tavily.com.")}
+                      </p>
+                    </div>
+                  )}
+
+                  {webSearch && backend === "keenable" && (
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="keenable-key" className="text-sm font-normal text-muted-foreground">
+                        {t("Keenable Search API Key (optional)")}
+                        {keenableKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                      </Label>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="keenable-key"
+                          type="password"
+                          autoComplete="off"
+                          placeholder={
+                            keenableKeySet
+                              ? t("Configured (leave empty to keep)")
+                              : t("Optional: leave empty for the keyless endpoint")
+                          }
+                          value={keenableKeyInput}
+                          disabled={!loaded || savingKeenableKey}
+                          onChange={(e) =>
+                            dispatch({ type: "apiKeyInputChanged", provider: "keenable", input: e.target.value })
+                          }
+                        />
+                        <Button
+                          type="button"
+                          onClick={saveKeenableKey}
+                          disabled={!loaded || savingKeenableKey || keenableKeyInput.trim() === ""}
+                        >
+                          {t("Save")}
+                        </Button>
+                      </div>
+                      <p className="text-muted-foreground text-xs leading-relaxed">
+                        {rich(
+                          t(
+                            "Queries leave this instance and go to api.keenable.ai. The request carries <b>X-Keenable-Title: SAFEGUARD</b> so the provider can identify the caller. With no key, the public endpoint is rate-limited per IP; a key raises the limit, but the backend works without one.",
+                          ),
+                        )}
+                      </p>
+                    </div>
+                  )}
+
+                  {webSearch && (
+                    <div className="flex flex-col gap-2 border-t pt-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="ws-proxy" className="text-sm font-normal text-muted-foreground">
+                          {t("Web search proxy (optional)")}
+                        </Label>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-xs"
+                          onClick={() => selectCategory("proxy")}
+                        >
+                          {t("Compare with Destination Proxy")}
+                        </Button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="ws-proxy"
+                          autoComplete="off"
+                          placeholder={t("http://host:port or socks5://host:port (empty = direct)")}
+                          value={proxyInput}
+                          disabled={!loaded || savingProxy}
+                          onChange={(e) => dispatch({ type: "webSearchChanged", patch: { proxy: e.target.value } })}
+                        />
+                        <Button type="button" onClick={saveProxy} disabled={!loaded || savingProxy}>
+                          {t("Save")}
+                        </Button>
+                      </div>
+                      <p className="text-muted-foreground text-xs">
+                        {t(
+                          "A dedicated egress proxy used only to reach search endpoints (VPN/SOCKS etc.). Unrelated to the traffic-recording MITM proxy; use it to reach endpoints when the network is blocked.",
+                        )}
+                      </p>
+                    </div>
+                  )}
+
+                  {webSearch && (
+                    <div className="flex items-center justify-between gap-4 border-t pt-4">
+                      <p className="text-muted-foreground text-xs">
+                        {t(
+                          'Run a real "test" search with the current config (source + proxy + key) to verify it works.',
+                        )}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={runTest}
+                        disabled={!loaded || testing}
+                        className="shrink-0"
+                      >
+                        {testing ? t("Testing…") : t("Test search")}
+                      </Button>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="space-y-1">
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <RadarIcon className="size-4" />
+                      Shodan
+                    </CardTitle>
+                    <CardDescription>
                       {rich(
                         t(
-                          "This source directly reuses the <b>currently active LLM config</b>. It therefore supports <b>official DeepSeek models only</b>, and that config <b>must use the anthropic protocol</b> — DeepSeek's OpenAI-protocol endpoint does not support server-side search. This source may stop working after switching LLM configs.",
+                          "Configure Shodan cyberspace intelligence. When enabled with an API key, agents receive the host-side <b>shodan_query</b> tool (host lookup, dork search, hit count, domain subdomains, DNS resolve/reverse, and InternetDB) without exposing the API key inside worker sandboxes.",
                         ),
                       )}
-                    </p>
-                    <p className="text-muted-foreground text-xs leading-relaxed">
-                      {rich(
-                        t(
-                          "Unlike other sources, the search runs <b>server-side on DeepSeek</b>: each search consumes an extra model call (incurring token costs), search requests <b>do not go through the egress proxy above</b> and are <b>not recorded as traffic</b>; results contain <b>titles and links only</b> (no snippets); use WebFetch when you need the page body.",
-                        ),
-                      )}
-                    </p>
-                    <p className="text-muted-foreground text-xs leading-relaxed">
-                      {t(
-                        'Verify these conditions yourself; the system does not block on them. Use the "Test search" button below to run a real search and check.',
-                      )}
-                    </p>
+                    </CardDescription>
                   </div>
-                )}
-
-                {webSearch && backend === "brave-free" && (
-                  <div className="flex flex-col gap-2">
-                    <Label htmlFor="brave-key" className="text-sm font-normal text-muted-foreground">
-                      Brave Search API Key
-                      {braveKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                  <Link
+                    href="/function/sync"
+                    className="text-primary inline-flex shrink-0 items-center gap-1 text-xs font-medium hover:underline"
+                  >
+                    {t("Open Asset Sync")}
+                    <ExternalLinkIcon className="size-3" />
+                  </Link>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <Label htmlFor="shodan-enabled" className="text-sm font-normal text-muted-foreground">
+                      {shodanEnabled
+                        ? t("Enabled · agents can call shodan_query when API key is configured")
+                        : t("Off · shodan_query tool disabled for agents")}
                     </Label>
-                    <div className="flex items-center gap-2">
+                    <Switch
+                      id="shodan-enabled"
+                      checked={shodanEnabled}
+                      disabled={!loaded || savingShodan}
+                      onCheckedChange={toggleShodan}
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="shodan-key" className="text-sm font-normal text-muted-foreground">
+                      Shodan API Key
+                      {shodanKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                    </Label>
+                    <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                       <Input
-                        id="brave-key"
+                        id="shodan-key"
                         type="password"
                         autoComplete="off"
-                        placeholder={braveKeySet ? t("Configured (leave empty to keep)") : t("Enter Brave API Key")}
-                        value={braveKeyInput}
-                        disabled={!loaded || savingKey}
+                        placeholder={shodanKeySet ? t("Configured (leave empty to keep)") : t("Enter Shodan API Key")}
+                        value={shodanKeyInput}
+                        disabled={!loaded || savingShodanKey}
                         onChange={(e) =>
-                          dispatch({ type: "apiKeyInputChanged", provider: "brave", input: e.target.value })
+                          dispatch({ type: "apiKeyInputChanged", provider: "shodan", input: e.target.value })
                         }
                       />
                       <Button
                         type="button"
-                        onClick={saveBraveKey}
-                        disabled={!loaded || savingKey || braveKeyInput.trim() === ""}
+                        onClick={saveShodanKey}
+                        disabled={!loaded || savingShodanKey || shodanKeyInput.trim() === ""}
                       >
                         {t("Save")}
                       </Button>
+                      {shodanKeySet && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={clearShodanKey}
+                          disabled={!loaded || savingShodanKey}
+                        >
+                          {t("Clear")}
+                        </Button>
+                      )}
                     </div>
-                    {braveNeedsKey && (
+                    {shodanEnabled && !shodanKeySet && (
                       <p className="text-xs text-amber-500">
                         {t(
-                          "Brave is selected but no key is configured — the search tool stays disabled until you save one.",
+                          "Shodan is enabled but no API key is configured — shodan_query stays disabled until you save one.",
                         )}
                       </p>
                     )}
                     <p className="text-muted-foreground text-xs">
-                      {t("The free tier allows about 2,000 queries/month. Get a key at https://brave.com/search/api/.")}
+                      {t("Get your API key from https://account.shodan.io/. Key is encrypted at rest.")}
                     </p>
                   </div>
-                )}
 
-                {webSearch && backend === "tavily" && (
-                  <div className="flex flex-col gap-2">
-                    <Label htmlFor="tavily-key" className="text-sm font-normal text-muted-foreground">
-                      Tavily Search API Key
-                      {tavilyKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
-                    </Label>
-                    <div className="flex items-center gap-2">
-                      <Input
-                        id="tavily-key"
-                        type="password"
-                        autoComplete="off"
-                        placeholder={
-                          tavilyKeySet ? t("Configured (leave empty to keep)") : t("Enter Tavily API Key (tvly-…)")
-                        }
-                        value={tavilyKeyInput}
-                        disabled={!loaded || savingTavilyKey}
-                        onChange={(e) =>
-                          dispatch({ type: "apiKeyInputChanged", provider: "tavily", input: e.target.value })
-                        }
-                      />
-                      <Button
-                        type="button"
-                        onClick={saveTavilyKey}
-                        disabled={!loaded || savingTavilyKey || tavilyKeyInput.trim() === ""}
-                      >
-                        {t("Save")}
-                      </Button>
-                    </div>
-                    {webSearch && backend === "tavily" && !tavilyKeySet && (
-                      <p className="text-xs text-amber-500">
-                        {t(
-                          "Tavily is selected but no key is configured — the search tool stays disabled until you save one.",
-                        )}
-                      </p>
-                    )}
-                    <p className="text-muted-foreground text-xs">
-                      {t("Register and get an API key at https://tavily.com.")}
-                    </p>
-                  </div>
-                )}
-
-                {webSearch && backend === "keenable" && (
-                  <div className="flex flex-col gap-2">
-                    <Label htmlFor="keenable-key" className="text-sm font-normal text-muted-foreground">
-                      {t("Keenable Search API Key (optional)")}
-                      {keenableKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
-                    </Label>
-                    <div className="flex items-center gap-2">
-                      <Input
-                        id="keenable-key"
-                        type="password"
-                        autoComplete="off"
-                        placeholder={
-                          keenableKeySet
-                            ? t("Configured (leave empty to keep)")
-                            : t("Optional: leave empty for the keyless endpoint")
-                        }
-                        value={keenableKeyInput}
-                        disabled={!loaded || savingKeenableKey}
-                        onChange={(e) =>
-                          dispatch({ type: "apiKeyInputChanged", provider: "keenable", input: e.target.value })
-                        }
-                      />
-                      <Button
-                        type="button"
-                        onClick={saveKeenableKey}
-                        disabled={!loaded || savingKeenableKey || keenableKeyInput.trim() === ""}
-                      >
-                        {t("Save")}
-                      </Button>
-                    </div>
-                    <p className="text-muted-foreground text-xs leading-relaxed">
-                      {rich(
-                        t(
-                          "Queries leave this instance and go to api.keenable.ai. The request carries <b>X-Keenable-Title: SAFEGUARD</b> so the provider can identify the caller. With no key, the public endpoint is rate-limited per IP; a key raises the limit, but the backend works without one.",
-                        ),
-                      )}
-                    </p>
-                  </div>
-                )}
-
-                {webSearch && (
                   <div className="flex flex-col gap-2 border-t pt-4">
                     <div className="flex items-center justify-between gap-2">
-                      <Label htmlFor="ws-proxy" className="text-sm font-normal text-muted-foreground">
-                        {t("Web search proxy (optional)")}
+                      <Label htmlFor="shodan-proxy" className="text-sm font-normal text-muted-foreground">
+                        {t("Shodan proxy (optional)")}
                       </Label>
                       <Button
                         type="button"
@@ -957,45 +1191,45 @@ export default function SystemSettingsPage() {
                         {t("Compare with Destination Proxy")}
                       </Button>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                       <Input
-                        id="ws-proxy"
+                        id="shodan-proxy"
                         autoComplete="off"
-                        placeholder={t("http://host:port or socks5://host:port (empty = direct)")}
-                        value={proxyInput}
-                        disabled={!loaded || savingProxy}
-                        onChange={(e) => dispatch({ type: "webSearchChanged", patch: { proxy: e.target.value } })}
+                        placeholder={t(
+                          "http://host:port or socks5://host:port (empty = inherit global proxy / direct)",
+                        )}
+                        value={shodanProxyInput}
+                        disabled={!loaded || savingShodanProxy}
+                        onChange={(e) => dispatch({ type: "shodanChanged", patch: { proxy: e.target.value } })}
                       />
-                      <Button type="button" onClick={saveProxy} disabled={!loaded || savingProxy}>
+                      <Button type="button" onClick={saveShodanProxy} disabled={!loaded || savingShodanProxy}>
                         {t("Save")}
                       </Button>
                     </div>
                     <p className="text-muted-foreground text-xs">
                       {t(
-                        "A dedicated egress proxy used only to reach search endpoints (VPN/SOCKS etc.). Unrelated to the traffic-recording MITM proxy; use it to reach endpoints when the network is blocked.",
+                        "Optional proxy used only for Shodan API requests. When empty, falls back to the global egress proxy (or direct if none).",
                       )}
                     </p>
                   </div>
-                )}
 
-                {webSearch && (
-                  <div className="flex items-center justify-between gap-4 border-t pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
                     <p className="text-muted-foreground text-xs">
-                      {t('Run a real "test" search with the current config (source + proxy + key) to verify it works.')}
+                      {t("Verify your Shodan API key and check remaining query/scan credits via /api-info.")}
                     </p>
                     <Button
                       type="button"
                       variant="outline"
-                      onClick={runTest}
-                      disabled={!loaded || testing}
+                      onClick={runShodanTest}
+                      disabled={!loaded || testingShodan}
                       className="shrink-0"
                     >
-                      {testing ? t("Testing…") : t("Test search")}
+                      {testingShodan ? t("Testing…") : t("Test Shodan")}
                     </Button>
                   </div>
-                )}
-              </CardContent>
-            </Card>
+                </CardContent>
+              </Card>
+            </div>
           )}
 
           {activeCategory === "agent" && (

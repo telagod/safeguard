@@ -2479,6 +2479,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/settings" && m === "GET") return mockSettings;
   if (path === "/settings" && m === "PUT") {
     Object.assign(mockSettings, b);
+    if (b?.shodan_api_key !== undefined && b.shodan_api_key !== "__masked__") {
+      mockSettings.shodan_key_set = Boolean(String(b.shodan_api_key).trim());
+      delete mockSettings.shodan_api_key;
+    }
+    if (b?.shodan_proxy !== undefined && b.shodan_proxy !== "__masked__") {
+      mockSettings.shodan_proxy_set = Boolean(String(b.shodan_proxy).trim());
+      mockSettings.shodan_proxy = mockSettings.shodan_proxy_set ? "__masked__" : "";
+    }
     if (b?.global_proxy !== undefined && b.global_proxy !== "__masked__") {
       mockSettings.global_proxy_set = Boolean(String(b.global_proxy).trim());
       mockSettings.global_proxy = mockSettings.global_proxy_set ? "__masked__" : "";
@@ -2712,6 +2720,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   }
   if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: mockSettings.web_search_backend };
+  if (path === "/settings/shodan/test")
+    return { ok: true, plan: "dev", query_credits: 100, scan_credits: 100, monitored_ips: 16, unlocked: true };
   if (path === "/settings/global-proxy/test") return { ok: true, latency_ms: 120, ip: "203.0.113.7" };
   if (path === "/settings/python/detect") return { python_interpreter: "/usr/bin/python3" };
   if (path === "/chat")
@@ -2880,6 +2890,54 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/sync/scopesentry/projects") return { projects: [], tag: {} };
   if (path === "/sync/scopesentry/tasks") return { tasks: [] };
   if (path === "/sync/scopesentry/sync") return { synced: {}, companies: null, warnings: null, errors: null };
+
+  // ── shodan (demo) ──
+  if (path === "/sync/shodan/status") {
+    return {
+      configured: Boolean(mockSettings.shodan_key_set),
+      enabled: Boolean(mockSettings.shodan_enabled),
+      reachable: Boolean(mockSettings.shodan_key_set),
+      proxy_set: Boolean(mockSettings.shodan_proxy_set),
+      proxy: mockSettings.shodan_proxy ?? "",
+      plan: mockSettings.shodan_key_set ? "dev" : undefined,
+      query_credits: mockSettings.shodan_key_set ? 100 : undefined,
+      scan_credits: mockSettings.shodan_key_set ? 100 : undefined,
+      monitored_ips: mockSettings.shodan_key_set ? 16 : undefined,
+    };
+  }
+  if (path === "/sync/shodan/config") {
+    if (typeof b?.enabled === "boolean") mockSettings.shodan_enabled = b.enabled;
+    if (typeof b?.api_key === "string" && b.api_key !== "__masked__") {
+      mockSettings.shodan_key_set = Boolean(b.api_key.trim());
+      if (mockSettings.shodan_key_set && b?.enabled === undefined) mockSettings.shodan_enabled = true;
+    }
+    if (typeof b?.proxy === "string" && b.proxy !== "__masked__") {
+      mockSettings.shodan_proxy_set = Boolean(b.proxy.trim());
+      mockSettings.shodan_proxy = mockSettings.shodan_proxy_set ? "__masked__" : "";
+    }
+    return {
+      configured: Boolean(mockSettings.shodan_key_set),
+      enabled: Boolean(mockSettings.shodan_enabled),
+      reachable: Boolean(mockSettings.shodan_key_set),
+      proxy_set: Boolean(mockSettings.shodan_proxy_set),
+      proxy: mockSettings.shodan_proxy ?? "",
+      plan: mockSettings.shodan_key_set ? "dev" : undefined,
+      query_credits: mockSettings.shodan_key_set ? 100 : undefined,
+      scan_credits: mockSettings.shodan_key_set ? 100 : undefined,
+      monitored_ips: mockSettings.shodan_key_set ? 16 : undefined,
+    };
+  }
+  if (path === "/sync/shodan/search") return { total: 0, page: Number(b?.page || 1), matches: [] };
+  if (path === "/sync/shodan/sync") {
+    return {
+      synced: { ip: 0, domain: 0, subdomain: 0, service: 0 },
+      total: 0,
+      imported: 0,
+      truncated: false,
+      warnings: null,
+      errors: null,
+    };
+  }
 
   // ── skills ──
   if (path === "/skills" && m === "GET") return { skills: D.skills };

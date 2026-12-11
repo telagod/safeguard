@@ -44,6 +44,9 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
+	if on, key, _ := s.m.Shodan(); on && strings.TrimSpace(key) != "" {
+		tools = append(tools, s.toolShodanQuery())
+	}
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] load failed: %v", err)
@@ -607,6 +610,12 @@ func (s *Server) seedOrchestrationTools() {
 			bindings = json.RawMessage(`["worker","pentest"]`)
 		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
+	}
+	{
+		st := s.toolShodanQuery()
+		schema, _ := json.Marshal(st.InputSchema())
+		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
+		_ = s.m.PG().SeedTool(st.Name(), st.Description(), schema, bindings)
 	}
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()

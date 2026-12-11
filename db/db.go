@@ -373,6 +373,9 @@ ON CONFLICT (name) DO NOTHING`,
 	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
 	// disabled) is seeded directly in schema.sql §F so a raw `psql < schema.sql` init
 	// also gets it. schema.sql is Exec'd on every startup, so it stays idempotent.
+	if err := d.syncArtexGodSkillVisibility(); err != nil {
+		return fmt.Errorf("sync skill visibility: %w", err)
+	}
 	if err := d.seedBuiltinSkillVisibility(); err != nil {
 		return fmt.Errorf("seed skill visibility: %w", err)
 	}
@@ -444,7 +447,25 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"pentest", "worker"},
+	"api-recon":      {"pentest", "worker"},
+	"artex-auth-rce": {"pentest", "worker"},
+	"iot-protocols":  {"pentest", "worker"},
+	"mqtt-iov":       {"pentest", "worker"},
+	"satcom-recon":   {"pentest", "worker"},
+}
+
+// syncArtexGodSkillVisibility removes legacy skill visibility bindings once on
+// migration so old skill names removed from skills/ do not linger in the DB.
+func (d *DB) syncArtexGodSkillVisibility() error {
+	if v, _, _ := d.GetSetting("artex_god_skills_sync_v1"); v == "done" {
+		return nil
+	}
+	if _, err := d.Exec(`
+DELETE FROM agent_skill_visibility
+WHERE skill_name NOT IN ('api-recon', 'artex-auth-rce', 'iot-protocols', 'mqtt-iov', 'playwright-cli', 'satcom-recon', 'scopesentry')`); err != nil {
+		return fmt.Errorf("prune legacy skill visibility: %w", err)
+	}
+	return d.SetSetting("artex_god_skills_sync_v1", "done")
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

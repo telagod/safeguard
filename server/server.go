@@ -1010,6 +1010,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.Authenticated, s.chatBridgeSave)
 	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Authenticated, s.chatBridgeTest)
 	s.handle(mux, "POST /api/settings/web-search/test", perm.Authenticated, s.testWebSearch)
+	s.handle(mux, "POST /api/settings/shodan/test", perm.Authenticated, s.testShodan)
 	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Authenticated, s.testGlobalProxy)
 	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
@@ -1077,6 +1078,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Authenticated, s.syncSSProjects)
 	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Authenticated, s.syncSSTasks)
 	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Authenticated, s.syncSSRun)
+	// asset sync — Shodan intelligence & asset-mapping data source
+	s.handle(mux, "GET /api/sync/shodan/status", perm.Authenticated, s.syncShodanStatus)
+	s.handle(mux, "POST /api/sync/shodan/config", perm.Authenticated, s.syncShodanConfig)
+	s.handle(mux, "POST /api/sync/shodan/search", perm.Authenticated, s.syncShodanSearch)
+	s.handle(mux, "POST /api/sync/shodan/sync", perm.Authenticated, s.syncShodanRun)
 	// Skill CRUD (filesystem)
 	s.handle(mux, "GET /api/skills", perm.Authenticated, s.fsListSkills)
 	s.handle(mux, "POST /api/skills", perm.Authenticated, s.fsCreateSkill)
@@ -4114,6 +4120,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) settingsPayload() map[string]any {
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
+	shodanOn, shodanKey, shodanProxy := s.m.Shodan()
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
 	concOn, concLimit := s.m.ConcurrencyLimit()
@@ -4142,6 +4149,10 @@ func (s *Server) settingsPayload() map[string]any {
 		"keenable_key_set":               strings.TrimSpace(keenableKey) != "",
 		"web_search_proxy":               maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
 		"web_search_proxy_set":           proxy != "",
+		"shodan_enabled":                 shodanOn,
+		"shodan_key_set":                 strings.TrimSpace(shodanKey) != "",
+		"shodan_proxy":                   maskedSecret(shodanProxy),
+		"shodan_proxy_set":               strings.TrimSpace(shodanProxy) != "",
 		"global_proxy":                   maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
 		"global_proxy_set":               globalProxy != "",
 		"global_proxy_pool_entry":        poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
@@ -4233,6 +4244,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TavilyKey        *string `json:"tavily_search_api_key"`
 		KeenableKey      *string `json:"keenable_search_api_key"`
 		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
+		ShodanEnabled    *bool   `json:"shodan_enabled"`
+		ShodanAPIKey     *string `json:"shodan_api_key"`
+		ShodanProxy      *string `json:"shodan_proxy"`
 		GlobalProxy                *string `json:"global_proxy"` // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
 		ProxyPoolRotateMode        *string `json:"proxy_pool_rotate_mode"`
 		ProxyPoolRotateIntervalSec *int    `json:"proxy_pool_rotate_interval_sec"`
@@ -4278,6 +4292,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if req.ShodanProxy != nil {
+		if v := strings.TrimSpace(*req.ShodanProxy); v != "" && !isMaskedSecret(v) {
+			if _, err := traffic.ValidateProxyURL(v); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
 	}
 	// Validated before any other field is written, so a bad value changes nothing.
 	var noise egress.Profile
@@ -4593,6 +4615,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			backend = *req.WebSearchBackend
 		}
 		if err := s.m.SetWebSearch(on, backend, req.BraveKey, req.TavilyKey, req.KeenableKey, req.WebSearchProxy); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		changed = true
+	}
+	if req.ShodanEnabled != nil || req.ShodanAPIKey != nil || req.ShodanProxy != nil {
+		shodanOn, _, _ := s.m.Shodan()
+		if req.ShodanEnabled != nil {
+			shodanOn = *req.ShodanEnabled
+		}
+		if err := s.m.SetShodan(shodanOn, keepIfMasked(req.ShodanAPIKey), keepIfMasked(req.ShodanProxy)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
