@@ -3,6 +3,8 @@ package db
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/telagod/safeguard/llmerrors"
 )
 
 // LLM retry policy: the global "attempts + interval" configuration for the five retry
@@ -75,6 +77,11 @@ func (r RetryRule) Clamped() RetryRule {
 // so a hand-crafted API payload can't land a value the CHECK constraint rejects.
 func (o RetryOverride) Clamped() RetryOverride {
 	o.Connect, o.Empty, o.Stream = o.Connect.Clamped(), o.Empty.Clamped(), o.Stream.Clamped()
+	if norm, err := llmerrors.Normalize(o.ErrorRules); err == nil {
+		o.ErrorRules = norm
+	} else {
+		o.ErrorRules = nil
+	}
 	return o
 }
 
@@ -93,12 +100,19 @@ type LLMRetryPolicy struct {
 	Breaker RetryRule `json:"breaker"`
 	// Intent: full-intent rerun after a worker ends with model_error. Default 2 attempts, fixed 3s.
 	Intent RetryRule `json:"intent"`
+	// ErrorRules: custom status-code rules shared by the global pool and task chains.
+	ErrorRules []llmerrors.Rule `json:"error_rules,omitempty"`
 }
 
 // Clamped returns the policy with every rule clamped.
 func (p LLMRetryPolicy) Clamped() LLMRetryPolicy {
 	p.Connect, p.Empty, p.Stream = p.Connect.Clamped(), p.Empty.Clamped(), p.Stream.Clamped()
 	p.Breaker, p.Intent = p.Breaker.Clamped(), p.Intent.Clamped()
+	if norm, err := llmerrors.Normalize(p.ErrorRules); err == nil {
+		p.ErrorRules = norm
+	} else {
+		p.ErrorRules = nil
+	}
 	return p
 }
 

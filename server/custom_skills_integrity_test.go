@@ -18,6 +18,7 @@ func TestCustomSkillsIntegrity(t *testing.T) {
 		t.Fatalf("LoadDir(../skills): %v", err)
 	}
 	want := []string{
+		"ai-key-valuation",
 		"api-recon",
 		"artex-auth-rce",
 		"iot-protocols",

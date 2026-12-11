@@ -41,6 +41,12 @@ type DBFinding struct {
 
 	Counterevidence     string // what was tested and did not work; optional, "" = not given
 	ConfidenceRationale string // why the conclusion holds; optional, "" = not given
+	FunnelStage         int
+	FunnelVerdict       string
+	FunnelReason        string
+	VerifierKey         string
+	ValueTier           string
+	VerifiedAt          *time.Time
 }
 
 // Finding triage states (findings.status).
@@ -135,6 +141,8 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
 	       f.counterevidence, f.confidence_rationale,
+	       COALESCE(f.funnel_stage, 0), COALESCE(f.funnel_verdict, 'unverified'), COALESCE(f.funnel_reason, ''),
+	       COALESCE(f.verifier_key, ''), COALESCE(f.value_tier, ''), f.verified_at,
  (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
 
 // scanFindings materializes rows selected via findingSelectCols.
@@ -147,9 +155,15 @@ func scanFindings(rows interface {
 	for rows.Next() {
 		f := &DBFinding{}
 		var aidsJSON string
+		var verifiedAt sql.NullTime
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale,
+			&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount); err != nil {
 			return nil, err
+		}
+		if verifiedAt.Valid {
+			t := verifiedAt.Time
+			f.VerifiedAt = &t
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 		out = append(out, f)
@@ -184,6 +198,8 @@ type FindingFilter struct {
 	Status             string // pending | false_positive | ignored | resolved
 	ReportState        string // none | submitted | accepted | rejected | duplicate
 	VerificationStatus string // verified | unverified | blocked | not_assessed | false_positive
+	FunnelVerdict      string // unverified | confirmed | rejected | inconclusive | error
+	ValueTier          string // P0 | P1 | P2 | P3
 	VulnClass          string
 	TaskID             string // task id (in string form; empty/invalid = do not filter by task)
 	Query              string // fuzzy search keyword over name/class/summary/evidence/report body
@@ -235,6 +251,8 @@ func (f FindingFilter) where() (string, []any) {
 	add("status", f.Status)
 	add("report_state", f.ReportState)
 	add("verification_status", f.VerificationStatus)
+	add("funnel_verdict", f.FunnelVerdict)
+	add("value_tier", f.ValueTier)
 	add("vulnclass", f.VulnClass)
 	// task_id is a bigint column, compared as an integer (it cannot go through
 	// the text add above); empty/invalid values are ignored.
@@ -618,10 +636,16 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 	for rows.Next() {
 		f := &DBFinding{}
 		var aidsJSON string
+		var verifiedAt sql.NullTime
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report); err != nil {
+			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale,
+			&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount, &f.Report); err != nil {
 			return nil, err
+		}
+		if verifiedAt.Valid {
+			t := verifiedAt.Time
+			f.VerifiedAt = &t
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 		out = append(out, f)
@@ -767,18 +791,24 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	f := &DBFinding{}
 	var aidsJSON string
+	var verifiedAt sql.NullTime
 	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report)
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale,
+		&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if verifiedAt.Valid {
+		t := verifiedAt.Time
+		f.VerifiedAt = &t
 	}
 	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 	return f, nil

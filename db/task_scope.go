@@ -21,11 +21,13 @@ import (
 type TaskScope struct {
 	ID        int64  `json:"id"`
 	TaskID    int64  `json:"task_id"`
-	Kind      string `json:"kind"` // company|root_domain|subdomain|ip|cidr|icp|keyword
+	Kind      string `json:"kind"` // company|collection|root_domain|subdomain|ip|cidr|icp|keyword
 	CompanyID *int64 `json:"company_id,omitempty"`
 	// CompanyName is resolved for kind=company so callers can label a scope row
 	// without a second lookup. Empty when the row is not a company reference.
 	CompanyName        string `json:"company_name,omitempty"`
+	CollectionID       *int64 `json:"collection_id,omitempty"`
+	CollectionName     string `json:"collection_name,omitempty"`
 	Domain             string `json:"domain,omitempty"`
 	Net                string `json:"net,omitempty"`
 	Value              string `json:"value,omitempty"`
@@ -67,7 +69,7 @@ func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 	if ts.TaskID <= 0 || ts.Kind == "" {
 		return false, nil
 	}
-	var domainVal, netVal, companyVal, valueVal any
+	var domainVal, netVal, companyVal, valueVal, collectionVal any
 	if ts.Domain != "" {
 		domainVal = ts.Domain
 	}
@@ -77,6 +79,9 @@ func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 	if ts.CompanyID != nil && *ts.CompanyID > 0 {
 		companyVal = *ts.CompanyID
 	}
+	if ts.CollectionID != nil && *ts.CollectionID > 0 {
+		collectionVal = *ts.CollectionID
+	}
 	if ts.Value != "" {
 		valueVal = ts.Value
 	}
@@ -85,17 +90,17 @@ func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 		src = "auto"
 	}
 	query := `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),$9,$10)
+INSERT INTO task_scope(task_id, kind, company_id, collection_id, domain, net, value, source, reason, expanded, approved_by_operator)
+VALUES ($1,$2,$3,$4,$5,$6::cidr,$7,$8,NULLIF($9,''),$10,$11)
 ON CONFLICT DO NOTHING`
 	if ts.ApprovedByOperator {
 		// Operator-only path may promote an existing unapproved coverage row to
 		// approved_by_operator=true (and clear expanded). Agent/auto paths never
 		// enter this branch and always use ON CONFLICT DO NOTHING with false.
 		query = `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
-ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
+INSERT INTO task_scope(task_id, kind, company_id, collection_id, domain, net, value, source, reason, expanded, approved_by_operator)
+VALUES ($1,$2,$3,$4,$5,$6::cidr,$7,$8,NULLIF($9,''),false,true)
+ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''), COALESCE(collection_id,0))
 DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`
 	}
 	var (
@@ -104,14 +109,14 @@ DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`
 	)
 	if ts.ApprovedByOperator {
 		if s.tx != nil {
-			result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+			result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, collectionVal, domainVal, netVal, valueVal, src, ts.Reason)
 		} else {
-			result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+			result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, collectionVal, domainVal, netVal, valueVal, src, ts.Reason)
 		}
 	} else if s.tx != nil {
-		result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, ts.Expanded, false)
+		result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, collectionVal, domainVal, netVal, valueVal, src, ts.Reason, ts.Expanded, false)
 	} else {
-		result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, ts.Expanded, false)
+		result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, collectionVal, domainVal, netVal, valueVal, src, ts.Reason, ts.Expanded, false)
 	}
 	if err != nil {
 		return false, err
@@ -225,6 +230,19 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			return ts, fmt.Errorf("company does not exist: %s (confirm with list_companies first, or create the company)", value)
 		}
 		ts.CompanyID = &comp.ID
+	case "collection":
+		if s.db == nil {
+			return ts, fmt.Errorf("collection lookup unavailable")
+		}
+		col, err := s.db.ResolveCollection(value)
+		if err != nil {
+			return ts, err
+		}
+		if col == nil {
+			return ts, fmt.Errorf("collection does not exist: %s", value)
+		}
+		ts.CollectionID = &col.ID
+		ts.CollectionName = col.Name
 	case "root_domain":
 		d := DomainKey(stripHostPort(value))
 		root, _ := RootDomain(d)
@@ -263,7 +281,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 		ts.Value = parsed.Value
 	default:
-		return ts, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/ip/cidr/icp/keyword)", kind)
+		return ts, fmt.Errorf("unsupported kind: %s (company/collection/root_domain/subdomain/ip/cidr/icp/keyword)", kind)
 	}
 	if source == "agent" {
 		expanded, err := s.isScopeExpansion(taskID, ts)
@@ -287,6 +305,15 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 		if err := snapshotCompanyEgress(ex, taskID, []int64{*ts.CompanyID}); err != nil {
 			return ts, fmt.Errorf("record company egress snapshot: %w", err)
+		}
+	}
+	if approvedByOperator && ts.Kind == "collection" && ts.CollectionID != nil {
+		var ex egressExecer = s.db
+		if s.tx != nil {
+			ex = s.tx
+		}
+		if err := snapshotCollectionEgress(ex, taskID, []int64{*ts.CollectionID}); err != nil {
+			return ts, fmt.Errorf("record collection egress snapshot: %w", err)
 		}
 	}
 	return ts, nil
@@ -359,6 +386,8 @@ func scopeRowCovers(existing, cand TaskScope) bool {
 		return eBits == cBits && eOnes <= cOnes && eNet.Contains(cIP)
 	case "company":
 		return existing.Kind == "company" && existing.CompanyID != nil && cand.CompanyID != nil && *existing.CompanyID == *cand.CompanyID
+	case "collection":
+		return existing.Kind == "collection" && existing.CollectionID != nil && cand.CollectionID != nil && *existing.CollectionID == *cand.CollectionID
 	case "icp", "keyword":
 		return existing.Kind == cand.Kind && strings.EqualFold(existing.Value, cand.Value)
 	}
@@ -366,9 +395,9 @@ func scopeRowCovers(existing, cand TaskScope) bool {
 }
 
 // DeleteTaskScope removes a single scope row by id, scoped to the given task.
-// Returns whether a row was actually deleted. Deleting a company grant also
+// Returns whether a row was actually deleted. Deleting a company or collection grant also
 // drops its materialized task_scope_egress entries: leaving them would keep the
-// task's egress proxy open after the operator revoked the company.
+// task's egress proxy open after the operator revoked the grant.
 func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -376,9 +405,9 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	var kind string
-	var companyID sql.NullInt64
-	err = tx.QueryRow(`DELETE FROM task_scope WHERE id=$1 AND task_id=$2 RETURNING kind, company_id`, scopeID, taskID).
-		Scan(&kind, &companyID)
+	var companyID, collectionID sql.NullInt64
+	err = tx.QueryRow(`DELETE FROM task_scope WHERE id=$1 AND task_id=$2 RETURNING kind, company_id, collection_id`, scopeID, taskID).
+		Scan(&kind, &companyID, &collectionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -387,6 +416,11 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 	}
 	if kind == "company" && companyID.Valid {
 		if _, err := tx.Exec(`DELETE FROM task_scope_egress WHERE task_id=$1 AND company_id=$2`, taskID, companyID.Int64); err != nil {
+			return false, err
+		}
+	}
+	if kind == "collection" && collectionID.Valid {
+		if _, err := tx.Exec(`DELETE FROM task_scope_egress WHERE task_id=$1 AND collection_id=$2`, taskID, collectionID.Int64); err != nil {
 			return false, err
 		}
 	}
@@ -399,11 +433,13 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 // ListTaskScope returns all scope rows for a task.
 func (s *AssetStore) ListTaskScope(taskID int64) ([]TaskScope, error) {
 	rows, err := s.db.Query(`
-SELECT ts.id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
+SELECT ts.id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''),
+       COALESCE(ts.collection_id,0), COALESCE(col.name,''), COALESCE(ts.domain,''),
        COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,''), COALESCE(ts.expanded,false),
        COALESCE(ts.approved_by_operator,false)
 FROM task_scope ts
 LEFT JOIN companies c ON c.id=ts.company_id
+LEFT JOIN asset_collections col ON col.id=ts.collection_id
 WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
 	if err != nil {
 		return nil, err
@@ -412,13 +448,16 @@ WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
 	out := []TaskScope{}
 	for rows.Next() {
 		var t TaskScope
-		var cid int64
-		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason, &t.Expanded, &t.ApprovedByOperator); err != nil {
+		var cid, colID int64
+		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &colID, &t.CollectionName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason, &t.Expanded, &t.ApprovedByOperator); err != nil {
 			return nil, err
 		}
 		t.TaskID = taskID
 		if cid > 0 {
 			t.CompanyID = &cid
+		}
+		if colID > 0 {
+			t.CollectionID = &colID
 		}
 		out = append(out, t)
 	}
@@ -498,6 +537,7 @@ destination AS (
   FROM assets a
   JOIN task_scope ts ON ts.task_id = $1 AND (
        (ts.kind='company'     AND a.company_id = ts.company_id)
+    OR (ts.kind='collection'  AND EXISTS (SELECT 1 FROM asset_collection_members m WHERE m.collection_id = ts.collection_id AND m.asset_id = a.id))
     OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
     OR (ts.kind='subdomain'   AND a.domain = ts.domain)
     OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
@@ -622,7 +662,7 @@ SELECT a.id, a.type, COALESCE(a.company_id,0),
        COALESCE(a.url,''), COALESCE(a.port,0), COALESCE(a.service_type,''),
        COALESCE(a.app_name,''), COALESCE(a.page_title,''), COALESCE(a.status_code,0),
        (a.id IN (SELECT asset_id FROM tested)) AS tested
-FROM assets a JOIN destination t ON t.id = a.id
+FROM assets a JOIN target t ON t.id = a.id
 ORDER BY a.id`, taskID)
 	if err != nil {
 		return nil, err

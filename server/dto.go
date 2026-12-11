@@ -63,6 +63,7 @@ type TaskDTO struct {
 	SourceTaskIDs      []string           `json:"source_task_ids"`
 	ArchiveBlockedBy   string             `json:"archive_blocked_by_task_id,omitempty"`
 	CompanyIDs         []int64            `json:"company_ids"`
+	CollectionIDs      []int64            `json:"collection_ids"`
 	CoverageEnabled    bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
 	PlanQuietMode      bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
 	TargetGate         bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
@@ -170,6 +171,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		LLMFailoverReason:  llmState.FailoverReason,
 		SourceTaskIDs:      sourceIDs,
 		CompanyIDs:         lifecycle.CompanyIDs,
+		CollectionIDs:      lifecycle.CollectionIDs,
 		CoverageEnabled:    t.CoverageEnabled,
 		PlanQuietMode:      t.PlanQuietMode,
 		TargetGate:         t.targetGate.Load(),
@@ -354,6 +356,12 @@ type FindingDTO struct {
 	VerificationNote      string                     `json:"verification_note"`
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
+	FunnelStage           int                        `json:"funnel_stage"`
+	FunnelVerdict         string                     `json:"funnel_verdict"`
+	FunnelReason          string                     `json:"funnel_reason,omitempty"`
+	VerifierKey           string                     `json:"verifier_key,omitempty"`
+	ValueTier             string                     `json:"value_tier,omitempty"`
+	VerifiedAt            string                     `json:"verified_at,omitempty"`
 
 	ID          string `json:"id"`
 	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
@@ -501,6 +509,8 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
+		FunnelStage: f.FunnelStage, FunnelVerdict: f.FunnelVerdict, FunnelReason: f.FunnelReason,
+		VerifierKey: f.VerifierKey, ValueTier: f.ValueTier,
 		VulnClass:   f.VulnClass,
 		Name:        f.Name,
 		Severity:    f.Severity,
@@ -518,6 +528,9 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 	}
 	if f.NodeID != nil {
 		d.IntentID = "" // node_id is the finding node, not the intent; keep IntentID empty
+	}
+	if f.VerifiedAt != nil && !f.VerifiedAt.IsZero() {
+		d.VerifiedAt = rfc3339(*f.VerifiedAt)
 	}
 	return d
 }

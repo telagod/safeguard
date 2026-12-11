@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { CollectionsPanel, FofaPanel } from "@/components/fofa-collections-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,6 +23,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { ShodanSearchResult, ShodanStatus, ShodanSyncResult, SSProject, SSTask } from "@/lib/types";
@@ -44,22 +46,31 @@ const ASSET_TYPES: { key: string; label: string }[] = [
 ];
 
 export default function AssetSyncPage() {
+  const [tab, setTab] = useQueryState("tab", "scopesentry", ["scopesentry", "shodan", "fofa", "collections"]);
   return (
     <div className="p-4 md:p-6">
       <div className="mb-4">
         <h1 className="font-semibold text-xl">{t("Asset sync")}</h1>
         <p className="text-muted-foreground text-sm">{t("Sync assets into the store from external data sources")}</p>
       </div>
-      <Tabs defaultValue="scopesentry">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="scopesentry">ScopeSentry</TabsTrigger>
           <TabsTrigger value="shodan">Shodan</TabsTrigger>
+          <TabsTrigger value="fofa">FOFA</TabsTrigger>
+          <TabsTrigger value="collections">{t("Asset collections")}</TabsTrigger>
         </TabsList>
         <TabsContent value="scopesentry" className="mt-4">
           <ScopeSentryPanel />
         </TabsContent>
         <TabsContent value="shodan" className="mt-4">
           <ShodanPanel />
+        </TabsContent>
+        <TabsContent value="fofa" className="mt-4">
+          <FofaPanel />
+        </TabsContent>
+        <TabsContent value="collections" className="mt-4">
+          <CollectionsPanel />
         </TabsContent>
       </Tabs>
     </div>

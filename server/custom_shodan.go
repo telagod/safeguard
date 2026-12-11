@@ -77,57 +77,10 @@ func (s *Server) shodanHTTPClient(proxyOverride *string, timeout time.Duration) 
 		timeout = shodanClientTimeout
 	}
 	var storedProxy string
-	var globalProxy string
-	isolationActive := false
 	if s != nil && s.m != nil {
 		_, _, storedProxy = s.m.Shodan()
-		globalProxy = strings.TrimSpace(s.m.GlobalProxy())
-		isolationActive = s.m.IsProxyIsolationActive()
 	}
-
-	var proxyRaw string
-	if proxyOverride != nil {
-		trimmed := strings.TrimSpace(*proxyOverride)
-		if isMaskedSecret(trimmed) {
-			proxyRaw = strings.TrimSpace(storedProxy)
-		} else {
-			proxyRaw = trimmed
-		}
-	} else {
-		proxyRaw = strings.TrimSpace(storedProxy)
-	}
-	usingDedicatedProxy := proxyRaw != ""
-	if !usingDedicatedProxy {
-		proxyRaw = globalProxy
-	}
-
-	if !usingDedicatedProxy && isolationActive && s != nil && s.proxyRotator != nil {
-		if st := s.proxyRotator.IsolationStatus(); st.Status == "unavailable" {
-			msg := strings.TrimSpace(st.Error)
-			if msg == "" {
-				msg = "configured egress proxy is unavailable"
-			}
-			return nil, errors.New("proxy isolation active: " + msg)
-		}
-	}
-
-	var proxyFn func(*http.Request) (*url.URL, error)
-	if proxyRaw != "" {
-		pu, err := traffic.ValidateProxyURL(proxyRaw)
-		if err != nil {
-			return nil, err
-		}
-		proxyFn = http.ProxyURL(pu)
-	} else if isolationActive {
-		return nil, errors.New("proxy isolation active: no healthy global proxy configured")
-	}
-
-	tr := &http.Transport{
-		DisableKeepAlives:   true,
-		TLSHandshakeTimeout: timeout,
-		Proxy:               proxyFn,
-	}
-	return &http.Client{Transport: tr, Timeout: timeout}, nil
+	return s.outboundHTTPClient(storedProxy, proxyOverride, timeout)
 }
 
 func (s *Server) shodanGetJSON(ctx context.Context, baseURL, path string, query url.Values, apiKey string, proxyOverride *string, out any) error {
@@ -799,9 +752,14 @@ func buildShodanHTTPURL(m shodanMatchRow) string {
 	return scheme + "://" + hostPart
 }
 
-func shodanIngestMatch(as *db.AssetStore, m shodanMatchRow, synced map[string]int) (scopeItems []string, errStr string) {
+func shodanIngestMatch(as *db.AssetStore, m shodanMatchRow, synced map[string]int) (assetIDs []int64, scopeItems []string, errStr string) {
 	if as == nil {
-		return nil, ""
+		return nil, nil, ""
+	}
+	addID := func(id int64) {
+		if id > 0 {
+			assetIDs = append(assetIDs, id)
+		}
 	}
 	svcName := shodanServiceName(m)
 	bound := dedupNonEmpty(append(append([]string(nil), m.Hostnames...), m.Domains...))
@@ -811,12 +769,13 @@ func shodanIngestMatch(as *db.AssetStore, m shodanMatchRow, synced map[string]in
 		if m.Port > 0 && m.Port <= 65535 {
 			openPorts = []db.PortService{{Port: m.Port, Service: svcName}}
 		}
-		if _, err := as.UpsertIP(db.UpsertIPReq{
+		if id, err := as.UpsertIP(db.UpsertIPReq{
 			IP:           m.IP,
 			BoundDomains: bound,
 			OpenPorts:    openPorts,
 		}); err == nil {
 			synced["ip"]++
+			addID(id)
 		} else {
 			errStr = "IP " + m.IP + ": " + err.Error()
 		}
@@ -826,8 +785,9 @@ func shodanIngestMatch(as *db.AssetStore, m shodanMatchRow, synced map[string]in
 		if d == "" || net.ParseIP(d) != nil {
 			continue
 		}
-		if _, err := as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: d}); err == nil {
+		if id, err := as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: d}); err == nil {
 			synced["domain"]++
+			addID(id)
 			scopeItems = append(scopeItems, d)
 		}
 	}
@@ -835,8 +795,9 @@ func shodanIngestMatch(as *db.AssetStore, m shodanMatchRow, synced map[string]in
 		if h == "" || net.ParseIP(h) != nil || !strings.Contains(h, ".") {
 			continue
 		}
-		if _, err := as.UpsertSubdomain(db.UpsertSubdomainReq{Domain: h}); err == nil {
+		if id, err := as.UpsertSubdomain(db.UpsertSubdomainReq{Domain: h}); err == nil {
 			synced["subdomain"]++
+			addID(id)
 		}
 	}
 	if len(scopeItems) == 0 && net.ParseIP(m.IP) != nil {
@@ -857,7 +818,7 @@ func shodanIngestMatch(as *db.AssetStore, m shodanMatchRow, synced map[string]in
 					tech = append(tech, c)
 				}
 			}
-			if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{
+			if id, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 				URL:          u,
 				Technologies: tech,
 				StatusCode:   m.HTTPStatus,
@@ -865,6 +826,7 @@ func shodanIngestMatch(as *db.AssetStore, m shodanMatchRow, synced map[string]in
 				IP:           m.IP,
 			}); err == nil {
 				synced["service"]++
+				addID(id)
 			} else if errStr == "" {
 				errStr = "HTTP service " + u + ": " + err.Error()
 			}
@@ -876,18 +838,19 @@ func shodanIngestMatch(as *db.AssetStore, m shodanMatchRow, synced map[string]in
 		} else if len(m.Domains) > 0 {
 			primaryDomain = m.Domains[0]
 		}
-		if _, err := as.UpsertOtherService(db.UpsertOtherServiceReq{
+		if id, err := as.UpsertOtherService(db.UpsertOtherServiceReq{
 			Domain:      primaryDomain,
 			IP:          m.IP,
 			Port:        m.Port,
 			ServiceName: svcName,
 		}); err == nil {
 			synced["service"]++
+			addID(id)
 		} else if errStr == "" {
 			errStr = fmt.Sprintf("service %s:%d: %s", firstNonEmpty(m.IP, primaryDomain), m.Port, err.Error())
 		}
 	}
-	return dedupNonEmpty(scopeItems), errStr
+	return assetIDs, dedupNonEmpty(scopeItems), errStr
 }
 
 func shodanIngestDomain(as *db.AssetStore, summary *shodanDomainSummary, synced map[string]int) {
@@ -1011,7 +974,7 @@ func (s *Server) toolShodanQuery() actool.CoreTool {
 			if in.IngestAssets && as != nil {
 				synced := map[string]int{"ip": 0, "domain": 0, "subdomain": 0, "service": 0}
 				for _, svc := range res.Services {
-					_, _ = shodanIngestMatch(as, svc, synced)
+					_, _, _ = shodanIngestMatch(as, svc, synced)
 				}
 				payload["ingested"] = synced
 			}
@@ -1044,7 +1007,7 @@ func (s *Server) toolShodanQuery() actool.CoreTool {
 			if in.IngestAssets && as != nil {
 				synced := map[string]int{"ip": 0, "domain": 0, "subdomain": 0, "service": 0}
 				for _, m := range res.Matches {
-					_, _ = shodanIngestMatch(as, m, synced)
+					_, _, _ = shodanIngestMatch(as, m, synced)
 				}
 				payload["ingested"] = synced
 			}
@@ -1283,10 +1246,12 @@ func (s *Server) syncShodanRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Query         string `json:"query"`
-		MaxResults    int    `json:"max_results"`
-		CompanyName   string `json:"company_name"`
-		CreateCompany bool   `json:"create_company"`
+		Query          string `json:"query"`
+		MaxResults     int    `json:"max_results"`
+		CompanyName    string `json:"company_name"`
+		CreateCompany  bool   `json:"create_company"`
+		SaveCollection bool   `json:"save_collection"`
+		CollectionName string `json:"collection_name"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -1315,6 +1280,7 @@ func (s *Server) syncShodanRun(w http.ResponseWriter, r *http.Request) {
 
 	synced := map[string]int{"ip": 0, "domain": 0, "subdomain": 0, "service": 0}
 	var scopePool []string
+	memberSet := map[int64]struct{}{}
 	var warnings, errs []string
 	total := 0
 	imported := 0
@@ -1341,9 +1307,12 @@ func (s *Server) syncShodanRun(w http.ResponseWriter, r *http.Request) {
 				truncated = true
 				break
 			}
-			scopes, errStr := shodanIngestMatch(as, m, synced)
+			ids, scopes, errStr := shodanIngestMatch(as, m, synced)
 			if errStr != "" {
 				errs = append(errs, errStr)
+			}
+			for _, id := range ids {
+				memberSet[id] = struct{}{}
 			}
 			scopePool = append(scopePool, scopes...)
 			imported++
@@ -1378,13 +1347,34 @@ func (s *Server) syncShodanRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var collection map[string]any
+	if req.SaveCollection {
+		colName := strings.TrimSpace(req.CollectionName)
+		if colName == "" {
+			colName = "Shodan: " + truncateUTF8(req.Query, 64)
+		}
+		memberIDs := make([]int64, 0, len(memberSet))
+		for id := range memberSet {
+			memberIDs = append(memberIDs, id)
+		}
+		if colID, colErr := s.m.pg.UpsertCollection(colName, req.Query, "shodan"); colErr != nil {
+			warnings = append(warnings, fmt.Sprintf("failed to create collection %q: %v", colName, colErr))
+		} else {
+			if memErr := s.m.pg.AddCollectionMembers(colID, memberIDs); memErr != nil {
+				warnings = append(warnings, fmt.Sprintf("failed to populate collection %q: %v", colName, memErr))
+			}
+			collection = map[string]any{"id": colID, "name": colName, "members": len(memberIDs)}
+		}
+	}
+
 	writeJSON(w, 200, map[string]any{
-		"synced":    synced,
-		"total":     total,
-		"imported":  imported,
-		"truncated": truncated,
-		"company":   company,
-		"warnings":  warnings,
-		"errors":    errs,
+		"synced":     synced,
+		"total":      total,
+		"imported":   imported,
+		"truncated":  truncated,
+		"company":    company,
+		"collection": collection,
+		"warnings":   warnings,
+		"errors":     errs,
 	})
 }

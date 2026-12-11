@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -407,6 +410,154 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	cancel(agent.AbortChatStoppedByUser)
 	writeJSON(w, 200, map[string]any{"status": "stopping"})
+}
+
+// truncateConversationTranscript trims <dataDir>/transcripts/conv-<id>.jsonl to keep
+// at most keepUserTurns human prompt blocks so subsequent turns resume cleanly.
+func (s *Server) truncateConversationTranscript(convID int64, keepUserTurns int) {
+	if s == nil || s.m == nil || s.m.dir == "" {
+		return
+	}
+	p := filepath.Join(s.m.dir, "transcripts", s.convBusyKey(convID)+".jsonl")
+	if keepUserTurns <= 0 {
+		_ = os.Remove(p)
+		return
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return
+	}
+	var kept [][]byte
+	userSeen := 0
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	for sc.Scan() {
+		line := bytes.Clone(sc.Bytes())
+		var rec struct {
+			Role string `json:"role"`
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(line, &rec) == nil {
+			isUser := strings.EqualFold(rec.Role, "user") || strings.EqualFold(rec.Type, "user")
+			if isUser {
+				userSeen++
+				if userSeen > keepUserTurns {
+					break
+				}
+			}
+		}
+		kept = append(kept, line)
+	}
+	f.Close()
+	if err := sc.Err(); err != nil {
+		return
+	}
+	var buf bytes.Buffer
+	for _, line := range kept {
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	_ = os.WriteFile(p, buf.Bytes(), 0o600)
+}
+
+func (s *Server) pgRollbackConversation(w http.ResponseWriter, r *http.Request) {
+	pg, c, ok := s.convByID(w, r)
+	if !ok {
+		return
+	}
+	busyKey := s.convBusyKey(c.ID)
+	s.chatMu.Lock()
+	busy := s.chatBusy[busyKey]
+	s.chatMu.Unlock()
+	if busy {
+		writeErr(w, 409, "cannot rollback while conversation turn is running")
+		return
+	}
+	var req struct {
+		MessageID int64 `json:"message_id"`
+	}
+	if err := decode(w, r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	deleted, remUsers, err := pg.RollbackConversationAfter(c.ID, req.MessageID)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	s.truncateConversationTranscript(c.ID, remUsers)
+	writeJSON(w, 200, map[string]any{
+		"rolled_back":          true,
+		"deleted_activities":   deleted,
+		"remaining_user_turns": remUsers,
+	})
+}
+
+func (s *Server) pgRetryConversation(w http.ResponseWriter, r *http.Request) {
+	pg, c, ok := s.convByID(w, r)
+	if !ok {
+		return
+	}
+	if s.resolveChatAgent(c) == nil {
+		writeErr(w, 503, s.chatUnavailableReason())
+		return
+	}
+	busyKey := s.convBusyKey(c.ID)
+	s.chatMu.Lock()
+	if s.chatBusy[busyKey] {
+		s.chatMu.Unlock()
+		writeErr(w, 409, "This conversation is still processing the previous message; please wait")
+		return
+	}
+	s.chatBusy[busyKey] = true
+	s.chatMu.Unlock()
+
+	rawMsg, remUsersBefore, err := pg.PopLastConversationTurnForRetry(c.ID)
+	if err != nil {
+		s.chatMu.Lock()
+		delete(s.chatBusy, busyKey)
+		s.chatMu.Unlock()
+		writeErr(w, 400, err.Error())
+		return
+	}
+	s.truncateConversationTranscript(c.ID, remUsersBefore)
+
+	// Reconstruct plain message/attachments if Detail stored attachment JSON payload.
+	msgText := rawMsg
+	var attachments []chatAttachment
+	var attPayload struct {
+		Text        string           `json:"text"`
+		Attachments []chatAttachment `json:"attachments"`
+	}
+	if strings.HasPrefix(strings.TrimSpace(rawMsg), "{") && json.Unmarshal([]byte(rawMsg), &attPayload) == nil && len(attPayload.Attachments) > 0 {
+		msgText = attPayload.Text
+		attachments = attPayload.Attachments
+	}
+	agentMessage := msgText
+	if msgText != "" {
+		if expanded, okm := s.prepareChatMentionMessage(w, msgText); okm {
+			agentMessage = expanded
+		} else {
+			s.chatMu.Lock()
+			delete(s.chatBusy, busyKey)
+			s.chatMu.Unlock()
+			return
+		}
+	}
+
+	ua := userActivityWithAttachments(c.AgentKey, msgText, attachments)
+	ua.Summary = firstLine(msgText, 200)
+	if ua.Detail == "" {
+		ua.Detail = msgText
+	}
+	if _, aerr := pg.AppendConvActivity(c.ID, ua); aerr != nil {
+		log.Printf("[conv %d] retry append user msg failed: %v", c.ID, aerr)
+	}
+	_ = pg.TouchConversation(c.ID)
+
+	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
+	s.runConversation(c, composeAgentMessage(agentMessage, attachments, baseDir), busyKey, msgText)
+	writeJSON(w, 202, map[string]any{"status": "retrying", "message": msgText})
 }
 
 // pgSendConversationMessage persists the human turn, then runs the agent in the

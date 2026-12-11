@@ -39,6 +39,7 @@ type Task struct {
 	LLMRotate     bool       `json:"llm_rotate"`
 	SourceTaskIDs []int64    `json:"source_task_ids,omitempty"`
 	CompanyIDs    []int64    `json:"company_ids,omitempty"`
+	CollectionIDs []int64    `json:"collection_ids,omitempty"`
 	ParentRef     string     `json:"parent_ref,omitempty"` // parent task id (recorded by orchestration spawn; empty=top level)
 	CreatedAt     time.Time  `json:"created_at"`
 	CompletedAt   *time.Time `json:"completed_at,omitempty"` // when it entered a terminal state (done/failed/timeout); nil for non-terminal
@@ -107,6 +108,7 @@ const MaxTaskSourceCount = 8
 const MaxTaskCompanyCount = 32
 
 const taskCompanyAssetSource = "company"
+const taskCollectionAssetSource = "collection"
 
 var (
 	ErrTaskCompanyIDsInvalid = errors.New("invalid task company ids")
@@ -190,13 +192,11 @@ type TaskCreateOptions struct {
 	// an empty allowlist against companies the operator configured (#830)
 	// while the caller boundary keeps the agent from self-widening reach
 	// (#841).
-	CompanyScopeByAgent bool
-	// CompanyScopeCallerID is the id of the task running spawn_task when
-	// CompanyScopeByAgent is set (0 = no task caller: chat session or direct
-	// API use). Standing company consent is inherited only for companies the
-	// caller task itself holds operator-approved links to; with no task caller
-	// nothing is auto-approved (#841, review 6154399166).
-	CompanyScopeCallerID int64
+	CompanyScopeByAgent     bool
+	CompanyScopeCallerID    int64
+	CollectionIDs           []int64
+	CollectionScopeByAgent  bool
+	CollectionScopeCallerID int64
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -210,6 +210,11 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 		return nil, err
 	}
 	opts.CompanyIDs = companyIDs
+	collectionIDs, err := NormalizeTaskCollectionIDs(opts.CollectionIDs)
+	if err != nil {
+		return nil, err
+	}
+	opts.CollectionIDs = collectionIDs
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -267,6 +272,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		LLMProfileIDs:  append([]int64(nil), opts.LLMProfileIDs...),
 		SourceTaskIDs:  append([]int64(nil), opts.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), opts.CompanyIDs...),
+		CollectionIDs:  append([]int64(nil), opts.CollectionIDs...),
 		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
 		PlanQuietMode:   quietMode,
 		CoverageEnabled: coverageEnabled,
@@ -276,7 +282,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		rotate = *opts.LLMRotate
 	}
 	t.LLMRotate = rotate
-	hasScope := len(opts.CompanyIDs) > 0 || len(opts.InterceptRules) > 0
+	hasScope := len(opts.CompanyIDs) > 0 || len(opts.CollectionIDs) > 0 || len(opts.InterceptRules) > 0
 	targetGateOptOut := false
 	if opts.TargetGate != nil {
 		t.TargetGate = *opts.TargetGate
@@ -294,6 +300,9 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 		return nil, err
 	}
 	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent, opts.CompanyScopeCallerID); err != nil {
+		return nil, err
+	}
+	if err := insertTaskCollections(tx, t.ID, opts.CollectionIDs, !opts.CollectionScopeByAgent, opts.CollectionScopeCallerID); err != nil {
 		return nil, err
 	}
 	if err := insertTaskLLMProfiles(tx, t.ID, opts.LLMProfileIDs); err != nil {
@@ -441,6 +450,113 @@ WHERE EXISTS (SELECT 1 FROM company_scope cs WHERE cs.company_id = ids.id)
                 AND ts.company_id = ids.id
                 AND ts.approved_by_operator IS TRUE)
 ORDER BY ids.id`, companyIDs, callerTaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func insertTaskCollections(tx *sql.Tx, taskID int64, collectionIDs []int64, approvedByOperator bool, callerTaskID int64) error {
+	if len(collectionIDs) == 0 {
+		return nil
+	}
+	src := "manual"
+	if !approvedByOperator {
+		src = "agent"
+	}
+	var inherited []int64
+	if !approvedByOperator {
+		var err error
+		inherited, err = collectionsInheritableByCallerTx(tx, collectionIDs, callerTaskID)
+		if err != nil {
+			return err
+		}
+	}
+	grantIDs := collectionIDs
+	if !approvedByOperator {
+		grantIDs = inherited
+	}
+	if grantIDs == nil {
+		grantIDs = []int64{}
+	}
+	var inserted int
+	err := tx.QueryRow(`
+WITH requested(collection_id, position) AS (
+    SELECT collection_id, position
+    FROM unnest($2::bigint[]) WITH ORDINALITY AS requested(collection_id, position)
+), inserted AS (
+    INSERT INTO task_scope(task_id, kind, collection_id, source, reason, approved_by_operator)
+    SELECT $1, 'collection', asset_collections.id, $3, 'associated with collection at task creation',
+           $4::boolean OR requested.collection_id = ANY($5::bigint[])
+    FROM requested
+    JOIN asset_collections ON asset_collections.id = requested.collection_id
+    ORDER BY requested.position
+    RETURNING collection_id
+)
+SELECT count(*) FROM inserted`, taskID, collectionIDs, src, approvedByOperator, grantIDs).Scan(&inserted)
+	if err != nil {
+		return err
+	}
+	if inserted != len(collectionIDs) {
+		return fmt.Errorf("%w: one or more collections do not exist", ErrTaskCollectionNotFound)
+	}
+
+	if _, err := tx.Exec(`
+UPDATE assets a
+SET task_ids=CASE
+    WHEN $1=ANY(a.task_ids) THEN a.task_ids
+    ELSE array_append(a.task_ids, $1)
+END
+FROM asset_collection_members m
+WHERE m.collection_id = ANY($2::bigint[])
+  AND a.id = m.asset_id`, taskID, collectionIDs); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO task_asset_links(task_id, asset_id, source, source_summary)
+SELECT DISTINCT ON (a.id) $1, a.id, $3, 'associated with collection at task creation: ' || c.name
+FROM asset_collection_members m
+JOIN asset_collections c ON c.id = m.collection_id
+JOIN assets a ON a.id = m.asset_id
+WHERE m.collection_id = ANY($2::bigint[])
+  AND $1 = ANY(a.task_ids)
+ORDER BY a.id, m.collection_id
+ON CONFLICT (task_id, asset_id) DO UPDATE
+SET source = EXCLUDED.source,
+    source_summary = EXCLUDED.source_summary,
+    source_node_id = NULL`, taskID, collectionIDs, taskCollectionAssetSource); err != nil {
+		return err
+	}
+	if len(grantIDs) > 0 {
+		if err := snapshotCollectionEgress(tx, taskID, grantIDs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func collectionsInheritableByCallerTx(tx *sql.Tx, collectionIDs []int64, callerTaskID int64) ([]int64, error) {
+	if len(collectionIDs) == 0 || callerTaskID <= 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(`
+SELECT ids.id
+FROM unnest($1::bigint[]) AS ids(id)
+WHERE EXISTS (SELECT 1 FROM task_scope ts
+              WHERE ts.task_id = $2
+                AND ts.kind = 'collection'
+                AND ts.collection_id = ids.id
+                AND ts.approved_by_operator IS TRUE)
+ORDER BY ids.id`, collectionIDs, callerTaskID)
 	if err != nil {
 		return nil, err
 	}

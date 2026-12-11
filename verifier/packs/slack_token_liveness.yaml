@@ -1,0 +1,36 @@
+id: slack_token_liveness
+name: Slack Bot / User Token Verifier
+domain: cloud-iam
+description: Verifies Slack xoxb-/xoxp-/xoxa- tokens via auth.test and extracts team, user, and bot identity.
+match:
+  secret_regex: "xox[baprs]-[0-9A-Za-z\\-]{16,}"
+  keywords: ["slack", "xoxb", "xoxp"]
+  requires_secret: true
+  requires_base_url: false
+steps:
+  - id: auth_test
+    method: POST
+    url: "https://slack.com/api/auth.test"
+    headers:
+      Authorization: "Bearer {{secret}}"
+    timeout_secs: 8
+    extract:
+      ok:
+        json: "ok"
+      team:
+        json: "team"
+      user:
+        json: "user"
+      err:
+        json: "error"
+classify:
+  - when: "steps.auth_test.status == 200 && contains(steps.auth_test.body, '\"ok\":true')"
+    liveness: live
+    value_tier: P1
+    provider: slack
+    summary: "Live Slack API token verified via auth.test"
+  - when: "contains(steps.auth_test.body, 'invalid_auth') || contains(steps.auth_test.body, 'token_revoked') || contains(steps.auth_test.body, 'account_inactive')"
+    liveness: revoked
+    value_tier: P3
+    provider: slack
+    summary: "Slack token invalid or revoked"

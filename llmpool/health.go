@@ -13,6 +13,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/telagod/safeguard/llmerrors"
 )
 
 // backoff is the cooling-off ladder, indexed by trip count: the 1st trip cools
@@ -181,12 +183,32 @@ func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
 // It returns whether this call opened the breaker, and the shortened error
 // stored with it.
 func (r *Registry) RecordCall(ctx context.Context, id int64, stream, committed bool, err error) (tripped bool, errMsg string) {
+	return r.RecordCallWithRules(ctx, id, stream, committed, err, nil)
+}
+
+// RecordCallWithRules applies custom HTTP error rules before falling back to
+// default classification for the profile's breaker health.
+func (r *Registry) RecordCallWithRules(ctx context.Context, id int64, stream, committed bool, err error, rules []llmerrors.Rule) (tripped bool, errMsg string) {
 	if id == 0 {
 		return false, ""
 	}
 	if err == nil {
 		r.Pass(id)
 		return false, ""
+	}
+	d := llmerrors.Decide(rules, err)
+	if d.Found {
+		if d.Action == llmerrors.ActionReject {
+			if !stream {
+				r.Pass(id)
+			}
+			return false, ""
+		}
+		if stream && committed {
+			return false, ""
+		}
+		msg := trimErr(err)
+		return r.Trip(id, msg, d.Hard), msg
 	}
 	if !shouldFailover(ctx, err) {
 		if !stream {

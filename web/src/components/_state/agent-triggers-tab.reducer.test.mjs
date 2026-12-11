@@ -13,12 +13,14 @@ const _trigger = {
   on_task_timeout: false,
   on_tool_call: true,
   on_task_create: false,
+  on_asset_drift: false,
   interval_message: "",
   finding_message: "found",
   goal_message: "",
   task_timeout_message: "",
   tool_call_message: "called",
   task_create_message: "",
+  asset_drift_message: "",
   tool_names: null,
 };
 

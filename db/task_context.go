@@ -63,6 +63,11 @@ func (d *DB) hydrateTaskContext(t *Task) error {
 		return err
 	}
 	t.CompanyIDs = companies
+	collections, err := d.TaskCollectionIDs(t.ID)
+	if err != nil {
+		return err
+	}
+	t.CollectionIDs = collections
 	applyTaskLLMContext(t, legacyProfileID, activeProfileID, revision, chain)
 	return nil
 }
@@ -115,6 +120,7 @@ type taskBatchContext struct {
 	chain           []TaskLLMProfile
 	sourceIDs       []int64
 	companyIDs      []int64
+	collectionIDs   []int64
 }
 
 // hydrateTasksContext loads every task's LLM chain, source tasks, and company
@@ -220,21 +226,29 @@ ORDER BY task_id, created_at, source_task_id`, ids)
 	rows.Close()
 
 	rows, err = d.Query(`
-SELECT task_id, company_id
+SELECT task_id, kind, company_id, collection_id
 FROM task_scope
-WHERE task_id=ANY($1::bigint[]) AND kind='company' AND company_id IS NOT NULL
+WHERE task_id=ANY($1::bigint[])
+  AND ((kind='company' AND company_id IS NOT NULL)
+    OR (kind='collection' AND collection_id IS NOT NULL))
 ORDER BY task_id, id`, ids)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var taskID, companyID int64
-		if err := rows.Scan(&taskID, &companyID); err != nil {
+		var taskID int64
+		var kind string
+		var companyID, collectionID sql.NullInt64
+		if err := rows.Scan(&taskID, &kind, &companyID, &collectionID); err != nil {
 			rows.Close()
 			return err
 		}
 		if context := contexts[taskID]; context != nil {
-			context.companyIDs = append(context.companyIDs, companyID)
+			if kind == "company" && companyID.Valid {
+				context.companyIDs = append(context.companyIDs, companyID.Int64)
+			} else if kind == "collection" && collectionID.Valid {
+				context.collectionIDs = append(context.collectionIDs, collectionID.Int64)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -247,6 +261,7 @@ ORDER BY task_id, id`, ids)
 		task := byID[id]
 		task.SourceTaskIDs = context.sourceIDs
 		task.CompanyIDs = context.companyIDs
+		task.CollectionIDs = context.collectionIDs
 		applyTaskLLMContext(
 			task,
 			context.legacyProfileID,
@@ -353,6 +368,27 @@ func (d *DB) TaskCompanyIDsContext(ctx context.Context, taskID int64) ([]int64, 
 	rows, err := d.QueryContext(ctx, `
 SELECT company_id FROM task_scope
 WHERE task_id=$1 AND kind='company' AND company_id IS NOT NULL AND approved_by_operator=true
+ORDER BY id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// TaskCollectionIDs returns the operator-approved collection scopes attached to taskID.
+func (d *DB) TaskCollectionIDs(taskID int64) ([]int64, error) {
+	rows, err := d.Query(`
+SELECT collection_id FROM task_scope
+WHERE task_id=$1 AND kind='collection' AND collection_id IS NOT NULL AND approved_by_operator=true
 ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err

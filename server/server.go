@@ -34,8 +34,10 @@ import (
 	"github.com/telagod/safeguard/llmpool"
 	"github.com/telagod/safeguard/llmrec"
 	"github.com/telagod/safeguard/report"
+	"github.com/telagod/safeguard/selfupdate"
 	"github.com/telagod/safeguard/server/perm"
 	"github.com/telagod/safeguard/traffic"
+	"github.com/telagod/safeguard/verifier"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
@@ -70,6 +72,7 @@ type Server struct {
 	browser                  *sharedBrowser
 	sharedBrowserOn          bool
 	sharedBrowserLockTimeout time.Duration
+	verifierDispatcher       *verifier.Dispatcher
 
 	setupMu    sync.Mutex
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
@@ -93,6 +96,11 @@ type Server struct {
 	// SAFEGUARD_LLM_PRIVATE_ENDPOINTS may resolve to private addresses).
 	allowLoopbackModels bool
 	modelLookupIP       func(ctx context.Context, host string) ([]netip.Addr, error)
+	reconAllowLoopback  bool
+	waybackCDXBaseURL   string
+	selfUpdater         *selfupdate.Updater
+	shutdownCause       func(error)
+	updateRestart       atomic.Bool
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
 
@@ -372,6 +380,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.initCustomPerfAndAutoscaler()
 	s.initCustomProxyRotation()
 	s.startCustomDBMaintenance()
+	if m.pg != nil {
+		s.initVerificationFunnel()
+	}
 	s.restoreTaskRuntimes()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
@@ -929,6 +940,16 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/assets/counts", perm.Authenticated, s.assetCounts)
 	s.handle(mux, "POST /api/assets", perm.Authenticated, s.insertAssets)
 	s.handle(mux, "DELETE /api/assets", perm.Authenticated, s.deleteAssets)
+	s.handle(mux, "POST /api/assets/triage", perm.Authenticated, s.batchTriageAssetsHandler)
+	s.handle(mux, "PUT /api/assets/{id}/triage", perm.Authenticated, s.overrideAssetTriageHandler)
+	s.handle(mux, "GET /api/assets/drift", perm.Authenticated, s.listAssetDriftHandler)
+	s.handle(mux, "POST /api/assets/drift/{id}/ack", perm.Authenticated, s.ackAssetDriftHandler)
+	s.handle(mux, "GET /api/schedules", perm.Authenticated, s.listSchedulesHandler)
+	s.handle(mux, "POST /api/schedules", perm.Authenticated, s.createScheduleHandler)
+	s.handle(mux, "PUT /api/schedules/{id}", perm.Authenticated, s.updateScheduleHandler)
+	s.handle(mux, "DELETE /api/schedules/{id}", perm.Authenticated, s.deleteScheduleHandler)
+	s.handle(mux, "POST /api/schedules/{id}/run", perm.Authenticated, s.runScheduleNowHandler)
+	s.handle(mux, "GET /api/schedules/{id}/runs", perm.Authenticated, s.listScheduleRunsHandler)
 
 	// company system
 	s.handle(mux, "GET /api/companies", perm.Authenticated, s.listCompanies)
@@ -944,6 +965,19 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/asset-tree", perm.Authenticated, s.findingAssetTree)
 	s.handle(mux, "GET /api/exploration/findings/stats", perm.Authenticated, s.findingStats)
 	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.findingsExport)
+	s.handle(mux, "GET /api/exploration/findings/export/sarif", perm.Authenticated, s.findingsExportSARIF)
+	s.handle(mux, "GET /api/findings/export/sarif", perm.Authenticated, s.findingsExportSARIF)
+	s.handle(mux, "GET /api/action-reports", perm.Authenticated, s.listActionReportsHandler)
+	s.handle(mux, "POST /api/action-reports", perm.Authenticated, s.createActionReportHandler)
+	s.handle(mux, "GET /api/action-reports/{id}", perm.Authenticated, s.getActionReportHandler)
+	s.handle(mux, "PUT /api/action-reports/{id}", perm.Authenticated, s.updateActionReportHandler)
+	s.handle(mux, "DELETE /api/action-reports/{id}", perm.Authenticated, s.deleteActionReportHandler)
+	s.handle(mux, "POST /api/findings/{id}/action-report", perm.Authenticated, s.generateFindingActionReportHandler)
+	s.handle(mux, "GET /api/evolution/radar", perm.Authenticated, s.evolutionRadarHandler)
+	s.handle(mux, "GET /api/evolution/gaps", perm.Authenticated, s.listCapabilityGapsHandler)
+	s.handle(mux, "POST /api/evolution/gaps", perm.Authenticated, s.createCapabilityGapHandler)
+	s.handle(mux, "PATCH /api/evolution/gaps/{id}", perm.Authenticated, s.patchCapabilityGapHandler)
+	s.handle(mux, "GET /api/tasks/{id}/delegations", perm.Authenticated, s.listTaskDelegationsHandler)
 	s.registerFindingTraffic(mux)
 	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
@@ -955,6 +989,17 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
 	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
 	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
+	// V2 Gated Verification Funnel + custom YAML verifiers
+	s.handle(mux, "GET /api/funnels/stats", perm.Authenticated, s.funnelStatsHandler)
+	s.handle(mux, "GET /api/funnels/runs", perm.Authenticated, s.funnelRunsHandler)
+	s.handle(mux, "POST /api/funnels/sweep", perm.Authenticated, s.funnelSweepHandler)
+	s.handle(mux, "POST /api/findings/{id}/verify", perm.Authenticated, s.verifyFindingHandler)
+	s.handle(mux, "POST /api/exploration/findings/{id}/verify", perm.Authenticated, s.verifyFindingHandler)
+	s.handle(mux, "GET /api/verifiers", perm.Authenticated, s.listVerifiersHandler)
+	s.handle(mux, "POST /api/verifiers", perm.Authenticated, s.saveVerifierHandler)
+	s.handle(mux, "PUT /api/verifiers/{key}", perm.Authenticated, s.saveVerifierHandler)
+	s.handle(mux, "DELETE /api/verifiers/{key}", perm.Authenticated, s.deleteVerifierHandler)
+	s.handle(mux, "POST /api/verifiers/{key}/test", perm.Authenticated, s.testVerifierHandler)
 	s.handle(mux, "GET /api/exploration/intents", perm.Authenticated, s.intents)
 	s.handle(mux, "GET /api/exploration/graph", perm.Authenticated, s.explorationGraph)
 	s.handle(mux, "GET /api/exploration/nodes", perm.Authenticated, s.explorationNodes)
@@ -1011,6 +1056,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Authenticated, s.chatBridgeTest)
 	s.handle(mux, "POST /api/settings/web-search/test", perm.Authenticated, s.testWebSearch)
 	s.handle(mux, "POST /api/settings/shodan/test", perm.Authenticated, s.testShodan)
+	s.handle(mux, "POST /api/settings/fofa/test", perm.Authenticated, s.testFofa)
 	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Authenticated, s.testGlobalProxy)
 	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
@@ -1032,6 +1078,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/conversations/{id}/messages", perm.Authenticated, s.pgConversationMessages)
 	s.handle(mux, "POST /api/conversations/{id}/messages", perm.Authenticated, s.pgSendConversationMessage)
 	s.handle(mux, "POST /api/conversations/{id}/stop", perm.Authenticated, s.pgStopConversation)
+	s.handle(mux, "POST /api/conversations/{id}/rollback", perm.Authenticated, s.pgRollbackConversation)
+	s.handle(mux, "POST /api/conversations/{id}/retry", perm.Authenticated, s.pgRetryConversation)
 	s.handle(mux, "GET /api/conversations/{id}/messages/{seq}", perm.Authenticated, s.pgConversationMsgDetail)
 	s.handle(mux, "GET /api/conversations/{id}/destination-pins", perm.Authenticated, s.convListTargetPins)
 	s.handle(mux, "POST /api/conversations/{id}/destination-pins/{pid}/revoke", perm.Authenticated, s.convRevokeTargetPin)
@@ -1083,6 +1131,17 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/sync/shodan/config", perm.Authenticated, s.syncShodanConfig)
 	s.handle(mux, "POST /api/sync/shodan/search", perm.Authenticated, s.syncShodanSearch)
 	s.handle(mux, "POST /api/sync/shodan/sync", perm.Authenticated, s.syncShodanRun)
+	// asset sync — FOFA cyberspace search + named asset collections
+	s.handle(mux, "GET /api/collections", perm.Authenticated, s.listCollections)
+	s.handle(mux, "POST /api/collections", perm.Authenticated, s.createCollection)
+	s.handle(mux, "GET /api/collections/{id}", perm.Authenticated, s.getCollection)
+	s.handle(mux, "DELETE /api/collections/{id}", perm.Authenticated, s.deleteCollection)
+	s.handle(mux, "GET /api/sync/fofa/status", perm.Authenticated, s.syncFofaStatus)
+	s.handle(mux, "POST /api/sync/fofa/config", perm.Authenticated, s.syncFofaConfig)
+	s.handle(mux, "POST /api/sync/fofa/datasource", perm.Authenticated, s.syncFofaConfig)
+	s.handle(mux, "POST /api/sync/fofa/preview", perm.Authenticated, s.syncFofaPreview)
+	s.handle(mux, "POST /api/sync/fofa/query", perm.Authenticated, s.syncFofaPreview)
+	s.handle(mux, "POST /api/sync/fofa/sync", perm.Authenticated, s.syncFofaRun)
 	// Skill CRUD (filesystem)
 	s.handle(mux, "GET /api/skills", perm.Authenticated, s.fsListSkills)
 	s.handle(mux, "POST /api/skills", perm.Authenticated, s.fsCreateSkill)
@@ -1113,6 +1172,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/llm/pool", perm.Authenticated, s.pgLLMPoolStatus)
 	s.handle(mux, "POST /api/llm/pool/reset", perm.Authenticated, s.pgLLMPoolReset)
 	s.handle(mux, "POST /api/llm/models", perm.Authenticated, s.pgListModels)
+	// System self-update (container-aware: 409 Conflict with Docker Compose guidance in containers)
+	s.handle(mux, "GET /api/system/update/status", perm.Authenticated, s.systemUpdateStatusHandler)
+	s.handle(mux, "POST /api/system/update/check", perm.Authenticated, s.systemUpdateCheckHandler)
+	s.handle(mux, "POST /api/system/update/apply", perm.Authenticated, s.systemUpdateApplyHandler)
+	s.handle(mux, "POST /api/system/update/rollback", perm.Authenticated, s.systemUpdateRollbackHandler)
 
 	// interception rule management
 	s.handle(mux, "GET /api/intercept/rules", perm.Authenticated, s.interceptListRules)
@@ -1938,6 +2002,7 @@ type createTaskReq struct {
 	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"` // ordered task-level profile chain; the first entry takes effect initially
 	SourceTaskIDs        []string `json:"source_task_ids,omitempty"` // direct, read-only inherited source tasks
 	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
+	CollectionIDs        []int64  `json:"collection_ids,omitempty"`  // links named collection scopes and snapshots their egress
 	TimeoutSeconds       int      `json:"timeout_seconds"`
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
@@ -2007,6 +2072,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.CompanyIDs = companyIDs
+	collectionIDs, err := db.NormalizeTaskCollectionIDs(req.CollectionIDs)
+	if err != nil {
+		writeErr(w, 400, fmt.Sprintf("invalid linked collections: at most %d valid collections may be selected", db.MaxTaskCollectionCount))
+		return
+	}
+	req.CollectionIDs = collectionIDs
 	interceptRules, err := buildTaskInterceptRules(req.InterceptRules)
 	if err != nil {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
@@ -2022,7 +2093,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
-		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
+		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, CollectionIDs: req.CollectionIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled: req.CoverageEnabled,
 		InterceptRules:  interceptRules,
@@ -2036,6 +2107,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, db.ErrTaskCompanyIDsInvalid) || errors.Is(err, db.ErrTaskCompanyNotFound) {
 			writeErr(w, 400, "linked company not found or invalid")
+			return
+		}
+		if errors.Is(err, db.ErrTaskCollectionIDsInvalid) || errors.Is(err, db.ErrTaskCollectionNotFound) {
+			writeErr(w, 400, "linked collection not found or invalid")
 			return
 		}
 		writeErr(w, 500, err.Error())
@@ -2751,6 +2826,14 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	case "csv":
 		setDownload("text/csv; charset=utf-8", "findings-"+stamp+".csv")
 		_, _ = w.Write(report.FindingsCSV(fs))
+	case "sarif":
+		payload, serr := report.FindingsSARIF(fs, BuildVersion, now)
+		if serr != nil {
+			writeErr(w, 500, serr.Error())
+			return
+		}
+		setDownload("application/sarif+json; charset=utf-8", "findings-"+stamp+".sarif.json")
+		_, _ = w.Write(payload)
 	case "json":
 		assets := s.resolveFindingAssets(fs)
 		out := make([]FindingDTO, 0, len(fs))
@@ -2768,6 +2851,15 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeErr(w, 400, "bad format: "+format)
 	}
+}
+
+func (s *Server) findingsExportSARIF(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("format") == "" {
+		q.Set("format", "sarif")
+		r.URL.RawQuery = q.Encode()
+	}
+	s.findingsExport(w, r)
 }
 
 func findingProvenanceInTask(contextTask *Task, findingTaskID *int64) (sourceTaskID string, inherited, allowed bool) {
@@ -4121,6 +4213,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) settingsPayload() map[string]any {
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
 	shodanOn, shodanKey, shodanProxy := s.m.Shodan()
+	fofaOn, fofaEmail, fofaKey, fofaProxy := s.m.Fofa()
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
 	concOn, concLimit := s.m.ConcurrencyLimit()
@@ -4153,6 +4246,11 @@ func (s *Server) settingsPayload() map[string]any {
 		"shodan_key_set":                 strings.TrimSpace(shodanKey) != "",
 		"shodan_proxy":                   maskedSecret(shodanProxy),
 		"shodan_proxy_set":               strings.TrimSpace(shodanProxy) != "",
+		"fofa_enabled":                   fofaOn,
+		"fofa_email":                     fofaEmail,
+		"fofa_key_set":                   strings.TrimSpace(fofaKey) != "",
+		"fofa_proxy":                     maskedSecret(fofaProxy),
+		"fofa_proxy_set":                 strings.TrimSpace(fofaProxy) != "",
 		"global_proxy":                   maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
 		"global_proxy_set":               globalProxy != "",
 		"global_proxy_pool_entry":        poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
@@ -4247,6 +4345,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		ShodanEnabled    *bool   `json:"shodan_enabled"`
 		ShodanAPIKey     *string `json:"shodan_api_key"`
 		ShodanProxy      *string `json:"shodan_proxy"`
+		FofaEnabled      *bool   `json:"fofa_enabled"`
+		FofaEmail        *string `json:"fofa_email"`
+		FofaAPIKey       *string `json:"fofa_api_key"`
+		FofaProxy        *string `json:"fofa_proxy"`
 		GlobalProxy                *string `json:"global_proxy"` // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
 		ProxyPoolRotateMode        *string `json:"proxy_pool_rotate_mode"`
 		ProxyPoolRotateIntervalSec *int    `json:"proxy_pool_rotate_interval_sec"`
@@ -4295,6 +4397,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ShodanProxy != nil {
 		if v := strings.TrimSpace(*req.ShodanProxy); v != "" && !isMaskedSecret(v) {
+			if _, err := traffic.ValidateProxyURL(v); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
+	}
+	if req.FofaProxy != nil {
+		if v := strings.TrimSpace(*req.FofaProxy); v != "" && !isMaskedSecret(v) {
 			if _, err := traffic.ValidateProxyURL(v); err != nil {
 				writeErr(w, 400, err.Error())
 				return
@@ -4626,6 +4736,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			shodanOn = *req.ShodanEnabled
 		}
 		if err := s.m.SetShodan(shodanOn, keepIfMasked(req.ShodanAPIKey), keepIfMasked(req.ShodanProxy)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		changed = true
+	}
+	if req.FofaEnabled != nil || req.FofaEmail != nil || req.FofaAPIKey != nil || req.FofaProxy != nil {
+		fofaOn, _, _, _ := s.m.Fofa()
+		if req.FofaEnabled != nil {
+			fofaOn = *req.FofaEnabled
+		}
+		if err := s.m.SetFofa(fofaOn, req.FofaEmail, keepIfMasked(req.FofaAPIKey), keepIfMasked(req.FofaProxy)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
+	"github.com/telagod/safeguard/llmerrors"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -32,8 +32,13 @@ type Member struct {
 	Rank int
 	// WindowTokens is the profile's context window in tokens. A member whose
 	// window can't hold the request is skipped rather than made to fail on it.
-	WindowTokens int
-	Prov         llm.Provider
+	WindowTokens  int
+	Prov          llm.Provider
+	RetryAttempts int
+	RetryInterval time.Duration
+	// Rules holds the member's resolved per-profile error rules (overlaid on
+	// global policy). Empty falls back to the pool's global rules.
+	Rules []llmerrors.Rule
 }
 
 // RankActive is the Rank the caller gives the chain head (the active profile, or
@@ -50,19 +55,26 @@ type Pool struct {
 	members []*Member // in chain order (active first, then priority DESC)
 	health  *Registry
 	rr      atomic.Uint64 // rotates the starting point within an equal-priority group
+	rules   []llmerrors.Rule
 }
 
 // New builds a Pool over members (already in chain order). Returns nil when the
 // chain is empty. A single-member chain is still a valid Pool — it just behaves
 // exactly like the bare provider.
 func New(members []*Member, health *Registry) *Pool {
+	return NewWithPolicy(members, health, nil)
+}
+
+// NewWithPolicy builds a Pool with fallback HTTP error rules layered beneath each
+// member's resolved Rules.
+func NewWithPolicy(members []*Member, health *Registry, rules []llmerrors.Rule) *Pool {
 	if len(members) == 0 {
 		return nil
 	}
 	if health == nil {
 		health = NewRegistry(nil, nil)
 	}
-	return &Pool{members: members, health: health}
+	return &Pool{members: members, health: health, rules: append([]llmerrors.Rule(nil), rules...)}
 }
 
 // Members returns the chain in order (read-only).
@@ -85,27 +97,62 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var lastErr error
 		for i, m := range order {
-			emitted := false
 			var failed error
-			for ev, err := range m.Prov.Stream(ctx, req) {
-				if err != nil && !emitted && shouldFailover(ctx, err) {
-					failed = err
-					break // safe window: nothing reached the caller yet
+			rules := memberRules(m, p.rules)
+			retries, backoff := memberRetryPolicy(m)
+			for attempt := 0; ; attempt++ {
+				emitted, retry := false, false
+				failed = nil
+				for ev, err := range m.Prov.Stream(ctx, req) {
+					if err != nil && !emitted {
+						d := llmerrors.Decide(rules, err)
+						if d.Found {
+							switch d.Action {
+							case llmerrors.ActionRetry:
+								if attempt < retries && ctx.Err() == nil {
+									retry = true
+									failed = err
+									break
+								}
+								failed = err
+							case llmerrors.ActionFailover:
+								failed = err
+							case llmerrors.ActionReject:
+								yield(ev, err)
+								return
+							}
+							break
+						}
+						if shouldFailover(ctx, err) {
+							failed = err
+							break // safe window: nothing reached the caller yet
+						}
+					}
+					emitted = true
+					if !yield(ev, err) {
+						return // caller stopped consuming (cancel / early exit)
+					}
+					if err != nil {
+						return // terminal error already handed to the caller
+					}
 				}
-				emitted = true
-				if !yield(ev, err) {
-					return // caller stopped consuming (cancel / early exit)
+				if retry {
+					d := backoff(attempt)
+					slog.Warn("[llmpool] retrying same profile after pre-commit failure", "profile", m.Name, "model", m.Model, "backoff", d, "attempt", attempt+1, "max", retries, "reason", trimErr(failed))
+					if sleepContext(ctx, d) {
+						yield(llm.StreamEvent{}, ctx.Err())
+						return
+					}
+					continue
 				}
-				if err != nil {
-					return // terminal error already handed to the caller
-				}
+				break
 			}
 			if failed == nil {
-				p.health.RecordCall(ctx, m.ID, true, false, nil) // completed: Pass
+				p.health.RecordCallWithRules(ctx, m.ID, true, false, nil, rules) // completed: Pass
 				return
 			}
 			lastErr = failed
-			if tripped, msg := p.health.RecordCall(ctx, m.ID, true, false, failed); tripped {
+			if tripped, msg := p.health.RecordCallWithRules(ctx, m.ID, true, false, failed, rules); tripped {
 				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
 			}
 			if i+1 < len(order) {
@@ -131,20 +178,43 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 	order := p.order(req)
 	var lastErr error
 	for i, m := range order {
-		msg, sr, usage, err := m.Prov.Complete(ctx, req)
-		if err == nil {
-			p.health.RecordCall(ctx, m.ID, false, false, nil) // Pass
-			return msg, sr, usage, nil
-		}
-		if !shouldFailover(ctx, err) {
-			// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
-			// without tripping health. RecordCall clears the state on an atomic
-			// call, matching the historical Pass here.
-			p.health.RecordCall(ctx, m.ID, false, false, err)
-			return llm.Message{}, "", llm.Usage{}, err
+		rules := memberRules(m, p.rules)
+		retries, backoff := memberRetryPolicy(m)
+		var err error
+		for attempt := 0; ; attempt++ {
+			msg, sr, usage, callErr := m.Prov.Complete(ctx, req)
+			if callErr == nil {
+				p.health.RecordCallWithRules(ctx, m.ID, false, false, nil, rules) // Pass
+				return msg, sr, usage, nil
+			}
+			err = callErr
+			d := llmerrors.Decide(rules, err)
+			if d.Found {
+				if d.Action == llmerrors.ActionRetry && attempt < retries && ctx.Err() == nil {
+					delay := backoff(attempt)
+					slog.Warn("[llmpool] retrying same profile after complete failure", "profile", m.Name, "model", m.Model, "backoff", delay, "attempt", attempt+1, "max", retries, "reason", trimErr(err))
+					if sleepContext(ctx, delay) {
+						return llm.Message{}, "", llm.Usage{}, ctx.Err()
+					}
+					continue
+				}
+				if d.Action == llmerrors.ActionReject {
+					p.health.RecordCallWithRules(ctx, m.ID, false, false, err, rules)
+					return llm.Message{}, "", llm.Usage{}, err
+				}
+				break
+			}
+			if !shouldFailover(ctx, err) {
+				// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
+				// without tripping health. RecordCall clears the state on an atomic
+				// call, matching the historical Pass here.
+				p.health.RecordCallWithRules(ctx, m.ID, false, false, err, rules)
+				return llm.Message{}, "", llm.Usage{}, err
+			}
+			break
 		}
 		lastErr = err
-		if tripped, msg := p.health.RecordCall(ctx, m.ID, false, false, err); tripped {
+		if tripped, msg := p.health.RecordCallWithRules(ctx, m.ID, false, false, err, rules); tripped {
 			slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
 		}
 		if i+1 < len(order) {
@@ -210,16 +280,50 @@ func rotateGroups(in []*Member, n uint64) []*Member {
 // statusRe pulls the HTTP status out of the SDK's error text, which is formatted
 // as "<prefix>: status <code>: <body>" (norma/llm/retry.go). The SDK exposes no
 // typed error, so the string is what we have.
-var statusRe = regexp.MustCompile(`status (\d{3})`)
-
-// statusOf returns the HTTP status carried by err, or 0 if it isn't one.
-func statusOf(err error) int {
-	m := statusRe.FindStringSubmatch(err.Error())
-	if m == nil {
-		return 0
+func memberRules(m *Member, global []llmerrors.Rule) []llmerrors.Rule {
+	if m != nil && len(m.Rules) > 0 {
+		return m.Rules
 	}
-	code, _ := strconv.Atoi(m[1])
-	return code
+	return global
+}
+
+func memberRetryPolicy(m *Member) (int, func(int) time.Duration) {
+	retries := 2
+	var interval time.Duration
+	if m != nil {
+		if m.RetryAttempts != 0 {
+			retries = m.RetryAttempts
+		}
+		interval = m.RetryInterval
+	}
+	if retries < 0 {
+		retries = 0
+	}
+	return retries, func(attempt int) time.Duration {
+		if interval > 0 {
+			return interval
+		}
+		d := 500 * time.Millisecond * time.Duration(1<<min(attempt, 3))
+		if d > 4*time.Second {
+			return 4 * time.Second
+		}
+		return d
+	}
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+func statusOf(err error) int {
+	return llmerrors.StatusOf(err)
 }
 
 // shouldFailover reports whether err justifies trying the next profile.

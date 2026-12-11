@@ -57,6 +57,9 @@ func (c secretColumn) rowFilter() string {
 	if c == colToolExec {
 		return ` AND system=false`
 	}
+	if c == colVerifierYAML {
+		return ` AND builtin=false`
+	}
 	return ""
 }
 
@@ -98,12 +101,13 @@ var (
 	colHookSource      = secretColumn{"traffic_tamper_hooks", "source", false, ""}
 	colHookVerMatchers = secretColumn{"traffic_tamper_hook_versions", "matchers", true, ""}
 	colHookVerSource   = secretColumn{"traffic_tamper_hook_versions", "source", false, ""}
-	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress}, secretSettingColumns()...)
+	colVerifierYAML    = secretColumn{"verifiers", "yaml_body", false, ""}
+	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress, colVerifierYAML}, secretSettingColumns()...)
 )
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".
 // Every other setting stays in clear.
-var secretSettingKeys = []string{"brave_search_api_key", "tavily_search_api_key", "keenable_search_api_key", "web_search_proxy", "global_proxy", "shodan_api_key", "shodan_proxy"}
+var secretSettingKeys = []string{"brave_search_api_key", "tavily_search_api_key", "keenable_search_api_key", "web_search_proxy", "global_proxy", "shodan_api_key", "shodan_proxy", "fofa_api_key", "fofa_proxy", "update_github_token"}
 
 func secretSettingColumns() []secretColumn {
 	out := make([]secretColumn, 0, len(secretSettingKeys))

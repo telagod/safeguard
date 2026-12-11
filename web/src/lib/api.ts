@@ -379,6 +379,7 @@ export const api = {
     llmRotate?: boolean;
     sourceTaskIds?: string[];
     companyIds?: number[];
+    collectionIds?: number[];
     timeoutSeconds?: number;
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
@@ -396,6 +397,7 @@ export const api = {
       llm_rotate: input.llmRotate ?? false,
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
+      collection_ids: input.collectionIds ?? [],
       timeout_seconds: input.timeoutSeconds ?? 0,
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
@@ -750,7 +752,7 @@ export const api = {
   // exportFindings triggers the findings page export and downloads the file. scope=selected
   // sends ids (a finding_id list); scope=filtered sends the current filters (the FindingQuery filter fields); scope=all ignores filters.
   exportFindings: async (opts: {
-    format: "md-single" | "md-zip" | "csv" | "json";
+    format: "md-single" | "md-zip" | "csv" | "json" | "sarif";
     scope: "filtered" | "all" | "selected";
     filters?: Omit<FindingQuery, "page" | "pageSize">;
     ids?: string[];
@@ -1688,4 +1690,148 @@ export const api = {
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+
+  // ---- Collections & FOFA Sync ----
+  collections: () =>
+    get<{ collections: import("@/lib/types").AssetCollection[] }>("/collections").then((r) => arr(r.collections)),
+  createCollection: (body: { name: string; query?: string; source?: string }) =>
+    post<import("@/lib/types").AssetCollection>("/collections", body),
+  deleteCollection: (id: number) => del<{ deleted: boolean }>(`/collections/${id}`),
+  fofaStatus: () => get<import("@/lib/types").FofaStatus>("/sync/fofa/status"),
+  fofaConfig: (body: { enabled?: boolean; email?: string; api_key?: string; proxy?: string }) =>
+    post<import("@/lib/types").FofaStatus>("/sync/fofa/config", body),
+  fofaPreview: (body: { query: string; page?: number; size?: number }) =>
+    post<import("@/lib/types").FofaSearchResult>("/sync/fofa/preview", body),
+  fofaSync: (body: {
+    query: string;
+    size?: number;
+    company_name?: string;
+    save_collection?: boolean;
+    collection_name?: string;
+  }) => post<import("@/lib/types").FofaSyncResult>("/sync/fofa/sync", body),
+  testFofa: (patch: { fofa_email?: string; fofa_api_key?: string; fofa_proxy?: string }) =>
+    post<import("@/lib/types").FofaTestResult>("/settings/fofa/test", patch),
+
+  // ---- V2 Verification Funnel & Verifiers ----
+  funnelStats: (taskId?: string) =>
+    get<import("@/lib/types").FunnelStats>(`/funnels/stats${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ""}`),
+  funnelRuns: (params?: { task_id?: string; finding_id?: string; verdict?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.task_id) sp.set("task_id", params.task_id);
+    if (params?.finding_id) sp.set("finding_id", params.finding_id);
+    if (params?.verdict) sp.set("verdict", params.verdict);
+    if (params?.limit) sp.set("limit", String(params.limit));
+    return get<{ runs: import("@/lib/types").VerificationRun[]; count: number }>(`/funnels/runs?${sp}`);
+  },
+  funnelSweep: (body?: { task_id?: number; include_inconclusive?: boolean; limit?: number }) =>
+    post<{ queued: number; candidates: number }>("/funnels/sweep", body ?? { include_inconclusive: true, limit: 100 }),
+  verifyFinding: (id: string | number, verifierKey?: string) =>
+    post<{ run: import("@/lib/types").VerificationRun; finding: Finding }>(`/findings/${id}/verify`, {
+      verifier_key: verifierKey ?? "",
+    }),
+  verifiers: (category?: string) =>
+    get<{ verifiers: import("@/lib/types").VerifierRow[]; count: number }>(
+      `/verifiers${category ? `?category=${encodeURIComponent(category)}` : ""}`,
+    ).then((r) => arr(r.verifiers)),
+  saveVerifier: (body: {
+    key?: string;
+    name?: string;
+    category?: string;
+    yaml_body?: string;
+    enabled?: boolean;
+    timeout_ms?: number;
+    description?: string;
+  }) => post<import("@/lib/types").VerifierRow>("/verifiers", body),
+  updateVerifier: (
+    key: string,
+    body: {
+      name?: string;
+      category?: string;
+      yaml_body?: string;
+      enabled?: boolean;
+      timeout_ms?: number;
+      description?: string;
+    },
+  ) => put<import("@/lib/types").VerifierRow>(`/verifiers/${encodeURIComponent(key)}`, body),
+  deleteVerifier: (key: string) => del<{ deleted: boolean }>(`/verifiers/${encodeURIComponent(key)}`),
+  testVerifier: (
+    key: string,
+    body: { target_url?: string; secret?: string; secondary?: string; summary?: string; yaml_body?: string },
+  ) =>
+    post<{ outcome: Record<string, unknown>; gate1: Record<string, unknown> }>(
+      `/verifiers/${encodeURIComponent(key)}/test`,
+      body,
+    ),
+
+  // ---- Asset Triage, Drift & Scheduled Sweeps ----
+  batchTriageAssets: (body?: { company_id?: number; include_overridden?: boolean; limit?: number }) =>
+    post<{ triaged: number }>("/assets/triage", body ?? {}),
+  overrideAssetTriage: (id: number, body: { triage_category: string; triage_score: number; triage_reason?: string }) =>
+    put<{ ok: boolean }>(`/assets/${id}/triage`, body),
+  assetDrift: (params?: { company_id?: number; unacknowledged_only?: boolean; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.company_id) sp.set("company_id", String(params.company_id));
+    if (params?.unacknowledged_only) sp.set("unacknowledged_only", "true");
+    if (params?.limit) sp.set("limit", String(params.limit));
+    return get<{ events: import("@/lib/types").AssetDriftEvent[]; count: number }>(`/assets/drift?${sp}`).then((r) =>
+      arr(r.events),
+    );
+  },
+  ackAssetDrift: (id: number) => post<{ acknowledged: boolean }>(`/assets/drift/${id}/ack`, {}),
+  schedules: () => get<{ schedules: import("@/lib/types").ScheduledJob[] }>("/schedules").then((r) => arr(r.schedules)),
+  createSchedule: (body: {
+    name: string;
+    enabled?: boolean;
+    cron_expr?: string;
+    interval_minutes?: number;
+    collection_id?: number | null;
+    company_id?: number | null;
+    agent_key?: string;
+    goal_template: string;
+    verify_funnel?: boolean;
+  }) => post<import("@/lib/types").ScheduledJob>("/schedules", body),
+  updateSchedule: (id: number, body: Record<string, unknown>) =>
+    put<import("@/lib/types").ScheduledJob>(`/schedules/${id}`, body),
+  deleteSchedule: (id: number) => del<{ deleted: boolean }>(`/schedules/${id}`),
+  runScheduleNow: (id: number) => post<import("@/lib/types").ScheduledJobRun>(`/schedules/${id}/run`, {}),
+  scheduleRuns: (id: number, limit = 20) =>
+    get<{ runs: import("@/lib/types").ScheduledJobRun[] }>(`/schedules/${id}/runs?limit=${limit}`).then((r) =>
+      arr(r.runs),
+    ),
+
+  // ---- Action Reports, Evolution Radar & Delegations ----
+  actionReports: (findingId?: string | number) =>
+    get<{ reports: import("@/lib/types").ActionReport[] }>(
+      `/action-reports${findingId ? `?finding_id=${encodeURIComponent(String(findingId))}` : ""}`,
+    ).then((r) => arr(r.reports)),
+  generateActionReport: (findingId: string | number, audience: "bug_bounty" | "blue_team" | "executive") =>
+    post<import("@/lib/types").ActionReport>(`/findings/${findingId}/action-report`, { audience }),
+  deleteActionReport: (id: number) => del<{ deleted: boolean }>(`/action-reports/${id}`),
+  evolutionRadar: (limit = 30) => get<import("@/lib/types").EvolutionRadar>(`/evolution/radar?limit=${limit}`),
+  createCapabilityGap: (body: {
+    category: string;
+    title: string;
+    detail?: string;
+    suggested_tool_or_verifier?: string;
+  }) => post<import("@/lib/types").CapabilityGap>("/evolution/gaps", body),
+  updateCapabilityGapStatus: (id: number, status: "open" | "planned" | "resolved" | "ignored") =>
+    patch<import("@/lib/types").CapabilityGap>(`/evolution/gaps/${id}`, { status }),
+  taskDelegations: (taskId: string) =>
+    get<{ spans: import("@/lib/types").DelegationSpan[] }>(`/tasks/${encodeURIComponent(taskId)}/delegations`).then(
+      (r) => arr(r.spans),
+    ),
+
+  // ---- Chat Retry & Rollback ----
+  rollbackConversation: (id: number, messageId: number) =>
+    post<{ rolled_back: boolean; deleted_activities: number; remaining_user_turns: number }>(
+      `/conversations/${id}/rollback`,
+      { message_id: messageId },
+    ),
+  retryConversation: (id: number) => post<{ status: string; message: string }>(`/conversations/${id}/retry`, {}),
+
+  // ---- System Self-Update ----
+  systemUpdateStatus: () => get<import("@/lib/types").SystemUpdateStatus>("/system/update/status"),
+  checkSystemUpdate: () => post<import("@/lib/types").SystemUpdateStatus>("/system/update/check", {}),
+  applySystemUpdate: () => post<import("@/lib/types").SystemUpdateStatus>("/system/update/apply", {}),
+  rollbackSystemUpdate: () => post<import("@/lib/types").SystemUpdateStatus>("/system/update/rollback", {}),
 };

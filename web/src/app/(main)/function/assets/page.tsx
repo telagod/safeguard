@@ -3,9 +3,11 @@
 import * as React from "react";
 
 import {
+  ActivityIcon,
   BuildingIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ClockIcon,
   GlobeIcon,
   KeyRoundIcon,
   LayoutTemplateIcon,
@@ -18,6 +20,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { AssetDriftPanel, ScheduledSweepsPanel } from "@/components/asset-drift-schedules-panel";
 import { AssetDslSearch } from "@/components/asset-dsl-search";
 import { ScopeTextEditor } from "@/components/scope-text-editor";
 import {
@@ -104,6 +107,8 @@ const TABS: { key: string; label: string; icon: LucideIcon }[] = [
   { key: "app", label: t("Apps"), icon: SmartphoneIcon },
   { key: "service", label: t("Services"), icon: LayoutTemplateIcon },
   { key: "endpoint", label: t("Endpoints"), icon: LinkIcon },
+  { key: "drift", label: t("Drift"), icon: ActivityIcon },
+  { key: "schedules", label: t("Schedules"), icon: ClockIcon },
 ];
 const TAB_KEYS = TABS.map((item) => item.key);
 
@@ -228,7 +233,7 @@ export default function AssetsPage() {
   // Server-side paginated page loader for the active data tab (company tab excluded).
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
   React.useEffect(() => {
-    if (tab === "company") return;
+    if (tab === "company" || tab === "drift" || tab === "schedules") return;
     const request = ++assetsRequestRef.current;
     const dsl = query.trim();
     dispatch({ type: "list/loadStarted" });
@@ -257,7 +262,7 @@ export default function AssetsPage() {
   }, [tab, page, size, query, refreshKey, companyId]);
 
   React.useEffect(() => {
-    if (tab === "company") return;
+    if (tab === "company" || tab === "drift" || tab === "schedules") return;
     const lastPage = Math.max(0, Math.ceil(total / size) - 1);
     if (page > lastPage) setPage(lastPage);
   }, [page, size, tab, total, setPage]);
@@ -324,7 +329,9 @@ export default function AssetsPage() {
               <TabsTrigger key={t.key} value={t.key}>
                 <t.icon className="size-3.5" />
                 {t.label}
-                <span className="ml-1 tabular-nums text-muted-foreground">{tabCounts[t.key]}</span>
+                {tabCounts[t.key] != null && (
+                  <span className="ml-1 tabular-nums text-muted-foreground">{tabCounts[t.key]}</span>
+                )}
               </TabsTrigger>
             ))}
           </TabsList>
@@ -610,9 +617,16 @@ export default function AssetsPage() {
                     <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                   </TableCell>
                   <TableCell className="text-xs">
-                    <Badge variant={isHttp ? "default" : "secondary"} className="font-mono text-[10px]">
-                      {svc || "—"}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Badge variant={isHttp ? "default" : "secondary"} className="font-mono text-[10px]">
+                        {svc || "—"}
+                      </Badge>
+                      {a.triage_category && (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {a.triage_category}
+                        </Badge>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell className="max-w-[14rem] truncate font-mono text-xs" title={a.domain || a.url}>
                     {domainCell}
@@ -718,6 +732,14 @@ export default function AssetsPage() {
               </TableRow>
             ))}
           </AssetCard>
+        </TabsContent>
+
+        <TabsContent value="drift" className="mt-0 flex min-h-0 flex-1 flex-col overflow-auto">
+          <AssetDriftPanel />
+        </TabsContent>
+
+        <TabsContent value="schedules" className="mt-0 flex min-h-0 flex-1 flex-col overflow-auto">
+          <ScheduledSweepsPanel />
         </TabsContent>
       </Tabs>
 

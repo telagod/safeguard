@@ -414,6 +414,7 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	_ = as.PopulateAssetTriage(assets)
 	writeJSON(w, 200, map[string]any{
 		"count":  len(assets),
 		"total":  total,

@@ -11,15 +11,16 @@
 
 import * as React from "react";
 
-import { Loader2Icon, SaveIcon } from "lucide-react";
+import { Loader2Icon, PlusIcon, SaveIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
+import type { LLMErrorRule, LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
 
 export const ZERO_RULE: LLMRetryRule = { attempts: 0, interval_ms: 0 };
 export const ZERO_OVERRIDE: LLMRetryOverride = {
@@ -27,6 +28,82 @@ export const ZERO_OVERRIDE: LLMRetryOverride = {
   empty: ZERO_RULE,
   stream: ZERO_RULE,
 };
+
+function ErrorRulesEditor({ value, onChange }: { value?: LLMErrorRule[]; onChange: (rules: LLMErrorRule[]) => void }) {
+  const rules = value ?? [];
+  const addRule = () =>
+    onChange([...rules, { status_code: 429, action: "switch_profile", max_attempts: 2, cooldown_ms: 5000 }]);
+  const updateAt = (index: number, patch: Partial<LLMErrorRule>) =>
+    onChange(rules.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  const removeAt = (index: number) => onChange(rules.filter((_, i) => i !== index));
+
+  return (
+    <div className="grid gap-2 rounded-lg border p-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <Label className="text-sm">{t("Error handling rules")}</Label>
+          <p className="text-muted-foreground text-xs">
+            {t("Per HTTP status code overrides for same-profile retry, profile switch, or fail-fast.")}
+          </p>
+        </div>
+        <Button type="button" size="sm" variant="outline" onClick={addRule}>
+          <PlusIcon /> {t("Add rule")}
+        </Button>
+      </div>
+      {rules.length === 0 ? (
+        <p className="text-muted-foreground text-xs">{t("No custom error rules.")}</p>
+      ) : (
+        <div className="grid gap-2">
+          {rules.map((r, idx) => (
+            <div key={idx} className="grid grid-cols-12 items-center gap-2 rounded border bg-muted/20 p-2">
+              <Input
+                type="number"
+                className="col-span-2 h-8 font-mono text-xs"
+                placeholder="429"
+                value={r.status_code ?? ""}
+                onChange={(e) => updateAt(idx, { status_code: Number(e.target.value) || 0 })}
+              />
+              <Input
+                type="number"
+                className="col-span-3 h-8 font-mono text-xs"
+                placeholder={t("Max attempts")}
+                value={r.max_attempts ?? ""}
+                onChange={(e) => updateAt(idx, { max_attempts: Number(e.target.value) || 0 })}
+              />
+              <Select value={r.action} onValueChange={(v) => updateAt(idx, { action: v as LLMErrorRule["action"] })}>
+                <SelectTrigger className="col-span-3 h-8 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="retry_same">{t("Retry same")}</SelectItem>
+                  <SelectItem value="switch_profile">{t("Switch profile")}</SelectItem>
+                  <SelectItem value="fail_fast">{t("Fail fast")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <Input
+                type="number"
+                className="col-span-3 h-8 font-mono text-xs"
+                placeholder={t("Cooldown (ms)")}
+                value={r.cooldown_ms ?? ""}
+                onChange={(e) => updateAt(idx, { cooldown_ms: Number(e.target.value) || 0 })}
+              />
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="col-span-1 h-8 w-8 text-destructive"
+                onClick={() => removeAt(idx)}
+                aria-label={t("Delete rule")}
+              >
+                <Trash2Icon className="size-3.5" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 const ZERO_POLICY: LLMRetryPolicy = {
   ...ZERO_OVERRIDE,
   breaker: ZERO_RULE,
@@ -283,6 +360,9 @@ export function ProfileRetryFields({
           />
         </div>
       ))}
+      <div className="border-t pt-3">
+        <ErrorRulesEditor value={value.error_rules} onChange={(error_rules) => onChange({ ...value, error_rules })} />
+      </div>
     </div>
   );
 }
@@ -358,6 +438,11 @@ export function RetryPolicyPanel() {
           <RetryRuleFields key={k} layer={k} idPrefix="gl" value={policy[k]} onChange={set(k)} />
         ))}
       </div>
+
+      <ErrorRulesEditor
+        value={policy.error_rules}
+        onChange={(error_rules) => setPolicy((p) => ({ ...p, error_rules }))}
+      />
 
       <div className="flex gap-2">
         <Button onClick={save} disabled={saving}>

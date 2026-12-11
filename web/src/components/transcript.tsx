@@ -10,6 +10,7 @@ import {
   Flag,
   MessageSquare,
   PaperclipIcon,
+  RotateCcwIcon,
   ShieldAlertIcon,
   Terminal,
   UserIcon,
@@ -628,10 +629,12 @@ const UserRow = React.memo(function UserRow({
   step,
   intent,
   getDetail,
+  onRollback,
 }: {
   step: Activity;
   intent?: boolean;
   getDetail: (seq: number) => Promise<string>;
+  onRollback?: (seq: number) => void;
 }) {
   const Icon = intent ? CrosshairIcon : UserIcon;
   // Optimistic echoes and display-always history rows carry their detail inline.
@@ -688,7 +691,20 @@ const UserRow = React.memo(function UserRow({
             {text}
           </div>
         )}
-        <ActivityTime ts={step.ts} />
+        <div className="flex items-center gap-1.5">
+          {onRollback && !intent && step.seq > 0 && (
+            <button
+              type="button"
+              onClick={() => onRollback(step.seq)}
+              className="text-muted-foreground/70 hover:text-foreground inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10px] transition-colors"
+              title={t("Rollback conversation to this turn")}
+            >
+              <RotateCcwIcon className="size-2.5" />
+              {t("Rollback")}
+            </button>
+          )}
+          <ActivityTime ts={step.ts} />
+        </div>
       </div>
       <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10">
         <Icon className="size-3.5 text-primary" />
@@ -757,12 +773,14 @@ function ExecView({
   chat,
   fetchDetail,
   focusedSeq,
+  onRollback,
 }: {
   activity: Activity[];
   taskId?: string;
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  onRollback?: (seq: number) => void;
 }) {
   const showWorker = React.useMemo(() => new Set(activity.map((a) => a.worker)).size > 1, [activity]);
   const grouped = React.useMemo(() => groupSteps(activity, !!chat), [activity, chat]);
@@ -782,7 +800,7 @@ function ExecView({
             <span className="h-px flex-1 bg-border" />
           </div>
         ) : g.type === "user" ? (
-          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} />
+          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} onRollback={onRollback} />
         ) : g.type === "answer" ? (
           <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />
         ) : g.type === "tool" ? (
@@ -813,6 +831,7 @@ export const Transcript = React.memo(function Transcript({
   chat,
   fetchDetail,
   focusedSeq,
+  onRollback,
 }: {
   activity: Activity[];
   live?: boolean;
@@ -820,6 +839,7 @@ export const Transcript = React.memo(function Transcript({
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  onRollback?: (seq: number) => void;
 }) {
   const transcriptRef = React.useRef<HTMLDivElement>(null);
   const [focusPadding, setFocusPadding] = React.useState(0);
@@ -842,7 +862,14 @@ export const Transcript = React.memo(function Transcript({
       className="flex flex-col gap-1"
       style={focusPadding ? { paddingBlock: focusPadding } : undefined}
     >
-      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} />
+      <ExecView
+        activity={activity}
+        taskId={taskId}
+        chat={chat}
+        fetchDetail={fetchDetail}
+        focusedSeq={focusedSeq}
+        onRollback={onRollback}
+      />
       {live && (
         <div className="flex items-center gap-2 pl-2 pt-1 text-xs text-muted-foreground">
           <span className="flex gap-1">

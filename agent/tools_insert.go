@@ -738,6 +738,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// report "not configured" instead of failing when the service is absent.
 		t.ghidraStatus(), t.ghidraAnalyze(), t.ghidraJob(), t.ghidraFunctions(),
 		t.ghidraDecompile(), t.ghidraStrings(), t.ghidraAttackSurface(),
+		// Native Go offline/workspace recon helpers (non-network; fail-closed confined).
+		t.routeExtract(), t.computeTOTP(), t.lookupSecretProvenance(),
 		// Cross-work review: a worker can also reuse other works' observations to avoid
 		// duplicate work.
 		// search_all_worker_traces: no need to know an intent_id first — fish out matching

@@ -30,8 +30,9 @@ const (
 	schedKeyLastFinding    = "last_finding_id"    // watermark: max finding node id fired for
 	schedKeyFiredGoals     = "fired_goals"        // JSON array of goal node ids already fired
 	schedKeyFiredTimeouts  = "fired_timeouts"     // JSON array of task ids already fired for task timeout
-	schedKeyLastToolCall   = "last_toolcall_id"   // watermark: max activity id fired for tool call
-	schedKeyLastTaskCreate = "last_taskcreate_id" // watermark: max task id fired for task create
+	schedKeyLastToolCall   = "last_toolcall_id"    // watermark: max activity id fired for tool call
+	schedKeyLastTaskCreate = "last_taskcreate_id"  // watermark: max task id fired for task create
+	schedKeyLastAssetDrift = "last_asset_drift_id" // watermark: max asset_drift_events id fired for on_asset_drift
 )
 
 func newScheduler(s *Server) *Scheduler {
@@ -111,9 +112,21 @@ func (sc *Scheduler) init() {
 		}
 		_ = sc.pg.SetSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
 	}
+	if sc.mustState(schedKeyLastAssetDrift) == "" {
+		var maxID int64
+		if evs, err := sc.pg.NewAssetDriftSince(0, 200); err == nil {
+			for _, e := range evs {
+				if e.ID > maxID {
+					maxID = e.ID
+				}
+			}
+		}
+		_ = sc.pg.SetSchedState(schedKeyLastAssetDrift, strconv.FormatInt(maxID, 10))
+	}
 }
 
 func (sc *Scheduler) step() {
+	sc.runDueScheduledJobs()
 	triggers, err := sc.pg.ListEnabledTriggers()
 	if err != nil {
 		return
@@ -127,6 +140,7 @@ func (sc *Scheduler) step() {
 	sc.fireTaskTimeouts(triggers)
 	sc.fireToolCalls(triggers)
 	sc.fireTaskCreates(triggers)
+	sc.fireAssetDrifts(triggers)
 }
 
 // fireIntervals fires triggers whose interval has elapsed since last_fire.
@@ -330,6 +344,50 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
+}
+
+func (sc *Scheduler) fireAssetDrifts(triggers []*db.AgentTrigger) {
+	var want []*db.AgentTrigger
+	for _, tr := range triggers {
+		if tr.OnAssetDrift {
+			want = append(want, tr)
+		}
+	}
+	last, _ := strconv.ParseInt(sc.mustState(schedKeyLastAssetDrift), 10, 64)
+	events, err := sc.pg.NewAssetDriftSince(last, 50)
+	if err != nil || len(events) == 0 {
+		return
+	}
+	maxID := last
+	for _, e := range events {
+		if e.ID > maxID {
+			maxID = e.ID
+		}
+		if len(want) == 0 {
+			continue
+		}
+		msgCtx := "\n\n[This run was triggered by attack-surface asset drift]" + agent.FrameTriggerData(
+			fmt.Sprintf("Drift #%d: %s (%s): %q -> %q [severity=%s, asset_id=%d]", e.ID, e.DriftKind, e.FieldName, e.OldValue, e.NewValue, e.Severity, e.AssetID))
+		for _, tr := range want {
+			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Asset drift · %s · asset#%d", e.DriftKind, e.AssetID), tr.AssetDriftMessage+msgCtx, 0, false, "", "")
+		}
+	}
+	_ = sc.pg.SetSchedState(schedKeyLastAssetDrift, strconv.FormatInt(maxID, 10))
+}
+
+func (sc *Scheduler) runDueScheduledJobs() {
+	if sc == nil || sc.pg == nil || sc.s == nil || sc.s.m == nil {
+		return
+	}
+	jobs, err := sc.pg.ClaimDueScheduledJobs(10)
+	if err != nil || len(jobs) == 0 {
+		return
+	}
+	for _, job := range jobs {
+		if _, err := sc.s.executeScheduledJob(job); err != nil {
+			log.Printf("[scheduler] job %d (%s) failed: %v", job.ID, job.Name, err)
+		}
+	}
 }
 
 func findingTriggerContext(e db.TaskEvent) string {

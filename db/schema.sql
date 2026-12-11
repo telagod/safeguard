@@ -417,6 +417,7 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     retry_empty_interval_ms   INTEGER NOT NULL DEFAULT 0,
     retry_stream_attempts     INTEGER NOT NULL DEFAULT 0,
     retry_stream_interval_ms  INTEGER NOT NULL DEFAULT 0,
+    retry_error_rules         JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -481,6 +482,7 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS retry_empty_attempts      INTE
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS retry_empty_interval_ms   INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS retry_stream_attempts     INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS retry_stream_interval_ms  INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS retry_error_rules         JSONB NOT NULL DEFAULT '[]'::jsonb;
 -- Same as format: drop then recreate, keeping every startup idempotent. Attempts floor is -1 (disabled); intervals cannot be negative.
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_retry_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_retry_check CHECK (
@@ -782,46 +784,74 @@ WHERE t.active_llm_profile_id IS NULL
 --   Agent-filled (source='agent'): add_task_scope adds company/root_domain/subdomain/ip.
 -- Coverage = among assets matching active rows (denominator), the share anchored by fact nodes (numerator).
 -- An auto row is active only under a declared (non-auto) domain or IP root of the same task (declaredScopeFilter in task_scope.go).
+-- Named explicit-membership asset collections (produced by FOFA/Shodan/ScopeSentry
+-- sync or manual curation). Referenced by task_scope kind='collection' and frozen
+-- into task_scope_egress at operator approval time.
+CREATE TABLE IF NOT EXISTS asset_collections (
+    id         BIGSERIAL PRIMARY KEY,
+    name       TEXT NOT NULL,
+    nkey       TEXT NOT NULL UNIQUE,
+    query      TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT 'fofa',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS asset_collection_members (
+    collection_id BIGINT NOT NULL REFERENCES asset_collections(id) ON DELETE CASCADE,
+    asset_id      BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    added_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (collection_id, asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_acm_asset ON asset_collection_members(asset_id);
+
 CREATE TABLE IF NOT EXISTS task_scope (
-    id          BIGSERIAL PRIMARY KEY,
-    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    kind        TEXT NOT NULL CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword')),
-    company_id  BIGINT REFERENCES companies(id) ON DELETE CASCADE,  -- kind='company'
-    domain      TEXT,          -- root_domain / subdomain
-    net         CIDR,          -- ip / cidr
-    value       TEXT,          -- icp / keyword
-    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual')),
-    reason      TEXT,
-    expanded    BOOLEAN NOT NULL DEFAULT FALSE,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL CHECK (kind IN ('company','collection','root_domain','subdomain','ip','cidr','icp','keyword')),
+    company_id    BIGINT REFERENCES companies(id) ON DELETE CASCADE,          -- kind='company'
+    collection_id BIGINT REFERENCES asset_collections(id) ON DELETE CASCADE,  -- kind='collection'
+    domain        TEXT,          -- root_domain / subdomain
+    net           CIDR,          -- ip / cidr
+    value         TEXT,          -- icp / keyword
+    source        TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual')),
+    reason        TEXT,
+    expanded      BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS expanded BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE;
 -- Old database upgrade: expand task scope to match the company scope's single-textbox recognition capability.
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS collection_id BIGINT REFERENCES asset_collections(id) ON DELETE CASCADE;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
-    CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword'));
+    CHECK (kind IN ('company','collection','root_domain','subdomain','ip','cidr','icp','keyword'));
 -- Dedup: the same scope entry is stored only once per task (auto-fill bulk inserts rely on it for idempotence).
 DROP INDEX IF EXISTS uq_task_scope;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
-    task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''));
-CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('root_domain','subdomain');
-CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
-CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';
+DROP INDEX IF EXISTS uq_task_scope_v2;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v3 ON task_scope(
+    task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''), COALESCE(collection_id,0));
+CREATE INDEX IF NOT EXISTS idx_ts_domain     ON task_scope(domain) WHERE kind IN ('root_domain','subdomain');
+CREATE INDEX IF NOT EXISTS idx_ts_net        ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
+CREATE INDEX IF NOT EXISTS idx_ts_company    ON task_scope(company_id) WHERE kind = 'company';
+CREATE INDEX IF NOT EXISTS idx_ts_collection ON task_scope(collection_id) WHERE kind = 'collection';
 
--- Egress materialized from an operator-approved company grant. The sandbox
--- proxy reads this table, not live company inventory, so writes the planner can
--- make later (add_company_scope, attributed assets) cannot widen an approval.
+-- Egress materialized from an operator-approved company or collection grant. The sandbox
+-- proxy reads this table, not live inventory, so writes the planner can make later
+-- cannot widen an approval.
 CREATE TABLE IF NOT EXISTS task_scope_egress (
-    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    kind       TEXT NOT NULL CHECK (kind IN ('domain','cidr')),
-    value      TEXT NOT NULL,
-    company_id BIGINT REFERENCES companies(id) ON DELETE CASCADE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL CHECK (kind IN ('domain','cidr')),
+    value         TEXT NOT NULL,
+    company_id    BIGINT REFERENCES companies(id) ON DELETE CASCADE,
+    collection_id BIGINT REFERENCES asset_collections(id) ON DELETE CASCADE,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (task_id, kind, value)
 );
-CREATE INDEX IF NOT EXISTS idx_task_scope_egress_company ON task_scope_egress(company_id);
+ALTER TABLE task_scope_egress ADD COLUMN IF NOT EXISTS collection_id BIGINT REFERENCES asset_collections(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_task_scope_egress_company    ON task_scope_egress(company_id);
+CREATE INDEX IF NOT EXISTS idx_task_scope_egress_collection ON task_scope_egress(collection_id);
 
 -- =====================================================================
 -- E. Agents / prompt templates / variable catalog
@@ -1243,9 +1273,16 @@ CREATE TABLE IF NOT EXISTS findings (
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS name   TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS funnel_stage   SMALLINT NOT NULL DEFAULT 0;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS funnel_verdict TEXT NOT NULL DEFAULT 'unverified';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS funnel_reason  TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS verifier_key   TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS value_tier     TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS verified_at    TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_time ON findings(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_findings_funnel ON findings(funnel_verdict, created_at DESC);
 -- The "by asset" view looks findings up via asset_ids @> '[<id>]'; without this GIN index that is a full table scan.
 CREATE INDEX IF NOT EXISTS idx_findings_asset_ids ON findings USING GIN(asset_ids jsonb_path_ops);
 
@@ -1328,6 +1365,48 @@ CREATE TABLE IF NOT EXISTS finding_traffic_bindings (
 );
 CREATE INDEX IF NOT EXISTS idx_finding_traffic_order ON finding_traffic_bindings(finding_id, position, id);
 CREATE INDEX IF NOT EXISTS idx_finding_traffic_snapshot ON finding_traffic_bindings(snapshot_id);
+
+-- V2 Verification Funnel: builtin + encrypted custom YAML verifiers and verification runs.
+CREATE TABLE IF NOT EXISTS verifiers (
+    id          BIGSERIAL PRIMARY KEY,
+    key         TEXT NOT NULL UNIQUE CHECK (key ~ '^[a-z0-9][a-z0-9_.-]{0,95}$'),
+    name        TEXT NOT NULL,
+    category    TEXT NOT NULL DEFAULT 'general',
+    kind        TEXT NOT NULL CHECK (kind IN ('builtin','yaml')),
+    yaml_body   TEXT NOT NULL DEFAULT '',
+    enabled     BOOLEAN NOT NULL DEFAULT true,
+    builtin     BOOLEAN NOT NULL DEFAULT false,
+    timeout_ms  INTEGER NOT NULL DEFAULT 10000,
+    description TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+DROP TRIGGER IF EXISTS trg_verifiers_upd ON verifiers;
+CREATE TRIGGER trg_verifiers_upd BEFORE UPDATE ON verifiers
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS verification_runs (
+    id                   BIGSERIAL PRIMARY KEY,
+    finding_id           BIGINT REFERENCES findings(id) ON DELETE CASCADE,
+    task_id              BIGINT REFERENCES tasks(id) ON DELETE CASCADE,
+    verifier_key         TEXT NOT NULL,
+    gate_stage           SMALLINT NOT NULL DEFAULT 1,
+    verdict              TEXT NOT NULL CHECK (verdict IN ('confirmed','rejected','inconclusive','error')),
+    liveness             TEXT NOT NULL DEFAULT '',
+    value_tier           TEXT NOT NULL DEFAULT '',
+    provider             TEXT NOT NULL DEFAULT '',
+    reason               TEXT NOT NULL DEFAULT '',
+    request_summary      TEXT NOT NULL DEFAULT '',
+    response_status      INTEGER NOT NULL DEFAULT 0,
+    response_excerpt     TEXT NOT NULL DEFAULT '',
+    evidence_snapshot_id TEXT REFERENCES traffic_evidence_snapshots(id) ON DELETE SET NULL,
+    duration_ms          INTEGER NOT NULL DEFAULT 0,
+    metadata             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_vruns_finding ON verification_runs(finding_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vruns_task    ON verification_runs(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vruns_verdict ON verification_runs(verdict, created_at DESC);
 
 -- =====================================================================
 -- M. Backend log persistence
@@ -1657,3 +1736,176 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+
+-- Asset attack-surface triage, Postgres-trigger drift detection, and scheduled sweeps.
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS triage_category TEXT NOT NULL DEFAULT '';
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS triage_score    SMALLINT NOT NULL DEFAULT 0;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS triage_reason   TEXT NOT NULL DEFAULT '';
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS triage_override BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS triaged_at      TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_assets_triage ON assets(triage_category, triage_score DESC);
+
+CREATE TABLE IF NOT EXISTS asset_drift_events (
+    id           BIGSERIAL PRIMARY KEY,
+    asset_id     BIGINT REFERENCES assets(id) ON DELETE CASCADE,
+    company_id   BIGINT REFERENCES companies(id) ON DELETE SET NULL,
+    drift_kind   TEXT NOT NULL CHECK (drift_kind IN ('new_asset','port_change','status_change','tech_change','title_change')),
+    field_name   TEXT NOT NULL DEFAULT '',
+    old_value    TEXT NOT NULL DEFAULT '',
+    new_value    TEXT NOT NULL DEFAULT '',
+    severity     TEXT NOT NULL DEFAULT 'info',
+    acknowledged BOOLEAN NOT NULL DEFAULT false,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_asset_drift_time ON asset_drift_events(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_asset_drift_asset ON asset_drift_events(asset_id, created_at DESC);
+
+CREATE OR REPLACE FUNCTION trg_fn_asset_drift() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO asset_drift_events(asset_id, company_id, drift_kind, field_name, old_value, new_value, severity)
+        VALUES (
+            NEW.id,
+            NEW.company_id,
+            'new_asset',
+            'asset',
+            '',
+            COALESCE(NULLIF(NEW.url,''), NULLIF(NEW.domain,''), NULLIF(NEW.ip,''), NEW.type),
+            'info'
+        );
+        RETURN NEW;
+    END IF;
+
+    IF OLD.status_code IS DISTINCT FROM NEW.status_code THEN
+        INSERT INTO asset_drift_events(asset_id, company_id, drift_kind, field_name, old_value, new_value, severity)
+        VALUES (
+            NEW.id,
+            NEW.company_id,
+            'status_change',
+            'status_code',
+            COALESCE(OLD.status_code::text, ''),
+            COALESCE(NEW.status_code::text, ''),
+            CASE WHEN NEW.status_code = 200 AND COALESCE(OLD.status_code, 0) IN (401, 403, 404, 502, 503) THEN 'high' ELSE 'low' END
+        );
+    END IF;
+
+    IF COALESCE(OLD.page_title,'') IS DISTINCT FROM COALESCE(NEW.page_title,'') THEN
+        INSERT INTO asset_drift_events(asset_id, company_id, drift_kind, field_name, old_value, new_value, severity)
+        VALUES (NEW.id, NEW.company_id, 'title_change', 'page_title', COALESCE(OLD.page_title,''), COALESCE(NEW.page_title,''), 'info');
+    END IF;
+
+    IF OLD.open_ports::text IS DISTINCT FROM NEW.open_ports::text THEN
+        INSERT INTO asset_drift_events(asset_id, company_id, drift_kind, field_name, old_value, new_value, severity)
+        VALUES (NEW.id, NEW.company_id, 'port_change', 'open_ports', OLD.open_ports::text, NEW.open_ports::text, 'medium');
+    END IF;
+
+    IF OLD.technologies IS DISTINCT FROM NEW.technologies THEN
+        INSERT INTO asset_drift_events(asset_id, company_id, drift_kind, field_name, old_value, new_value, severity)
+        VALUES (NEW.id, NEW.company_id, 'tech_change', 'technologies', array_to_string(OLD.technologies, ','), array_to_string(NEW.technologies, ','), 'low');
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_assets_drift ON assets;
+CREATE TRIGGER trg_assets_drift
+    AFTER INSERT OR UPDATE OF status_code, page_title, open_ports, technologies ON assets
+    FOR EACH ROW EXECUTE FUNCTION trg_fn_asset_drift();
+
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS on_asset_drift BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS asset_drift_message TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS scheduled_jobs (
+    id               BIGSERIAL PRIMARY KEY,
+    name             TEXT NOT NULL,
+    enabled          BOOLEAN NOT NULL DEFAULT true,
+    cron_expr        TEXT NOT NULL DEFAULT '',
+    interval_minutes INTEGER NOT NULL DEFAULT 1440,
+    collection_id    BIGINT REFERENCES asset_collections(id) ON DELETE SET NULL,
+    company_id       BIGINT REFERENCES companies(id) ON DELETE SET NULL,
+    agent_key        TEXT NOT NULL DEFAULT 'auto',
+    goal_template    TEXT NOT NULL,
+    verify_funnel    BOOLEAN NOT NULL DEFAULT true,
+    last_run_at      TIMESTAMPTZ,
+    next_run_at      TIMESTAMPTZ,
+    last_status      TEXT NOT NULL DEFAULT 'idle',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+DROP TRIGGER IF EXISTS trg_scheduled_jobs_upd ON scheduled_jobs;
+CREATE TRIGGER trg_scheduled_jobs_upd BEFORE UPDATE ON scheduled_jobs
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS scheduled_job_runs (
+    id                  BIGSERIAL PRIMARY KEY,
+    job_id              BIGINT NOT NULL REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
+    task_id             BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    status              TEXT NOT NULL DEFAULT 'running',
+    new_findings        INTEGER NOT NULL DEFAULT 0,
+    resolved_findings   INTEGER NOT NULL DEFAULT 0,
+    persisting_findings INTEGER NOT NULL DEFAULT 0,
+    drift_events        INTEGER NOT NULL DEFAULT 0,
+    finding_diff        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    error_text          TEXT NOT NULL DEFAULT '',
+    started_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at         TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_sched_runs_job ON scheduled_job_runs(job_id, id DESC);
+
+-- Actionable POE-backed vulnerability reports, Evolution Radar capability gaps, and delegation spans.
+CREATE TABLE IF NOT EXISTS action_reports (
+    id               BIGSERIAL PRIMARY KEY,
+    finding_id       BIGINT REFERENCES findings(id) ON DELETE CASCADE,
+    task_id          BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    title            TEXT NOT NULL,
+    audience         TEXT NOT NULL DEFAULT 'bug_bounty' CHECK (audience IN ('bug_bounty','blue_team','executive')),
+    severity         TEXT NOT NULL DEFAULT 'medium',
+    cvss_vector      TEXT NOT NULL DEFAULT '',
+    cvss_score       NUMERIC(3,1) NOT NULL DEFAULT 0.0,
+    reproduction_md  TEXT NOT NULL DEFAULT '',
+    impact_md        TEXT NOT NULL DEFAULT '',
+    remediation_md   TEXT NOT NULL DEFAULT '',
+    body_md          TEXT NOT NULL DEFAULT '',
+    poe_snapshot_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status           TEXT NOT NULL DEFAULT 'draft',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_action_reports_finding ON action_reports(finding_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_action_reports_task    ON action_reports(task_id, id DESC);
+DROP TRIGGER IF EXISTS trg_action_reports_upd ON action_reports;
+CREATE TRIGGER trg_action_reports_upd BEFORE UPDATE ON action_reports
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS capability_gaps (
+    id                         BIGSERIAL PRIMARY KEY,
+    task_id                    BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    agent_key                  TEXT NOT NULL DEFAULT '',
+    category                   TEXT NOT NULL DEFAULT 'tool',
+    title                      TEXT NOT NULL,
+    detail                     TEXT NOT NULL DEFAULT '',
+    suggested_tool_or_verifier TEXT NOT NULL DEFAULT '',
+    occurrences                INTEGER NOT NULL DEFAULT 1,
+    status                     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','planned','resolved','ignored')),
+    last_seen_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at                 TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_capability_gaps_dedup ON capability_gaps (LOWER(title), category);
+CREATE INDEX IF NOT EXISTS idx_capability_gaps_status ON capability_gaps(status, occurrences DESC, last_seen_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_delegation_spans (
+    id             BIGSERIAL PRIMARY KEY,
+    span_id        TEXT NOT NULL UNIQUE,
+    parent_span_id TEXT NOT NULL DEFAULT '',
+    task_id        BIGINT REFERENCES tasks(id) ON DELETE CASCADE,
+    caller_agent   TEXT NOT NULL DEFAULT '',
+    callee_agent   TEXT NOT NULL,
+    objective      TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'running',
+    result_summary TEXT NOT NULL DEFAULT '',
+    duration_ms    INTEGER NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_delegation_spans_task ON agent_delegation_spans(task_id, id DESC);

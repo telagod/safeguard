@@ -1,0 +1,54 @@
+id: swagger_graphql_exposure
+name: OpenAPI / Swagger / GraphQL Introspection Exposure
+domain: web-api
+description: Verifies exposed OpenAPI/Swagger specifications or enabled GraphQL introspection schemas.
+match:
+  vuln_types: ["swagger", "openapi", "graphql", "api_doc", "information_disclosure", "exposure", "unauth"]
+  keywords: ["swagger", "openapi", "api-docs", "graphql", "introspection"]
+  requires_secret: false
+  requires_base_url: true
+steps:
+  - id: openapi_v3
+    method: GET
+    url: "{{base_url}}/v3/api-docs"
+    timeout_secs: 8
+    extract:
+      openapi_ver:
+        json: "openapi"
+  - id: swagger_v2
+    method: GET
+    url: "{{base_url}}/v2/api-docs"
+    timeout_secs: 8
+    extract:
+      swagger_ver:
+        json: "swagger"
+  - id: graphql
+    method: POST
+    url: "{{base_url}}/graphql"
+    timeout_secs: 8
+    json:
+      query: "{ __schema { queryType { name } } }"
+    extract:
+      gql_query_type:
+        json: "data.__schema.queryType.name"
+classify:
+  - when: "steps.openapi_v3.status == 200 && exists(extracted.openapi_ver)"
+    liveness: live
+    value_tier: P2
+    provider: openapi
+    summary: "OpenAPI v3 specification publicly accessible at /v3/api-docs"
+  - when: "steps.swagger_v2.status == 200 && exists(extracted.swagger_ver)"
+    liveness: live
+    value_tier: P2
+    provider: swagger
+    summary: "Swagger v2 specification publicly accessible at /v2/api-docs"
+  - when: "steps.graphql.status == 200 && exists(extracted.gql_query_type)"
+    liveness: live
+    value_tier: P2
+    provider: graphql
+    summary: "GraphQL introspection enabled on /graphql"
+  - when: "steps.openapi_v3.status == 401 && steps.swagger_v2.status == 401"
+    liveness: revoked
+    value_tier: P3
+    provider: openapi
+    summary: "API documentation requires authentication"

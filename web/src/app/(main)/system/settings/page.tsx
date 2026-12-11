@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { SystemUpdateCard } from "@/components/system-update-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -818,6 +819,8 @@ export default function SystemSettingsPage() {
                   </div>
                 </CardContent>
               </Card>
+
+              <SystemUpdateCard />
             </div>
           )}
 
@@ -1228,6 +1231,28 @@ export default function SystemSettingsPage() {
                     </Button>
                   </div>
                 </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="space-y-1">
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <RadarIcon className="size-4" />
+                      FOFA
+                    </CardTitle>
+                    <CardDescription>
+                      {t(
+                        "Configure FOFA cyberspace search credentials, preview dork queries, and import asset collections on the Asset sync page.",
+                      )}
+                    </CardDescription>
+                  </div>
+                  <Button asChild variant="outline" size="sm" className="shrink-0">
+                    <Link href="/function/sync?tab=fofa">
+                      {t("Open FOFA config")}
+                      <ExternalLinkIcon className="ml-1.5 size-3.5" />
+                    </Link>
+                  </Button>
+                </CardHeader>
               </Card>
             </div>
           )}

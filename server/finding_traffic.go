@@ -21,7 +21,11 @@ import (
 )
 
 func (s *Server) evidenceStore() *evidence.Store {
-	return evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
+	st := evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
+	if s != nil && s.verifierDispatcher != nil {
+		st.OnFindingRecorded = s.enqueueFindingVerification
+	}
+	return st
 }
 
 // Add only new optional properties; preserve edited descriptions, existing

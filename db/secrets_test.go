@@ -72,11 +72,14 @@ var secretSettingValues = map[string]string{
 	"global_proxy":            "http://u:gproxy-plain-pass@gp.example:3128",
 	"shodan_api_key":          "shodan-plain",
 	"shodan_proxy":            "socks5://u:shproxy-plain-pass@sh.example:1080",
+	"fofa_api_key":            "fofa-plain",
+	"fofa_proxy":              "socks5://u:ffproxy-plain-pass@ff.example:1080",
+	"update_github_token":     "ghp_plain_token",
 }
 
 const llmProxyPlain = "http://u:llmproxy-plain-pass@llm-proxy.example:3128"
 
-const deleteSecretSettings = `DELETE FROM settings WHERE key IN ('brave_search_api_key','tavily_search_api_key','keenable_search_api_key','web_search_proxy','global_proxy','shodan_api_key','shodan_proxy')`
+const deleteSecretSettings = `DELETE FROM settings WHERE key IN ('brave_search_api_key','tavily_search_api_key','keenable_search_api_key','web_search_proxy','global_proxy','shodan_api_key','shodan_proxy','fofa_api_key','fofa_proxy','update_github_token')`
 
 // secretFixture writes one secret to each location, through the db API or, for
 // a legacy database, as raw plaintext SQL.

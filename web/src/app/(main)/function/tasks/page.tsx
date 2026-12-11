@@ -128,6 +128,7 @@ import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.
 import { setVisibleInterval } from "@/lib/polling";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
+  AssetCollection,
   Company,
   DeleteTaskOptions,
   DeleteTaskResult,
@@ -2728,6 +2729,62 @@ function CompanyPicker({
   );
 }
 
+function CollectionPicker({
+  collections,
+  value,
+  onValueChange,
+  portalContainer,
+}: {
+  collections: AssetCollection[];
+  value: number[];
+  onValueChange: (value: number[]) => void;
+  portalContainer?: React.RefObject<HTMLElement | null>;
+}) {
+  const byId = React.useMemo(() => new Map(collections.map((c) => [String(c.id), c])), [collections]);
+  const allIds = React.useMemo(() => collections.map((c) => String(c.id)), [collections]);
+  const selectedIds = React.useMemo(() => value.map(String), [value]);
+
+  return (
+    <Combobox
+      items={allIds}
+      itemToStringValue={(id) => {
+        const col = byId.get(id);
+        return col ? `${col.name} ${col.source} ${col.query}` : id;
+      }}
+      multiple
+      value={selectedIds}
+      onValueChange={(next) => onValueChange(next.map(Number).filter(Number.isFinite))}
+    >
+      <ComboboxChips>
+        <ComboboxValue>
+          {selectedIds.map((id) => (
+            <ComboboxChip key={id}>{byId.get(id)?.name ?? t("Collection #{id}", { id })}</ComboboxChip>
+          ))}
+        </ComboboxValue>
+        <ComboboxChipsInput id="task-collections" placeholder={t("Search saved asset collections")} />
+      </ComboboxChips>
+      <ComboboxContent portalContainer={portalContainer}>
+        <ComboboxEmpty>{t("No saved asset collections")}</ComboboxEmpty>
+        <ComboboxList>
+          {(id) => {
+            const col = byId.get(id);
+            return (
+              <ComboboxItem key={id} value={id}>
+                <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                  <span className="min-w-0 truncate font-medium">{col?.name ?? t("Collection #{id}", { id })}</span>
+                  <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                    {col?.source ?? ""} · {t("{count} items", { count: col?.member_count ?? 0 })}
+                  </span>
+                </div>
+              </ComboboxItem>
+            );
+          }}
+        </ComboboxList>
+      </ComboboxContent>
+    </Combobox>
+  );
+}
+
 function CategoryDropTarget({
   value,
   name,
@@ -3187,6 +3244,7 @@ function CreateTaskSheet({
     selectedTemplateID,
     sourceTaskIDs,
     companyIDs,
+    collectionIDs,
     llmProfileIDs,
     llmRotate,
     timeoutMin,
@@ -3197,7 +3255,7 @@ function CreateTaskSheet({
     targetGateMode,
     credentials,
   } = form;
-  const { profiles, companies } = state.options;
+  const { profiles, companies, collections } = state.options;
   const { pending: creating } = state.requests.create;
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
@@ -3217,6 +3275,10 @@ function CreateTaskSheet({
       .companies()
       .then((next) => dispatch({ type: "companiesLoaded", companies: next }))
       .catch(() => dispatch({ type: "companiesLoaded", companies: [] }));
+    api
+      .collections()
+      .then((next) => dispatch({ type: "collectionsLoaded", collections: next }))
+      .catch(() => dispatch({ type: "collectionsLoaded", collections: [] }));
   }, []);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
@@ -3265,6 +3327,7 @@ function CreateTaskSheet({
         llmRotate,
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
+        collectionIds: collectionIDs,
         timeoutSeconds: timeoutSec,
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
@@ -3439,6 +3502,18 @@ function CreateTaskSheet({
                 {t(
                   'On task creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
                 )}
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="task-collections">{t("Saved asset collections (optional)")}</FieldLabel>
+              <CollectionPicker
+                collections={collections}
+                value={collectionIDs}
+                onValueChange={(ids) => setField({ collectionIDs: ids })}
+                portalContainer={sheetContentRef}
+              />
+              <FieldDescription>
+                {t("Seed targets from saved external asset collections (e.g., FOFA imports) when the task starts.")}
               </FieldDescription>
             </Field>
             <Field>

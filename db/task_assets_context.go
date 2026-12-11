@@ -22,12 +22,13 @@ context_tasks AS (
 )`
 
 const contextCoverageCTE = directTaskContextCTE + `,
-destination AS (
+target AS (
   SELECT DISTINCT a.id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
   FROM assets a
   JOIN task_scope ts ON (
        (ts.kind='company'     AND a.company_id = ts.company_id)
+    OR (ts.kind='collection'  AND EXISTS (SELECT 1 FROM asset_collection_members m WHERE m.collection_id = ts.collection_id AND m.asset_id = a.id))
     OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
     OR (ts.kind='subdomain'   AND a.domain = ts.domain)
     OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
@@ -74,11 +75,12 @@ context_tasks AS (
   JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
   WHERE relation.task_id=$1
 ),
-destination AS (
+target AS (
   SELECT DISTINCT a.id
   FROM assets a
   JOIN task_scope ts ON ts.approved_by_operator=true AND (
        (ts.kind='company'     AND a.company_id = ts.company_id)
+    OR (ts.kind='collection'  AND EXISTS (SELECT 1 FROM asset_collection_members m WHERE m.collection_id = ts.collection_id AND m.asset_id = a.id))
     OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
     OR (ts.kind='subdomain'   AND a.domain = ts.domain)
     OR (ts.kind IN ('ip','cidr') AND (ts.net >>= try_inet(a.ip) OR ts.net >>= try_inet(a.domain)))
@@ -94,12 +96,14 @@ destination AS (
 // scopes of its direct source tasks. TaskScope.TaskID preserves provenance.
 func (s *AssetStore) ListTaskScopeWithSources(taskID int64) ([]TaskScope, error) {
 	rows, err := s.db.Query(`WITH `+directTaskContextCTE+`
-SELECT ts.id, ts.task_id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
+SELECT ts.id, ts.task_id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''),
+       COALESCE(ts.collection_id,0), COALESCE(col.name,''), COALESCE(ts.domain,''),
        COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,''), COALESCE(ts.expanded,false),
        COALESCE(ts.approved_by_operator,false)
 FROM task_scope ts
 JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 LEFT JOIN companies c ON c.id=ts.company_id
+LEFT JOIN asset_collections col ON col.id=ts.collection_id
 ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
 	if err != nil {
 		return nil, err
@@ -108,12 +112,15 @@ ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
 	out := []TaskScope{}
 	for rows.Next() {
 		var scope TaskScope
-		var companyID int64
-		if err := rows.Scan(&scope.ID, &scope.TaskID, &scope.Kind, &companyID, &scope.CompanyName, &scope.Domain, &scope.Net, &scope.Value, &scope.Source, &scope.Reason, &scope.Expanded, &scope.ApprovedByOperator); err != nil {
+		var companyID, collectionID int64
+		if err := rows.Scan(&scope.ID, &scope.TaskID, &scope.Kind, &companyID, &scope.CompanyName, &collectionID, &scope.CollectionName, &scope.Domain, &scope.Net, &scope.Value, &scope.Source, &scope.Reason, &scope.Expanded, &scope.ApprovedByOperator); err != nil {
 			return nil, err
 		}
 		if companyID > 0 {
 			scope.CompanyID = &companyID
+		}
+		if collectionID > 0 {
+			scope.CollectionID = &collectionID
 		}
 		out = append(out, scope)
 	}
@@ -132,7 +139,7 @@ SELECT count(*) FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task
 	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
 SELECT target.type, count(*) AS total,
        count(*) FILTER (WHERE target.id IN (SELECT asset_id FROM tested)) AS tested
-FROM destination GROUP BY target.type ORDER BY target.type`, taskID)
+FROM target GROUP BY target.type ORDER BY target.type`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -173,14 +180,14 @@ func (s *AssetStore) ListUntestedAssetsWithSources(taskID int64, typ string, lim
 	}
 	var total int
 	if err := s.db.QueryRow(`WITH `+contextCoverageCTE+`
-SELECT count(*) FROM destination WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total); err != nil {
+SELECT count(*) FROM target WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limitPosition := strconv.Itoa(len(args) + 1)
 	offsetPosition := strconv.Itoa(len(args) + 2)
 	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
-SELECT target.id, target.type, target.label FROM destination
+SELECT target.id, target.type, target.label FROM target
 WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
 ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs...)
 	if err != nil {
@@ -219,6 +226,7 @@ context_assets AS (
   FROM assets a
   JOIN task_scope ts ON (
        (ts.kind='company'     AND a.company_id=ts.company_id)
+    OR (ts.kind='collection'  AND EXISTS (SELECT 1 FROM asset_collection_members m WHERE m.collection_id = ts.collection_id AND m.asset_id = a.id))
     OR (ts.kind='root_domain' AND a.root_domain=ts.domain)
     OR (ts.kind='subdomain'   AND a.domain=ts.domain)
     OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))

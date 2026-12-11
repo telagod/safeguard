@@ -66,6 +66,7 @@ type Task struct {
 	LLMFailoverReason string  `json:"llm_failover_reason,omitempty"`
 	SourceTaskIDs     []int64 `json:"source_task_ids,omitempty"`
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
+	CollectionIDs     []int64 `json:"collection_ids,omitempty"`
 	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
@@ -116,6 +117,7 @@ type taskLifecycleState struct {
 	DeadlineAt    int64
 	SourceTaskIDs []int64
 	CompanyIDs    []int64
+	CollectionIDs []int64
 	CategoryID    *int64
 	CategoryName  string
 }
@@ -143,6 +145,7 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		DeadlineAt:    t.DeadlineAt,
 		SourceTaskIDs: append([]int64(nil), t.SourceTaskIDs...),
 		CompanyIDs:    append([]int64(nil), t.CompanyIDs...),
+		CollectionIDs: append([]int64(nil), t.CollectionIDs...),
 		CategoryID:    cloneInt64Ptr(t.CategoryID),
 		CategoryName:  t.CategoryName,
 	}
@@ -167,6 +170,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.DeadlineAt = state.DeadlineAt
 	t.SourceTaskIDs = append(t.SourceTaskIDs[:0], state.SourceTaskIDs...)
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
+	t.CollectionIDs = append(t.CollectionIDs[:0], state.CollectionIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
 	t.lifecycleMu.Unlock()
@@ -307,6 +311,11 @@ type Manager struct {
 	shodanEnabled bool
 	shodanAPIKey  string
 	shodanProxy   string
+	// FOFA cyberspace search settings (off by default; settings.fofa_*).
+	fofaEnabled bool
+	fofaEmail   string
+	fofaAPIKey  string
+	fofaProxy   string
 	// globalProxy is the egress proxy all destination traffic routes through
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
@@ -332,6 +341,10 @@ const (
 	settingShodanEnabled       = "shodan_enabled"
 	settingShodanAPIKey        = "shodan_api_key"
 	settingShodanProxy         = "shodan_proxy"
+	settingFofaEnabled         = "fofa_enabled"
+	settingFofaEmail           = "fofa_email"
+	settingFofaAPIKey          = "fofa_api_key"
+	settingFofaProxy           = "fofa_proxy"
 	// settingGlobalProxy is the global egress proxy for all destination traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -614,6 +627,16 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingShodanProxy); ok {
 		m.shodanProxy = v
 	}
+	m.fofaEnabled = pg.GetBool(settingFofaEnabled, false)
+	if v, ok, _ := pg.GetSetting(settingFofaEmail); ok {
+		m.fofaEmail = v
+	}
+	if v, ok, _ := pg.GetSetting(settingFofaAPIKey); ok {
+		m.fofaAPIKey = v
+	}
+	if v, ok, _ := pg.GetSetting(settingFofaProxy); ok {
+		m.fofaProxy = v
+	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Panel-side asset probes are agent-triggered: while the sandbox is required,
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
@@ -860,6 +883,53 @@ func (m *Manager) SetShodan(enabled bool, apiKey, proxy *string) error {
 		}
 		m.mu.Lock()
 		m.shodanProxy = p
+		m.mu.Unlock()
+	}
+	return nil
+}
+
+// Fofa returns the current FOFA config: enabled flag, optional email, API key, and
+// optional dedicated proxy URL.
+func (m *Manager) Fofa() (enabled bool, email, apiKey, proxy string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.fofaEnabled, m.fofaEmail, m.fofaAPIKey, m.fofaProxy
+}
+
+// SetFofa persists and applies FOFA settings. email, apiKey, and proxy are left
+// untouched when nil (pass a pointer to "" to clear).
+func (m *Manager) SetFofa(enabled bool, email, apiKey, proxy *string) error {
+	if err := m.pg.SetBool(settingFofaEnabled, enabled); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.fofaEnabled = enabled
+	m.mu.Unlock()
+	if email != nil {
+		e := strings.TrimSpace(*email)
+		if err := m.pg.SetSetting(settingFofaEmail, e); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		m.fofaEmail = e
+		m.mu.Unlock()
+	}
+	if apiKey != nil {
+		k := strings.TrimSpace(*apiKey)
+		if err := m.pg.SetSetting(settingFofaAPIKey, k); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		m.fofaAPIKey = k
+		m.mu.Unlock()
+	}
+	if proxy != nil {
+		p := strings.TrimSpace(*proxy)
+		if err := m.pg.SetSetting(settingFofaProxy, p); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		m.fofaProxy = p
 		m.mu.Unlock()
 	}
 	return nil
@@ -1250,6 +1320,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		LLMFailoverState: pt.LLMFailoverState, LLMFailoverReason: pt.LLMFailoverReason,
 		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
+		CollectionIDs:  append([]int64(nil), pt.CollectionIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		PlanQuietMode:   pt.PlanQuietMode,
 		CoverageEnabled: pt.CoverageEnabled,
@@ -1305,6 +1376,10 @@ func (m *Manager) targetGateEndpoints() []string {
 	shodanOn, _, shodanProxy := m.Shodan()
 	if shodanOn {
 		out = append(out, "https://api.shodan.io", "https://internetdb.shodan.io", shodanProxy)
+	}
+	fofaOn, _, _, fofaProxy := m.Fofa()
+	if fofaOn {
+		out = append(out, "https://fofa.info", fofaProxy)
 	}
 	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy())
 }

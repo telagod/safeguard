@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
+import { FunnelActionReportPanel } from "@/components/funnel-action-report-panel";
 import { Markdown } from "@/components/markdown";
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import { StatusBadge } from "@/components/status-badge";
@@ -203,6 +204,7 @@ function FindingDetailInner() {
                 </CardContent>
               </Card>
               <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
+              <FunnelActionReportPanel finding={finding} onUpdated={setFinding} />
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">{t("Evidence / PoC")}</CardTitle>

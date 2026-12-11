@@ -8,6 +8,7 @@ import (
 
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/llmerrors"
 	"github.com/telagod/safeguard/llmpool"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -241,6 +242,13 @@ func (h *healthSync) loop(ctx context.Context) {
 	}
 }
 
+func (s *Server) profileErrorRules(p *db.LLMProfile) []llmerrors.Rule {
+	if p == nil || len(p.Retry.ErrorRules) == 0 {
+		return nil
+	}
+	return llmerrors.Resolve(p.Retry.ErrorRules, s.retryPolicy().ErrorRules)
+}
+
 // poolMember builds one chain member from a profile, reusing the per-profile
 // provider cache so every agent pointing at the same profile shares one provider
 // (hence one rate limiter). Returns nil when the profile can't be built.
@@ -255,7 +263,11 @@ func (s *Server) poolMember(p *db.LLMProfile, rank int) *llmpool.Member {
 		// Actual window, not CompactionWindow(): that helper floors at 32K for
 		// compaction math, which would let an 8K profile accept a 16K request
 		// and then 400 without failover.
-		WindowTokens: cfg.ContextWindowTokens(), Prov: prov,
+		WindowTokens:  cfg.ContextWindowTokens(),
+		Prov:          prov,
+		RetryAttempts: cfg.Retry.StreamAttempts,
+		RetryInterval: cfg.Retry.StreamInterval,
+		Rules:         s.profileErrorRules(p),
 	}
 }
 
@@ -293,7 +305,11 @@ func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Co
 	members := []*llmpool.Member{{
 		ID: head.ID, Name: head.Name, Model: head.Model, Format: head.Format,
 		Priority: head.Priority, Active: head.IsDefault, Rank: llmpool.RankActive,
-		WindowTokens: headCfg.ContextWindowTokens(), Prov: headProv,
+		WindowTokens:  headCfg.ContextWindowTokens(),
+		Prov:          headProv,
+		RetryAttempts: headCfg.Retry.StreamAttempts,
+		RetryInterval: headCfg.Retry.StreamInterval,
+		Rules:         s.profileErrorRules(head),
 	}}
 	for _, p := range profs {
 		if p.ID == headID {
@@ -312,7 +328,7 @@ func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Co
 	if len(members) < 2 {
 		return nil // nothing to fail over to
 	}
-	return llmpool.New(members, s.llmHealth)
+	return llmpool.NewWithPolicy(members, s.llmHealth, s.retryPolicy().ErrorRules)
 }
 
 // poolForActive wraps the globally-active provider in the failover chain. Returns

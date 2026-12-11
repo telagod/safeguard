@@ -66,6 +66,10 @@ while :; do
 			echo "[safeguard] exited normally"
 			exit 0
 			;;
+		75)
+			delay=1
+			echo "[safeguard] update restart requested (code=75), restarting immediately"
+			;;
 		*)
 			echo "[safeguard] abnormal exit (code=$code), restarting in ${delay}s" >&2
 			# Sleep in the background and wait on it: a trap runs only after a foreground command

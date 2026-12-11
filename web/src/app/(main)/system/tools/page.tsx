@@ -17,6 +17,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { VerifiersRadarPanel } from "@/components/verifiers-radar-panel";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -355,7 +356,7 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
 }
 
 export default function ToolsPage() {
-  const [tab, setTab] = useQueryState("tab", "system", ["system", "custom"]);
+  const [tab, setTab] = useQueryState("tab", "system", ["system", "custom", "verifiers_radar"]);
   const [state, dispatch] = React.useReducer(toolsPageReducer, initialToolsPageState);
   const { tools, agents, captureOn } = state.data;
   const { query } = state;
@@ -421,6 +422,7 @@ export default function ToolsPage() {
         <TabsList>
           <TabsTrigger value="system">{t("System tools")}</TabsTrigger>
           <TabsTrigger value="custom">{t("Custom tools")}</TabsTrigger>
+          <TabsTrigger value="verifiers_radar">{t("Verifiers & Radar")}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="system">
@@ -495,6 +497,10 @@ export default function ToolsPage() {
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="verifiers_radar">
+          <VerifiersRadarPanel />
         </TabsContent>
       </Tabs>
 

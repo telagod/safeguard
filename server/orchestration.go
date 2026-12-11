@@ -47,6 +47,13 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	if on, key, _ := s.m.Shodan(); on && strings.TrimSpace(key) != "" {
 		tools = append(tools, s.toolShodanQuery())
 	}
+	if on, _, key, _ := s.m.Fofa(); on && strings.TrimSpace(key) != "" {
+		tools = append(tools, s.toolFofaQuery())
+	}
+	if s.verifierDispatcher != nil {
+		tools = append(tools, s.toolRunVerifier())
+	}
+	tools = append(tools, s.toolJSHarvest(), s.toolMPASpider(), s.toolWaybackCDX(), s.toolReportCapabilityGap(), s.toolListAgents(), s.toolDelegateAgent(), s.toolDelegateParallel())
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] load failed: %v", err)
@@ -276,6 +283,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"parent_ref":             strParam("optional: parent task id (for parent-child linking)"),
 			"source_task_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": fmt.Sprintf("optional: ids of source tasks to inherit read-only (at most %d). The subtask may read the assets/conclusions those tasks already explored as its starting point; unlike parent_ref's plain parent-child pointer, this is content inheritance.", db.MaxTaskSourceCount)},
 			"company_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": fmt.Sprintf("optional: ids of companies to link to this task at creation (at most %d). Populates task_scope from the linked companies and makes the task visible in company-filtered views.", db.MaxTaskCompanyCount)},
+			"collection_ids":         map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": fmt.Sprintf("optional: ids of named asset collections to link to this task at creation (at most %d). Populates task_scope with the collection's assets.", db.MaxTaskCollectionCount)},
 			"llm_profile_id":         map[string]any{"type": "integer", "description": "optional: the LLM profile id this subtask's planner/worker uses (see list_llm_profiles); empty inherits the parent task, then falls back to the global active profile"},
 			"timeout_seconds":        map[string]any{"type": "integer", "description": "optional: task-level timeout (seconds). When it fires, a graceful wrap-up runs and the task enters the timeout terminal state; empty or 0 = no time limit"},
 			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "optional: planner heartbeat interval (seconds). When this much time has passed since the last planning round ended/the task started with no trigger in between → run one planning round (deadlock backstop + wakes the planner to supervise in-flight workers). Empty or 0 = default 600 (10min);"},
@@ -288,6 +296,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				ParentRef            string          `json:"parent_ref"`
 				SourceTaskIDs        []string        `json:"source_task_ids"`
 				CompanyIDs           []int64         `json:"company_ids"`
+				CollectionIDs        []int64         `json:"collection_ids"`
 				LLMProfileID         json.RawMessage `json:"llm_profile_id"`
 				TimeoutSeconds       int             `json:"timeout_seconds"`
 				PlanHeartbeatSeconds int             `json:"plan_heartbeat_seconds"`
@@ -323,6 +332,10 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			companyIDs, err := db.NormalizeTaskCompanyIDs(a.CompanyIDs)
 			if err != nil {
 				return actool.Errorf(fmt.Sprintf("invalid linked companies: at most %d valid companies may be selected", db.MaxTaskCompanyCount)), nil
+			}
+			collectionIDs, err := db.NormalizeTaskCollectionIDs(a.CollectionIDs)
+			if err != nil {
+				return actool.Errorf(fmt.Sprintf("invalid linked collections: at most %d valid collections may be selected", db.MaxTaskCollectionCount)), nil
 			}
 			// LLM profile resolution: explicit id > inherit parent's pin > active(nil).
 			var pin *int64
@@ -370,11 +383,14 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				}
 			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
-				SourceTaskIDs:        sourceIDs,
-				CompanyIDs:           companyIDs,
-				CompanyScopeByAgent:  true,
-				CompanyScopeCallerID: callerID,
-				LLMProfileIDs:        llmIDs,
+				SourceTaskIDs:           sourceIDs,
+				CompanyIDs:              companyIDs,
+				CompanyScopeByAgent:     true,
+				CompanyScopeCallerID:    callerID,
+				CollectionIDs:           collectionIDs,
+				CollectionScopeByAgent:  true,
+				CollectionScopeCallerID: callerID,
+				LLMProfileIDs:           llmIDs,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				InterceptRules:       blockRules,
@@ -616,6 +632,34 @@ func (s *Server) seedOrchestrationTools() {
 		schema, _ := json.Marshal(st.InputSchema())
 		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
 		_ = s.m.PG().SeedTool(st.Name(), st.Description(), schema, bindings)
+	}
+	{
+		ft := s.toolFofaQuery()
+		schema, _ := json.Marshal(ft.InputSchema())
+		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
+		_ = s.m.PG().SeedTool(ft.Name(), ft.Description(), schema, bindings)
+	}
+	{
+		vt := s.toolRunVerifier()
+		schema, _ := json.Marshal(vt.InputSchema())
+		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
+		_ = s.m.PG().SeedTool(vt.Name(), vt.Description(), schema, bindings)
+	}
+	for _, rt := range []actool.CoreTool{s.toolJSHarvest(), s.toolMPASpider(), s.toolWaybackCDX()} {
+		schema, _ := json.Marshal(rt.InputSchema())
+		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
+		_ = s.m.PG().SeedTool(rt.Name(), rt.Description(), schema, bindings)
+	}
+	{
+		gt := s.toolReportCapabilityGap()
+		schema, _ := json.Marshal(gt.InputSchema())
+		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
+		_ = s.m.PG().SeedTool(gt.Name(), gt.Description(), schema, bindings)
+	}
+	for _, dt := range []actool.CoreTool{s.toolListAgents(), s.toolDelegateAgent(), s.toolDelegateParallel()} {
+		schema, _ := json.Marshal(dt.InputSchema())
+		bindings := json.RawMessage(`["auto","mainagent","planner"]`)
+		_ = s.m.PG().SeedTool(dt.Name(), dt.Description(), schema, bindings)
 	}
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()

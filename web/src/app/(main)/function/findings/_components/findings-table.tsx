@@ -283,6 +283,16 @@ export function FindingsTable({
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge variant="outline">{t("Traffic evidence: {count}", { count: f.traffic_count ?? 0 })}</Badge>
                       <VerificationBadge finding={f} />
+                      {f.value_tier && (
+                        <Badge variant="secondary" className="font-mono text-[10px]">
+                          {f.value_tier}
+                        </Badge>
+                      )}
+                      {f.funnel_verdict && (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {f.funnel_verdict}
+                        </Badge>
+                      )}
                     </div>
                   </div>
                 </TableCell>

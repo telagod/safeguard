@@ -248,11 +248,13 @@ func (s *Server) syncSSTasks(w http.ResponseWriter, r *http.Request) {
 // ---------- POST /api/sync/scopesentry/sync ----------
 
 type ssSyncReq struct {
-	Dimension     string   `json:"dimension"`   // "project" | "task"
-	Targets       []string `json:"targets"`     // project ObjectIDs, or task names
-	AssetTypes    []string `json:"asset_types"` // subdomain | app | service
-	CreateCompany bool     `json:"create_company"`
-	PageSize      int      `json:"page_size"`
+	Dimension      string   `json:"dimension"`   // "project" | "task"
+	Targets        []string `json:"targets"`     // project ObjectIDs, or task names
+	AssetTypes     []string `json:"asset_types"` // subdomain | app | service
+	CreateCompany  bool     `json:"create_company"`
+	SaveCollection bool     `json:"save_collection"`
+	CollectionName string   `json:"collection_name"`
+	PageSize       int      `json:"page_size"`
 }
 
 func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
@@ -298,6 +300,7 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 	synced := map[string]int{"subdomain": 0, "app": 0, "service": 0, "ip": 0}
 	var companies []string
 	var warnings, errs []string
+	memberSet := map[int64]struct{}{}
 	madeCompany := false
 
 	for _, target := range req.Targets {
@@ -343,8 +346,12 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 				warnings = append(warnings, fmt.Sprintf("%s(%s) hit the %d-entry cap, truncated", at, target, syncMaxPerType))
 			}
 			for _, raw := range items {
-				if e := s.ssIngest(as, at, raw, synced); e != "" {
+				ids, e := s.ssIngest(as, at, raw, synced)
+				if e != "" {
 					errs = append(errs, e)
+				}
+				for _, id := range ids {
+					memberSet[id] = struct{}{}
 				}
 			}
 		}
@@ -356,11 +363,36 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 		_ = cs.RecomputeAttribution()
 	}
 
+	var collection map[string]any
+	if req.SaveCollection {
+		colName := strings.TrimSpace(req.CollectionName)
+		if colName == "" {
+			if len(companies) > 0 {
+				colName = "ScopeSentry: " + strings.Join(companies, ", ")
+			} else {
+				colName = "ScopeSentry: " + req.Dimension + " (" + strings.Join(req.Targets, ",") + ")"
+			}
+		}
+		memberIDs := make([]int64, 0, len(memberSet))
+		for id := range memberSet {
+			memberIDs = append(memberIDs, id)
+		}
+		if cid, cerr := s.m.pg.UpsertCollection(colName, req.Dimension+":"+strings.Join(req.Targets, ","), "scopesentry"); cerr != nil {
+			warnings = append(warnings, fmt.Sprintf("failed to create collection %q: %v", colName, cerr))
+		} else {
+			if merr := s.m.pg.AddCollectionMembers(cid, memberIDs); merr != nil {
+				warnings = append(warnings, fmt.Sprintf("failed to populate collection %q: %v", colName, merr))
+			}
+			collection = map[string]any{"id": cid, "name": colName, "members": len(memberIDs)}
+		}
+	}
+
 	writeJSON(w, 200, map[string]any{
-		"synced":    synced,
-		"companies": companies,
-		"warnings":  warnings,
-		"errors":    errs,
+		"synced":     synced,
+		"companies":  companies,
+		"collection": collection,
+		"warnings":   warnings,
+		"errors":     errs,
 	})
 }
 
@@ -422,8 +454,13 @@ func (s *Server) ssPageAll(ctx context.Context, cl *mcphttp.Client, ssType strin
 }
 
 // ssIngest maps one ScopeSentry asset JSON to the SAFEGUARD asset store and upserts it.
-// Returns a non-empty error string on failure. synced is incremented per kind.
-func (s *Server) ssIngest(as *db.AssetStore, assetType string, raw json.RawMessage, synced map[string]int) string {
+// Returns ingested asset IDs and a non-empty error string on failure. synced is incremented per kind.
+func (s *Server) ssIngest(as *db.AssetStore, assetType string, raw json.RawMessage, synced map[string]int) (assetIDs []int64, errStr string) {
+	addID := func(id int64) {
+		if id > 0 {
+			assetIDs = append(assetIDs, id)
+		}
+	}
 	switch assetType {
 	case "subdomain":
 		var it struct {
@@ -433,18 +470,21 @@ func (s *Server) ssIngest(as *db.AssetStore, assetType string, raw json.RawMessa
 			IP    []string `json:"ip"`
 		}
 		if err := json.Unmarshal(raw, &it); err != nil {
-			return "subdomain parse failed: " + err.Error()
+			return nil, "subdomain parse failed: " + err.Error()
 		}
 		if it.Host == "" {
-			return ""
+			return nil, ""
 		}
-		if _, err := as.UpsertSubdomain(db.UpsertSubdomainReq{Domain: it.Host, RecordType: it.Type, RecordValue: it.Value}); err != nil {
-			return "subdomain " + it.Host + ": " + err.Error()
+		id, err := as.UpsertSubdomain(db.UpsertSubdomainReq{Domain: it.Host, RecordType: it.Type, RecordValue: it.Value})
+		if err != nil {
+			return nil, "subdomain " + it.Host + ": " + err.Error()
 		}
+		addID(id)
 		synced["subdomain"]++
 		for _, ip := range it.IP {
 			if ip != "" {
-				if _, err := as.UpsertIP(db.UpsertIPReq{IP: ip, BoundDomains: []string{it.Host}}); err == nil {
+				if ipID, err := as.UpsertIP(db.UpsertIPReq{IP: ip, BoundDomains: []string{it.Host}}); err == nil {
+					addID(ipID)
 					synced["ip"]++
 				}
 			}
@@ -457,14 +497,16 @@ func (s *Server) ssIngest(as *db.AssetStore, assetType string, raw json.RawMessa
 			ICP         string `json:"icp"`
 		}
 		if err := json.Unmarshal(raw, &it); err != nil {
-			return "app parse failed: " + err.Error()
+			return nil, "app parse failed: " + err.Error()
 		}
 		if it.Name == "" {
-			return ""
+			return nil, ""
 		}
-		if _, err := as.UpsertApp(db.UpsertAppReq{Name: it.Name, Category: it.Category, Description: it.Description, ICP: it.ICP}); err != nil {
-			return "app " + it.Name + ": " + err.Error()
+		id, err := as.UpsertApp(db.UpsertAppReq{Name: it.Name, Category: it.Category, Description: it.Description, ICP: it.ICP})
+		if err != nil {
+			return nil, "app " + it.Name + ": " + err.Error()
 		}
+		addID(id)
 		synced["app"]++
 	case "service":
 		var it struct {
@@ -479,29 +521,33 @@ func (s *Server) ssIngest(as *db.AssetStore, assetType string, raw json.RawMessa
 			Icon     string   `json:"icon"`
 		}
 		if err := json.Unmarshal(raw, &it); err != nil {
-			return "service parse failed: " + err.Error()
+			return nil, "service parse failed: " + err.Error()
 		}
 		if it.Service == "http" || it.URL != "" {
 			if it.URL == "" {
-				return ""
+				return nil, ""
 			}
-			if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{
+			id, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 				URL: it.URL, Technologies: it.Products, StatusCode: it.Status,
 				PageTitle: it.Title, FaviconMMH3: it.Icon, IP: it.IP,
-			}); err != nil {
-				return "service " + it.URL + ": " + err.Error()
+			})
+			if err != nil {
+				return nil, "service " + it.URL + ": " + err.Error()
 			}
+			addID(id)
 		} else {
 			port, _ := strconv.Atoi(it.Port)
-			if _, err := as.UpsertOtherService(db.UpsertOtherServiceReq{
+			id, err := as.UpsertOtherService(db.UpsertOtherServiceReq{
 				Domain: it.Domain, IP: it.IP, Port: port, ServiceName: it.Service,
-			}); err != nil {
-				return "service " + it.IP + ":" + it.Port + ": " + err.Error()
+			})
+			if err != nil {
+				return nil, "service " + it.IP + ":" + it.Port + ": " + err.Error()
 			}
+			addID(id)
 		}
 		synced["service"]++
 	}
-	return ""
+	return assetIDs, ""
 }
 
 // queryInt reads an int query param with a default fallback.

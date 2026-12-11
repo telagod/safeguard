@@ -16,6 +16,7 @@ import (
 
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/llmerrors"
 	"github.com/telagod/safeguard/llmpool"
 	"github.com/telagod/safeguard/llmrec"
 	"github.com/Autumn-27/norma/llm"
@@ -150,7 +151,8 @@ type taskLLMSelection struct {
 	provider        llm.Provider
 	// retry holds the retry parameters resolved for the profile selected this time (profile override → global policy → built-in default).
 	// Same-provider safe-window retries follow it, so switching profiles switches the retry cadence.
-	retry agent.RetryConfig
+	retry      agent.RetryConfig
+	errorRules []llmerrors.Rule
 }
 
 // llmProfilePin carries a per-run chain-head override through the call stack
@@ -178,7 +180,8 @@ type taskLLMStreamHooks struct {
 	// breaker. It keeps /system/llm/ truthful for every selection whose provider
 	// is not already the failover Pool (the chain, a bound agent, the global
 	// profile). Optional: test literals leave it nil and the call sites skip it.
-	recordHealth func(ctx context.Context, profileID int64, stream, committed bool, err error)
+	recordHealth          func(ctx context.Context, profileID int64, stream, committed bool, err error)
+	recordHealthWithRules func(ctx context.Context, profileID int64, stream, committed bool, err error, rules []llmerrors.Rule)
 }
 
 // healthIDFor returns the profile whose breaker state a call on this provider
@@ -206,6 +209,21 @@ func healthIDFor(prov llm.Provider, profileID int64) int64 {
 // task-chain path — streamTaskLLM uses it to decide whether a quota error should
 // advance the task's failover state (binding/global paths leave the chain state
 // untouched, preserving existing semantics).
+func (r *taskLLMRuntime) rulesForProfile(profileID int64) []llmerrors.Rule {
+	if r == nil || r.s == nil {
+		return nil
+	}
+	global := r.s.retryPolicy().ErrorRules
+	if profileID <= 0 || r.s.m == nil || r.s.m.pg == nil {
+		return global
+	}
+	p, err := r.s.m.pg.ProfileByID(profileID)
+	if err != nil || p == nil || len(p.Retry.ErrorRules) == 0 {
+		return global
+	}
+	return llmerrors.Resolve(p.Retry.ErrorRules, global)
+}
+
 func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, error) {
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil {
@@ -224,6 +242,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	if prov, cfg, id, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		sel.provider, sel.retry = prov, cfg.Retry
 		sel.healthProfileID = healthIDFor(prov, id)
+		sel.errorRules = r.rulesForProfile(id)
 		return sel, nil
 	}
 	if len(pt.LLMProfileIDs) > 0 {
@@ -242,6 +261,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 		}
 		sel.provider, sel.retry = prov, cfg.Retry
 		sel.healthProfileID = sel.profileID // chain selections never go through the Pool
+		sel.errorRules = r.rulesForProfile(sel.profileID)
 		return sel, nil
 	}
 	prov, cfg, id, ok := r.s.globalProviderWithProfile()
@@ -250,6 +270,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	}
 	sel.provider, sel.retry = prov, cfg.Retry
 	sel.healthProfileID = healthIDFor(prov, id)
+	sel.errorRules = r.rulesForProfile(id)
 	return sel, nil
 }
 
@@ -308,19 +329,23 @@ func parseTaskID(id string) (int64, error) {
 // exhausted, how to emit a failover transition, and how to report breaker
 // health for providers that are not the failover Pool.
 func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
+	recordHealthWithRules := func(ctx context.Context, profileID int64, stream, committed bool, err error, rules []llmerrors.Rule) {
+		if r.s != nil {
+			r.s.noteAutoscalerLLMCall(profileID, err)
+		}
+		if profileID == 0 || r.s == nil || r.s.llmHealth == nil {
+			return
+		}
+		if tripped, msg := r.s.llmHealth.RecordCallWithRules(ctx, profileID, stream, committed, err, rules); tripped {
+			log.Printf("[task-llm] profile #%d breaker tripped: %s", profileID, msg)
+		}
+	}
 	return taskLLMStreamHooks{
 		current: func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
 		recordHealth: func(ctx context.Context, profileID int64, stream, committed bool, err error) {
-			if r.s != nil {
-				r.s.noteAutoscalerLLMCall(profileID, err)
-			}
-			if profileID == 0 || r.s == nil || r.s.llmHealth == nil {
-				return
-			}
-			if tripped, msg := r.s.llmHealth.RecordCall(ctx, profileID, stream, committed, err); tripped {
-				log.Printf("[task-llm] profile #%d breaker tripped: %s", profileID, msg)
-			}
+			recordHealthWithRules(ctx, profileID, stream, committed, err, nil)
 		},
+		recordHealthWithRules: recordHealthWithRules,
 		exhaust: func(selection taskLLMSelection, cause error) (db.TaskLLMTransition, error) {
 			taskNum, _ := parseTaskID(r.taskID)
 			transition, err := r.s.m.pg.MarkTaskLLMProfileQuotaExhaustedAtRevision(taskNum, selection.profileID, selection.revision, cause.Error())
@@ -375,11 +400,13 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		for attempt := 0; ; attempt++ {
 			msg, sr, usage, callErr = selection.provider.Complete(ctx, req)
 			total.Add(usage)
-			if hooks.recordHealth != nil {
+			if hooks.recordHealthWithRules != nil {
+				hooks.recordHealthWithRules(ctx, selection.healthProfileID, false, false, callErr, selection.errorRules)
+			} else if hooks.recordHealth != nil {
 				hooks.recordHealth(ctx, selection.healthProfileID, false, false, callErr)
 			}
 			if callErr != nil && ctx.Err() == nil &&
-				attempt < retries && isRetryableStreamError(callErr) {
+				attempt < retries && isRetryableStreamErrorWithRules(callErr, selection.errorRules) {
 				backoff := backoffOf(attempt)
 				log.Printf("[task-llm] task %s non-streaming call failed, retrying on the same provider after %v (%d/%d): %v",
 					taskID, backoff, attempt+1, retries, callErr)
@@ -394,9 +421,12 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			resetLLMFailStreak(taskID, selection.profileID)
 			return msg, sr, total, nil
 		}
+		if isRejectedByRules(callErr, selection.errorRules) {
+			return llm.Message{}, "", total, callErr
+		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
-		if selection.profileID != 0 && !isQuotaExhaustedError(callErr) && ctx.Err() == nil {
+		if selection.profileID != 0 && !shouldTaskFailover(callErr, selection.errorRules) && ctx.Err() == nil {
 			if noteLLMCallFailure(taskID, selection.profileID) {
 				cause := fmt.Errorf("profile #%d failed %d consecutive calls (last: %w)", selection.profileID, llmFailStreakThreshold, callErr)
 				transition, markErr := hooks.exhaust(selection, cause)
@@ -414,7 +444,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			return llm.Message{}, "", total, callErr
 		}
 		// profileID=0: the explicit chain was cleared; non-quota error: pass through. Neither changes the task failover state.
-		if selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
+		if selection.profileID == 0 || !shouldTaskFailover(callErr, selection.errorRules) {
 			return llm.Message{}, "", total, callErr
 		}
 		transition, markErr := hooks.exhaust(selection, callErr)
@@ -502,7 +532,9 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
-				if hooks.recordHealth != nil {
+				if hooks.recordHealthWithRules != nil {
+					hooks.recordHealthWithRules(ctx, selection.healthProfileID, true, committed, streamErr, selection.errorRules)
+				} else if hooks.recordHealth != nil {
 					hooks.recordHealth(ctx, selection.healthProfileID, true, committed, streamErr)
 				}
 				if streamErr != nil && !committed {
@@ -515,7 +547,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 					pending = nil
 				}
 				if streamErr != nil && !committed && ctx.Err() == nil &&
-					attempt < retries && isRetryableStreamError(streamErr) {
+					attempt < retries && isRetryableStreamErrorWithRules(streamErr, selection.errorRules) {
 					backoff := backoffOf(attempt)
 					log.Printf("[task-llm] task %s pre-commit stream failure, retrying on the same provider after %v (%d/%d): %v",
 						taskID, backoff, attempt+1, retries, streamErr)
@@ -536,11 +568,15 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				}
 				return
 			}
+			if isRejectedByRules(streamErr, selection.errorRules) {
+				yield(llm.StreamEvent{}, streamErr)
+				return
+			}
 			// Non-quota failures on a chain profile escalate after a consecutive
 			// streak (#99), mirroring completeTaskLLM. Escalation only applies to
 			// uncommitted streams: once events reached the caller, replaying on a
 			// new profile could duplicate delivered output, so the error surfaces.
-			if selection.profileID != 0 && !committed && !isQuotaExhaustedError(streamErr) && ctx.Err() == nil {
+			if selection.profileID != 0 && !committed && !shouldTaskFailover(streamErr, selection.errorRules) && ctx.Err() == nil {
 				if noteLLMCallFailure(taskID, selection.profileID) {
 					cause := fmt.Errorf("profile #%d failed %d consecutive calls (last: %w)", selection.profileID, llmFailStreakThreshold, streamErr)
 					transition, markErr := hooks.exhaust(selection, cause)
@@ -561,7 +597,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 			// profileID=0 means the explicit chain was cleared while this stable task
 			// bundle was still in use. Agent/global fallback errors follow the legacy
 			// behavior and never mutate task failover state.
-			if selection.profileID == 0 || !isQuotaExhaustedError(streamErr) {
+			if selection.profileID == 0 || !shouldTaskFailover(streamErr, selection.errorRules) {
 				yield(llm.StreamEvent{}, streamErr)
 				return
 			}
@@ -653,8 +689,15 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 //   - context too long: replaying the same request is useless; the harness's reactive compaction is the backstop
 //   - deterministic 4xx rejection (400/401/403/404/422): every provider would fail the same way
 func isRetryableStreamError(err error) bool {
+	return isRetryableStreamErrorWithRules(err, nil)
+}
+
+func isRetryableStreamErrorWithRules(err error, rules []llmerrors.Rule) bool {
 	if err == nil {
 		return false
+	}
+	if d := llmerrors.Decide(rules, err); d.Found {
+		return d.Action == llmerrors.ActionRetry
 	}
 	if isQuotaExhaustedError(err) {
 		return false
@@ -673,6 +716,24 @@ func isRetryableStreamError(err error) bool {
 	// Everything else (transport reset/EOF/timeout, 408/429/5xx, in-stream error events
 	// such as anthropic overloaded_error, etc.) is treated as transient and retryable.
 	return true
+}
+
+func shouldTaskFailover(err error, rules []llmerrors.Rule) bool {
+	if err == nil {
+		return false
+	}
+	if d := llmerrors.Decide(rules, err); d.Found {
+		return d.Action == llmerrors.ActionRetry || d.Action == llmerrors.ActionFailover
+	}
+	return isQuotaExhaustedError(err)
+}
+
+func isRejectedByRules(err error, rules []llmerrors.Rule) bool {
+	if err == nil || len(rules) == 0 {
+		return false
+	}
+	d := llmerrors.Decide(rules, err)
+	return d.Found && d.Action == llmerrors.ActionReject
 }
 
 // CompactionWindow mirrors current()'s precedence so the context window always

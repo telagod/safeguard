@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"strconv"
 	"time"
 )
@@ -369,4 +370,68 @@ func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 		return "", nil
 	}
 	return s.String, err
+}
+
+// RollbackConversationAfter removes all conversation activities after keepUpToActivityID
+// (or all activities when keepUpToActivityID == 0), returning deleted row count and
+// remaining user turn count.
+func (d *DB) RollbackConversationAfter(convID, keepUpToActivityID int64) (deleted int64, remainingUserTurns int, err error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+
+	if keepUpToActivityID > 0 {
+		var ok bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversation_activities WHERE id=$1 AND conversation_id=$2)`, keepUpToActivityID, convID).Scan(&ok); err != nil {
+			return 0, 0, err
+		}
+		if !ok {
+			return 0, 0, errors.New("message does not belong to this conversation")
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM conversation_activities WHERE conversation_id=$1 AND id > $2`, convID, keepUpToActivityID)
+	if err != nil {
+		return 0, 0, err
+	}
+	deleted, _ = res.RowsAffected()
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM conversation_activities WHERE conversation_id=$1 AND kind='user'`, convID).Scan(&remainingUserTurns); err != nil {
+		return 0, 0, err
+	}
+	if _, err := tx.Exec(`UPDATE conversations SET updated_at=now() WHERE id=$1`, convID); err != nil {
+		return 0, 0, err
+	}
+	return deleted, remainingUserTurns, tx.Commit()
+}
+
+// PopLastConversationTurnForRetry removes the most recent user message and any
+// subsequent assistant/tool steps from convID, returning that user prompt text and
+// how many prior user turns remain.
+func (d *DB) PopLastConversationTurnForRetry(convID int64) (userMsg string, remainingUserTurnsBefore int, err error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return "", 0, err
+	}
+	defer tx.Rollback()
+
+	var lastID int64
+	err = tx.QueryRow(`
+SELECT id, COALESCE(NULLIF(detail,''), summary, '')
+FROM conversation_activities
+WHERE conversation_id=$1 AND kind='user'
+ORDER BY id DESC LIMIT 1`, convID).Scan(&lastID, &userMsg)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, errors.New("conversation has no user turn to retry")
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM conversation_activities WHERE conversation_id=$1 AND id >= $2`, convID, lastID); err != nil {
+		return "", 0, err
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM conversation_activities WHERE conversation_id=$1 AND kind='user'`, convID).Scan(&remainingUserTurnsBefore); err != nil {
+		return "", 0, err
+	}
+	return userMsg, remainingUserTurnsBefore, tx.Commit()
 }

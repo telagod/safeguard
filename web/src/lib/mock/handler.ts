@@ -3043,6 +3043,41 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (m === "POST") throw new Error("demo mode does not support side questions");
   }
 
+  // ── Named Collections, FOFA, Funnel, Verifiers, Drift, Schedules, Evolution, Update ──
+  if (path === "/collections" && m === "GET") return { collections: [] };
+  if (path === "/sync/fofa/status") return { enabled: false, key_set: false, proxy_set: false };
+  if (path === "/settings/fofa/test") return { ok: true, email: "demo@example.com", fofa_point: 100 };
+  if (path === "/funnels/stats")
+    return {
+      total: 0,
+      unverified: 0,
+      gate1_passed: 0,
+      confirmed: 0,
+      rejected: 0,
+      inconclusive: 0,
+      errors: 0,
+      p0: 0,
+      p1: 0,
+      p2: 0,
+      p3: 0,
+      runs_total: 0,
+    };
+  if (path === "/funnels/runs") return { runs: [], count: 0 };
+  if (path === "/verifiers" && m === "GET") return { verifiers: [], count: 0 };
+  if (path === "/assets/drift") return { events: [], count: 0 };
+  if (path === "/schedules" && m === "GET") return { schedules: [] };
+  if (seg[0] === "schedules" && seg[2] === "runs") return { runs: [] };
+  if (path === "/action-reports" && m === "GET") return { reports: [] };
+  if (path === "/evolution/radar") return { capability_gaps: [], skill_gaps: [], funnel_rejections: [] };
+  if (path === "/system/update/status" || path === "/system/update/check")
+    return {
+      current_version: "2.2.0-demo",
+      update_available: false,
+      container_managed: true,
+      docker_upgrade_command: "docker compose pull && docker compose up -d",
+      rollback_available: false,
+    };
+
   // ── Write fallback: succeed without persisting ──
   if (["POST", "PUT", "PATCH", "DELETE"].includes(m)) return { ok: true };
 

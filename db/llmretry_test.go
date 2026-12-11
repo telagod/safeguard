@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -35,7 +36,7 @@ func TestProfileRetryRoundTrip(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("ProfileByID: %v", err)
 	}
-	if got.Retry != want {
+	if !reflect.DeepEqual(got.Retry, want) {
 		t.Fatalf("retry=%+v, want %+v", got.Retry, want)
 	}
 	// Keyless update path (the UI sends no key when the user didn't retype it).
@@ -128,7 +129,7 @@ func TestLLMRetryPolicyRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := d.LLMRetryPolicy()
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("policy=%+v, want %+v", got, want)
 	}
 	if d := got.Breaker.Interval(); d != 90*time.Second {
@@ -147,7 +148,7 @@ func TestLLMRetryPolicyRoundTrip(t *testing.T) {
 	if _, err := d.Exec(`DELETE FROM settings WHERE key=$1`, settingLLMRetryPolicy); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.LLMRetryPolicy(); got != (LLMRetryPolicy{}) {
+	if got := d.LLMRetryPolicy(); !reflect.DeepEqual(got, LLMRetryPolicy{}) {
 		t.Fatalf("unset policy=%+v, want zero", got)
 	}
 }

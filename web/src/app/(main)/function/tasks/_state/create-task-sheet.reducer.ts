@@ -6,7 +6,7 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { setSlice } from "@/lib/reducers/slice";
-import type { AssetInterceptRuleInput, Company, LLMProfile, TaskCredentialInput } from "@/lib/types";
+import type { AssetCollection, AssetInterceptRuleInput, Company, LLMProfile, TaskCredentialInput } from "@/lib/types";
 
 // UPLOAD_MARKER labels the auto-appended block of uploaded-file paths inside the task
 // description, so re-uploads append under the same block instead of adding a new header.
@@ -33,6 +33,7 @@ export type CreateTaskForm = {
   selectedTemplateID: number | null;
   sourceTaskIDs: string[];
   companyIDs: number[];
+  collectionIDs: number[];
   llmProfileIDs: string[];
   llmRotate: boolean;
   /** Task-level timeout (minutes); empty/0 = no limit. */
@@ -57,6 +58,7 @@ export type CreateTaskForm = {
 export type CreateTaskOptions = {
   profiles: LLMProfile[];
   companies: Company[];
+  collections: AssetCollection[];
 };
 
 /** File upload (method 1): files are staged under drafts/<draftId>/uploads/ before the task is created. */
@@ -86,6 +88,7 @@ export type CreateTaskSheetAction =
   | { type: "credentialRemoved"; index: number }
   | { type: "profilesLoaded"; profiles: LLMProfile[] }
   | { type: "companiesLoaded"; companies: Company[] }
+  | { type: "collectionsLoaded"; collections: AssetCollection[] }
   | { type: "filesUploaded"; manifestLines: string[] }
   | { type: "taskCreated" };
 
@@ -97,6 +100,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
   selectedTemplateID: null,
   sourceTaskIDs: [],
   companyIDs: [],
+  collectionIDs: [],
   llmProfileIDs: [],
   llmRotate: false,
   timeoutMin: "",
@@ -111,7 +115,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
 export const initialCreateTaskSheetState: CreateTaskSheetState = {
   open: false,
   form: initialCreateTaskForm,
-  options: { profiles: [], companies: [] },
+  options: { profiles: [], companies: [], collections: [] },
   upload: { count: 0 },
   requests: createRequests(["upload", "create"]),
 };
@@ -151,6 +155,8 @@ export function createTaskSheetReducer(
       return { ...state, options: { ...state.options, profiles: action.profiles } };
     case "companiesLoaded":
       return { ...state, options: { ...state.options, companies: action.companies } };
+    case "collectionsLoaded":
+      return { ...state, options: { ...state.options, collections: action.collections } };
     case "filesUploaded":
       return {
         ...withForm(state, { description: appendUploads(state.form.description, action.manifestLines) }),

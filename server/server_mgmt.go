@@ -33,6 +33,7 @@ import (
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/llmerrors"
 	"github.com/telagod/safeguard/notify"
 	"github.com/telagod/safeguard/sandbox"
 	"github.com/Autumn-27/norma/llm"
@@ -2159,6 +2160,12 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
+	normRules, err := llmerrors.Normalize(p.Retry.ErrorRules)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	p.Retry.ErrorRules = normRules
 	var stored *db.LLMProfile
 	if p.ID != 0 {
 		var err error
@@ -2332,6 +2339,12 @@ func (s *Server) pgSaveLLMRetryPolicy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	normRules, err := llmerrors.Normalize(pol.ErrorRules)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	pol.ErrorRules = normRules
 	if err := pg.SetLLMRetryPolicy(pol); err != nil {
 		writeErr(w, 500, err.Error())
 		return

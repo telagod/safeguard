@@ -26,12 +26,14 @@ export type TriggerForm = {
   onTaskTimeout: boolean;
   onToolCall: boolean;
   onTaskCreate: boolean;
+  onAssetDrift: boolean;
   intervalMsg: string;
   findingMsg: string;
   goalMsg: string;
   taskTimeoutMsg: string;
   toolCallMsg: string;
   taskCreateMsg: string;
+  assetDriftMsg: string;
   toolNames: string[];
 };
 
@@ -73,12 +75,14 @@ export const emptyTriggerForm: TriggerForm = {
   onTaskTimeout: false,
   onToolCall: false,
   onTaskCreate: false,
+  onAssetDrift: false,
   intervalMsg: "",
   findingMsg: "",
   goalMsg: "",
   taskTimeoutMsg: "",
   toolCallMsg: "",
   taskCreateMsg: "",
+  assetDriftMsg: "",
   toolNames: [],
 };
 
@@ -109,12 +113,14 @@ function formOf(trg: AgentTrigger): TriggerForm {
     onTaskTimeout: trg.on_task_timeout,
     onToolCall: trg.on_tool_call,
     onTaskCreate: trg.on_task_create,
+    onAssetDrift: Boolean(trg.on_asset_drift),
     intervalMsg: trg.interval_message,
     findingMsg: trg.finding_message,
     goalMsg: trg.goal_message,
     taskTimeoutMsg: trg.task_timeout_message,
     toolCallMsg: trg.tool_call_message,
     taskCreateMsg: trg.task_create_message,
+    assetDriftMsg: trg.asset_drift_message ?? "",
     // biome-ignore lint/suspicious/noUnnecessaryConditions: the backend may send null for a nil slice.
     toolNames: trg.tool_names ?? [],
   };

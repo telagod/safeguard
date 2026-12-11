@@ -154,14 +154,15 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 			info.ScopeCIDRs = append(info.ScopeCIDRs, c)
 		}
 	}
-	var companyIDs []int64
+	var companyIDs, collectionIDs []int64
 	seenComp := map[int64]bool{}
-	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, tid); err == nil {
+	seenCol := map[int64]bool{}
+	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0), COALESCE(collection_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, tid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var kind, dom, netStr, val string
-			var compID int64
-			if err := rows.Scan(&kind, &dom, &netStr, &val, &compID); err != nil {
+			var compID, colID int64
+			if err := rows.Scan(&kind, &dom, &netStr, &val, &compID, &colID); err != nil {
 				errs = append(errs, fmt.Errorf("task_scope: %w", err))
 			} else {
 				switch kind {
@@ -169,6 +170,11 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 					if compID > 0 && !seenComp[compID] {
 						seenComp[compID] = true
 						companyIDs = append(companyIDs, compID)
+					}
+				case "collection":
+					if colID > 0 && !seenCol[colID] {
+						seenCol[colID] = true
+						collectionIDs = append(collectionIDs, colID)
 					}
 				case "domain", "root_domain", "subdomain":
 					if dom != "" {
@@ -196,6 +202,21 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	// widen an approved task's egress without a new operator decision.
 	for _, cid := range companyIDs {
 		entries, err := pg.CompanyEgressForTask(tid, cid)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("task_scope_egress: %w", err))
+			continue
+		}
+		for _, e := range entries {
+			switch e.Kind {
+			case "domain":
+				addDom(e.Value)
+			case "cidr":
+				addCIDR(e.Value)
+			}
+		}
+	}
+	for _, colID := range collectionIDs {
+		entries, err := pg.CollectionEgressForTask(tid, colID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("task_scope_egress: %w", err))
 			continue

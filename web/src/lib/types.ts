@@ -264,6 +264,10 @@ export interface Asset {
   params?: Record<string, unknown>[];
   extra?: Record<string, unknown>;
   last_seen: string;
+  triage_category?: string;
+  triage_score?: number;
+  triage_reason?: string;
+  triage_override?: boolean;
   task_source?: string;
   task_source_summary?: string;
   task_source_node_id?: number;
@@ -519,6 +523,12 @@ export interface Finding {
   verification_note?: string; // why the status was reached; empty when verified
   counterevidence?: string; // what was tested and did not work; optional, omitted when empty
   confidence_rationale?: string; // why the conclusion holds; optional, omitted when empty
+  funnel_stage?: number;
+  funnel_verdict?: string;
+  funnel_reason?: string;
+  verifier_key?: string;
+  value_tier?: string;
+  verified_at?: string;
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;
@@ -736,12 +746,14 @@ export interface AgentTrigger {
   on_task_timeout: boolean; // fires when any task times out
   on_tool_call: boolean; // fires when a selected tool is called (execution finished)
   on_task_create: boolean; // fires when any task is created
+  on_asset_drift?: boolean; // fires on new asset drift event
   interval_message: string; // standalone user message for each trigger condition
   finding_message: string;
   goal_message: string;
   task_timeout_message: string;
   tool_call_message: string;
   task_create_message: string;
+  asset_drift_message?: string;
   tool_names: string[]; // selected tool keys for on_tool_call (at least one)
   last_fire?: string;
 }
@@ -1118,6 +1130,14 @@ export interface Settings {
   shodan_api_key?: string;
   shodan_proxy?: string;
   shodan_proxy_set?: boolean;
+  fofa_enabled?: boolean;
+  fofa_email?: string;
+  fofa_key_set?: boolean;
+  fofa_api_key?: string;
+  fofa_proxy?: string;
+  fofa_proxy_set?: boolean;
+  update_token_set?: boolean;
+  update_github_token?: string;
   // Global egress proxy (http/https/socks5, may carry user:pass) that all destination traffic goes
   // through. Acts as the MITM upstream when traffic capture is on; injected directly into the agent's bash/WebFetch when capture is off. Empty = direct.
   global_proxy?: string;
@@ -1368,11 +1388,19 @@ export interface LLMRetryRule {
   interval_ms: number;
 }
 
+export interface LLMErrorRule {
+  status_code: number;
+  action: "retry_same" | "switch_profile" | "fail_fast";
+  max_attempts?: number;
+  cooldown_ms?: number;
+}
+
 // The three layers a single LLM profile can override (all "endpoint-bound" retries).
 export interface LLMRetryOverride {
   connect: LLMRetryRule; // connect retries: connection reset/timeout/429/5xx, before the stream starts
   empty: LLMRetryRule; // empty-response retries: completed but with no content (openai format only)
   stream: LLMRetryRule; // same-provider safety-window retries: replay of a dropped stream before output is delivered
+  error_rules?: LLMErrorRule[];
 }
 
 // Global policy = defaults for the three layers above + two global-only layers:
@@ -2300,4 +2328,249 @@ export interface SystemMetrics {
   runner: RunnerPerfStatus;
   autoscaler: AutoscalerStatus;
   history: PerfHistoryPoint[];
+}
+
+// ---- Named Asset Collections & FOFA Sync ----
+export interface AssetCollection {
+  id: number;
+  name: string;
+  nkey: string;
+  query: string;
+  source: string;
+  member_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FofaStatus {
+  enabled: boolean;
+  email?: string;
+  key_set: boolean;
+  proxy?: string;
+  proxy_set: boolean;
+}
+
+export interface FofaRow {
+  host: string;
+  ip: string;
+  port: number;
+  protocol: string;
+  domain: string;
+  title: string;
+  server: string;
+  icp?: string;
+}
+
+export interface FofaSearchResult {
+  query: string;
+  size: number;
+  results: FofaRow[];
+  fofa_point?: number;
+}
+
+export interface FofaSyncResult {
+  imported: number;
+  collection_id?: number;
+  collection_name?: string;
+  company?: string;
+  warnings?: string[];
+  errors?: string[];
+}
+
+export interface FofaTestResult {
+  ok: boolean;
+  email?: string;
+  isvip?: boolean;
+  vip_level?: number;
+  fofa_point?: number;
+  error?: string;
+}
+
+// ---- V2 Gated Verification Funnel ----
+export interface VerifierRow {
+  id: number;
+  key: string;
+  name: string;
+  category: string;
+  kind: "builtin" | "yaml";
+  yaml_body?: string;
+  enabled: boolean;
+  builtin: boolean;
+  timeout_ms: number;
+  description: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VerificationRun {
+  id: number;
+  finding_id?: number;
+  task_id?: number;
+  verifier_key: string;
+  gate_stage: number;
+  verdict: "confirmed" | "rejected" | "inconclusive" | "error";
+  liveness: string;
+  value_tier: string;
+  provider?: string;
+  reason: string;
+  request_summary?: string;
+  response_status?: number;
+  response_excerpt?: string;
+  evidence_snapshot_id?: string;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface FunnelStats {
+  total: number;
+  unverified: number;
+  gate1_passed: number;
+  confirmed: number;
+  rejected: number;
+  inconclusive: number;
+  errors: number;
+  p0: number;
+  p1: number;
+  p2: number;
+  p3: number;
+  runs_total: number;
+}
+
+// ---- Asset Drift & Scheduled Sweeps ----
+export interface AssetDriftEvent {
+  id: number;
+  asset_id: number;
+  company_id?: number;
+  drift_kind: string;
+  field_name: string;
+  old_value: string;
+  new_value: string;
+  severity: string;
+  acknowledged: boolean;
+  created_at: string;
+}
+
+export interface DiffFindingItem {
+  id?: number;
+  vulnclass: string;
+  name: string;
+  severity: string;
+}
+
+export interface FindingDiff {
+  prev_task_id?: number;
+  cur_task_id: number;
+  new: DiffFindingItem[];
+  resolved: DiffFindingItem[];
+  persisting: DiffFindingItem[];
+}
+
+export interface ScheduledJob {
+  id: number;
+  name: string;
+  enabled: boolean;
+  cron_expr?: string;
+  interval_minutes: number;
+  collection_id?: number;
+  company_id?: number;
+  agent_key: string;
+  goal_template: string;
+  verify_funnel: boolean;
+  last_run_at?: string;
+  next_run_at?: string;
+  last_status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScheduledJobRun {
+  id: number;
+  job_id: number;
+  task_id?: number;
+  status: string;
+  new_findings: number;
+  resolved_findings: number;
+  persisting_findings: number;
+  drift_events: number;
+  finding_diff?: FindingDiff;
+  error_text?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
+// ---- Action Reports, Evolution Radar & Delegation ----
+export interface ActionReport {
+  id: number;
+  finding_id?: number;
+  task_id?: number;
+  title: string;
+  audience: "bug_bounty" | "blue_team" | "executive";
+  severity: string;
+  cvss_vector: string;
+  cvss_score: number;
+  reproduction_md: string;
+  impact_md: string;
+  remediation_md: string;
+  body_md: string;
+  poe_snapshot_ids: string[];
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CapabilityGap {
+  id: number;
+  task_id?: number;
+  agent_key: string;
+  category: string;
+  title: string;
+  detail: string;
+  suggested_tool_or_verifier: string;
+  occurrences: number;
+  status: "open" | "planned" | "resolved" | "ignored";
+  last_seen_at: string;
+  created_at: string;
+}
+
+export interface EvolutionRadar {
+  capability_gaps: CapabilityGap[];
+  skill_gaps: {
+    skill: string;
+    agent_key: string;
+    category_id: number;
+    misses: number;
+    hits: number;
+    last_seen: number;
+  }[];
+  funnel_rejections: { verifier_key: string; verdict: string; reason: string; count: number }[];
+}
+
+export interface DelegationSpan {
+  id: number;
+  span_id: string;
+  parent_span_id?: string;
+  task_id?: number;
+  caller_agent: string;
+  callee_agent: string;
+  objective: string;
+  status: string;
+  result_summary: string;
+  duration_ms: number;
+  created_at: string;
+  finished_at?: string;
+}
+
+// ---- Container-Aware Self-Update ----
+export interface SystemUpdateStatus {
+  current_version: string;
+  latest_version?: string;
+  update_available: boolean;
+  container_managed: boolean;
+  docker_upgrade_command?: string;
+  rollback_available: boolean;
+  checked_at?: string;
+  release_url?: string;
+  release_notes?: string;
+  pending_restart?: boolean;
+  last_error?: string;
 }

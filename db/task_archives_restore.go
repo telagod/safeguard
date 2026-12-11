@@ -651,6 +651,10 @@ func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 			warnings = append(warnings, fmt.Sprintf("company %d has been deleted; associated scope skipped", companyID))
 			continue
 		}
+		if collectionID, ok := jsonInt64(row["collection_id"]); ok && collectionID > 0 && !rowExists(tx, "asset_collections", collectionID) {
+			warnings = append(warnings, fmt.Sprintf("collection %d has been deleted; associated scope skipped", collectionID))
+			continue
+		}
 		if _, ok := row["approved_by_operator"]; !ok {
 			row["approved_by_operator"] = false
 		}

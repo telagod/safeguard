@@ -19,6 +19,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  RotateCcwIcon,
   Square,
   SquarePenIcon,
   Trash2Icon,
@@ -780,6 +781,7 @@ function ChatView({
   const sending = state.requests.send.pending;
   const stopping = state.requests.stop.pending;
   const uploading = state.requests.upload.pending;
+  const [turnActionBusy, setTurnActionBusy] = React.useState(false);
   const cursorRef = React.useRef(cachedSnapshot?.cursor ?? 0); // newest loaded id — incremental-tail anchor
   const earliestRef = React.useRef(cachedSnapshot?.earliest ?? 0); // earliest loaded id — reverse-pagination anchor
   const hasMoreRef = React.useRef(cachedSnapshot?.hasMore ?? false); // older history remains above the loaded window
@@ -1049,6 +1051,44 @@ function ChatView({
     }
   }
 
+  async function retryLastTurn() {
+    if (running || turnActionBusy) return;
+    setTurnActionBusy(true);
+    try {
+      await api.retryConversation(conv.id);
+      cachedHistoryByConv.delete(conv.id);
+      const r = await api.conversationHistory(conv.id, 0, HISTORY_PAGE);
+      cursorRef.current = r.cursor;
+      earliestRef.current = r.items[0]?.seq ?? 0;
+      hasMoreRef.current = r.hasMore;
+      dispatch({ type: "latestHistoryLoaded", items: r.items, hasMore: r.hasMore, running: true });
+      toast.success(t("Retrying last turn"));
+    } catch (e) {
+      toast.error(t("Retry failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setTurnActionBusy(false);
+    }
+  }
+
+  async function rollbackTo(seq: number) {
+    if (running || turnActionBusy) return;
+    setTurnActionBusy(true);
+    try {
+      await api.rollbackConversation(conv.id, seq);
+      cachedHistoryByConv.delete(conv.id);
+      const r = await api.conversationHistory(conv.id, 0, HISTORY_PAGE);
+      cursorRef.current = r.cursor;
+      earliestRef.current = r.items[0]?.seq ?? 0;
+      hasMoreRef.current = r.hasMore;
+      dispatch({ type: "latestHistoryLoaded", items: r.items, hasMore: r.hasMore, running: r.running });
+      toast.success(t("Rolled back conversation"));
+    } catch (e) {
+      toast.error(t("Rollback failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setTurnActionBusy(false);
+    }
+  }
+
   return (
     <SideQuestionWorkspace side={side} label={agent?.name ?? conv.agent_key} composerLayout="inline">
       <div className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1091,6 +1131,18 @@ function ChatView({
               anyTokens={tokenTotal.any}
               agentDescription={agent?.description}
             />
+            {!running && messages.some((m) => m.kind === "user") && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={retryLastTurn}
+                disabled={turnActionBusy}
+                title={t("Retry last turn")}
+                aria-label={t("Retry last turn")}
+              >
+                <RotateCcwIcon className="size-3.5" />
+              </Button>
+            )}
             <SideQuestionButton side={side} />
             {headerQuickNew}
           </div>
@@ -1121,6 +1173,7 @@ function ChatView({
                     chat
                     fetchDetail={fetchDetail}
                     focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+                    onRollback={!running && !turnActionBusy ? rollbackTo : undefined}
                   />
                 </>
               )}

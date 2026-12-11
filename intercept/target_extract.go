@@ -43,6 +43,10 @@ var noTargetTools = strSet(
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
+	// non-network Go recon helpers (inputs are inline text, OTP secrets, or workspace paths)
+	"route_extract", "compute_totp", "lookup_secret_provenance",
+	// platform introspection, capability gap logging, and multi-agent delegation
+	"report_capability_gap", "list_agents", "delegate_agent", "delegate_parallel",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// recorded traffic

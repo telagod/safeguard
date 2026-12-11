@@ -27,6 +27,7 @@ import (
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/egress"
 	"github.com/telagod/safeguard/sandbox"
+	"github.com/telagod/safeguard/selfupdate"
 	"github.com/telagod/safeguard/server"
 )
 
@@ -129,8 +130,14 @@ func run() int {
 		// Scope export for the optional egress-guard overlay, invoked by egress-guard/export-scope.sh.
 		exportEgressGuardScope = flag.Bool("export-egress-guard-scope", false, "print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit")
 		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
+		showVersion            = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("safeguard %s (%s)\n", version, revision)
+		return 0
+	}
 
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
@@ -143,6 +150,20 @@ func run() int {
 	// GET /api/health can report them to the frontend top bar.
 	server.BuildVersion = version
 	server.BuildCommit = revision
+
+	if !selfupdate.IsContainerRuntime() {
+		if exe, eerr := os.Executable(); eerr == nil {
+			if resolved, serr := filepath.EvalSymlinks(exe); serr == nil {
+				exe = resolved
+			}
+			if rolled, rerr := selfupdate.RecordBootAndCheckRollback(*dataDir, exe); rerr != nil {
+				slog.Warn("[update] boot crash-guard check failed", "err", rerr)
+			} else if rolled {
+				slog.Warn("[update] consecutive failed boots detected; rolled back binary to .old — restarting")
+				return selfupdate.ExitCodeRestart
+			}
+		}
+	}
 
 	printBanner(*addr)
 
@@ -285,7 +306,7 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithShutdownFunc(shutdown))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -299,6 +320,7 @@ func run() int {
 
 	go func() {
 		slog.Info("SAFEGUARD backend listening", "version", version, "addr", *addr, "data", *dataDir, "workers", mgr.Workers())
+		selfupdate.ClearBootStrikes(*dataDir)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("serve: %v", err)
 		}
@@ -328,6 +350,9 @@ func run() int {
 	srv.FlushLLMHealth()
 	if httpErr != nil || drainErr != nil {
 		return 1
+	}
+	if srv.UpdateRestartRequested() {
+		return selfupdate.ExitCodeRestart
 	}
 	return 0
 }

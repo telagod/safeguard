@@ -918,12 +918,14 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     onTaskTimeout,
     onToolCall,
     onTaskCreate,
+    onAssetDrift,
     intervalMsg,
     findingMsg,
     goalMsg,
     taskTimeoutMsg,
     toolCallMsg,
     taskCreateMsg,
+    assetDriftMsg,
     toolNames,
   } = form;
   const saving = state.requests.save.pending;
@@ -970,7 +972,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
   // submit creates or saves changes based on editingId; editing keeps the trigger's enabled state.
   async function submit() {
     const n = onInterval ? Math.max(1, Math.floor(Number(intervalSec) || 0)) : 0;
-    if (n === 0 && !onFinding && !onGoalMet && !onTaskTimeout && !onToolCall && !onTaskCreate) {
+    if (n === 0 && !onFinding && !onGoalMet && !onTaskTimeout && !onToolCall && !onTaskCreate && !onAssetDrift) {
       toast.error(t("Select at least one trigger condition"));
       return;
     }
@@ -985,12 +987,14 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       on_task_timeout: onTaskTimeout,
       on_tool_call: onToolCall,
       on_task_create: onTaskCreate,
+      on_asset_drift: onAssetDrift,
       interval_message: intervalMsg.trim(),
       finding_message: findingMsg.trim(),
       goal_message: goalMsg.trim(),
       task_timeout_message: taskTimeoutMsg.trim(),
       tool_call_message: toolCallMsg.trim(),
       task_create_message: taskCreateMsg.trim(),
+      asset_drift_message: assetDriftMsg.trim(),
       tool_names: onToolCall ? toolNames : [],
     };
     dispatch({ type: "request/started", key: "save" });
@@ -1022,12 +1026,14 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
         on_task_timeout: trg.on_task_timeout,
         on_tool_call: trg.on_tool_call,
         on_task_create: trg.on_task_create,
+        on_asset_drift: trg.on_asset_drift,
         interval_message: trg.interval_message,
         finding_message: trg.finding_message,
         goal_message: trg.goal_message,
         task_timeout_message: trg.task_timeout_message,
         tool_call_message: trg.tool_call_message,
         task_create_message: trg.task_create_message,
+        asset_drift_message: trg.asset_drift_message,
         tool_names: trg.tool_names,
       });
       reload();
@@ -1053,6 +1059,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     if (trg.on_task_timeout) parts.push(t("task timeout"));
     if (trg.on_tool_call) parts.push(t("tool call ({count})", { count: trg.tool_names.length }));
     if (trg.on_task_create) parts.push(t("task created"));
+    if (trg.on_asset_drift) parts.push(t("asset drift"));
     return parts.join(" · ") || t("(no conditions)");
   }
 
@@ -1343,6 +1350,27 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
           )}
         </div>
 
+        {/* asset drift */}
+        <div className="grid gap-1.5">
+          <div className="flex items-center gap-2 text-sm">
+            <Checkbox
+              aria-label={t("Trigger on asset drift")}
+              checked={onAssetDrift}
+              onCheckedChange={(v) => setForm({ onAssetDrift: !!v })}
+            />
+            {t("Trigger on asset drift")}
+          </div>
+          {onAssetDrift && (
+            <Textarea
+              className="text-xs"
+              rows={2}
+              value={assetDriftMsg}
+              placeholder={t("Message sent to the agent when asset drift is detected")}
+              onChange={(e) => setForm({ assetDriftMsg: e.target.value })}
+            />
+          )}
+        </div>
+
         <div className="flex items-center gap-2">
           <Button size="sm" onClick={submit} disabled={saving}>
             <SaveIcon /> {editingId != null ? t("Save changes") : t("Add trigger")}
@@ -1393,6 +1421,11 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 {trg.on_task_create && trg.task_create_message && (
                   <div className="line-clamp-1">
                     {t("Task created: {message}", { message: trg.task_create_message })}
+                  </div>
+                )}
+                {trg.on_asset_drift && trg.asset_drift_message && (
+                  <div className="line-clamp-1">
+                    {t("Asset drift: {message}", { message: trg.asset_drift_message })}
                   </div>
                 )}
                 {trg.on_tool_call && (

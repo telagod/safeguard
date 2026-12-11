@@ -55,6 +55,10 @@ type Asset struct {
 	// meta
 	Extra             map[string]any `json:"extra,omitempty"`
 	LastSeen          string         `json:"last_seen"`
+	TriageCategory    string         `json:"triage_category,omitempty"`
+	TriageScore       int            `json:"triage_score,omitempty"`
+	TriageReason      string         `json:"triage_reason,omitempty"`
+	TriageOverride    bool           `json:"triage_override,omitempty"`
 	TaskSource        string         `json:"task_source,omitempty"`
 	TaskSourceSummary string         `json:"task_source_summary,omitempty"`
 	TaskSourceNodeID  *int64         `json:"task_source_node_id,omitempty"`

@@ -29,20 +29,22 @@ type triggerReq struct {
 	OnTaskTimeout      bool     `json:"on_task_timeout"`
 	OnToolCall         bool     `json:"on_tool_call"`
 	OnTaskCreate       bool     `json:"on_task_create"`
+	OnAssetDrift       bool     `json:"on_asset_drift"`
 	IntervalMessage    string   `json:"interval_message"`
 	FindingMessage     string   `json:"finding_message"`
 	GoalMessage        string   `json:"goal_message"`
 	TaskTimeoutMessage string   `json:"task_timeout_message"`
 	ToolCallMessage    string   `json:"tool_call_message"`
 	TaskCreateMessage  string   `json:"task_create_message"`
+	AssetDriftMessage  string   `json:"asset_drift_message"`
 	ToolNames          []string `json:"tool_names"`
 }
 
 // validateTrigger enforces the shared trigger rules for create/update:
 // at least one condition, and on_tool_call requires a non-empty tool set.
 func validateTrigger(req *triggerReq) string {
-	if req.IntervalSec == 0 && !req.OnFinding && !req.OnGoalMet && !req.OnTaskTimeout && !req.OnToolCall && !req.OnTaskCreate {
-		return "select at least one trigger condition (interval/finding/goal met/task timeout/tool call/task create)"
+	if req.IntervalSec == 0 && !req.OnFinding && !req.OnGoalMet && !req.OnTaskTimeout && !req.OnToolCall && !req.OnTaskCreate && !req.OnAssetDrift {
+		return "select at least one trigger condition (interval/finding/goal met/task timeout/tool call/task create/asset drift)"
 	}
 	if req.OnToolCall && len(req.ToolNames) == 0 {
 		return "tool-call trigger requires selecting at least one tool"
@@ -73,10 +75,10 @@ func (s *Server) pgCreateTrigger(w http.ResponseWriter, r *http.Request) {
 	}
 	tr, err := pg.CreateTrigger(&db.AgentTrigger{
 		AgentKey: a.Key, Enabled: req.Enabled, IntervalSec: req.IntervalSec,
-		OnFinding: req.OnFinding, OnGoalMet: req.OnGoalMet, OnTaskTimeout: req.OnTaskTimeout, OnToolCall: req.OnToolCall, OnTaskCreate: req.OnTaskCreate,
+		OnFinding: req.OnFinding, OnGoalMet: req.OnGoalMet, OnTaskTimeout: req.OnTaskTimeout, OnToolCall: req.OnToolCall, OnTaskCreate: req.OnTaskCreate, OnAssetDrift: req.OnAssetDrift,
 		IntervalMessage: req.IntervalMessage, FindingMessage: req.FindingMessage,
 		GoalMessage: req.GoalMessage, TaskTimeoutMessage: req.TaskTimeoutMessage,
-		ToolCallMessage: req.ToolCallMessage, TaskCreateMessage: req.TaskCreateMessage, ToolNames: req.ToolNames,
+		ToolCallMessage: req.ToolCallMessage, TaskCreateMessage: req.TaskCreateMessage, AssetDriftMessage: req.AssetDriftMessage, ToolNames: req.ToolNames,
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -109,10 +111,10 @@ func (s *Server) pgUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := pg.UpdateTrigger(&db.AgentTrigger{
 		ID: id, Enabled: req.Enabled, IntervalSec: req.IntervalSec,
-		OnFinding: req.OnFinding, OnGoalMet: req.OnGoalMet, OnTaskTimeout: req.OnTaskTimeout, OnToolCall: req.OnToolCall, OnTaskCreate: req.OnTaskCreate,
+		OnFinding: req.OnFinding, OnGoalMet: req.OnGoalMet, OnTaskTimeout: req.OnTaskTimeout, OnToolCall: req.OnToolCall, OnTaskCreate: req.OnTaskCreate, OnAssetDrift: req.OnAssetDrift,
 		IntervalMessage: req.IntervalMessage, FindingMessage: req.FindingMessage,
 		GoalMessage: req.GoalMessage, TaskTimeoutMessage: req.TaskTimeoutMessage,
-		ToolCallMessage: req.ToolCallMessage, TaskCreateMessage: req.TaskCreateMessage, ToolNames: req.ToolNames,
+		ToolCallMessage: req.ToolCallMessage, TaskCreateMessage: req.TaskCreateMessage, AssetDriftMessage: req.AssetDriftMessage, ToolNames: req.ToolNames,
 	}); err != nil {
 		writeErr(w, 500, err.Error())
 		return

@@ -1,0 +1,39 @@
+id: k8s_kubelet_unauth
+name: Kubernetes API / Kubelet Unauthenticated Access
+domain: data-infra
+description: Verifies unauthenticated Kubernetes API Server (/api/v1/namespaces) or Kubelet (/pods) exposure.
+match:
+  keywords: ["kubernetes api", "kube-apiserver", "kubelet", ":6443", ":10250", "/api/v1/namespaces"]
+  requires_secret: false
+  requires_base_url: true
+steps:
+  - id: namespaces
+    method: GET
+    url: "{{base_url}}/api/v1/namespaces"
+    timeout_secs: 8
+    extract:
+      first_ns:
+        json: "items.0.metadata.name"
+  - id: pods
+    method: GET
+    url: "{{base_url}}/pods"
+    timeout_secs: 8
+    extract:
+      first_pod:
+        json: "items.0.metadata.name"
+classify:
+  - when: "steps.namespaces.status == 200 && exists(extracted.first_ns)"
+    liveness: live
+    value_tier: P0
+    provider: kubernetes
+    summary: "Unauthenticated Kubernetes API server exposing cluster namespaces"
+  - when: "steps.pods.status == 200 && exists(extracted.first_pod)"
+    liveness: live
+    value_tier: P0
+    provider: kubelet
+    summary: "Unauthenticated Kubelet API exposing running pods"
+  - when: "steps.namespaces.status == 401 || steps.namespaces.status == 403"
+    liveness: revoked
+    value_tier: P3
+    provider: kubernetes
+    summary: "Kubernetes API enforces authentication/RBAC"

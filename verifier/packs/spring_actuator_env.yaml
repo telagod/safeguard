@@ -1,0 +1,36 @@
+id: spring_actuator_env
+name: Spring Boot Actuator Sensitive Exposure
+domain: web-api
+description: Verifies unauthenticated Spring Boot Actuator /actuator/env and /actuator/mappings endpoints for configuration/secret leakage.
+match:
+  keywords: ["actuator", "/actuator/env", "heapdump", "springboot actuator", "spring boot actuator"]
+  requires_secret: false
+  requires_base_url: true
+steps:
+  - id: env
+    method: GET
+    url: "{{base_url}}/actuator/env"
+    timeout_secs: 8
+    extract:
+      active_profile:
+        json: "activeProfiles.0"
+  - id: root_actuator
+    method: GET
+    url: "{{base_url}}/actuator"
+    timeout_secs: 8
+classify:
+  - when: "steps.env.status == 200 && contains(steps.env.body, 'propertySources')"
+    liveness: live
+    value_tier: P0
+    provider: spring_actuator
+    summary: "Unauthenticated Spring Actuator /actuator/env exposes environment propertySources"
+  - when: "steps.root_actuator.status == 200 && contains(steps.root_actuator.body, '\"_links\"') && contains(steps.root_actuator.body, '\"href\"')"
+    liveness: live
+    value_tier: P1
+    provider: spring_actuator
+    summary: "Unauthenticated Spring Actuator index exposed"
+  - when: "(steps.env.status == 401 || steps.env.status == 403) && (steps.root_actuator.status == 401 || steps.root_actuator.status == 403)"
+    liveness: revoked
+    value_tier: P3
+    provider: spring_actuator
+    summary: "Actuator endpoint enforces authentication"
