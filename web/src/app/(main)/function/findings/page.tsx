@@ -11,6 +11,7 @@ import {
   CircleCheckIcon,
   ClockIcon,
   DownloadIcon,
+  FileTextIcon,
   FileUpIcon,
   InfoIcon,
   SearchIcon,
@@ -884,20 +885,28 @@ export default function FindingsPage() {
           <h1 className="text-xl font-semibold tracking-tight">{t("Findings")}</h1>
           <p className="text-muted-foreground text-sm">{t("Cross-task weakness overview")}</p>
         </div>
-        <Tabs
-          value={view}
-          onValueChange={(v) => {
-            const next = v as FindingView;
-            setUrlView(next);
-            dispatch({ type: "viewChanged", view: next });
-          }}
-        >
-          <TabsList>
-            <TabsTrigger value="flat">{t("All findings")}</TabsTrigger>
-            <TabsTrigger value="grouped">{t("By task")}</TabsTrigger>
-            <TabsTrigger value="asset">{t("By asset")}</TabsTrigger>
-          </TabsList>
-        </Tabs>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button asChild size="sm" variant="outline">
+            <Link href="/function/briefings">
+              <FileTextIcon className="mr-1.5 size-3.5" />
+              {t("Action Briefings")}
+            </Link>
+          </Button>
+          <Tabs
+            value={view}
+            onValueChange={(v) => {
+              const next = v as FindingView;
+              setUrlView(next);
+              dispatch({ type: "viewChanged", view: next });
+            }}
+          >
+            <TabsList>
+              <TabsTrigger value="flat">{t("All findings")}</TabsTrigger>
+              <TabsTrigger value="grouped">{t("By task")}</TabsTrigger>
+              <TabsTrigger value="asset">{t("By asset")}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
       </div>
       <div className="flex flex-1 flex-col gap-4 md:gap-6">
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">

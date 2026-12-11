@@ -47,6 +47,7 @@ var noTargetTools = strSet(
 	"route_extract", "compute_totp", "lookup_secret_provenance",
 	// platform introspection, capability gap logging, and multi-agent delegation
 	"report_capability_gap", "list_agents", "delegate_agent", "delegate_parallel",
+	"generate_action_report", "sync_task_briefing",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// recorded traffic

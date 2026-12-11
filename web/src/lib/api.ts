@@ -1768,6 +1768,49 @@ export const api = {
     post<{ triaged: number }>("/assets/triage", body ?? {}),
   overrideAssetTriage: (id: number, body: { triage_category: string; triage_score: number; triage_reason?: string }) =>
     put<{ ok: boolean }>(`/assets/${id}/triage`, body),
+  updateAssetTriage: (
+    id: number,
+    body: {
+      triage_category?: string;
+      triage_score?: number;
+      triage_reason?: string;
+      triage_status?: "unprocessed" | "processing" | "done" | "ignored";
+    },
+  ) => put<{ ok: boolean }>(`/assets/${id}/triage`, body),
+  assetCategories: (companyId?: number, taskId?: number) => {
+    const sp = new URLSearchParams();
+    if (companyId) sp.set("company_id", String(companyId));
+    if (taskId) sp.set("task_id", String(taskId));
+    const qs = sp.toString();
+    return get<import("@/lib/types").AssetCategoriesResponse>(`/assets/categories${qs ? `?${qs}` : ""}`);
+  },
+  surfaceAssets: (params: {
+    type?: string;
+    category?: string;
+    priority?: string;
+    triage_status?: string;
+    q?: string;
+    company_id?: number;
+    task_id?: number;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    sp.set("type", params.type ?? "surface");
+    if (params.category && params.category !== "all") sp.set("category", params.category);
+    if (params.priority && params.priority !== "all") sp.set("priority", params.priority);
+    if (params.triage_status && params.triage_status !== "all") sp.set("triage_status", params.triage_status);
+    if (params.q) sp.set("q", params.q);
+    if (params.company_id) sp.set("company_id", String(params.company_id));
+    if (params.task_id) sp.set("task_id", String(params.task_id));
+    if (params.limit) sp.set("limit", String(params.limit));
+    if (params.offset) sp.set("offset", String(params.offset));
+    return get<{ count: number; total: number; assets: import("@/lib/types").Asset[] }>(`/assets?${sp}`).then((r) => ({
+      count: r.count ?? 0,
+      total: r.total ?? 0,
+      assets: arr(r.assets),
+    }));
+  },
   assetDrift: (params?: { company_id?: number; unacknowledged_only?: boolean; limit?: number }) => {
     const sp = new URLSearchParams();
     if (params?.company_id) sp.set("company_id", String(params.company_id));
@@ -1804,6 +1847,40 @@ export const api = {
     get<{ reports: import("@/lib/types").ActionReport[] }>(
       `/action-reports${findingId ? `?finding_id=${encodeURIComponent(String(findingId))}` : ""}`,
     ).then((r) => arr(r.reports)),
+  listActionReports: (params?: {
+    finding_id?: number;
+    task_id?: number;
+    status?: string;
+    risk_level?: string;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.finding_id) sp.set("finding_id", String(params.finding_id));
+    if (params?.task_id) sp.set("task_id", String(params.task_id));
+    if (params?.status && params.status !== "all") sp.set("status", params.status);
+    if (params?.risk_level && params.risk_level !== "all") sp.set("risk_level", params.risk_level);
+    if (params?.limit) sp.set("limit", String(params.limit));
+    const qs = sp.toString();
+    return get<{
+      reports: import("@/lib/types").ActionReport[];
+      count: number;
+      counts?: { total: number; unread: number; read: number; archived: number };
+    }>(`/action-reports${qs ? `?${qs}` : ""}`).then((r) => ({
+      reports: arr(r.reports),
+      count: r.count ?? 0,
+      counts: r.counts ?? { total: 0, unread: 0, read: 0, archived: 0 },
+    }));
+  },
+  generateLivingBriefing: (body: {
+    task_id?: number;
+    company_id?: number;
+    finding_ids?: number[];
+    title?: string;
+    audience?: "bug_bounty" | "blue_team" | "executive";
+    use_llm?: boolean;
+  }) => post<import("@/lib/types").ActionReport>("/action-reports/generate", body),
+  setActionReportStatus: (id: number, status: "unread" | "read" | "archived") =>
+    patch<import("@/lib/types").ActionReport>(`/action-reports/${id}/status`, { status }),
   generateActionReport: (findingId: string | number, audience: "bug_bounty" | "blue_team" | "executive") =>
     post<import("@/lib/types").ActionReport>(`/findings/${findingId}/action-report`, { audience }),
   deleteActionReport: (id: number) => del<{ deleted: boolean }>(`/action-reports/${id}`),

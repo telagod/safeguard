@@ -156,4 +156,26 @@ func TestAssetTriageDriftTriggersAndSchedules(t *testing.T) {
 	if err != nil || run.ID <= 0 || run.NewFindings != 1 {
 		t.Fatalf("RecordScheduledJobRun: %+v err=%v", run, err)
 	}
+
+	// EnsureAssetsTriaged backfill + AssetCategorySummaries + QueryAssetsBySurface + UpdateAssetTriage
+	_, _ = d.Exec(`UPDATE assets SET triage_category='', triage_score=0, triage_override=false WHERE id=$1`, assetID)
+	if bf, err := d.EnsureAssetsTriaged(); err != nil || bf < 1 {
+		t.Fatalf("EnsureAssetsTriaged failed: bf=%d err=%v", bf, err)
+	}
+	ov, err := d.AssetCategorySummaries(0, 0)
+	if err != nil || ov.TotalAll == 0 || len(ov.Categories) != 9 {
+		t.Fatalf("AssetCategorySummaries unexpected: %+v err=%v", ov, err)
+	}
+	surfAssets, surfTotal, err := d.QueryAssetsBySurface(SurfaceAssetFilter{Priority: "high", Limit: 20})
+	if err != nil || surfTotal == 0 || len(surfAssets) == 0 {
+		t.Fatalf("QueryAssetsBySurface high failed: total=%d len=%d err=%v", surfTotal, len(surfAssets), err)
+	}
+	doneStatus := "done"
+	if err := d.UpdateAssetTriage(assetID, nil, nil, nil, &doneStatus); err != nil {
+		t.Fatalf("UpdateAssetTriage status failed: %v", err)
+	}
+	updatedAsset, _, err := d.QueryAssetsBySurface(SurfaceAssetFilter{TriageStatus: "done", Query: "ollama-drift-test.example", Limit: 10})
+	if err != nil || len(updatedAsset) == 0 || updatedAsset[0].TriageStatus != "done" {
+		t.Fatalf("expected asset marked done: %+v err=%v", updatedAsset, err)
+	}
 }

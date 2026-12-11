@@ -370,6 +370,36 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 	// beyond the last row can return an empty page without an expensive scan.
 	total := 0
 
+	category := strings.TrimSpace(q.Get("category"))
+	priority := strings.TrimSpace(q.Get("priority"))
+	triageStatus := strings.TrimSpace(q.Get("triage_status"))
+	searchQ := strings.TrimSpace(q.Get("q"))
+	if q.Get("dsl") == "" && (category != "" || priority != "" || triageStatus != "" || searchQ != "" || typ == "all" || typ == "surface") {
+		companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
+		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
+		surfaceAssets, surfaceTotal, err := s.m.pg.QueryAssetsBySurface(db.SurfaceAssetFilter{
+			Type:         typ,
+			Category:     category,
+			Priority:     priority,
+			TriageStatus: triageStatus,
+			Query:        searchQ,
+			CompanyID:    companyID,
+			TaskID:       taskID,
+			Limit:        limit,
+			Offset:       offset,
+		})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"count":  len(surfaceAssets),
+			"total":  surfaceTotal,
+			"assets": surfaceAssets,
+		})
+		return
+	}
+
 	if dsl := q.Get("dsl"); dsl != "" {
 		if err := db.ValidateDSL(dsl); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())

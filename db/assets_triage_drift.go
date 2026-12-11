@@ -10,28 +10,139 @@ import (
 
 const (
 	TriageAILLM         = "ai_llm"
-	TriageIdentityAuth  = "identity_auth"
 	TriageAdminControl  = "admin_control"
+	TriageDataStorage   = "data_storage"
+	TriageIdentityAuth  = "identity_auth"
 	TriageDevOpsCICloud = "devops_ci_cloud"
 	TriageAPIGraphQL    = "api_graphql"
-	TriageDataStorage   = "data_storage"
-	TriageEdgeStatic    = "edge_static"
+	TriageIoTMobile     = "iot_mobile"
 	TriageGeneralWeb    = "general_web"
+	TriageEdgeStatic    = "edge_static"
 )
 
-var validTriageCategories = map[string]bool{
-	TriageAILLM:         true,
-	TriageIdentityAuth:  true,
-	TriageAdminControl:  true,
-	TriageDevOpsCICloud: true,
-	TriageAPIGraphQL:    true,
-	TriageDataStorage:   true,
-	TriageEdgeStatic:    true,
-	TriageGeneralWeb:    true,
+// OrderedTriageCategories defines display and priority ordering matching the attack-surface rail.
+var OrderedTriageCategories = []string{
+	TriageAILLM,
+	TriageAdminControl,
+	TriageDataStorage,
+	TriageIdentityAuth,
+	TriageDevOpsCICloud,
+	TriageAPIGraphQL,
+	TriageIoTMobile,
+	TriageGeneralWeb,
+	TriageEdgeStatic,
+}
+
+var triageAliases = map[string]string{
+	TriageAILLM:         TriageAILLM,
+	"ai":                TriageAILLM,
+	"llm":               TriageAILLM,
+	TriageAdminControl:  TriageAdminControl,
+	"remote_admin":      TriageAdminControl,
+	"admin":             TriageAdminControl,
+	"ops":               TriageAdminControl,
+	TriageDataStorage:   TriageDataStorage,
+	"database_cache":    TriageDataStorage,
+	"database":          TriageDataStorage,
+	"db":                TriageDataStorage,
+	"storage":           TriageDataStorage,
+	TriageIdentityAuth:  TriageIdentityAuth,
+	"identity":          TriageIdentityAuth,
+	"auth":              TriageIdentityAuth,
+	TriageDevOpsCICloud: TriageDevOpsCICloud,
+	"cloud_supply":      TriageDevOpsCICloud,
+	"cloud":             TriageDevOpsCICloud,
+	"supply":            TriageDevOpsCICloud,
+	"devops":            TriageDevOpsCICloud,
+	TriageAPIGraphQL:    TriageAPIGraphQL,
+	"api_service":       TriageAPIGraphQL,
+	"api":               TriageAPIGraphQL,
+	TriageIoTMobile:     TriageIoTMobile,
+	"iot_mobile_client": TriageIoTMobile,
+	"iot":               TriageIoTMobile,
+	"mobile":            TriageIoTMobile,
+	TriageGeneralWeb:    TriageGeneralWeb,
+	"web_app":           TriageGeneralWeb,
+	"webapp":            TriageGeneralWeb,
+	"web":               TriageGeneralWeb,
+	TriageEdgeStatic:    TriageEdgeStatic,
+	"network_infra":     TriageEdgeStatic,
+	"network":           TriageEdgeStatic,
+	"infra":             TriageEdgeStatic,
+}
+
+func NormalizeTriageCategory(c string) string {
+	return triageAliases[strings.TrimSpace(strings.ToLower(c))]
 }
 
 func ValidTriageCategory(c string) bool {
-	return validTriageCategories[strings.TrimSpace(strings.ToLower(c))]
+	return NormalizeTriageCategory(c) != ""
+}
+
+func ValidTriageStatus(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "unprocessed", "pending", "new":
+		return "unprocessed"
+	case "processing", "running", "in_progress":
+		return "processing"
+	case "done", "completed", "processed":
+		return "done"
+	case "ignored", "skipped":
+		return "ignored"
+	default:
+		return ""
+	}
+}
+
+func PriorityTierForScore(score int) string {
+	switch {
+	case score >= 85:
+		return "P0"
+	case score >= 70:
+		return "P1"
+	case score >= 45:
+		return "P2"
+	default:
+		return "P3"
+	}
+}
+
+func CategoryBaseTier(cat string) string {
+	switch NormalizeTriageCategory(cat) {
+	case TriageAILLM, TriageAdminControl, TriageDataStorage, TriageIdentityAuth:
+		return "P0"
+	case TriageDevOpsCICloud, TriageAPIGraphQL, TriageIoTMobile:
+		return "P1"
+	case TriageGeneralWeb:
+		return "P2"
+	default:
+		return "P3"
+	}
+}
+
+func DefaultScoreForCategory(cat string) int {
+	switch NormalizeTriageCategory(cat) {
+	case TriageAILLM:
+		return 95
+	case TriageAdminControl:
+		return 90
+	case TriageDataStorage:
+		return 88
+	case TriageIdentityAuth:
+		return 86
+	case TriageDevOpsCICloud:
+		return 78
+	case TriageAPIGraphQL:
+		return 74
+	case TriageIoTMobile:
+		return 64
+	case TriageGeneralWeb:
+		return 55
+	case TriageEdgeStatic:
+		return 38
+	default:
+		return 48
+	}
 }
 
 type AssetDriftEvent struct {
@@ -47,13 +158,13 @@ type AssetDriftEvent struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// ClassifyAssetSurface deterministically scores an asset into one of 8 attack-surface categories.
+// ClassifyAssetSurface deterministically scores an asset into one of 9 attack-surface categories.
 func ClassifyAssetSurface(a *Asset) (category string, score int, reason string) {
 	if a == nil {
 		return TriageGeneralWeb, 45, "nil asset"
 	}
 	var parts []string
-	parts = append(parts, a.URL, a.Domain, a.PageTitle, a.ServiceName, a.AppName)
+	parts = append(parts, a.URL, a.Domain, a.RootDomain, a.PageTitle, a.ServiceName, a.ServiceType, a.AppName, a.AppDescription, a.BundleID, a.Category)
 	parts = append(parts, a.Technologies...)
 	for _, op := range a.OpenPorts {
 		if svc, ok := op["service"].(string); ok {
@@ -74,13 +185,40 @@ func ClassifyAssetSurface(a *Asset) (category string, score int, reason string) 
 		reason string
 		keys   []string
 	}{
-		{TriageAILLM, 95, "Matched AI/LLM inference or model gateway surface", []string{"ollama", "vllm", "litellm", "open-webui", "one-api", "new-api", "dify", "fastgpt", "gradio", "jupyter", "mlflow", "langserve", "11434", "huggingface", "openai", "llm"}},
-		{TriageIdentityAuth, 90, "Matched SSO/identity/authentication surface", []string{"keycloak", "okta", "authentik", "authelia", "oauth", "oidc", "saml", "adfs", "sso", "ldap", "cognito", "login", "/auth"}},
-		{TriageAdminControl, 88, "Matched admin/monitoring control plane", []string{"grafana", "prometheus", "kibana", "portainer", "rancher", "argocd", "harvester", "phpmyadmin", "pgadmin", "webmin", "cockpit", "/admin", "dashboard", "console"}},
-		{TriageDevOpsCICloud, 85, "Matched DevOps/CI-CD/container registry surface", []string{"jenkins", "gitlab", "gitea", "harbor", "nexus", "artifactory", "vault", "consul", "nomad", "sonarqube", "kubelet", "10250", "5000", "registry", "docker", "terraform"}},
-		{TriageDataStorage, 85, "Matched datastore/cache/search backend", []string{"redis", "6379", "elasticsearch", "9200", "mongodb", "27017", "postgres", "5432", "mysql", "3306", "clickhouse", "minio", "kafka", "rabbitmq", "etcd", "memcached"}},
-		{TriageAPIGraphQL, 80, "Matched API/Swagger/GraphQL/Actuator surface", []string{"swagger", "openapi", "graphql", "graphiql", "actuator", "/api", "/v1", "/v2", "grpc", "redoc"}},
-		{TriageEdgeStatic, 25, "Matched static/CDN/parked/redirect edge", []string{"cdn", "static", "parked", "cloudflare", "akamai", "fastly", "301 moved", "404 not found"}},
+		{TriageAILLM, 95, "Matched AI/LLM inference or model gateway surface", []string{
+			"ollama", "vllm", "litellm", "open-webui", "one-api", "new-api", "dify", "fastgpt",
+			"gradio", "jupyter", "mlflow", "langserve", "triton", "comfyui", "huggingface", "openai", "11434", "chat/completions", "llm",
+		}},
+		{TriageAdminControl, 90, "Matched admin/ops/monitoring control plane", []string{
+			"grafana", "prometheus", "kibana", "portainer", "rancher", "argocd", "harvester",
+			"phpmyadmin", "pgadmin", "adminer", "webmin", "cockpit", "nacos", "weblogic", "shiro",
+			"ruoyi", "jeecg", "bastion", "堡垒机", "后台", "管理", "控制台", "/admin", "/manage",
+			"dashboard", "console", ":22", " 22", "ssh", ":3389", " 3389", "rdp", ":5900", "vnc", "2375", "2376", "6443", "10250",
+		}},
+		{TriageDataStorage, 88, "Matched datastore/cache/search backend", []string{
+			"redis", "6379", "elasticsearch", "9200", "9300", "mongodb", "27017", "postgres", "5432",
+			"mysql", "3306", "clickhouse", "minio", "kafka", "rabbitmq", "etcd", "memcached", "11211",
+			"9000", "9001", "database", "ftp", "smb",
+		}},
+		{TriageIdentityAuth, 86, "Matched SSO/identity/authentication surface", []string{
+			"keycloak", "okta", "authentik", "authelia", "oauth", "oidc", "saml", "adfs",
+			"sso", "ldap", "cognito", "cas", "login", "/auth", "统一认证", "单点登录", "登录",
+		}},
+		{TriageDevOpsCICloud, 78, "Matched DevOps/CI-CD/cloud supply-chain surface", []string{
+			"jenkins", "gitlab", "gitea", "harbor", "nexus", "artifactory", "vault", "consul",
+			"nomad", "sonarqube", "airflow", "n8n", "kubelet", "kubernetes", "k8s", "docker",
+			"terraform", "registry", "oss", "s3", "bucket", "ci/cd",
+		}},
+		{TriageAPIGraphQL, 74, "Matched API/Swagger/GraphQL/Actuator surface", []string{
+			"swagger", "openapi", "api-docs", "graphql", "graphiql", "actuator", "/api", "/v1", "/v2", "grpc", "redoc", "spring",
+		}},
+		{TriageIoTMobile, 64, "Matched mobile/App/IoT/ICS protocol surface", []string{
+			"mqtt", "1883", "8883", "rtsp", "554", "modbus", "502", "onvif", "hikvision", "dahua",
+			"miniapp", "小程序", "android", "ios", ".apk", ".ipa",
+		}},
+		{TriageEdgeStatic, 28, "Matched static/CDN/parked/redirect edge", []string{
+			"cdn", "static", "parked", "cloudflare", "akamai", "fastly", "301 moved", "404 not found",
+		}},
 	}
 	for _, r := range rules {
 		for _, k := range r.keys {
@@ -89,10 +227,18 @@ func ClassifyAssetSurface(a *Asset) (category string, score int, reason string) 
 			}
 		}
 	}
-	if a.StatusCode != nil && *a.StatusCode >= 200 && *a.StatusCode < 300 {
-		return TriageGeneralWeb, 55, "Reachable web/service asset (HTTP 2xx)"
+	switch a.Type {
+	case "endpoint":
+		return TriageAPIGraphQL, 72, "Discovered API/HTTP endpoint asset"
+	case "app":
+		return TriageIoTMobile, 62, "Mobile/App/client bundle asset"
+	case "root_domain", "subdomain", "ip":
+		return TriageEdgeStatic, 38, fmt.Sprintf("Network/domain/IP infrastructure (%s)", a.Type)
 	}
-	return TriageGeneralWeb, 45, "Default web/network surface classification"
+	if a.StatusCode != nil && *a.StatusCode >= 200 && *a.StatusCode < 400 {
+		return TriageGeneralWeb, 56, "Reachable web/service asset"
+	}
+	return TriageGeneralWeb, 48, "Default web/service surface classification"
 }
 
 // PopulateAssetTriage attaches persisted triage columns to loaded Asset structs in one batch query.
@@ -117,33 +263,102 @@ func (s *AssetStore) PopulateAssetTriage(assets []*Asset) error {
 		placeholders[i] = fmt.Sprintf("$%d", i+1)
 		args[i] = id
 	}
-	rows, err := s.db.Query(`SELECT id, COALESCE(triage_category,''), triage_score, COALESCE(triage_reason,''), triage_override FROM assets WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	rows, err := s.db.Query(`SELECT id, COALESCE(triage_category,''), triage_score, COALESCE(triage_reason,''), triage_override, COALESCE(triage_status,'unprocessed') FROM assets WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		var cat, reason string
+		var cat, reason, status string
 		var score int
 		var ov bool
-		if err := rows.Scan(&id, &cat, &score, &reason, &ov); err != nil {
+		if err := rows.Scan(&id, &cat, &score, &reason, &ov, &status); err != nil {
 			return err
 		}
 		if a := byID[id]; a != nil {
+			if norm := NormalizeTriageCategory(cat); norm != "" {
+				cat = norm
+			}
 			a.TriageCategory = cat
 			a.TriageScore = score
 			a.TriageReason = reason
 			a.TriageOverride = ov
+			a.TriageStatus = status
+			if cat != "" || score > 0 {
+				a.PriorityTier = PriorityTierForScore(score)
+			}
 		}
 	}
 	return rows.Err()
 }
 
+func (s *AssetStore) autoTriageIfUnset(id int64) {
+	if s == nil || id <= 0 {
+		return
+	}
+	q := assetSelectCols + ` WHERE id = $1 AND triage_override = false`
+	var rows *sql.Rows
+	var err error
+	if s.tx != nil {
+		rows, err = s.tx.Query(q, id)
+	} else if s.db != nil {
+		rows, err = s.db.Query(q, id)
+	} else {
+		return
+	}
+	if err != nil {
+		return
+	}
+	assets, err := scanAssets(rows)
+	rows.Close()
+	if err != nil || len(assets) == 0 {
+		return
+	}
+	cat, score, reason := ClassifyAssetSurface(assets[0])
+	uq := `UPDATE assets SET triage_category=$2, triage_score=$3, triage_reason=$4, triaged_at=now() WHERE id=$1 AND triage_override=false`
+	if s.tx != nil {
+		_, _ = s.tx.Exec(uq, id, cat, score, reason)
+	} else if s.db != nil {
+		_, _ = s.db.Exec(uq, id, cat, score, reason)
+	}
+}
+
+// EnsureAssetsTriaged classifies all existing assets whose triage_category is empty.
+func (d *DB) EnsureAssetsTriaged() (int, error) {
+	total := 0
+	for {
+		rows, err := d.Query(assetSelectCols + ` WHERE COALESCE(triage_category,'') = '' ORDER BY id ASC LIMIT 500`)
+		if err != nil {
+			return total, err
+		}
+		assets, err := scanAssets(rows)
+		rows.Close()
+		if err != nil {
+			return total, err
+		}
+		if len(assets) == 0 {
+			return total, nil
+		}
+		for _, a := range assets {
+			cat, score, reason := ClassifyAssetSurface(a)
+			if _, err := d.Exec(`
+UPDATE assets SET triage_category=$2, triage_score=$3, triage_reason=$4, triaged_at=now()
+WHERE id=$1 AND triage_override=false`, a.ID, cat, score, reason); err != nil {
+				return total, err
+			}
+			total++
+		}
+		if len(assets) < 500 {
+			return total, nil
+		}
+	}
+}
+
 // BatchTriageAssets runs deterministic attack-surface classification on assets, skipping manually overridden ones unless includeOverridden is true.
 func (d *DB) BatchTriageAssets(companyID int64, includeOverridden bool, limit int) (int, error) {
-	if limit <= 0 || limit > 2000 {
-		limit = 500
+	if limit <= 0 || limit > 5000 {
+		limit = 2000
 	}
 	q := assetSelectCols + ` WHERE 1=1`
 	var args []any
@@ -181,8 +396,8 @@ WHERE id=$1`, a.ID, cat, score, reason, includeOverridden); err != nil {
 
 // SetAssetTriageOverride persists a manual operator triage classification.
 func (d *DB) SetAssetTriageOverride(assetID int64, category string, score int, reason string) error {
-	cat := strings.ToLower(strings.TrimSpace(category))
-	if !ValidTriageCategory(cat) {
+	cat := NormalizeTriageCategory(category)
+	if cat == "" {
 		return fmt.Errorf("invalid triage_category %q", category)
 	}
 	if score < 0 {
@@ -190,8 +405,57 @@ func (d *DB) SetAssetTriageOverride(assetID int64, category string, score int, r
 	} else if score > 100 {
 		score = 100
 	}
-	res, err := d.Exec(`UPDATE assets SET triage_category=$2, triage_score=$3, triage_reason=$4, triage_override=true, triaged_at=now() WHERE id=$1`,
-		assetID, cat, score, strings.TrimSpace(reason))
+	if score == 0 {
+		score = DefaultScoreForCategory(cat)
+	}
+	return d.UpdateAssetTriage(assetID, &cat, &score, &reason, nil)
+}
+
+// UpdateAssetTriage updates category override and/or triage_status on one asset.
+func (d *DB) UpdateAssetTriage(assetID int64, category *string, score *int, reason *string, triageStatus *string) error {
+	if assetID <= 0 {
+		return fmt.Errorf("invalid asset id")
+	}
+	sets := []string{}
+	args := []any{assetID}
+	if category != nil && strings.TrimSpace(*category) != "" {
+		cat := NormalizeTriageCategory(*category)
+		if cat == "" {
+			return fmt.Errorf("invalid triage_category %q", *category)
+		}
+		args = append(args, cat)
+		sets = append(sets, fmt.Sprintf("triage_category=$%d", len(args)), "triage_override=true", "triaged_at=now()")
+		if score == nil || *score <= 0 {
+			def := DefaultScoreForCategory(cat)
+			score = &def
+		}
+	}
+	if score != nil {
+		sc := *score
+		if sc < 0 {
+			sc = 0
+		} else if sc > 100 {
+			sc = 100
+		}
+		args = append(args, sc)
+		sets = append(sets, fmt.Sprintf("triage_score=$%d", len(args)))
+	}
+	if reason != nil && strings.TrimSpace(*reason) != "" {
+		args = append(args, strings.TrimSpace(*reason))
+		sets = append(sets, fmt.Sprintf("triage_reason=$%d", len(args)))
+	}
+	if triageStatus != nil && strings.TrimSpace(*triageStatus) != "" {
+		st := ValidTriageStatus(*triageStatus)
+		if st == "" {
+			return fmt.Errorf("invalid triage_status %q", *triageStatus)
+		}
+		args = append(args, st)
+		sets = append(sets, fmt.Sprintf("triage_status=$%d", len(args)))
+	}
+	if len(sets) == 0 {
+		return fmt.Errorf("nothing to update")
+	}
+	res, err := d.Exec(`UPDATE assets SET `+strings.Join(sets, ", ")+` WHERE id=$1`, args...)
 	if err != nil {
 		return err
 	}
@@ -199,6 +463,219 @@ func (d *DB) SetAssetTriageOverride(assetID int64, category string, score int, r
 		return fmt.Errorf("asset %d not found", assetID)
 	}
 	return nil
+}
+
+type AssetCategorySummary struct {
+	Category    string `json:"category"`
+	Tier        string `json:"tier"`
+	Total       int    `json:"total"`
+	Unprocessed int    `json:"unprocessed"`
+	Processing  int    `json:"processing"`
+	Done        int    `json:"done"`
+	Ignored     int    `json:"ignored"`
+}
+
+type AssetCategoriesOverview struct {
+	Categories         []AssetCategorySummary `json:"categories"`
+	TotalAll           int                    `json:"total_all"`
+	TotalUnprocessed   int                    `json:"total_unprocessed"`
+	HighPriorityCount  int                    `json:"high_priority_count"`
+	P0Count            int                    `json:"p0_count"`
+	P1Count            int                    `json:"p1_count"`
+	HighPriorityAssets []*Asset               `json:"high_priority_assets"`
+}
+
+// AssetCategorySummaries computes per-surface counts and top high-priority unprocessed targets.
+func (d *DB) AssetCategorySummaries(companyID, taskID int64) (*AssetCategoriesOverview, error) {
+	where := "WHERE 1=1"
+	var args []any
+	if companyID > 0 {
+		args = append(args, companyID)
+		where += fmt.Sprintf(" AND company_id=$%d", len(args))
+	}
+	if taskID > 0 {
+		args = append(args, taskID)
+		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
+	}
+
+	byCat := make(map[string]*AssetCategorySummary, len(OrderedTriageCategories))
+	ordered := make([]*AssetCategorySummary, 0, len(OrderedTriageCategories))
+	for _, cat := range OrderedTriageCategories {
+		s := &AssetCategorySummary{Category: cat, Tier: CategoryBaseTier(cat)}
+		byCat[cat] = s
+		ordered = append(ordered, s)
+	}
+
+	rows, err := d.Query(`
+SELECT COALESCE(NULLIF(triage_category,''), 'general_web'), COALESCE(NULLIF(triage_status,''), 'unprocessed'), COUNT(*)
+FROM assets `+where+` GROUP BY 1, 2`, args...)
+	if err != nil {
+		return nil, err
+	}
+	totalAll := 0
+	totalUnprocessed := 0
+	for rows.Next() {
+		var cat, st string
+		var cnt int
+		if err := rows.Scan(&cat, &st, &cnt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		norm := NormalizeTriageCategory(cat)
+		if norm == "" {
+			norm = TriageGeneralWeb
+		}
+		sum := byCat[norm]
+		sum.Total += cnt
+		totalAll += cnt
+		switch ValidTriageStatus(st) {
+		case "processing":
+			sum.Processing += cnt
+		case "done":
+			sum.Done += cnt
+		case "ignored":
+			sum.Ignored += cnt
+		default:
+			sum.Unprocessed += cnt
+			totalUnprocessed += cnt
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	var highCount, p0Count, p1Count int
+	if err := d.QueryRow(`
+SELECT
+    COUNT(*) FILTER (WHERE triage_score >= 70 AND triage_status IN ('unprocessed','processing')),
+    COUNT(*) FILTER (WHERE triage_score >= 85 AND triage_status IN ('unprocessed','processing')),
+    COUNT(*) FILTER (WHERE triage_score >= 70 AND triage_score < 85 AND triage_status IN ('unprocessed','processing'))
+FROM assets `+where, args...).Scan(&highCount, &p0Count, &p1Count); err != nil {
+		return nil, err
+	}
+
+	topRows, err := d.Query(assetSelectCols+" "+where+` AND triage_score >= 70 AND triage_status IN ('unprocessed','processing') ORDER BY triage_score DESC, id DESC LIMIT 10`, args...)
+	if err != nil {
+		return nil, err
+	}
+	highAssets, err := scanAssets(topRows)
+	topRows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if len(highAssets) > 0 {
+		_ = d.Assets().PopulateAssetTriage(highAssets)
+	}
+	if highAssets == nil {
+		highAssets = []*Asset{}
+	}
+
+	catsOut := make([]AssetCategorySummary, len(ordered))
+	for i, s := range ordered {
+		catsOut[i] = *s
+	}
+	return &AssetCategoriesOverview{
+		Categories:         catsOut,
+		TotalAll:           totalAll,
+		TotalUnprocessed:   totalUnprocessed,
+		HighPriorityCount:  highCount,
+		P0Count:            p0Count,
+		P1Count:            p1Count,
+		HighPriorityAssets: highAssets,
+	}, nil
+}
+
+type SurfaceAssetFilter struct {
+	Type         string
+	Category     string
+	Priority     string // high | p0 | p1 | p2 | p3 | all
+	TriageStatus string
+	Query        string
+	CompanyID    int64
+	TaskID       int64
+	Limit        int
+	Offset       int
+}
+
+// QueryAssetsBySurface lists assets filtered by attack-surface category, priority tier, triage status, and search query.
+func (d *DB) QueryAssetsBySurface(f SurfaceAssetFilter) ([]*Asset, int, error) {
+	if f.Limit <= 0 || f.Limit > 200 {
+		f.Limit = 50
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+	where := "WHERE 1=1"
+	var args []any
+
+	if typ := strings.TrimSpace(f.Type); typ != "" && typ != "all" && typ != "surface" {
+		args = append(args, typ)
+		where += fmt.Sprintf(" AND type=$%d", len(args))
+	}
+	if f.CompanyID > 0 {
+		args = append(args, f.CompanyID)
+		where += fmt.Sprintf(" AND company_id=$%d", len(args))
+	}
+	if f.TaskID > 0 {
+		args = append(args, f.TaskID)
+		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
+	}
+	if cat := NormalizeTriageCategory(f.Category); cat != "" {
+		args = append(args, cat)
+		where += fmt.Sprintf(" AND triage_category=$%d", len(args))
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Priority)) {
+	case "high":
+		where += " AND triage_score >= 70"
+	case "p0":
+		where += " AND triage_score >= 85"
+	case "p1":
+		where += " AND triage_score >= 70 AND triage_score < 85"
+	case "p2":
+		where += " AND triage_score >= 45 AND triage_score < 70"
+	case "p3":
+		where += " AND triage_score < 45"
+	}
+	if st := ValidTriageStatus(f.TriageStatus); st != "" {
+		args = append(args, st)
+		where += fmt.Sprintf(" AND triage_status=$%d", len(args))
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		args = append(args, "%"+q+"%")
+		n := len(args)
+		where += fmt.Sprintf(` AND (
+			COALESCE(url,'') ILIKE $%d OR COALESCE(domain,'') ILIKE $%d OR COALESCE(root_domain,'') ILIKE $%d OR
+			COALESCE(ip,'') ILIKE $%d OR COALESCE(page_title,'') ILIKE $%d OR COALESCE(service_name,'') ILIKE $%d OR
+			COALESCE(app_name,'') ILIKE $%d OR COALESCE(triage_reason,'') ILIKE $%d OR array_to_string(technologies, ',') ILIKE $%d
+		)`, n, n, n, n, n, n, n, n, n)
+	}
+
+	var total int
+	if err := d.QueryRow("SELECT COUNT(*) FROM assets "+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if f.Offset >= total {
+		return []*Asset{}, total, nil
+	}
+
+	args = append(args, f.Limit, f.Offset)
+	q := assetSelectCols + " " + where + fmt.Sprintf(" ORDER BY triage_score DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
+	rows, err := d.Query(q, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	assets, err := scanAssets(rows)
+	rows.Close()
+	if err != nil {
+		return nil, 0, err
+	}
+	_ = d.Assets().PopulateAssetTriage(assets)
+	if assets == nil {
+		assets = []*Asset{}
+	}
+	return assets, total, nil
 }
 
 func (d *DB) ListAssetDriftEvents(companyID int64, unackOnly bool, limit int) ([]*AssetDriftEvent, error) {

@@ -59,6 +59,8 @@ type Asset struct {
 	TriageScore       int            `json:"triage_score,omitempty"`
 	TriageReason      string         `json:"triage_reason,omitempty"`
 	TriageOverride    bool           `json:"triage_override,omitempty"`
+	TriageStatus      string         `json:"triage_status,omitempty"`
+	PriorityTier      string         `json:"priority_tier,omitempty"`
 	TaskSource        string         `json:"task_source,omitempty"`
 	TaskSourceSummary string         `json:"task_source_summary,omitempty"`
 	TaskSourceNodeID  *int64         `json:"task_source_node_id,omitempty"`
@@ -325,6 +327,9 @@ ON CONFLICT (domain) WHERE type = 'root_domain' DO UPDATE SET
     extra      = assets.extra || EXCLUDED.extra,
     last_seen  = now()
 RETURNING id`, domain, icpVal, companyID, taskIDs).Scan(&id)
+	if err == nil && id > 0 {
+		s.autoTriageIfUnset(id)
+	}
 	return id, err
 }
 
@@ -425,6 +430,9 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
     task_ids   = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     last_seen  = now()
 RETURNING id`, req.IP, csegVal, boundDomains, openPortsJSON, companyID, taskIDs).Scan(&id)
+	if err == nil && id > 0 {
+		s.autoTriageIfUnset(id)
+	}
 	return id, err
 }
 
@@ -573,6 +581,9 @@ ON CONFLICT (domain, COALESCE(record_type,'')) WHERE type = 'subdomain' DO UPDAT
     extra        = assets.extra || EXCLUDED.extra,
     last_seen    = now()
 RETURNING id`, domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, companyID, taskIDs).Scan(&id)
+	if err == nil && id > 0 {
+		s.autoTriageIfUnset(id)
+	}
 	return id, err
 }
 
@@ -684,6 +695,9 @@ ON CONFLICT (app_name) WHERE type = 'app' AND bundle_id IS NULL DO UPDATE SET
     task_ids        = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     last_seen       = now()
 RETURNING id`, req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs).Scan(&id)
+	}
+	if err == nil && id > 0 {
+		s.autoTriageIfUnset(id)
 	}
 	return id, err
 }
@@ -826,6 +840,9 @@ RETURNING id`,
 			TaskID:       req.TaskID,
 		})
 	}
+	if id > 0 {
+		s.autoTriageIfUnset(id)
+	}
 	return id, nil
 }
 
@@ -957,6 +974,9 @@ RETURNING id`,
 		})
 	}
 	s.linkHostAssets(domain, rootDomain, req.TaskID)
+	if id > 0 {
+		s.autoTriageIfUnset(id)
+	}
 	return id, nil
 }
 
@@ -1082,6 +1102,9 @@ RETURNING id`,
 	s.linkHostAssets(domain, rootDomain, req.TaskID)
 	if req.IP != "" {
 		_, _ = s.UpsertIP(UpsertIPReq{IP: req.IP, TaskID: req.TaskID})
+	}
+	if id > 0 {
+		s.autoTriageIfUnset(id)
 	}
 	return id, nil
 }

@@ -15,6 +15,7 @@ import {
   ZapIcon,
 } from "lucide-react";
 
+import { HighPriorityAssetsPanel } from "@/components/high-priority-assets-panel";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -622,6 +623,9 @@ export default function DashboardPage() {
           </tbody>
         </table>
       </Card>
+
+      {/* ── Row 4.5: High-priority attack-surface assets spotlight ── */}
+      <HighPriorityAssetsPanel companyId={company ? Number(company) : undefined} />
 
       {/* ── Row 5: Asset distribution | Traffic status codes | Interception & pending approvals ── */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">

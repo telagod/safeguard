@@ -938,6 +938,7 @@ func (s *Server) apiRoutes() *apiMux {
 	// asset system
 	s.handle(mux, "GET /api/assets", perm.Authenticated, s.listAssets)
 	s.handle(mux, "GET /api/assets/counts", perm.Authenticated, s.assetCounts)
+	s.handle(mux, "GET /api/assets/categories", perm.Authenticated, s.assetCategoriesHandler)
 	s.handle(mux, "POST /api/assets", perm.Authenticated, s.insertAssets)
 	s.handle(mux, "DELETE /api/assets", perm.Authenticated, s.deleteAssets)
 	s.handle(mux, "POST /api/assets/triage", perm.Authenticated, s.batchTriageAssetsHandler)
@@ -969,8 +970,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/findings/export/sarif", perm.Authenticated, s.findingsExportSARIF)
 	s.handle(mux, "GET /api/action-reports", perm.Authenticated, s.listActionReportsHandler)
 	s.handle(mux, "POST /api/action-reports", perm.Authenticated, s.createActionReportHandler)
+	s.handle(mux, "POST /api/action-reports/generate", perm.Authenticated, s.generateLivingBriefingHandler)
 	s.handle(mux, "GET /api/action-reports/{id}", perm.Authenticated, s.getActionReportHandler)
 	s.handle(mux, "PUT /api/action-reports/{id}", perm.Authenticated, s.updateActionReportHandler)
+	s.handle(mux, "PATCH /api/action-reports/{id}/status", perm.Authenticated, s.patchActionReportStatusHandler)
 	s.handle(mux, "DELETE /api/action-reports/{id}", perm.Authenticated, s.deleteActionReportHandler)
 	s.handle(mux, "POST /api/findings/{id}/action-report", perm.Authenticated, s.generateFindingActionReportHandler)
 	s.handle(mux, "GET /api/evolution/radar", perm.Authenticated, s.evolutionRadarHandler)

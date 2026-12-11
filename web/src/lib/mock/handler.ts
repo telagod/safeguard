@@ -3064,10 +3064,31 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   if (path === "/funnels/runs") return { runs: [], count: 0 };
   if (path === "/verifiers" && m === "GET") return { verifiers: [], count: 0 };
+  if (path === "/assets/categories" && m === "GET")
+    return {
+      categories: [
+        { category: "ai_llm", tier: "P0", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
+        { category: "admin_control", tier: "P0", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
+        { category: "data_storage", tier: "P0", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
+        { category: "identity_auth", tier: "P0", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
+        { category: "devops_ci_cloud", tier: "P1", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
+        { category: "api_graphql", tier: "P1", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
+        { category: "iot_mobile", tier: "P1", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
+        { category: "general_web", tier: "P2", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
+        { category: "edge_static", tier: "P3", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
+      ],
+      total_all: 0,
+      total_unprocessed: 0,
+      high_priority_count: 0,
+      p0_count: 0,
+      p1_count: 0,
+      high_priority_assets: [],
+    };
   if (path === "/assets/drift") return { events: [], count: 0 };
   if (path === "/schedules" && m === "GET") return { schedules: [] };
   if (seg[0] === "schedules" && seg[2] === "runs") return { runs: [] };
-  if (path === "/action-reports" && m === "GET") return { reports: [] };
+  if (path === "/action-reports" && m === "GET")
+    return { reports: [], count: 0, counts: { total: 0, unread: 0, read: 0, archived: 0 } };
   if (path === "/evolution/radar") return { capability_gaps: [], skill_gaps: [], funnel_rejections: [] };
   if (path === "/system/update/status" || path === "/system/update/check")
     return {

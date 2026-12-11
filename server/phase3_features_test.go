@@ -153,4 +153,36 @@ func TestPhase3SARIFActionReportsEvolutionDelegationAndRollback(t *testing.T) {
 	if wRetry := req(http.MethodPost, "/api/conversations/"+strconv.FormatInt(conv.ID, 10)+"/retry", `{}`); wRetry.Code != 503 {
 		t.Fatalf("expected 503 when retrying without active LLM, got %d %s", wRetry.Code, wRetry.Body.String())
 	}
+
+	// Living Action Briefing: generate v1 -> v2 revision bump, status patch, and /api/assets/categories
+	wGen1 := req(http.MethodPost, "/api/action-reports/generate", `{"task_id":`+task.ID+`,"use_llm":false}`)
+	if wGen1.Code != 201 {
+		t.Fatalf("POST /api/action-reports/generate v1 failed: %d %s", wGen1.Code, wGen1.Body.String())
+	}
+	var b1 db.ActionReport
+	_ = json.Unmarshal(wGen1.Body.Bytes(), &b1)
+	if b1.ID <= 0 || b1.Revision != 1 || b1.Status != "unread" {
+		t.Fatalf("unexpected v1 briefing: %+v", b1)
+	}
+	defer func(id int64) { _ = m.pg.DeleteActionReport(id) }(b1.ID)
+
+	wGen2 := req(http.MethodPost, "/api/action-reports/generate", `{"task_id":`+task.ID+`,"use_llm":false}`)
+	if wGen2.Code != 201 {
+		t.Fatalf("POST /api/action-reports/generate v2 failed: %d %s", wGen2.Code, wGen2.Body.String())
+	}
+	var b2 db.ActionReport
+	_ = json.Unmarshal(wGen2.Body.Bytes(), &b2)
+	if b2.ID != b1.ID || b2.Revision != 2 || len(b2.History) != 1 || b2.Status != "unread" {
+		t.Fatalf("expected v1->v2 living briefing update on same id, got: %+v", b2)
+	}
+
+	wPatch := req(http.MethodPatch, "/api/action-reports/"+strconv.FormatInt(b2.ID, 10)+"/status", `{"status":"read"}`)
+	if wPatch.Code != 200 || !strings.Contains(wPatch.Body.String(), `"status":"read"`) {
+		t.Fatalf("PATCH status failed: %d %s", wPatch.Code, wPatch.Body.String())
+	}
+
+	wCats := req(http.MethodGet, "/api/assets/categories", "")
+	if wCats.Code != 200 || !strings.Contains(wCats.Body.String(), `"admin_control"`) {
+		t.Fatalf("GET /api/assets/categories failed: %d %s", wCats.Code, wCats.Body.String())
+	}
 }

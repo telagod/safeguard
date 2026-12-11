@@ -268,6 +268,8 @@ export interface Asset {
   triage_score?: number;
   triage_reason?: string;
   triage_override?: boolean;
+  triage_status?: "unprocessed" | "processing" | "done" | "ignored";
+  priority_tier?: "P0" | "P1" | "P2" | "P3";
   task_source?: string;
   task_source_summary?: string;
   task_source_node_id?: number;
@@ -2498,7 +2500,56 @@ export interface ScheduledJobRun {
   finished_at?: string;
 }
 
+export interface AssetCategorySummary {
+  category: string;
+  tier: string;
+  total: number;
+  unprocessed: number;
+  processing: number;
+  done: number;
+  ignored: number;
+}
+
+export interface AssetCategoriesResponse {
+  categories: AssetCategorySummary[];
+  total_all: number;
+  total_unprocessed: number;
+  high_priority_count: number;
+  p0_count: number;
+  p1_count: number;
+  high_priority_assets: Asset[];
+}
+
 // ---- Action Reports, Evolution Radar & Delegation ----
+export interface VerifiedLootItem {
+  finding_id?: number;
+  source_finding_ids?: number[];
+  kind: string;
+  title: string;
+  target: string;
+  related_targets?: string[];
+  secret_plain: string;
+  capability: string;
+  quota_note?: string;
+  verify_cmd: string;
+  verify_status: string;
+  verify_proof: string;
+  liveness?: string;
+  value_tier?: string;
+  verifier_id?: string;
+  snapshot_ids?: string[];
+  valuation?: Record<string, unknown>;
+}
+
+export interface ActionReportRevision {
+  revision: number;
+  title: string;
+  change_summary: string;
+  finding_count: number;
+  loot_count: number;
+  updated_at: string;
+}
+
 export interface ActionReport {
   id: number;
   finding_id?: number;
@@ -2506,6 +2557,20 @@ export interface ActionReport {
   title: string;
   audience: "bug_bounty" | "blue_team" | "executive";
   severity: string;
+  scope_key?: string;
+  risk_level?: string;
+  asset_count?: number;
+  finding_count?: number;
+  asset_ids?: number[];
+  loot_items?: VerifiedLootItem[];
+  what_is_it?: string;
+  what_can_it_do?: string;
+  how_to_use?: string;
+  next_steps?: string;
+  generated_by?: string;
+  revision?: number;
+  change_summary?: string;
+  history?: ActionReportRevision[];
   cvss_vector: string;
   cvss_score: number;
   reproduction_md: string;

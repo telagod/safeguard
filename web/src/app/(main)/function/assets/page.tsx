@@ -8,6 +8,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
+  FlameIcon,
   GlobeIcon,
   KeyRoundIcon,
   LayoutTemplateIcon,
@@ -22,6 +23,7 @@ import { toast } from "sonner";
 
 import { AssetDriftPanel, ScheduledSweepsPanel } from "@/components/asset-drift-schedules-panel";
 import { AssetDslSearch } from "@/components/asset-dsl-search";
+import { AttackSurfaceWorkbench } from "@/components/attack-surface-rail";
 import { ScopeTextEditor } from "@/components/scope-text-editor";
 import {
   AlertDialog,
@@ -101,6 +103,7 @@ const PAGE_SIZES = [25, 50, 100, 200];
 
 const TABS: { key: string; label: string; icon: LucideIcon }[] = [
   { key: "company", label: t("Companies"), icon: BuildingIcon },
+  { key: "surface", label: t("Attack surface"), icon: FlameIcon },
   { key: "root_domain", label: t("Root domains"), icon: GlobeIcon },
   { key: "ip", label: "IP", icon: NetworkIcon },
   { key: "subdomain", label: t("Subdomains"), icon: GlobeIcon },
@@ -233,7 +236,7 @@ export default function AssetsPage() {
   // Server-side paginated page loader for the active data tab (company tab excluded).
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
   React.useEffect(() => {
-    if (tab === "company" || tab === "drift" || tab === "schedules") return;
+    if (tab === "company" || tab === "surface" || tab === "drift" || tab === "schedules") return;
     const request = ++assetsRequestRef.current;
     const dsl = query.trim();
     dispatch({ type: "list/loadStarted" });
@@ -262,7 +265,7 @@ export default function AssetsPage() {
   }, [tab, page, size, query, refreshKey, companyId]);
 
   React.useEffect(() => {
-    if (tab === "company" || tab === "drift" || tab === "schedules") return;
+    if (tab === "company" || tab === "surface" || tab === "drift" || tab === "schedules") return;
     const lastPage = Math.max(0, Math.ceil(total / size) - 1);
     if (page > lastPage) setPage(lastPage);
   }, [page, size, tab, total, setPage]);
@@ -740,6 +743,10 @@ export default function AssetsPage() {
 
         <TabsContent value="schedules" className="mt-0 flex min-h-0 flex-1 flex-col overflow-auto">
           <ScheduledSweepsPanel />
+        </TabsContent>
+
+        <TabsContent value="surface" className="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden">
+          <AttackSurfaceWorkbench companyId={companyId ?? undefined} />
         </TabsContent>
       </Tabs>
 

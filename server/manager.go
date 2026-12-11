@@ -500,6 +500,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		pg.Close()
 		return nil, fmt.Errorf("recover finding retests: %w", err)
 	}
+	if n, err := pg.EnsureAssetsTriaged(); err != nil {
+		log.Printf("[triage] backfill warning: %v", err)
+	} else if n > 0 {
+		log.Printf("[triage] backfilled %d untriaged asset(s)", n)
+	}
 	egress.SetProfile(startupNoiseProfile(pg))
 	if err := pg.EnsureLLMRecordsTable(); err != nil {
 		log.Printf("[llmrec] create table: %v", err)

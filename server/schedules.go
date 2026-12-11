@@ -78,6 +78,27 @@ func (s *Server) batchTriageAssetsHandler(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 200, map[string]any{"triaged": n})
 }
 
+func (s *Server) assetCategoriesHandler(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	q := r.URL.Query()
+	var companyID, taskID int64
+	if raw := strings.TrimSpace(q.Get("company_id")); raw != "" {
+		companyID, _ = strconv.ParseInt(raw, 10, 64)
+	}
+	if raw := strings.TrimSpace(q.Get("task_id")); raw != "" {
+		taskID, _ = strconv.ParseInt(raw, 10, 64)
+	}
+	overview, err := pg.AssetCategorySummaries(companyID, taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, overview)
+}
+
 func (s *Server) overrideAssetTriageHandler(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -89,19 +110,30 @@ func (s *Server) overrideAssetTriageHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		Category string `json:"triage_category"`
-		Score    int    `json:"triage_score"`
-		Reason   string `json:"triage_reason"`
+		Category     *string `json:"triage_category"`
+		Score        *int    `json:"triage_score"`
+		Reason       *string `json:"triage_reason"`
+		TriageStatus *string `json:"triage_status"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := pg.SetAssetTriageOverride(id, req.Category, req.Score, req.Reason); err != nil {
+	if err := pg.UpdateAssetTriage(id, req.Category, req.Score, req.Reason, req.TriageStatus); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "asset_id": id, "triage_category": strings.ToLower(strings.TrimSpace(req.Category)), "triage_score": req.Score})
+	out := map[string]any{"ok": true, "asset_id": id}
+	if req.Category != nil {
+		out["triage_category"] = db.NormalizeTriageCategory(*req.Category)
+	}
+	if req.Score != nil {
+		out["triage_score"] = *req.Score
+	}
+	if req.TriageStatus != nil {
+		out["triage_status"] = db.ValidTriageStatus(*req.TriageStatus)
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) listAssetDriftHandler(w http.ResponseWriter, r *http.Request) {
