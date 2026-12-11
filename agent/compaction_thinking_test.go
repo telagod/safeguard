@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/telagod/safeguard/db"
 )
 
 func sampleCompactionInputs() (*coldGraph, block, map[int64]*db.Node) {
@@ -166,5 +166,54 @@ func TestCompactorCompressRejectsTruncatedStopReason(t *testing.T) {
 	g, b, nodes := sampleCompactionInputs()
 	if _, err := c.compress(context.Background(), g, b, nodes); err == nil {
 		t.Fatal("expected error when compaction reply stops with max_tokens, got nil")
+	}
+}
+
+func TestCompactorCompressEscalatesEmptyReasoningMaxTokens(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		maxTokens []int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		mt := int(m["max_output_tokens"].(float64))
+		mu.Lock()
+		maxTokens = append(maxTokens, mt)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if mt <= 1500 {
+			_, _ = w.Write([]byte(`{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"reasoning","summary":[]}],"usage":{"input_tokens":10,"output_tokens":1500}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"resp_2","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Consolidated summary (#10,#11)."}]}],"usage":{"input_tokens":10,"output_tokens":20}}`))
+	}))
+	defer srv.Close()
+
+	prov, err := llm.NewProvider(llm.Config{
+		Format:          llm.FormatOpenAIResponses,
+		BaseURL:         srv.URL,
+		APIKey:          "test-key",
+		Model:           "qwen4",
+		ReasoningEffort: "high",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := NewCompactor(prov, "qwen4")
+	g, b, nodes := sampleCompactionInputs()
+	got, err := c.compress(context.Background(), g, b, nodes)
+	if err != nil {
+		t.Fatalf("compress failed on empty max_tokens escalation: %v", err)
+	}
+	if got != "Consolidated summary (#10,#11)." {
+		t.Fatalf("unexpected compressed body: %q", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(maxTokens) != 2 || maxTokens[0] != 1500 || maxTokens[1] != 8192 {
+		t.Fatalf("expected max_output_tokens [1500 8192], got %v", maxTokens)
 	}
 }

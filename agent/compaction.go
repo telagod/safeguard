@@ -26,9 +26,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/telagod/safeguard/db"
 )
 
 // Compactor performs background cold-node compaction for many explorations.
@@ -558,10 +558,18 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
 		MaxTokens: 1500,
 	}
-	msg, stop, _, err := c.prov.Complete(ctx, req)
-	if err != nil && isThinkingBetweenToolsError(err) {
-		req.Thinking = "between_tools"
-		msg, stop, _, err = c.prov.Complete(ctx, req)
+	callOnce := func(r llm.CompletionRequest) (llm.Message, string, error) {
+		msg, stop, _, err := c.prov.Complete(ctx, r)
+		if err != nil && isThinkingBetweenToolsError(err) {
+			r.Thinking = "between_tools"
+			msg, stop, _, err = c.prov.Complete(ctx, r)
+		}
+		return msg, stop, err
+	}
+	msg, stop, err := callOnce(req)
+	if err == nil && (stop == "max_tokens" || stop == "length") && strings.TrimSpace(msg.Text()) == "" {
+		req.MaxTokens = 8192
+		msg, stop, err = callOnce(req)
 	}
 	if err != nil {
 		return "", err

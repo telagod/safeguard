@@ -1,6 +1,11 @@
 package db
 
-import "github.com/telagod/safeguard/lang"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/telagod/safeguard/lang"
+)
 
 type actionReportDict struct {
 	// Single-finding POE action report
@@ -51,6 +56,12 @@ type actionReportDict struct {
 	DeltaZeroLabel     string
 	VNChangeSummaryFmt string // "v%d · %d loot item(s) (%s vs previous), %d active finding(s)"
 	V1ChangeSummaryFmt string // "v1 · Initial briefing (%d loot item(s), %d active finding(s))"
+
+	// Deterministic loot proof & status labels
+	NoProofTrafficBound string
+	LiveKeyConfirmedFmt string
+	VerifyStatusLabels  map[string]string
+	AudienceLabels      map[string]string
 }
 
 var actionReportDicts = map[string]actionReportDict{
@@ -96,6 +107,10 @@ var actionReportDicts = map[string]actionReportDict{
 		DeltaZeroLabel:          "no change",
 		VNChangeSummaryFmt:      "v%d · %d loot item(s) (%s vs previous), %d active finding(s)",
 		V1ChangeSummaryFmt:      "v1 · Initial briefing (%d loot item(s), %d active finding(s))",
+		NoProofTrafficBound:     "no proof traffic bound",
+		LiveKeyConfirmedFmt:     "",
+		VerifyStatusLabels:      map[string]string{"retest_verified": "retest_verified", "limited_usable": "limited_usable", "observed_usable": "observed_usable", "unverified": "unverified", "invalid": "invalid"},
+		AudienceLabels:          map[string]string{"bug_bounty": "bug_bounty", "blue_team": "blue_team", "executive": "executive"},
 	},
 	lang.ZhCN: {
 		FindingFallbackTitle:    "漏洞 #%d",
@@ -139,6 +154,10 @@ var actionReportDicts = map[string]actionReportDict{
 		DeltaZeroLabel:          "无增减",
 		VNChangeSummaryFmt:      "v%d · 战利品 %d 项（较上版 %s），活跃发现 %d 项",
 		V1ChangeSummaryFmt:      "v1 · 首次生成简报（战利品 %d 项，活跃发现 %d 项）",
+		NoProofTrafficBound:     "未绑定流量证据",
+		LiveKeyConfirmedFmt:     "已实测确认有效：%s",
+		VerifyStatusLabels:      map[string]string{"retest_verified": "已复测可用", "limited_usable": "配额受限", "observed_usable": "观察可用", "unverified": "待验证", "invalid": "已失效"},
+		AudienceLabels:          map[string]string{"bug_bounty": "漏洞赏金", "blue_team": "蓝队防守", "executive": "管理层摘要"},
 	},
 	lang.ZhTW: {
 		FindingFallbackTitle:    "弱點 #%d",
@@ -182,6 +201,10 @@ var actionReportDicts = map[string]actionReportDict{
 		DeltaZeroLabel:          "無增減",
 		VNChangeSummaryFmt:      "v%d · 戰利品 %d 項（較前版 %s），活躍發現 %d 項",
 		V1ChangeSummaryFmt:      "v1 · 首次產生簡報（戰利品 %d 項，活躍發現 %d 項）",
+		NoProofTrafficBound:     "未綁定流量證據",
+		LiveKeyConfirmedFmt:     "已實測確認有效：%s",
+		VerifyStatusLabels:      map[string]string{"retest_verified": "已複測可用", "limited_usable": "配額受限", "observed_usable": "觀察可用", "unverified": "待驗證", "invalid": "已失效"},
+		AudienceLabels:          map[string]string{"bug_bounty": "漏洞賞金", "blue_team": "藍隊防守", "executive": "管理層摘要"},
 	},
 	lang.JA: {
 		FindingFallbackTitle:    "検出事項 #%d",
@@ -225,6 +248,10 @@ var actionReportDicts = map[string]actionReportDict{
 		DeltaZeroLabel:          "増減なし",
 		VNChangeSummaryFmt:      "v%d · 成果物 %d 件（前回比 %s）、有効検出 %d 件",
 		V1ChangeSummaryFmt:      "v1 · 初回ブリーフィング（成果物 %d 件、有効検出 %d 件）",
+		NoProofTrafficBound:     "証跡トラフィック未紐付け",
+		LiveKeyConfirmedFmt:     "実測により有効性を確認：%s",
+		VerifyStatusLabels:      map[string]string{"retest_verified": "再検証済み有効", "limited_usable": "クォータ制限", "observed_usable": "観測済み有効", "unverified": "未検証", "invalid": "無効"},
+		AudienceLabels:          map[string]string{"bug_bounty": "バグバウンティ", "blue_team": "ブルーチーム", "executive": "経営層向け"},
 	},
 	lang.KO: {
 		FindingFallbackTitle:    "취약점 #%d",
@@ -268,6 +295,10 @@ var actionReportDicts = map[string]actionReportDict{
 		DeltaZeroLabel:          "변동 없음",
 		VNChangeSummaryFmt:      "v%d · 전리품 %d건(이전 대비 %s), 활성 취약점 %d건",
 		V1ChangeSummaryFmt:      "v1 · 최초 브리핑 생성(전리품 %d건, 활성 취약점 %d건)",
+		NoProofTrafficBound:     "바인딩된 증적 트래픽 없음",
+		LiveKeyConfirmedFmt:     "실측을 통해 유효성 확인: %s",
+		VerifyStatusLabels:      map[string]string{"retest_verified": "재검증 활성", "limited_usable": "할당량 제한", "observed_usable": "관찰됨(유효)", "unverified": "미검증", "invalid": "무효"},
+		AudienceLabels:          map[string]string{"bug_bounty": "버그 바운티", "blue_team": "블루팀", "executive": "경영진 요약"},
 	},
 	lang.TR: {
 		FindingFallbackTitle:    "Bulgu #%d",
@@ -311,6 +342,10 @@ var actionReportDicts = map[string]actionReportDict{
 		DeltaZeroLabel:          "değişiklik yok",
 		VNChangeSummaryFmt:      "v%d · %d ganimet öğesi (öncekine göre %s), %d etkin bulgu",
 		V1ChangeSummaryFmt:      "v1 · İlk özet (%d ganimet öğesi, %d etkin bulgu)",
+		NoProofTrafficBound:     "bağlı kanıt trafiği yok",
+		LiveKeyConfirmedFmt:     "Canlı olarak doğrulandı: %s",
+		VerifyStatusLabels:      map[string]string{"retest_verified": "yeniden doğrulandı", "limited_usable": "kota sınırlı", "observed_usable": "gözlemlenen kullanılabilir", "unverified": "doğrulanmadı", "invalid": "geçersiz"},
+		AudienceLabels:          map[string]string{"bug_bounty": "Bug Bounty", "blue_team": "Mavi Takım", "executive": "Yönetici Özeti"},
 	},
 	lang.FR: {
 		FindingFallbackTitle:    "Constat #%d",
@@ -354,6 +389,10 @@ var actionReportDicts = map[string]actionReportDict{
 		DeltaZeroLabel:          "aucun changement",
 		VNChangeSummaryFmt:      "v%d · %d élément(s) de butin (%s vs précédent), %d constat(s) actif(s)",
 		V1ChangeSummaryFmt:      "v1 · Synthèse initiale (%d élément(s) de butin, %d constat(s) actif(s))",
+		NoProofTrafficBound:     "aucun trafic de preuve lié",
+		LiveKeyConfirmedFmt:     "Confirmé actif en direct : %s",
+		VerifyStatusLabels:      map[string]string{"retest_verified": "revérifié actif", "limited_usable": "quota limité", "observed_usable": "observé utilisable", "unverified": "non vérifié", "invalid": "invalide"},
+		AudienceLabels:          map[string]string{"bug_bounty": "Bug Bounty", "blue_team": "Blue Team", "executive": "Direction"},
 	},
 	lang.PtBR: {
 		FindingFallbackTitle:    "Achado #%d",
@@ -397,6 +436,10 @@ var actionReportDicts = map[string]actionReportDict{
 		DeltaZeroLabel:          "sem alterações",
 		VNChangeSummaryFmt:      "v%d · %d espólio(s) (%s vs anterior), %d achado(s) ativo(s)",
 		V1ChangeSummaryFmt:      "v1 · Resumo inicial (%d espólio(s), %d achado(s) ativo(s))",
+		NoProofTrafficBound:     "nenhum tráfego de prova vinculado",
+		LiveKeyConfirmedFmt:     "Confirmado ativo ao vivo: %s",
+		VerifyStatusLabels:      map[string]string{"retest_verified": "reverificado ativo", "limited_usable": "cota limitada", "observed_usable": "observado utilizável", "unverified": "não verificado", "invalid": "inválido"},
+		AudienceLabels:          map[string]string{"bug_bounty": "Bug Bounty", "blue_team": "Blue Team", "executive": "Executivo"},
 	},
 	lang.VI: {
 		FindingFallbackTitle:    "Phát hiện #%d",
@@ -440,6 +483,10 @@ var actionReportDicts = map[string]actionReportDict{
 		DeltaZeroLabel:          "không đổi",
 		VNChangeSummaryFmt:      "v%d · %d chiến lợi phẩm (%s so với trước), %d phát hiện hoạt động",
 		V1ChangeSummaryFmt:      "v1 · Bản tin đầu tiên (%d chiến lợi phẩm, %d phát hiện hoạt động)",
+		NoProofTrafficBound:     "chưa gắn lưu lượng bằng chứng",
+		LiveKeyConfirmedFmt:     "Đã xác nhận hoạt động trực tiếp: %s",
+		VerifyStatusLabels:      map[string]string{"retest_verified": "đã kiểm thử lại khả dụng", "limited_usable": "giới hạn hạn mức", "observed_usable": "quan sát khả dụng", "unverified": "chưa xác minh", "invalid": "không hợp lệ"},
+		AudienceLabels:          map[string]string{"bug_bounty": "Bug Bounty", "blue_team": "Blue Team", "executive": "Ban điều hành"},
 	},
 }
 
@@ -449,4 +496,30 @@ func actionReportDictFor(code string) actionReportDict {
 		return d
 	}
 	return actionReportDicts[lang.EN]
+}
+
+func (d actionReportDict) verifyStatusLabel(st string) string {
+	key := strings.ToLower(strings.TrimSpace(st))
+	if lbl, ok := d.VerifyStatusLabels[key]; ok && lbl != "" {
+		return lbl
+	}
+	if key == "" {
+		return d.VerifyStatusLabels["unverified"]
+	}
+	return st
+}
+
+func (d actionReportDict) audienceLabel(aud string) string {
+	key := strings.ToLower(strings.TrimSpace(aud))
+	if lbl, ok := d.AudienceLabels[key]; ok && lbl != "" {
+		return lbl
+	}
+	return aud
+}
+
+// FormatFindingActionReportDocLang renders the top-level Markdown document for a single-finding POE Action Report in langCode.
+func FormatFindingActionReportDocLang(title, audience, severity string, cvssScore float64, cvssVec, funnelVerdict, reproMD, impactMD, remediationMD, langCode string) string {
+	d := actionReportDictFor(langCode)
+	return fmt.Sprintf(d.FindingDocFmt,
+		title, d.audienceLabel(audience), strings.ToUpper(strings.TrimSpace(severity)), cvssScore, cvssVec, funnelVerdict, reproMD, impactMD, remediationMD)
 }

@@ -15,6 +15,27 @@ import { api } from "@/lib/api";
 import { OUTPUT_LANGUAGE_OPTIONS, type ReportLanguageSetting } from "@/lib/output-languages";
 import type { ActionReport, Finding } from "@/lib/types";
 
+const VERDICT_LABELS = new Map<string, () => string>([
+  ["confirmed", () => t("Confirmed")],
+  ["rejected", () => t("Rejected")],
+  ["inconclusive", () => t("Inconclusive")],
+]);
+
+const AUDIENCE_LABELS = new Map<string, () => string>([
+  ["blue_team", () => t("Blue Team")],
+  ["executive", () => t("Executive")],
+]);
+
+function verdictLabel(verdict?: string): string {
+  const fn = VERDICT_LABELS.get((verdict ?? "").toLowerCase());
+  return fn ? fn() : t("Unverified");
+}
+
+function audienceLabel(aud?: string): string {
+  const fn = AUDIENCE_LABELS.get((aud ?? "").toLowerCase());
+  return fn ? fn() : t("Bug Bounty");
+}
+
 export function FunnelActionReportPanel({
   finding,
   onUpdated,
@@ -49,7 +70,7 @@ export function FunnelActionReportPanel({
       if (res.finding) onUpdated(res.finding);
       toast.success(
         t("V2 verification finished: {verdict}", {
-          verdict: res.run?.verdict ?? res.finding?.funnel_verdict ?? "done",
+          verdict: verdictLabel(res.run?.verdict ?? res.finding?.funnel_verdict),
         }),
       );
     } catch (e) {
@@ -63,8 +84,11 @@ export function FunnelActionReportPanel({
     if (!fid) return;
     setGenerating(true);
     try {
-      await api.generateActionReport(fid, audience, reportLang);
+      const created = await api.generateActionReport(fid, audience, reportLang);
       toast.success(t("Action report generated"));
+      if (created.synthesis_note) {
+        toast.warning(created.synthesis_note);
+      }
       loadReports();
     } catch (e) {
       toast.error((e as Error).message);
@@ -121,7 +145,7 @@ export function FunnelActionReportPanel({
             {t("Stage")}: {finding.funnel_stage ?? 0}
           </Badge>
           <Badge variant={finding.funnel_verdict === "confirmed" ? "secondary" : "outline"}>
-            {finding.funnel_verdict ?? "unverified"}
+            {verdictLabel(finding.funnel_verdict)}
           </Badge>
           {finding.value_tier && <Badge variant="secondary">{finding.value_tier}</Badge>}
           {finding.verifier_key && <Badge variant="outline">{finding.verifier_key}</Badge>}
@@ -179,7 +203,7 @@ export function FunnelActionReportPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="font-medium text-sm">{rep.title}</span>
-                    <Badge variant="outline">{rep.audience}</Badge>
+                    <Badge variant="outline">{audienceLabel(rep.audience)}</Badge>
                     <Badge variant="secondary">CVSS {rep.cvss_score.toFixed(1)}</Badge>
                   </div>
                   <div className="flex items-center gap-1">

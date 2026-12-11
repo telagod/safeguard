@@ -4,13 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/lang"
 )
@@ -93,6 +97,7 @@ func (s *Server) generateFindingActionReportHandler(w http.ResponseWriter, r *ht
 	var req struct {
 		Audience string `json:"audience"`
 		Language string `json:"language"`
+		UseLLM   *bool  `json:"use_llm"`
 	}
 	_ = decode(w, r, &req)
 	if raw := strings.TrimSpace(req.Language); raw != "" && !strings.EqualFold(raw, lang.Follow) {
@@ -102,6 +107,10 @@ func (s *Server) generateFindingActionReportHandler(w http.ResponseWriter, r *ht
 		}
 	}
 	repLang := lang.ResolveOverride(req.Language, s.m.EffectiveReportLanguage())
+	useLLM := true
+	if req.UseLLM != nil {
+		useLLM = *req.UseLLM
+	}
 
 	f, err := pg.GetFinding(fid)
 	if err != nil {
@@ -125,10 +134,26 @@ func (s *Server) generateFindingActionReportHandler(w http.ResponseWriter, r *ht
 	}
 
 	built := db.BuildActionReportFromFindingLang(f, bindings, latestRun, req.Audience, repLang)
+	var synthNote string
+	if useLLM && repLang != lang.EN {
+		if prov, cfg, ok := s.globalProvider(); ok && prov != nil {
+			genCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 120*time.Second)
+			defer cancel()
+			if synth, serr := s.synthesizeFindingActionReportWithLLM(genCtx, prov, cfg, f, bindings, latestRun, built, repLang); serr != nil {
+				log.Printf("[action-report] LLM localization failed (finding=%d lang=%s): %v", fid, repLang, serr)
+				synthNote = "LLM localization fallback (deterministic template): " + truncateBriefingStr(serr.Error(), 180)
+			} else if synth != nil {
+				built = synth
+			}
+		}
+	}
 	created, err := pg.CreateActionReport(built)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if synthNote != "" {
+		created.SynthesisNote = synthNote
 	}
 	writeJSON(w, 201, created)
 }
@@ -159,7 +184,9 @@ func (s *Server) generateLivingBriefingHandler(w http.ResponseWriter, r *http.Re
 	if req.UseLLM != nil {
 		useLLM = *req.UseLLM
 	}
-	rep, err := s.buildAndSaveLivingBriefing(r.Context(), pg, req.TaskID, req.CompanyID, req.FindingIDs, req.Title, req.Audience, repLang, useLLM)
+	genCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 120*time.Second)
+	defer cancel()
+	rep, err := s.buildAndSaveLivingBriefing(genCtx, pg, req.TaskID, req.CompanyID, req.FindingIDs, req.Title, req.Audience, repLang, useLLM)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -265,16 +292,187 @@ func livingBriefingSystemPrompt(langCode string) string {
 	label := lang.PromptName(langCode)
 	return `You are the "Safeguard Practical Loot & Plain-Language Briefing Officer". The user has just completed or retested a security assessment round, and you must report [Usable Loot + Plain-Language Conclusions] directly.
 Strict rules:
-1. Lead with usable loot! Put all retest-verified or high-confidence live/usable loot items into the loot_items array, sorted from highest to lowest exploitability value; do not pad loot_items with revoked/exhausted keys, invalid candidates, or pure negative conclusions.
+1. Lead with usable loot! Put all retest-verified or high-confidence live/usable loot items into the loot_items array, sorted from highest to lowest exploitability value; do not pad loot_items with revoked/exhausted keys, dead candidates, invalid candidates, or pure negative conclusions.
 2. Preserve EVERY character of plaintext credentials, API keys, tokens, username/password pairs, connection strings, injection parameters, and target URLs from the input evidence — NEVER mask, redact, or truncate them!
 3. Be direct, practical, and non-repetitive (focus on outcomes rather than tool-by-tool process):
    - what_is_it: summarize asset coverage and live/limited loot counts
    - what_can_it_do: explain direct security/business impact and quota exposure
    - how_to_use: give actionable verification/retest commands or usage guidance
    - next_steps: give a prioritized actionable checklist
-4. Write all natural-language text values (title, loot_items[].title, loot_items[].capability, loot_items[].verify_proof, what_is_it, what_can_it_do, how_to_use, next_steps) strictly in ` + label + `. Keep JSON keys, enum values (risk_level, kind, verify_status), URLs, secret_plain, and verify_cmd verbatim.
-5. Return ONLY a single valid JSON object (no markdown fences or extra prose outside the JSON):
+4. Write ALL natural-language text values (title, loot_items[].title, loot_items[].capability, loot_items[].quota_note, loot_items[].verify_proof, what_is_it, what_can_it_do, how_to_use, next_steps) strictly in ` + label + `. Even when the input findings, default_title, or det_loot are written in English or another language, you MUST translate and rewrite every natural-language description, capability explanation, and proof summary into ` + label + ` — never copy untranslated English prose when the target language is not English. Keep JSON keys, enum values (risk_level, kind, verify_status), target URLs, secret_plain, and verify_cmd verbatim.
+5. Return ONLY a single valid JSON object (no markdown fences, no thinking tags, and no extra prose outside the JSON):
 {"title":"...","risk_level":"critical|high|medium|low","loot_items":[{"finding_id":123,"kind":"api_key|credential|token|endpoint|database|admin_access","title":"short loot title","target":"endpoint or target","secret_plain":"full plaintext secret","capability":"what access or capability this grants","verify_cmd":"full verification command","verify_status":"retest_verified|limited_usable|observed_usable|unverified","verify_proof":"observed verification proof"}],"what_is_it":"...","what_can_it_do":"...","how_to_use":"...","next_steps":"..."}`
+}
+
+func findingActionReportSystemPrompt(langCode string) string {
+	label := lang.PromptName(langCode)
+	return `You are a senior security report localizer and editor for Safeguard. Translate and adapt the structured single-finding POE action report fields into ` + label + `.
+Strict rules:
+1. Write title, summary, impact, and remediation strictly in ` + label + `, even when the input finding fields are in English or another language.
+2. Tailor focus and tone to the specified audience (bug_bounty, blue_team, or executive).
+3. Keep ALL technical artifacts strictly verbatim: plaintext credentials/API keys/tokens, target URLs, HTTP endpoints/parameters, curl/PoC verification commands, CVE/CWE IDs, CVSS vector/score, and traffic snapshot IDs. Never mask or truncate secrets.
+4. Return ONLY a single valid JSON object (no markdown fences, no thinking tags, and no extra prose outside the JSON):
+{"title":"...","summary":"...","impact":"...","remediation":"..."}`
+}
+
+var thinkBlockRe = regexp.MustCompile(`(?is)<think>.*?</think>`)
+
+func truncateBriefingStr(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "…"
+}
+
+func stripMarkdownFence(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+		rest := s[nl+1:]
+		if end := strings.LastIndex(rest, "```"); end >= 0 {
+			return strings.TrimSpace(rest[:end])
+		}
+		return strings.TrimSpace(rest)
+	}
+	return s
+}
+
+func extractJSONObject(raw string) (string, bool) {
+	cleaned := thinkBlockRe.ReplaceAllString(raw, "")
+	if idx := strings.LastIndex(strings.ToLower(cleaned), "</think>"); idx >= 0 {
+		cleaned = cleaned[idx+len("</think>"):]
+	}
+	cleaned = stripMarkdownFence(cleaned)
+
+	if json.Valid([]byte(cleaned)) && strings.HasPrefix(cleaned, "{") {
+		return cleaned, true
+	}
+	best := ""
+	for i := 0; i < len(cleaned); i++ {
+		if cleaned[i] != '{' {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(cleaned[i:]))
+		var obj map[string]any
+		if err := dec.Decode(&obj); err != nil {
+			continue
+		}
+		end := int(dec.InputOffset())
+		if end > 0 && i+end <= len(cleaned) {
+			cand := strings.TrimSpace(cleaned[i : i+end])
+			if json.Valid([]byte(cand)) && len(cand) > len(best) {
+				best = cand
+			}
+		}
+	}
+	if best != "" {
+		return best, true
+	}
+	return "", false
+}
+
+func isMaxTokensParamErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "max_tokens") || strings.Contains(msg, "max_output_tokens") || strings.Contains(msg, "max_completion_tokens")
+}
+
+func isThinkingParamErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "thinking") || strings.Contains(msg, "reasoning")
+}
+
+func isThinkingBetweenToolsErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "between_tools") && strings.Contains(msg, "thinking")
+}
+
+func completeBriefingLLM(ctx context.Context, prov llm.Provider, cfg agent.Config, system, user string) (string, error) {
+	if prov == nil {
+		return "", fmt.Errorf("llm provider unavailable")
+	}
+	maxTok := 16384
+	if cfg.MaxTokens > 0 {
+		maxTok = min(cfg.MaxTokens, 32768)
+	}
+	thinking := "disabled"
+	if cfg.Format == llm.FormatAnthropic || cfg.Format == agent.FormatBedrockGateway {
+		thinking = ""
+	}
+	// Stream defaults true on zero-valued Config only if explicitly configured; respect cfg.Stream
+	// and handle both Complete and Stream cleanly. Never force Temperature because OpenAI Responses /
+	// reasoning endpoints reject temperature alongside reasoning settings.
+	runOnce := func(tok int, th string) (string, string, error) {
+		req := llm.CompletionRequest{
+			System:    []string{system},
+			Messages:  []llm.Message{llm.UserText(user)},
+			MaxTokens: tok,
+			Thinking:  th,
+		}
+		if cfg.Format != "" && !cfg.Stream {
+			msg, stop, _, err := prov.Complete(ctx, req)
+			return msg.Text(), stop, err
+		}
+		acc := llm.NewAccumulator()
+		for ev, err := range prov.Stream(ctx, req) {
+			if err != nil {
+				return "", "", err
+			}
+			acc.Add(ev)
+		}
+		return acc.Message().Text(), acc.StopReason, nil
+	}
+
+	text, stop, err := runOnce(maxTok, thinking)
+	if err != nil && isThinkingBetweenToolsErr(err) {
+		thinking = "between_tools"
+		text, stop, err = runOnce(maxTok, thinking)
+	} else if err != nil && thinking == "disabled" && isThinkingParamErr(err) {
+		thinking = ""
+		text, stop, err = runOnce(maxTok, thinking)
+	}
+	if err != nil && isMaxTokensParamErr(err) {
+		for _, fallbackTok := range []int{8192, 4096} {
+			if maxTok > fallbackTok {
+				maxTok = fallbackTok
+				text, stop, err = runOnce(maxTok, thinking)
+				if err == nil || !isMaxTokensParamErr(err) {
+					break
+				}
+			}
+		}
+	}
+	if err == nil && (stop == "max_tokens" || stop == "length") {
+		escalated := 64000
+		if cfg.MaxTokens > 0 && cfg.MaxTokens < escalated {
+			escalated = cfg.MaxTokens
+		}
+		if escalated > maxTok {
+			text, stop, err = runOnce(escalated, thinking)
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("empty text response from model (stop=%s)", stop)
+	}
+	return text, nil
 }
 
 func (s *Server) buildAndSaveLivingBriefing(ctx context.Context, pg *db.DB, taskID, companyID int64, findingIDs []int64, customTitle, audience, langCode string, useLLM bool) (*db.ActionReport, error) {
@@ -284,33 +482,43 @@ func (s *Server) buildAndSaveLivingBriefing(ctx context.Context, pg *db.DB, task
 		return nil, err
 	}
 	rep := db.BuildDeterministicLivingBriefingLang(in, audience, repLang)
-	if useLLM {
-		if prov, _, ok := s.globalProvider(); ok && prov != nil && len(in.Findings) > 0 {
-			if synthesized := s.synthesizeBriefingWithLLM(ctx, prov, in, rep, repLang); synthesized != nil {
+	var synthNote string
+	if useLLM && len(in.Findings) > 0 {
+		if prov, cfg, ok := s.globalProvider(); ok && prov != nil {
+			synthesized, serr := s.synthesizeBriefingWithLLM(ctx, prov, cfg, in, rep, repLang)
+			if serr != nil {
+				log.Printf("[briefing] LLM synthesis failed (scope=%s lang=%s): %v", in.ScopeKey, repLang, serr)
+				synthNote = "LLM synthesis fallback (deterministic summary): " + truncateBriefingStr(serr.Error(), 180)
+			} else if synthesized != nil {
 				rep = synthesized
 			}
 		}
 	}
-	return pg.UpsertLivingActionReportLang(rep, repLang)
+	saved, err := pg.UpsertLivingActionReportLang(rep, repLang)
+	if err != nil {
+		return nil, err
+	}
+	if synthNote != "" {
+		saved.SynthesisNote = synthNote
+	}
+	return saved, nil
 }
 
-func (s *Server) synthesizeBriefingWithLLM(ctx context.Context, realProv llm.Provider, in *db.BriefingInputs, det *db.ActionReport, langCode string) *db.ActionReport {
-	if realProv == nil {
-		return nil
-	}
-	payload := map[string]any{
-		"default_title":   in.DefaultTitle,
-		"task_goal":       in.TaskGoal,
-		"audience":        det.Audience,
-		"output_language": langCode,
-		"risk_level":      det.RiskLevel,
-		"asset_count":     len(in.Assets),
-		"finding_count":   len(in.Findings),
-		"det_loot":        det.LootItems,
+func buildBriefingLLMPayload(in *db.BriefingInputs, det *db.ActionReport, langCode string, maxLoot, maxFindings, maxTextRunes int) []byte {
+	compactLoot := make([]db.VerifiedLootItem, 0, min(len(det.LootItems), maxLoot))
+	for i, it := range det.LootItems {
+		if i >= maxLoot {
+			break
+		}
+		cp := it
+		cp.Capability = truncateBriefingStr(it.Capability, maxTextRunes)
+		cp.VerifyProof = truncateBriefingStr(it.VerifyProof, maxTextRunes)
+		cp.QuotaNote = truncateBriefingStr(it.QuotaNote, 180)
+		compactLoot = append(compactLoot, cp)
 	}
 	var findingBriefs []map[string]any
 	for i, f := range in.Findings {
-		if i >= 20 {
+		if i >= maxFindings {
 			break
 		}
 		findingBriefs = append(findingBriefs, map[string]any{
@@ -321,36 +529,157 @@ func (s *Server) synthesizeBriefingWithLLM(ctx context.Context, realProv llm.Pro
 			"status":         f.Status,
 			"funnel_verdict": f.FunnelVerdict,
 			"value_tier":     f.ValueTier,
-			"summary":        f.Summary,
-			"evidence":       f.Evidence,
+			"summary":        truncateBriefingStr(f.Summary, maxTextRunes),
+			"evidence":       truncateBriefingStr(f.Evidence, maxTextRunes),
 		})
 	}
-	payload["findings"] = findingBriefs
-	reqBytes, _ := json.Marshal(payload)
-
-	llmCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	raw, err := streamCollectText(llmCtx, realProv, livingBriefingSystemPrompt(langCode), string(reqBytes), 4096)
-	if err != nil || strings.TrimSpace(raw) == "" {
-		return nil
+	payload := map[string]any{
+		"default_title":       in.DefaultTitle,
+		"task_goal":           truncateBriefingStr(in.TaskGoal, 600),
+		"audience":            det.Audience,
+		"output_language":     langCode,
+		"risk_level":          det.RiskLevel,
+		"asset_count":         len(in.Assets),
+		"finding_count":       len(in.Findings),
+		"total_loot_count":    len(det.LootItems),
+		"total_finding_count": len(in.Findings),
+		"det_loot":            compactLoot,
+		"findings":            findingBriefs,
 	}
-	raw = strings.TrimSpace(raw)
-	if i := strings.Index(raw, "{"); i >= 0 {
-		if j := strings.LastIndex(raw, "}"); j > i {
-			raw = raw[i : j+1]
+	b, _ := json.Marshal(payload)
+	return b
+}
+
+func restoreBriefingLootFromDeterministic(items []db.VerifiedLootItem, detLoot []db.VerifiedLootItem) {
+	detByFID := map[int64]db.VerifiedLootItem{}
+	detBySecret := map[string]db.VerifiedLootItem{}
+	detByTarget := map[string]db.VerifiedLootItem{}
+	for _, dl := range detLoot {
+		if dl.FindingID != nil {
+			detByFID[*dl.FindingID] = dl
+		}
+		if sec := strings.TrimSpace(dl.SecretPlain); sec != "" {
+			if _, exists := detBySecret[sec]; !exists {
+				detBySecret[sec] = dl
+			}
+		}
+		if tgt := strings.TrimSpace(dl.Target); tgt != "" {
+			if _, exists := detByTarget[tgt]; !exists {
+				detByTarget[tgt] = dl
+			}
 		}
 	}
-	var parsed struct {
-		Title       string                `json:"title"`
-		RiskLevel   string                `json:"risk_level"`
-		LootItems   []db.VerifiedLootItem `json:"loot_items"`
-		WhatIsIt    string                `json:"what_is_it"`
-		WhatCanItDo string                `json:"what_can_it_do"`
-		HowToUse    string                `json:"how_to_use"`
-		NextSteps   string                `json:"next_steps"`
+	for i := range items {
+		it := &items[i]
+		var (
+			dl    db.VerifiedLootItem
+			found bool
+		)
+		if it.FindingID != nil {
+			dl, found = detByFID[*it.FindingID]
+		}
+		if !found {
+			if sec := strings.TrimSpace(it.SecretPlain); sec != "" && !strings.Contains(sec, "****") {
+				dl, found = detBySecret[sec]
+			}
+		}
+		if !found {
+			if tgt := strings.TrimSpace(it.Target); tgt != "" {
+				dl, found = detByTarget[tgt]
+			}
+		}
+		if !found {
+			continue
+		}
+		if it.FindingID == nil && dl.FindingID != nil {
+			fid := *dl.FindingID
+			it.FindingID = &fid
+		}
+		if len(it.SourceFindingIDs) == 0 && len(dl.SourceFindingIDs) > 0 {
+			it.SourceFindingIDs = append([]int64(nil), dl.SourceFindingIDs...)
+		}
+		if (strings.TrimSpace(it.SecretPlain) == "" || strings.Contains(it.SecretPlain, "****")) && dl.SecretPlain != "" {
+			it.SecretPlain = dl.SecretPlain
+		}
+		if (strings.TrimSpace(it.VerifyCmd) == "" || strings.Contains(it.VerifyCmd, "****")) && dl.VerifyCmd != "" {
+			it.VerifyCmd = dl.VerifyCmd
+		}
+		if strings.TrimSpace(it.Target) == "" && dl.Target != "" {
+			it.Target = dl.Target
+		}
+		if it.Liveness == "" {
+			it.Liveness = dl.Liveness
+		}
+		if it.ValueTier == "" {
+			it.ValueTier = dl.ValueTier
+		}
+		if it.VerifierID == "" {
+			it.VerifierID = dl.VerifierID
+		}
+		if len(it.SnapshotIDs) == 0 {
+			it.SnapshotIDs = dl.SnapshotIDs
+		}
+		if len(it.Valuation) == 0 {
+			it.Valuation = dl.Valuation
+		}
 	}
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		return nil
+}
+
+func (s *Server) synthesizeBriefingWithLLM(ctx context.Context, realProv llm.Provider, cfg agent.Config, in *db.BriefingInputs, det *db.ActionReport, langCode string) (*db.ActionReport, error) {
+	if realProv == nil {
+		return nil, fmt.Errorf("llm provider unavailable")
+	}
+	sysPrompt := livingBriefingSystemPrompt(langCode)
+	attempts := []struct {
+		maxLoot     int
+		maxFindings int
+		maxRunes    int
+	}{
+		{20, 15, 450},
+		{8, 8, 260},
+	}
+
+	var parsed struct {
+		Title       string                 `json:"title"`
+		RiskLevel   string                 `json:"risk_level"`
+		LootItems   *[]db.VerifiedLootItem `json:"loot_items"`
+		WhatIsIt    string                 `json:"what_is_it"`
+		WhatCanItDo string                 `json:"what_can_it_do"`
+		HowToUse    string                 `json:"how_to_use"`
+		NextSteps   string                 `json:"next_steps"`
+	}
+	var lastErr error
+	succeeded := false
+	for _, att := range attempts {
+		reqBytes := buildBriefingLLMPayload(in, det, langCode, att.maxLoot, att.maxFindings, att.maxRunes)
+		raw, err := completeBriefingLLM(ctx, realProv, cfg, sysPrompt, string(reqBytes))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		jsonStr, ok := extractJSONObject(raw)
+		if !ok {
+			lastErr = fmt.Errorf("model reply did not contain a valid JSON object")
+			continue
+		}
+		parsed = struct {
+			Title       string                 `json:"title"`
+			RiskLevel   string                 `json:"risk_level"`
+			LootItems   *[]db.VerifiedLootItem `json:"loot_items"`
+			WhatIsIt    string                 `json:"what_is_it"`
+			WhatCanItDo string                 `json:"what_can_it_do"`
+			HowToUse    string                 `json:"how_to_use"`
+			NextSteps   string                 `json:"next_steps"`
+		}{}
+		if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil {
+			lastErr = fmt.Errorf("unmarshal briefing JSON: %w", err)
+			continue
+		}
+		succeeded = true
+		break
+	}
+	if !succeeded {
+		return nil, lastErr
 	}
 
 	out := *det
@@ -362,39 +691,10 @@ func (s *Server) synthesizeBriefingWithLLM(ctx context.Context, realProv llm.Pro
 		out.RiskLevel = rk
 		out.Severity = rk
 	}
-	if len(parsed.LootItems) > 0 {
-		detByFID := map[int64]db.VerifiedLootItem{}
-		for _, dl := range det.LootItems {
-			if dl.FindingID != nil {
-				detByFID[*dl.FindingID] = dl
-			}
-		}
-		for i := range parsed.LootItems {
-			it := &parsed.LootItems[i]
-			if it.FindingID != nil {
-				if dl, ok := detByFID[*it.FindingID]; ok {
-					if (strings.TrimSpace(it.SecretPlain) == "" || strings.Contains(it.SecretPlain, "****")) && dl.SecretPlain != "" {
-						it.SecretPlain = dl.SecretPlain
-					}
-					if (strings.TrimSpace(it.VerifyCmd) == "" || strings.Contains(it.VerifyCmd, "****")) && dl.VerifyCmd != "" {
-						it.VerifyCmd = dl.VerifyCmd
-					}
-					if it.Liveness == "" {
-						it.Liveness = dl.Liveness
-					}
-					if it.ValueTier == "" {
-						it.ValueTier = dl.ValueTier
-					}
-					if it.VerifierID == "" {
-						it.VerifierID = dl.VerifierID
-					}
-					if len(it.SnapshotIDs) == 0 {
-						it.SnapshotIDs = dl.SnapshotIDs
-					}
-				}
-			}
-		}
-		out.LootItems = parsed.LootItems
+	if parsed.LootItems != nil {
+		items := *parsed.LootItems
+		restoreBriefingLootFromDeterministic(items, det.LootItems)
+		out.LootItems = items
 	}
 	if strings.TrimSpace(parsed.WhatIsIt) != "" {
 		out.WhatIsIt = strings.TrimSpace(parsed.WhatIsIt)
@@ -409,7 +709,94 @@ func (s *Server) synthesizeBriefingWithLLM(ctx context.Context, realProv llm.Pro
 		out.NextSteps = strings.TrimSpace(parsed.NextSteps)
 	}
 	out.BodyMD = db.RenderLivingBriefingMarkdownLang(&out, langCode)
-	return &out
+	return &out, nil
+}
+
+func (s *Server) synthesizeFindingActionReportWithLLM(
+	ctx context.Context,
+	realProv llm.Provider,
+	cfg agent.Config,
+	f *db.DBFinding,
+	bindings []db.FindingTrafficBinding,
+	latestRun *db.VerificationRun,
+	det *db.ActionReport,
+	langCode string,
+) (*db.ActionReport, error) {
+	if realProv == nil || f == nil || det == nil {
+		return nil, fmt.Errorf("invalid synthesis inputs")
+	}
+	payload := map[string]any{
+		"output_language": langCode,
+		"audience":        det.Audience,
+		"finding": map[string]any{
+			"id":                f.ID,
+			"vuln_class":        f.VulnClass,
+			"title":             det.Title,
+			"severity":          det.Severity,
+			"cvss_score":        det.CVSSScore,
+			"cvss_vector":       det.CVSSVector,
+			"funnel_verdict":    f.FunnelVerdict,
+			"verification_note": f.VerificationNote,
+			"summary":           truncateBriefingStr(f.Summary, 1500),
+			"evidence":          truncateBriefingStr(f.Evidence, 1500),
+		},
+		"draft": map[string]any{
+			"impact":      det.ImpactMD,
+			"remediation": det.RemediationMD,
+		},
+	}
+	reqBytes, _ := json.Marshal(payload)
+	raw, err := completeBriefingLLM(ctx, realProv, cfg, findingActionReportSystemPrompt(langCode), string(reqBytes))
+	if err != nil {
+		return nil, err
+	}
+	jsonStr, ok := extractJSONObject(raw)
+	if !ok {
+		return nil, fmt.Errorf("model reply did not contain a valid JSON object")
+	}
+	var parsed struct {
+		Title       string `json:"title"`
+		Summary     string `json:"summary"`
+		Impact      string `json:"impact"`
+		Remediation string `json:"remediation"`
+	}
+	if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil {
+		return nil, fmt.Errorf("unmarshal finding report JSON: %w", err)
+	}
+
+	out := *det
+	out.GeneratedBy = "finding-llm"
+	if strings.TrimSpace(parsed.Title) != "" {
+		out.Title = strings.TrimSpace(parsed.Title)
+	}
+	summary := f.Summary
+	if strings.TrimSpace(parsed.Summary) != "" {
+		summary = strings.TrimSpace(parsed.Summary)
+		out.WhatIsIt = summary
+	}
+	reproMD, _ := db.BuildFindingReproMarkdownLang(summary, f.Evidence, bindings, latestRun, langCode)
+	out.ReproductionMD = reproMD
+	out.HowToUse = reproMD
+	if strings.TrimSpace(parsed.Impact) != "" {
+		out.ImpactMD = strings.TrimSpace(parsed.Impact)
+		out.WhatCanItDo = out.ImpactMD
+	}
+	if strings.TrimSpace(parsed.Remediation) != "" {
+		out.RemediationMD = strings.TrimSpace(parsed.Remediation)
+		out.NextSteps = out.RemediationMD
+	}
+	if len(det.LootItems) > 0 {
+		out.LootItems = append([]db.VerifiedLootItem(nil), det.LootItems...)
+		out.LootItems[0].Title = out.Title
+		if out.WhatIsIt != "" {
+			out.LootItems[0].Capability = out.WhatIsIt
+		}
+	}
+	out.BodyMD = db.FormatFindingActionReportDocLang(
+		out.Title, out.Audience, out.Severity, out.CVSSScore, out.CVSSVector,
+		f.FunnelVerdict, out.ReproductionMD, out.ImpactMD, out.RemediationMD, langCode,
+	)
+	return &out, nil
 }
 
 // ---------- Host Agent Tools: generate_action_report & sync_task_briefing ----------

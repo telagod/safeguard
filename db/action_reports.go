@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/telagod/safeguard/lang"
 )
 
 type VerifiedLootItem struct {
@@ -70,6 +72,7 @@ type ActionReport struct {
 	BodyMD         string                 `json:"body_md"`
 	POESnapshotIDs []string               `json:"poe_snapshot_ids"`
 	Status         string                 `json:"status"` // draft | final | unread | read | archived
+	SynthesisNote  string                 `json:"synthesis_note,omitempty"`
 	CreatedAt      time.Time              `json:"created_at"`
 	UpdatedAt      time.Time              `json:"updated_at"`
 }
@@ -129,29 +132,7 @@ func BuildActionReportFromFindingLang(f *DBFinding, bindings []FindingTrafficBin
 	}
 	cvssVec, cvssScore := defaultCVSSForSeverity(f.Severity, f.ValueTier)
 
-	var poeIDs []string
-	var repro strings.Builder
-	if f.Summary != "" {
-		repro.WriteString(d.FindingSummaryH3 + f.Summary + "\n\n")
-	}
-	if f.Evidence != "" {
-		repro.WriteString(d.RawEvidenceH3 + "```\n" + f.Evidence + "\n```\n\n")
-	}
-	if latestRun != nil {
-		repro.WriteString(d.AutoVerifH3)
-		fmt.Fprintf(&repro, d.AutoVerifLineFmt,
-			latestRun.VerifierKey, latestRun.GateStage, latestRun.Verdict, latestRun.Liveness, latestRun.ValueTier,
-			latestRun.RequestSummary, latestRun.ResponseStatus, latestRun.Reason)
-	}
-	if len(bindings) > 0 {
-		repro.WriteString(d.POESnapshotsH3)
-		for _, b := range bindings {
-			poeIDs = append(poeIDs, b.SnapshotID)
-			statusStr := fmt.Sprintf(d.SnapshotStatusLabel, b.Snapshot.Status)
-			fmt.Fprintf(&repro, "- `%s` (%s): `%s %s` -> %s\n", b.SnapshotID, b.Role, b.Snapshot.Method, b.Snapshot.URL, statusStr)
-		}
-		repro.WriteString("\n")
-	}
+	reproMD, poeIDs := buildFindingReproMD(f.Summary, f.Evidence, bindings, latestRun, d, langCode)
 
 	var impact strings.Builder
 	switch aud {
@@ -168,15 +149,14 @@ func BuildActionReportFromFindingLang(f *DBFinding, bindings []FindingTrafficBin
 		remediation += d.RemediationBlueExtra
 	}
 
-	body := fmt.Sprintf(d.FindingDocFmt,
-		title, aud, strings.ToUpper(f.Severity), cvssScore, cvssVec, f.FunnelVerdict, repro.String(), impact.String(), remediation)
+	body := FormatFindingActionReportDocLang(title, aud, f.Severity, cvssScore, cvssVec, f.FunnelVerdict, reproMD, impact.String(), remediation, langCode)
 
 	var runMap map[int64]*VerificationRun
 	if latestRun != nil {
 		runMap = map[int64]*VerificationRun{f.ID: latestRun}
 	}
 	bindMap := map[int64][]FindingTrafficBinding{f.ID: bindings}
-	loot := ExtractDeterministicLoot([]*DBFinding{f}, runMap, bindMap)
+	loot := ExtractDeterministicLootLang([]*DBFinding{f}, runMap, bindMap, langCode)
 
 	fid := f.ID
 	rep := &ActionReport{
@@ -193,14 +173,14 @@ func BuildActionReportFromFindingLang(f *DBFinding, bindings []FindingTrafficBin
 		LootItems:      loot,
 		WhatIsIt:       f.Summary,
 		WhatCanItDo:    impact.String(),
-		HowToUse:       repro.String(),
+		HowToUse:       reproMD,
 		NextSteps:      remediation,
 		GeneratedBy:    "finding-auto",
 		Revision:       1,
 		ChangeSummary:  d.SingleChangeSummary,
 		CVSSVector:     cvssVec,
 		CVSSScore:      cvssScore,
-		ReproductionMD: repro.String(),
+		ReproductionMD: reproMD,
 		ImpactMD:       impact.String(),
 		RemediationMD:  remediation,
 		BodyMD:         body,
@@ -210,29 +190,96 @@ func BuildActionReportFromFindingLang(f *DBFinding, bindings []FindingTrafficBin
 	return rep
 }
 
+// BuildFindingReproMarkdownLang renders the Reproduction & POE Markdown section for a finding in langCode.
+func BuildFindingReproMarkdownLang(summary, evidence string, bindings []FindingTrafficBinding, latestRun *VerificationRun, langCode string) (string, []string) {
+	return buildFindingReproMD(summary, evidence, bindings, latestRun, actionReportDictFor(langCode), langCode)
+}
+
+func buildFindingReproMD(summary, evidence string, bindings []FindingTrafficBinding, latestRun *VerificationRun, d actionReportDict, langCode string) (string, []string) {
+	var poeIDs []string
+	var repro strings.Builder
+	if summary != "" {
+		repro.WriteString(d.FindingSummaryH3 + summary + "\n\n")
+	}
+	if evidence != "" {
+		repro.WriteString(d.RawEvidenceH3 + "```\n" + evidence + "\n```\n\n")
+	}
+	if latestRun != nil {
+		repro.WriteString(d.AutoVerifH3)
+		fmt.Fprintf(&repro, d.AutoVerifLineFmt,
+			latestRun.VerifierKey, latestRun.GateStage, latestRun.Verdict, latestRun.Liveness, latestRun.ValueTier,
+			latestRun.RequestSummary, latestRun.ResponseStatus, localizeVerifyProof(latestRun.Reason, d, langCode))
+	}
+	if len(bindings) > 0 {
+		repro.WriteString(d.POESnapshotsH3)
+		for _, b := range bindings {
+			poeIDs = append(poeIDs, b.SnapshotID)
+			statusStr := fmt.Sprintf(d.SnapshotStatusLabel, b.Snapshot.Status)
+			fmt.Fprintf(&repro, "- `%s` (%s): `%s %s` -> %s\n", b.SnapshotID, b.Role, b.Snapshot.Method, b.Snapshot.URL, statusStr)
+		}
+		repro.WriteString("\n")
+	}
+	return repro.String(), poeIDs
+}
+
 var (
-	secretTokenRe = regexp.MustCompile(`(?i)\b(sk-[A-Za-z0-9_-]{16,}|gh[ps]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b`)
-	urlInTextRe   = regexp.MustCompile(`https?://[^\s"'` + "`" + `<>)]+`)
+	secretTokenRe      = regexp.MustCompile(`(?i)\b(sk-[A-Za-z0-9_-]{16,}|gh[ps]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b`)
+	urlInTextRe        = regexp.MustCompile(`https?://[^\s"'` + "`" + `<>)]+`)
+	deadWordRe         = regexp.MustCompile(`(?i)\bdead\b`)
+	liveKeyConfirmedRe = regexp.MustCompile(`(?i)^live\s+(.+?)\s+confirmed$`)
 )
 
-// IsNegativeConclusionFinding filters out informational negative hypotheses ("全部失效", "无泄露", etc.).
+func localizeVerifyProof(proof string, d actionReportDict, langCode string) string {
+	trimmed := strings.TrimSpace(proof)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.EqualFold(trimmed, "no proof traffic bound") {
+		return d.NoProofTrafficBound
+	}
+	resolved := lang.ResolveOverride(langCode, lang.CurrentReport())
+	if resolved != lang.EN && d.LiveKeyConfirmedFmt != "" {
+		if m := liveKeyConfirmedRe.FindStringSubmatch(trimmed); len(m) == 2 {
+			return fmt.Sprintf(d.LiveKeyConfirmedFmt, m[1])
+		}
+	}
+	return trimmed
+}
+
+// IsNegativeConclusionFinding filters out informational/unconfirmed negative hypotheses and dead-key registers.
 func IsNegativeConclusionFinding(f *DBFinding) bool {
 	if f == nil {
 		return false
 	}
+	if strings.EqualFold(strings.TrimSpace(f.Status), FindingConfirmed) ||
+		strings.EqualFold(strings.TrimSpace(f.FunnelVerdict), "confirmed") ||
+		strings.EqualFold(strings.TrimSpace(f.VerificationStatus), "verified") {
+		return false
+	}
 	sev := strings.ToLower(strings.TrimSpace(f.Severity))
-	if sev != "info" && sev != "low" {
+	if sev == "critical" || sev == "high" {
 		return false
 	}
 	hay := strings.ToLower(f.Name + " " + f.Summary)
 	neg := []string{
 		"全部失效", "攻击面不存在", "均需鉴权", "无泄露", "无明文", "仍空白", "无可用",
-		"占位符模板", "非漏洞", "0 硬编码", "未发现明文", "no leak", "placeholder", "not vulnerable",
+		"占位符模板", "非漏洞", "0 硬编码", "未发现明文", "台账闭合", "零付费层级", "均已失效", "无有效",
+		"no leak", "placeholder", "not vulnerable",
+		"credential-negative", "closed credential-negative", "fact-only verdict",
+		"sweep checkpoint", "checkpoint:", "auto-blocked as leaked",
+		"all live-verified dead", "all live-verified unusable", "one dead, one service-denied",
 	}
 	for _, m := range neg {
 		if strings.Contains(hay, m) {
 			return true
 		}
+	}
+	titleLower := strings.ToLower(strings.TrimSpace(f.Name))
+	if deadWordRe.MatchString(titleLower) &&
+		!strings.Contains(titleLower, "live ") &&
+		!strings.Contains(titleLower, "working ") &&
+		!strings.Contains(titleLower, "unauthenticated") {
+		return true
 	}
 	return false
 }
@@ -301,15 +348,15 @@ func ScoreFindingForBriefing(f *DBFinding, run *VerificationRun) int {
 
 // BriefingInputs aggregates verified findings, runs, traffic POE snapshots, and assets for Living Briefing synthesis.
 type BriefingInputs struct {
-	ScopeKey   string
-	TaskID     *int64
-	TaskTitle  string
-	TaskGoal   string
-	Assets     []*Asset
-	Findings   []*DBFinding
-	Runs       map[int64]*VerificationRun
-	Bindings   map[int64][]FindingTrafficBinding
-	RiskLevel  string
+	ScopeKey     string
+	TaskID       *int64
+	TaskTitle    string
+	TaskGoal     string
+	Assets       []*Asset
+	Findings     []*DBFinding
+	Runs         map[int64]*VerificationRun
+	Bindings     map[int64][]FindingTrafficBinding
+	RiskLevel    string
 	DefaultTitle string
 }
 
@@ -470,8 +517,16 @@ func FindingTrafficForRead(d *DB, findingID int64) (*FindingTraffic, error) {
 }
 
 func ExtractDeterministicLoot(findings []*DBFinding, runs map[int64]*VerificationRun, bindings map[int64][]FindingTrafficBinding) []VerifiedLootItem {
+	return ExtractDeterministicLootLang(findings, runs, bindings, "")
+}
+
+func ExtractDeterministicLootLang(findings []*DBFinding, runs map[int64]*VerificationRun, bindings map[int64][]FindingTrafficBinding, langCode string) []VerifiedLootItem {
+	d := actionReportDictFor(langCode)
 	items := []VerifiedLootItem{}
 	for _, f := range findings {
+		if f == nil || strings.EqualFold(strings.TrimSpace(f.FunnelVerdict), "rejected") {
+			continue
+		}
 		if IsNegativeConclusionFinding(f) {
 			continue
 		}
@@ -543,6 +598,10 @@ func ExtractDeterministicLoot(findings []*DBFinding, runs map[int64]*Verificatio
 			verifyStatus = "unverified"
 		}
 
+		if verifyStatus == "invalid" {
+			continue
+		}
+
 		// Only surface findings that are confirmed/live, have POE traffic, or hold concrete credentials/high-severity impact.
 		if verifyStatus == "unverified" && secretPlain == "" && strings.ToLower(f.Severity) != "critical" && strings.ToLower(f.Severity) != "high" {
 			continue
@@ -551,6 +610,7 @@ func ExtractDeterministicLoot(findings []*DBFinding, runs map[int64]*Verificatio
 		if verifyCmd == "" && target != "" {
 			verifyCmd = fmt.Sprintf("curl -isk %q", target)
 		}
+		verifyProof = localizeVerifyProof(verifyProof, d, langCode)
 		if verifyProof == "" {
 			verifyProof = truncateStr(f.Evidence, 260)
 		}
@@ -562,7 +622,7 @@ func ExtractDeterministicLoot(findings []*DBFinding, runs map[int64]*Verificatio
 			title = strings.TrimSpace(f.VulnClass)
 		}
 		if title == "" {
-			title = fmt.Sprintf("Finding #%d", f.ID)
+			title = fmt.Sprintf(d.FindingFallbackTitle, f.ID)
 		}
 		fid := f.ID
 		items = append(items, VerifiedLootItem{
@@ -620,7 +680,7 @@ func BuildDeterministicLivingBriefing(in *BriefingInputs, audience string) *Acti
 
 func BuildDeterministicLivingBriefingLang(in *BriefingInputs, audience, langCode string) *ActionReport {
 	d := actionReportDictFor(langCode)
-	loot := ExtractDeterministicLoot(in.Findings, in.Runs, in.Bindings)
+	loot := ExtractDeterministicLootLang(in.Findings, in.Runs, in.Bindings, langCode)
 	liveCount, limitedCount, unverifiedCount := 0, 0, 0
 	var snapSet = map[string]bool{}
 	var snapIDs []string
@@ -731,7 +791,7 @@ func RenderLivingBriefingMarkdownLang(r *ActionReport, langCode string) string {
 			if tier != "" {
 				tier = "[" + tier + "] "
 			}
-			fmt.Fprintf(&b, "### %d. %s[%s] %s\n", idx+1, tier, it.VerifyStatus, it.Title)
+			fmt.Fprintf(&b, "### %d. %s[%s] %s\n", idx+1, tier, d.verifyStatusLabel(it.VerifyStatus), it.Title)
 			if it.Target != "" {
 				fmt.Fprintf(&b, d.LootTargetLineFmt, it.Target)
 			}

@@ -49,6 +49,34 @@ function riskBadgeClass(risk?: string): string {
   }
 }
 
+const RISK_LABELS = new Map<string, () => string>([
+  ["critical", () => t("Critical")],
+  ["high", () => t("High")],
+  ["medium", () => t("Medium")],
+  ["low", () => t("Low")],
+]);
+
+const VERIFY_STATUS_LABELS = new Map<string, () => string>([
+  ["retest_verified", () => t("Retest verified")],
+  ["limited_usable", () => t("Quota limited")],
+  ["observed_usable", () => t("Observed usable")],
+  ["unverified", () => t("Unverified")],
+]);
+
+function riskLabel(risk?: string): string {
+  const fn = RISK_LABELS.get((risk ?? "").toLowerCase());
+  return fn ? fn() : (risk ?? "").toUpperCase();
+}
+
+function verifyStatusLabel(status?: string): string {
+  const fn = VERIFY_STATUS_LABELS.get((status ?? "").toLowerCase());
+  return fn ? fn() : (status ?? "");
+}
+
+function generatedByLabel(gen?: string): string {
+  return gen === "briefing-llm" ? t("AI synthesized") : t("Rule summary");
+}
+
 export function BriefingsWorkbench() {
   const [reports, setReports] = React.useState<ActionReport[]>([]);
   const [counts, setCounts] = React.useState({ total: 0, unread: 0, read: 0, archived: 0 });
@@ -103,6 +131,9 @@ export function BriefingsWorkbench() {
         use_llm: useLLM,
       });
       toast.success(t("Living briefing v{rev} synced", { rev: created.revision ?? 1 }));
+      if (created.synthesis_note) {
+        toast.warning(created.synthesis_note);
+      }
       setSelectedId(created.id);
       load();
     } catch (e) {
@@ -263,7 +294,7 @@ export function BriefingsWorkbench() {
                         variant="outline"
                         className={cn("px-1.5 py-0 text-[10px]", riskBadgeClass(r.risk_level ?? r.severity))}
                       >
-                        {(r.risk_level ?? r.severity).toUpperCase()}
+                        {riskLabel(r.risk_level ?? r.severity)}
                       </Badge>
                       <span className="text-muted-foreground">
                         {t("{loot} loot · {findings} findings", { loot: lootLen, findings: r.finding_count ?? 0 })}
@@ -299,7 +330,10 @@ export function BriefingsWorkbench() {
                         variant="outline"
                         className={cn("text-[10px]", riskBadgeClass(selected.risk_level ?? selected.severity))}
                       >
-                        {(selected.risk_level ?? selected.severity).toUpperCase()}
+                        {riskLabel(selected.risk_level ?? selected.severity)}
+                      </Badge>
+                      <Badge variant="secondary" className="text-[10px]">
+                        {generatedByLabel(selected.generated_by)}
                       </Badge>
                     </div>
                     <CardDescription className="text-xs">
@@ -372,7 +406,7 @@ export function BriefingsWorkbench() {
                               </Badge>
                             )}
                             <Badge variant="secondary" className="font-mono text-[10px]">
-                              {item.verify_status}
+                              {verifyStatusLabel(item.verify_status)}
                             </Badge>
                             <span>{item.title}</span>
                           </div>
@@ -387,6 +421,7 @@ export function BriefingsWorkbench() {
                         </div>
                         {item.target && <div className="text-muted-foreground mb-1 font-mono">{item.target}</div>}
                         {item.capability && <p className="mb-2 leading-relaxed">{item.capability}</p>}
+                        {item.verify_proof && <p className="text-muted-foreground mb-2">{item.verify_proof}</p>}
                         {item.quota_note && <p className="text-muted-foreground mb-2">{item.quota_note}</p>}
                         {item.secret_plain && (
                           <div className="mb-2 flex items-center justify-between gap-2 rounded border bg-background px-2.5 py-1.5 font-mono text-[11px]">

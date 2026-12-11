@@ -2583,6 +2583,7 @@ export interface ActionReport {
   body_md: string;
   poe_snapshot_ids: string[];
   status: string;
+  synthesis_note?: string;
   created_at: string;
   updated_at: string;
 }
