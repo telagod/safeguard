@@ -3,7 +3,18 @@
 import * as React from "react";
 
 import type { Graph as G6Graph } from "@antv/g6";
-import { AppWindow, Building2, Globe, Link2, type LucideIcon, Radio, RefreshCw, Server, Waypoints } from "lucide-react";
+import {
+  AppWindow,
+  Building2,
+  ChevronDownIcon,
+  Globe,
+  Link2,
+  type LucideIcon,
+  Radio,
+  RefreshCw,
+  Server,
+  Waypoints,
+} from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -459,6 +470,7 @@ function FoldSheet({
 // ---------------------------------------------------------------------------
 function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; coverageEnabled?: boolean }) {
   const [state, dispatch] = React.useReducer(coverageGraphReducer, undefined, initCoverageGraphState);
+  const [legendOpen, setLegendOpen] = React.useState(false);
   const { data, expanded, loading } = state;
   const { asset: selectedAsset, foldId: selectedFoldId } = state.selection;
 
@@ -635,10 +647,10 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       <div ref={containerRef} className="h-full w-full" />
 
       {/* Legend + stats + refresh (overlay) */}
-      <div className="bg-card/95 pointer-events-auto absolute top-3 left-3 flex max-w-[340px] flex-col gap-2.5 rounded-lg border p-3 text-xs shadow-sm backdrop-blur">
-        <div className="flex items-center justify-between gap-3">
+      <div className="bg-card/95 pointer-events-auto absolute top-3 left-3 flex max-w-[min(340px,calc(100%-1.5rem))] flex-col gap-2.5 rounded-lg border p-2.5 text-xs shadow-sm backdrop-blur sm:p-3">
+        <div className="flex items-center justify-between gap-2 sm:gap-3">
           {total > 0 ? (
-            <span className="text-muted-foreground">
+            <span className="min-w-0 truncate text-muted-foreground">
               {t("In scope")} <span className="text-foreground font-semibold tabular-nums">{inScope}</span>
               {coverageEnabled && (
                 <>
@@ -649,49 +661,65 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
               )}
             </span>
           ) : (
-            <span className="text-muted-foreground">
+            <span className="min-w-0 truncate text-muted-foreground">
               {loading ? t("Loading…") : t("No in-scope assets yet (anchor the task scope first)")}
             </span>
           )}
-          <Button variant="ghost" size="icon" className="size-6" onClick={fetchGraph} title={t("Refresh")}>
-            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-          </Button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-6 sm:hidden"
+              onClick={() => setLegendOpen((v) => !v)}
+              aria-expanded={legendOpen}
+              aria-label={t("Toggle legend")}
+              title={t("Toggle legend")}
+            >
+              <ChevronDownIcon className={cn("size-3.5 transition-transform", legendOpen && "rotate-180")} />
+            </Button>
+            <Button variant="ghost" size="icon" className="size-6" onClick={fetchGraph} title={t("Refresh")}>
+              <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+            </Button>
+          </div>
         </div>
-        <div className="flex flex-wrap gap-x-3 gap-y-1.5">
-          {(Object.keys(kindMeta) as Kind[]).map((k) => {
-            const m = kindMeta[k];
-            const Icon = m.icon;
-            return (
-              <span key={k} className="text-foreground inline-flex items-center gap-1.5">
-                <span className={cn("flex size-4 items-center justify-center rounded", m.iconBg)}>
-                  <Icon className="size-2.5 text-white" />
+        <div className={cn("flex-col gap-2.5", legendOpen ? "flex" : "hidden sm:flex")}>
+          <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+            {(Object.keys(kindMeta) as Kind[]).map((k) => {
+              const m = kindMeta[k];
+              const Icon = m.icon;
+              return (
+                <span key={k} className="text-foreground inline-flex items-center gap-1.5">
+                  <span className={cn("flex size-4 items-center justify-center rounded", m.iconBg)}>
+                    <Icon className="size-2.5 text-white" />
+                  </span>
+                  {m.label}
                 </span>
-                {m.label}
-              </span>
-            );
-          })}
+              );
+            })}
+          </div>
+          <div className="border-border/60 text-muted-foreground flex flex-wrap gap-x-3 gap-y-1.5 border-t pt-2">
+            {coverageEnabled && (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-3 rounded-full bg-emerald-500" /> {t("Tested (highlighted)")}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-3 rounded-full bg-neutral-400" /> {t("Untested")}
+                </span>
+              </>
+            )}
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-3 rounded-full border border-dashed border-neutral-400 bg-neutral-200" />{" "}
+              {t("Out of scope")}
+            </span>
+          </div>
+          <p className="text-muted-foreground/80 border-border/60 border-t pt-2 leading-relaxed">
+            {t(
+              'Force-directed layout; drag nodes and scroll to zoom. The gray "⋯" is a fold node — click it to expand more.',
+            )}
+          </p>
         </div>
-        <div className="border-border/60 text-muted-foreground flex flex-wrap gap-x-3 gap-y-1.5 border-t pt-2">
-          {coverageEnabled && (
-            <>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-3 rounded-full bg-emerald-500" /> {t("Tested (highlighted)")}
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-3 rounded-full bg-neutral-400" /> {t("Untested")}
-              </span>
-            </>
-          )}
-          <span className="inline-flex items-center gap-1.5">
-            <span className="size-3 rounded-full border border-dashed border-neutral-400 bg-neutral-200" />{" "}
-            {t("Out of scope")}
-          </span>
-        </div>
-        <p className="text-muted-foreground/80 border-border/60 border-t pt-2 leading-relaxed">
-          {t(
-            'Force-directed layout; drag nodes and scroll to zoom. The gray "⋯" is a fold node — click it to expand more.',
-          )}
-        </p>
       </div>
 
       <AssetSheet
@@ -713,7 +741,7 @@ export function CoverageGraphTab({ taskId, coverageEnabled = true }: { taskId: s
   return (
     <Card>
       <CardContent className="p-0">
-        <div className="h-[72vh] w-full overflow-hidden rounded-xl">
+        <div className="h-[62dvh] min-h-[22rem] w-full overflow-hidden rounded-xl sm:h-[72vh]">
           <GraphInner taskId={taskId} coverageEnabled={coverageEnabled} />
         </div>
       </CardContent>

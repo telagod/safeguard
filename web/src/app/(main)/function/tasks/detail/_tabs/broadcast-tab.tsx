@@ -316,7 +316,7 @@ function RelatedList({
                       <span className="truncate">{summaryOf(node) || t("Node #{id}", { id: node.id })}</span>
                     </button>
                   </HoverCardTrigger>
-                  <HoverCardContent align="start" className="w-96">
+                  <HoverCardContent align="start" className="w-[min(24rem,calc(100vw-2rem))]">
                     <RelatedNodeCard node={node} assets={assets[node.id] ?? []} />
                   </HoverCardContent>
                 </HoverCard>
@@ -356,9 +356,14 @@ function BroadcastRow({
   const downstream = edges.filter((e) => e.src === node.id).map((e) => ({ rel: e.rel, id: e.dst }));
 
   return (
-    <div className={cn("relative grid grid-cols-[4.5rem_1.75rem_1fr] gap-x-2", fresh && "bg-primary/5")}>
+    <div
+      className={cn(
+        "relative grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2 sm:grid-cols-[4.5rem_1.75rem_minmax(0,1fr)]",
+        fresh && "bg-primary/5",
+      )}
+    >
       {/* Time column */}
-      <div className="py-3 text-right text-xs text-muted-foreground tabular-nums">
+      <div className="hidden py-3 text-right text-xs text-muted-foreground tabular-nums sm:block">
         <div>{Number.isNaN(ts) ? "--:--:--" : clockFmt.format(ts)}</div>
         <div className="text-[11px] opacity-70">{relTime(ts, now)}</div>
       </div>
@@ -399,14 +404,19 @@ function BroadcastRow({
                   {t("New")}
                 </span>
               )}
-              <span className="ml-auto shrink-0 text-xs text-muted-foreground">{node.origin || "system"}</span>
+              <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="tabular-nums sm:hidden">{Number.isNaN(ts) ? "--:--:--" : clockFmt.format(ts)}</span>
+                <span>{node.origin || "system"}</span>
+              </span>
             </div>
-            <p className={cn("mt-1 text-sm", !open && "line-clamp-2")}>{summary || t("Node #{id}", { id: node.id })}</p>
+            <p className={cn("mt-1 break-words text-sm", !open && "line-clamp-2")}>
+              {summary || t("Node #{id}", { id: node.id })}
+            </p>
           </div>
         </button>
 
         {open && (
-          <div className="mt-2 ml-5 flex flex-col gap-3 rounded-md border bg-muted/30 p-3">
+          <div className="mt-2 ml-0 flex flex-col gap-3 rounded-md border bg-muted/30 p-3 sm:ml-5">
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <span>
                 {t("Node")} <code className="font-mono">#{node.id}</code>
@@ -551,7 +561,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
   return (
     <Card className="overflow-hidden py-0">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2.5 sm:px-4">
         <div className="relative w-full sm:w-64">
           <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -594,7 +604,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
             </Button>
           )}
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:ml-auto sm:w-auto">
           <Button
             variant="outline"
             size="sm"
@@ -636,7 +646,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
         </button>
       )}
 
-      <CardContent className="px-4 py-0">
+      <CardContent className="px-3 py-0 sm:px-4">
         {!loaded ? (
           <div className="flex flex-col gap-3 py-4">
             {[0, 1, 2, 3].map((i) => (
@@ -652,7 +662,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
         ) : (
           groups.map((group) => (
             <div key={group.day}>
-              <div className="py-2 pl-[6.25rem] text-xs font-medium text-muted-foreground">{group.day}</div>
+              <div className="py-2 pl-8 text-xs font-medium text-muted-foreground sm:pl-[6.25rem]">{group.day}</div>
               {group.rows.map((node) => (
                 <BroadcastRow
                   key={node.id}
@@ -692,7 +702,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
         <span className="tabular-nums">
           {start}–{end} / {total}
         </span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:ml-auto sm:w-auto">
           <Button
             variant="outline"
             size="icon-sm"

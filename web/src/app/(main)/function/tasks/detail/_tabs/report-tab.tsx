@@ -59,7 +59,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
     );
   } else if (report) {
     content = (
-      <ScrollToEndArea contentKey={report} viewportClassName="max-h-[60vh] rounded-md border bg-muted/20 p-4">
+      <ScrollToEndArea contentKey={report} viewportClassName="max-h-[65dvh] rounded-md border bg-muted/20 p-3 sm:p-4">
         <Markdown text={report} />
       </ScrollToEndArea>
     );
@@ -74,7 +74,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
 
   return (
     <Card>
-      <CardHeader className="flex-row items-center justify-between">
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle className="flex items-center gap-2 text-sm">
           <FileTextIcon className="size-4" /> {t("Assessment report (Markdown)")}
         </CardTitle>

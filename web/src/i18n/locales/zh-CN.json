@@ -3080,5 +3080,15 @@
   "Conversations": "对话列表",
   "Open conversations": "打开对话列表",
   "Show conversations": "展开对话列表",
-  "Hide conversations": "收起对话列表"
+  "Hide conversations": "收起对话列表",
+  "Destination approvals off": "已关闭目标审批",
+  "Destination approvals off ({count})": "已关闭目标审批（{count}）",
+  "Destination-gate status unavailable": "目标审批状态不可用",
+  "More actions": "更多操作",
+  "Extend +15m": "延长 +15 分钟",
+  "Open sessions": "打开会话列表",
+  "Show sessions": "展开会话列表",
+  "Hide sessions": "收起会话列表",
+  "Session details": "会话详情",
+  "Toggle legend": "展开/收起图例"
 }

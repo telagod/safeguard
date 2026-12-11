@@ -14,7 +14,7 @@ import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.
 import { cn } from "@/lib/utils";
 
 import { SearchDialog } from "./sidebar/search-dialog";
-import { TargetGatePostureBanner } from "./target-gate-posture-banner";
+import { TargetGatePostureNotification } from "./target-gate-posture-banner";
 
 // Task detail pages stay as-is: they bring their own header/Tabs and padding, so no extra global header or padding is stacked here.
 function isFullBleed(pathname: string) {
@@ -89,7 +89,6 @@ export function MainContent({ children }: { children: ReactNode }) {
     return (
       <>
         {isolationBanner}
-        <TargetGatePostureBanner />
         {updateBanner}
         {children}
       </>
@@ -99,7 +98,6 @@ export function MainContent({ children }: { children: ReactNode }) {
   return (
     <>
       {isolationBanner}
-      <TargetGatePostureBanner />
       {updateBanner}
       <header
         className={cn(
@@ -107,14 +105,17 @@ export function MainContent({ children }: { children: ReactNode }) {
           "[html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
         )}
       >
-        <div className="flex w-full items-center justify-between px-4 lg:px-6">
-          <div className="flex items-center gap-1 lg:gap-2">
+        <div className="flex w-full items-center justify-between gap-2 px-4 lg:px-6">
+          <div className="flex min-w-0 items-center gap-1 lg:gap-2">
             <SidebarTrigger className="-ml-1" />
             <Separator
               orientation="vertical"
               className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"
             />
             <SearchDialog />
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <TargetGatePostureNotification />
           </div>
         </div>
       </header>

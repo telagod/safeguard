@@ -3080,5 +3080,15 @@
   "Conversations": "Conversas",
   "Open conversations": "Abrir conversas",
   "Show conversations": "Mostrar conversas",
-  "Hide conversations": "Ocultar conversas"
+  "Hide conversations": "Ocultar conversas",
+  "Destination approvals off": "Aprovações de destino desativadas",
+  "Destination approvals off ({count})": "Aprovações de destino desativadas ({count})",
+  "Destination-gate status unavailable": "Status das aprovações indisponível",
+  "More actions": "Mais ações",
+  "Extend +15m": "Estender +15 min",
+  "Open sessions": "Abrir sessões",
+  "Show sessions": "Mostrar sessões",
+  "Hide sessions": "Ocultar sessões",
+  "Session details": "Detalhes da sessão",
+  "Toggle legend": "Alternar legenda"
 }

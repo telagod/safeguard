@@ -408,7 +408,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           deletes only notify the planner (no revival). A goal = a final deliverable/verifiable outcome, not an assessment step or enumeration action. */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <ListChecksIcon className="size-4 text-primary" /> {t("Goal management")}
             <span className="text-muted-foreground text-xs font-normal">
               {t("(final verifiable goals, {count} in total; adds/edits notify the planner and revive the task)", {
@@ -421,7 +421,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           {/* Add form */}
           <div className="flex flex-wrap items-center gap-2">
             <Input
-              className="h-7 min-w-56 flex-1 text-sm"
+              className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
               placeholder={t("Add a goal, e.g. 'gain unauthorized access with an admin account'")}
               value={goalText}
               onChange={(e) => dispatch({ type: "goalFormChanged", patch: { text: e.target.value } })}
@@ -431,7 +431,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               disabled={goalBusy}
             />
             <Input
-              className="h-7 w-32 text-sm"
+              className="h-7 w-full text-sm sm:w-32"
               placeholder={t("Weakness class (optional)")}
               value={goalVuln}
               onChange={(e) => dispatch({ type: "goalFormChanged", patch: { vulnclass: e.target.value } })}
@@ -452,7 +452,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 editingGoalId === g.id ? (
                   <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
                     <Input
-                      className="h-7 min-w-56 flex-1 text-sm"
+                      className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
                       value={editText}
                       onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { text: e.target.value } })}
                       onKeyDown={(e) => {
@@ -463,7 +463,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       autoFocus
                     />
                     <Input
-                      className="h-7 w-32 text-sm"
+                      className="h-7 w-full text-sm sm:w-32"
                       placeholder={t("Weakness class (optional)")}
                       value={editVuln}
                       onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { vulnclass: e.target.value } })}
@@ -537,7 +537,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           immediately; the next planning round picks them up naturally. */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <ShieldAlertIcon className="size-4 text-amber-500" /> {t("Operation constraints")}
             <span className="text-muted-foreground text-xs font-normal">
               {t(
@@ -561,7 +561,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
             </NativeSelect>
             <Input
-              className="h-7 min-w-56 flex-1 text-sm"
+              className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
               placeholder={t("One operation constraint, e.g. 'test only the current port, do not scan other ports'")}
               value={conText}
               onChange={(e) => dispatch({ type: "constraintFormChanged", patch: { text: e.target.value } })}
@@ -600,7 +600,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
                     </NativeSelect>
                     <Input
-                      className="h-7 min-w-56 flex-1 text-sm"
+                      className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
                       value={editConText}
                       onChange={(e) => dispatch({ type: "constraintEditorChanged", patch: { text: e.target.value } })}
                       onKeyDown={(e) => {
@@ -676,7 +676,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {coverage && coverage.enabled && (coverage.scope_rows > 0 || (coverage.gaps?.length ?? 0) > 0) && (
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
               <TargetIcon className="size-4 text-emerald-500" /> {t("Asset test coverage")}
               <span className="text-muted-foreground text-xs font-normal">
                 {t("(rough estimate, for reference only)")}
@@ -730,7 +730,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* LLM token usage: grouped by model, data from llm_records (requires LLM recording enabled). */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <CoinsIcon className="size-4 text-amber-500" /> {t("LLM token usage")}
             <span className="text-muted-foreground text-xs font-normal">
               {tokenTotals.calls > 0
@@ -805,7 +805,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* Test scope: coverage denominator (only approved entries grant egress); can be edited manually. */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Test scope")}
             <span className="text-muted-foreground text-xs font-normal">
               {t("(coverage scope; only approved entries grant worker egress, {count} in total)", {
@@ -833,7 +833,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <NativeSelectOption value="company">{t("Company")}</NativeSelectOption>
             </NativeSelect>
             <Input
-              className="h-7 w-56 text-sm"
+              className="h-7 w-full text-sm sm:w-56"
               placeholder={
                 scopeKind === "company"
                   ? t("Company name or id")
@@ -1120,8 +1120,8 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
 
   return (
     <Card>
-      <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
-        <CardTitle className="flex items-center gap-2 text-base">
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Task egress")}
           {view?.sandbox_mode ? <Badge variant="secondary">{view.sandbox_mode}</Badge> : null}
         </CardTitle>
@@ -1361,7 +1361,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
+        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <ShieldCheckIcon className="size-4 text-sky-500" /> {t("Task-level asset intercept / allow")}
           <span className="text-muted-foreground text-xs font-normal">
             {t("(this task only, never global; block rules evaluate before allow rules, {count} in total)", {
@@ -1445,7 +1445,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             ))}
           </NativeSelect>
           <Input
-            className="h-7 min-w-56 flex-1 text-sm"
+            className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
             placeholder={placeholder}
             value={newPattern}
             onChange={(e) => dispatch({ type: "formChanged", patch: { pattern: e.target.value } })}
@@ -1455,7 +1455,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             disabled={busy}
           />
           <Input
-            className="h-7 w-36 text-sm"
+            className="h-7 w-full text-sm sm:w-36"
             placeholder={t("Note (optional)")}
             value={newNote}
             onChange={(e) => dispatch({ type: "formChanged", patch: { note: e.target.value } })}
@@ -1496,7 +1496,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     ))}
                   </NativeSelect>
                   <Input
-                    className="h-7 min-w-56 flex-1 text-sm"
+                    className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
                     value={editPattern}
                     onChange={(e) => dispatch({ type: "editorChanged", patch: { pattern: e.target.value } })}
                     onKeyDown={(e) => {
@@ -1507,7 +1507,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     autoFocus
                   />
                   <Input
-                    className="h-7 w-36 text-sm"
+                    className="h-7 w-full text-sm sm:w-36"
                     placeholder={t("Note (optional)")}
                     value={editNote}
                     onChange={(e) => dispatch({ type: "editorChanged", patch: { note: e.target.value } })}

@@ -3080,5 +3080,15 @@
   "Conversations": "Cuộc trò chuyện",
   "Open conversations": "Mở danh sách cuộc trò chuyện",
   "Show conversations": "Hiện danh sách cuộc trò chuyện",
-  "Hide conversations": "Ẩn danh sách cuộc trò chuyện"
+  "Hide conversations": "Ẩn danh sách cuộc trò chuyện",
+  "Destination approvals off": "Đã tắt phê duyệt đích",
+  "Destination approvals off ({count})": "Đã tắt phê duyệt đích ({count})",
+  "Destination-gate status unavailable": "Không thể lấy trạng thái phê duyệt đích",
+  "More actions": "Thao tác khác",
+  "Extend +15m": "Gia hạn +15 phút",
+  "Open sessions": "Mở danh sách phiên",
+  "Show sessions": "Hiện danh sách phiên",
+  "Hide sessions": "Ẩn danh sách phiên",
+  "Session details": "Chi tiết phiên",
+  "Toggle legend": "Bật/tắt chú giải"
 }

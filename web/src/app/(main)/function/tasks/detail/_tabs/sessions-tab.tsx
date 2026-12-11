@@ -7,14 +7,17 @@ import Link from "next/link";
 import {
   ArrowUpIcon,
   BrainIcon,
-  ChevronDownIcon,
   CircleCheckIcon,
   CircleSlashIcon,
   CircleXIcon,
   ClockIcon,
+  CoinsIcon,
   FolderOpenIcon,
   HistoryIcon,
   Loader2Icon,
+  PanelLeftCloseIcon,
+  PanelLeftIcon,
+  PanelLeftOpenIcon,
   PaperclipIcon,
   PauseIcon,
   PlusIcon,
@@ -49,7 +52,9 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -58,6 +63,7 @@ import { intlLocale, t } from "@/i18n";
 import { api, openSSE } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
+import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { MOCK } from "@/lib/mock/enabled";
 import { setVisibleInterval } from "@/lib/polling";
 import { isBtwCommand } from "@/lib/side-questions";
@@ -105,6 +111,7 @@ const SYSTEM_SCAN_PAGE = 500; // generic activity pages scanned to recover spars
 const MAX_KEEP = 4000; // per-session in-memory cap; older pages re-fetched on scroll-up
 const STREAM_WINDOW_MS = 5000; // "live" = activity seen within this window
 const MAX_WORKER_MESSAGE_CHARS = 4000;
+const SESSIONS_RAIL_STORAGE_KEY = "safeguard-task-sessions-rail-open";
 
 function newWorkerMessageRequestID(): string {
   return (
@@ -464,6 +471,14 @@ export function SessionsTab({
   const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
   const { store } = state;
   const { selectedSessionId, locatedSession, listOpen } = state.nav;
+  const [desktopRailOpen, setDesktopRailOpen] = React.useState(true);
+  React.useEffect(() => {
+    if (getLocalStorageValue(SESSIONS_RAIL_STORAGE_KEY) === "false") setDesktopRailOpen(false);
+  }, []);
+  const toggleDesktopRail = React.useCallback((next: boolean) => {
+    setDesktopRailOpen(next);
+    setLocalStorageValue(SESSIONS_RAIL_STORAGE_KEY, next ? "true" : "false");
+  }, []);
   const { segs: mainSegs, currentSeg, confirmNew: confirmNewMain, chatRunning: mainChatRunning } = state.main;
   const {
     intents,
@@ -1416,181 +1431,195 @@ export function SessionsTab({
   const activeResolution = resolutionForSession(active);
   const activeAssets =
     active.role === "worker" && active.intent_id ? intentAssetsByID.get(active.intent_id) : undefined;
+  const sseStatusBadge = !MOCK ? (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 text-[10px]",
+        sseLive ? "text-emerald-500" : "text-amber-500",
+      )}
+      title={
+        sseLive
+          ? t("Live connection healthy")
+          : t("Live connection lost, reconnecting automatically (history still visible)")
+      }
+    >
+      {sseLive ? (
+        <>
+          <span className="size-1 animate-pulse rounded-full bg-emerald-500" />
+          {t("Live")}
+        </>
+      ) : (
+        <>
+          <WifiOffIcon className="size-3" />
+          {t("Reconnecting")}
+        </>
+      )}
+    </span>
+  ) : null;
+  const taskTokensSummary = taskTokens ? (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+          <span>{t("Task total")}</span>
+          <span>·</span>
+          <TokenMetrics
+            input={taskTokens.input_tokens}
+            cache={taskTokens.cache_read_tokens}
+            output={taskTokens.output_tokens}
+          />
+        </div>
+      </TooltipTrigger>
+      <TooltipContent>
+        {t("Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}", {
+          input: taskTokens.input_tokens.toLocaleString(intlLocale),
+          output: taskTokens.output_tokens.toLocaleString(intlLocale),
+          cacheRead: taskTokens.cache_read_tokens.toLocaleString(intlLocale),
+          cacheWrite: taskTokens.cache_write_tokens.toLocaleString(intlLocale),
+        })}
+      </TooltipContent>
+    </Tooltip>
+  ) : null;
+  const sessionListBody = (
+    <ScrollArea type="auto" className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
+      <div className="flex w-full flex-col gap-3 p-2">
+        {(["mainagent", "planner", "system", "worker"] as const).map((role) => {
+          const items = grouped[role];
+          if (!items.length) return null;
+          const Meta = roleMeta[role];
+          return (
+            <div key={role} className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
+                <Meta.icon className="size-3.5" />
+                {Meta.label}
+                {role === "mainagent" && (
+                  <button
+                    type="button"
+                    onClick={() => dispatch({ type: "mainChanged", patch: { confirmNew: true } })}
+                    disabled={creatingMain}
+                    title={t("New main agent session (clears context, task state preserved)")}
+                    aria-label={t("New main agent session")}
+                    className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
+                  >
+                    {creatingMain ? (
+                      <Loader2Icon className="size-3.5 animate-spin" />
+                    ) : (
+                      <PlusIcon className="size-3.5" />
+                    )}
+                    {t("New")}
+                  </button>
+                )}
+              </div>
+              {items.map((s) => {
+                const meta = s.role === "worker" ? sessionMeta.get(s.id) : undefined;
+                return (
+                  <SessionItem
+                    key={s.id}
+                    s={s}
+                    active={s.id === activeId}
+                    displayTitle={meta?.title ?? s.title}
+                    hasPending={hasPendingForSession(s)}
+                    unread={store[keyForSession(s)]?.unread}
+                    onClick={() => {
+                      approvalFocus.close();
+                      // Selecting a session also closes the mobile Sheet drawer.
+                      dispatch({ type: "sessionSelected", id: s.id });
+                    }}
+                    controlling={controllingIntent === s.intent_id}
+                    deleted={meta?.deleted}
+                    filesHref={workerFilesHref(s)}
+                    onCancel={() => {
+                      dispatch({ type: "workerControlChanged", patch: { cancelIntent: s } });
+                    }}
+                  />
+                );
+              })}
+              {role === "worker" && intentsHasMore && (
+                <button
+                  type="button"
+                  onClick={loadOlderIntents}
+                  disabled={loadingOlderIntents}
+                  className="mt-0.5 flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent/50"
+                >
+                  {loadingOlderIntents ? (
+                    <Loader2Icon className="size-3.5 animate-spin" />
+                  ) : (
+                    <RotateCwIcon className="size-3.5" />
+                  )}
+                  {t("Load earlier workers")}
+                </button>
+              )}
+            </div>
+          );
+        })}
+        {mainLoaded && !workerSessions.length && (
+          <div className="px-2 py-1 text-xs text-muted-foreground">{t("No running worker sessions.")}</div>
+        )}
+      </div>
+    </ScrollArea>
+  );
+  const compactMetricLabel = tokenTotal.any
+    ? formatTokens(tokenTotal.i + tokenTotal.o + tokenTotal.cr)
+    : runDuration != null
+      ? formatDurationMs(runDuration)
+      : null;
+  const hasSessionDetails =
+    tokenTotal.any ||
+    runDuration !== null ||
+    activeResolution !== undefined ||
+    Boolean(active.inherited && active.source_task_id) ||
+    isMain ||
+    !MOCK;
+  const isWorkerSession = active.role === "worker";
+  const activeWorkerMeta = isWorkerSession ? sessionMeta.get(active.id) : undefined;
+  // Worker: the intent moved into the transcript as a message, so the
+  // header shows a stable generic label (intent JSON stays on hover).
+  const activeHeaderTitle = isWorkerSession ? t("Worker execution session") : active.title;
+  const activeHeaderTitleEl = <span className="min-w-0 flex-1 truncate text-sm font-medium">{activeHeaderTitle}</span>;
 
   return (
     <TooltipProvider delayDuration={300}>
-      {/* Height reserve: page header (title row + goal + Tabs ≈ 7.5rem) + content padding. Mobile p-4,
-        desktop lg:p-6, and desktop also needs scroll headroom, so the two tiers reserve 10rem / 13rem respectively — mobile
-        reusing 13rem would waste 3rem of transcript height. */}
-      <div
-        className={cn(
-          "grid h-[calc(100svh-10rem)] min-h-0 grid-cols-1 gap-4",
-          listOpen ? "grid-rows-[minmax(0,40svh)_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]",
-          "lg:h-[calc(100svh-13rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
+      <div className="flex h-[calc(100dvh-11rem)] min-h-[24rem] min-w-0 overflow-hidden rounded-lg border bg-card sm:h-[calc(100dvh-11.25rem)] lg:h-[calc(100dvh-10.75rem)]">
+        {/* Desktop left rail (collapsible) */}
+        {desktopRailOpen && (
+          <aside className="hidden min-h-0 shrink-0 flex-col overflow-hidden border-r bg-muted/20 lg:flex lg:w-64 xl:w-72">
+            <div className="border-b px-3 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">{t("Sessions")}</span>
+                <div className="flex items-center gap-1.5">
+                  {sseStatusBadge}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-6 shrink-0"
+                    onClick={() => toggleDesktopRail(false)}
+                    aria-label={t("Hide sessions")}
+                    title={t("Hide sessions")}
+                  >
+                    <PanelLeftCloseIcon className="size-3.5" />
+                  </Button>
+                </div>
+              </div>
+              {taskTokensSummary}
+            </div>
+            {sessionListBody}
+          </aside>
         )}
-      >
-        {/* Left: session list */}
-        <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
-          <div className="border-b px-3 py-2">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => dispatch({ type: "sessionListToggled" })}
-                aria-expanded={listOpen}
-                aria-controls="session-list-panel"
-                className="flex min-w-0 flex-1 items-center gap-1 text-left text-xs font-medium text-muted-foreground lg:pointer-events-none"
-              >
-                <ChevronDownIcon
-                  className={cn("size-3.5 shrink-0 transition-transform lg:hidden", !listOpen && "-rotate-90")}
-                />
-                <span className="shrink-0">{t("Sessions")}</span>
-                {!listOpen && (
-                  <>
-                    <span className="min-w-0 truncate text-foreground lg:hidden" title={activeDisplayTitle}>
-                      · {activeDisplayTitle}
-                    </span>
-                    {hiddenUnread > 0 && (
-                      <span className="inline-flex min-w-4 shrink-0 items-center justify-center rounded-full bg-blue-500/15 px-1 text-[10px] font-medium tabular-nums text-blue-600 lg:hidden dark:text-blue-400">
-                        {hiddenUnread > 99 ? "99+" : hiddenUnread}
-                      </span>
-                    )}
-                  </>
-                )}
-              </button>
-              {!MOCK && (
-                <span
-                  className={cn(
-                    "inline-flex items-center gap-1 text-[10px]",
-                    sseLive ? "text-emerald-500" : "text-amber-500",
-                  )}
-                  title={
-                    sseLive
-                      ? t("Live connection healthy")
-                      : t("Live connection lost, reconnecting automatically (history still visible)")
-                  }
-                >
-                  {sseLive ? (
-                    <>
-                      <span className="size-1 animate-pulse rounded-full bg-emerald-500" />
-                      {t("Live")}
-                    </>
-                  ) : (
-                    <>
-                      <WifiOffIcon className="size-3" />
-                      {t("Reconnecting")}
-                    </>
-                  )}
-                </span>
-              )}
-            </div>
-            {taskTokens && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                    <span>{t("Task total")}</span>
-                    <span>·</span>
-                    <TokenMetrics
-                      input={taskTokens.input_tokens}
-                      cache={taskTokens.cache_read_tokens}
-                      output={taskTokens.output_tokens}
-                    />
-                  </div>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {t("Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}", {
-                    input: taskTokens.input_tokens.toLocaleString(intlLocale),
-                    output: taskTokens.output_tokens.toLocaleString(intlLocale),
-                    cacheRead: taskTokens.cache_read_tokens.toLocaleString(intlLocale),
-                    cacheWrite: taskTokens.cache_write_tokens.toLocaleString(intlLocale),
-                  })}
-                </TooltipContent>
-              </Tooltip>
-            )}
-          </div>
-          <ScrollArea
-            id="session-list-panel"
-            type="auto"
-            className={cn(
-              "min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!",
-              !listOpen && "max-lg:hidden",
-            )}
-          >
-            <div className="flex w-full flex-col gap-3 p-2">
-              {(["mainagent", "planner", "system", "worker"] as const).map((role) => {
-                const items = grouped[role];
-                if (!items.length) return null;
-                const Meta = roleMeta[role];
-                return (
-                  <div key={role} className="flex flex-col gap-0.5">
-                    <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
-                      <Meta.icon className="size-3.5" />
-                      {Meta.label}
-                      {role === "mainagent" && (
-                        <button
-                          type="button"
-                          onClick={() => dispatch({ type: "mainChanged", patch: { confirmNew: true } })}
-                          disabled={creatingMain}
-                          title={t("New main agent session (clears context, task state preserved)")}
-                          aria-label={t("New main agent session")}
-                          className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
-                        >
-                          {creatingMain ? (
-                            <Loader2Icon className="size-3.5 animate-spin" />
-                          ) : (
-                            <PlusIcon className="size-3.5" />
-                          )}
-                          {t("New")}
-                        </button>
-                      )}
-                    </div>
-                    {items.map((s) => {
-                      const meta = s.role === "worker" ? sessionMeta.get(s.id) : undefined;
-                      return (
-                        <SessionItem
-                          key={s.id}
-                          s={s}
-                          active={s.id === activeId}
-                          displayTitle={meta?.title ?? s.title}
-                          hasPending={hasPendingForSession(s)}
-                          unread={store[keyForSession(s)]?.unread}
-                          onClick={() => {
-                            approvalFocus.close();
-                            // On mobile this also collapses the list to give the height back to the transcript.
-                            dispatch({ type: "sessionSelected", id: s.id });
-                          }}
-                          controlling={controllingIntent === s.intent_id}
-                          deleted={meta?.deleted}
-                          filesHref={workerFilesHref(s)}
-                          onCancel={() => {
-                            dispatch({ type: "workerControlChanged", patch: { cancelIntent: s } });
-                          }}
-                        />
-                      );
-                    })}
-                    {role === "worker" && intentsHasMore && (
-                      <button
-                        type="button"
-                        onClick={loadOlderIntents}
-                        disabled={loadingOlderIntents}
-                        className="mt-0.5 flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent/50"
-                      >
-                        {loadingOlderIntents ? (
-                          <Loader2Icon className="size-3.5 animate-spin" />
-                        ) : (
-                          <RotateCwIcon className="size-3.5" />
-                        )}
-                        {t("Load earlier workers")}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-              {mainLoaded && !workerSessions.length && (
-                <div className="px-2 py-1 text-xs text-muted-foreground">{t("No running worker sessions.")}</div>
-              )}
-            </div>
-          </ScrollArea>
-        </div>
+
+        {/* Mobile & tablet sessions drawer */}
+        <Sheet open={listOpen} onOpenChange={(open) => dispatch({ type: "navChanged", patch: { listOpen: open } })}>
+          <SheetContent side="left" className="flex w-[min(20rem,88vw)] flex-col gap-0 p-0 lg:hidden">
+            <SheetHeader className="border-b px-3 py-2.5 pr-10 text-left">
+              <SheetTitle className="flex items-center gap-2 text-sm">
+                <span>{t("Sessions")}</span>
+                {sseStatusBadge}
+              </SheetTitle>
+              <SheetDescription className="sr-only">{t("Sessions")}</SheetDescription>
+              {taskTokensSummary}
+            </SheetHeader>
+            {sessionListBody}
+          </SheetContent>
+        </Sheet>
 
         {/* Right: transcript */}
         <SideQuestionWorkspace
@@ -1601,107 +1630,195 @@ export function SessionsTab({
               : activeDisplayTitle
           }
         >
-          <div className="flex min-h-0 flex-1 min-w-0 flex-col overflow-hidden rounded-lg border bg-card">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 sm:px-4 sm:py-2.5">
-              {(() => {
-                const isWorker = active.role === "worker";
-                const meta = isWorker ? sessionMeta.get(active.id) : undefined;
-                // Worker: the intent moved into the transcript as a message, so the
-                // header shows a stable generic label (intent JSON stays on hover).
-                const title = isWorker ? t("Worker execution session") : active.title;
-                const titleEl = <span className="min-w-0 truncate text-sm font-medium">{title}</span>;
-                return meta?.json ? (
+          <div className="@container/session flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
+            <div className="flex min-w-0 items-center gap-1.5 border-b px-2.5 py-2 sm:gap-2 sm:px-4 sm:py-2.5">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 shrink-0 gap-1.5 px-2 lg:hidden"
+                  onClick={() => dispatch({ type: "sessionListToggled" })}
+                  aria-label={t("Open sessions")}
+                >
+                  <PanelLeftIcon className="size-3.5" />
+                  {!MOCK && (
+                    <span className={cn("size-1.5 rounded-full", sseLive ? "bg-emerald-500" : "bg-amber-500")} />
+                  )}
+                  {hiddenUnread > 0 && (
+                    <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-blue-500/15 px-1 text-[10px] font-medium tabular-nums text-blue-600 dark:text-blue-400">
+                      {hiddenUnread > 99 ? "99+" : hiddenUnread}
+                    </span>
+                  )}
+                </Button>
+                {!desktopRailOpen && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="hidden size-7 shrink-0 lg:inline-flex"
+                    onClick={() => toggleDesktopRail(true)}
+                    aria-label={t("Show sessions")}
+                    title={t("Show sessions")}
+                  >
+                    <PanelLeftOpenIcon className="size-4" />
+                  </Button>
+                )}
+                {activeWorkerMeta?.json ? (
                   <Tooltip>
-                    <TooltipTrigger asChild>{titleEl}</TooltipTrigger>
+                    <TooltipTrigger asChild>{activeHeaderTitleEl}</TooltipTrigger>
                     <TooltipContent side="bottom" align="start" className="max-h-80 max-w-sm overflow-auto p-0">
-                      <pre className="p-2 text-[10px] leading-relaxed">{JSON.stringify(meta.json, null, 2)}</pre>
+                      <pre className="p-2 text-[10px] leading-relaxed">
+                        {JSON.stringify(activeWorkerMeta.json, null, 2)}
+                      </pre>
                     </TooltipContent>
                   </Tooltip>
                 ) : (
-                  titleEl
-                );
-              })()}
-              <SideQuestionButton side={side} />
-              {activeResolution && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Badge
-                      variant="outline"
-                      className="max-w-28 shrink-0 font-normal"
-                      aria-label={
-                        activeResolution.available
-                          ? t("Current config: {name}", { name: resolutionLabel(activeResolution) })
-                          : t("Model unavailable")
-                      }
-                    >
-                      <span className="truncate">
-                        {activeResolution.available ? resolutionLabel(activeResolution) : t("Model unavailable")}
-                      </span>
-                    </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom" className="max-w-xs [overflow-wrap:anywhere]">
-                    {activeResolution.available
-                      ? [resolutionLabel(activeResolution), activeResolution.model].filter(Boolean).join(" / ")
-                      : activeResolution.reason || t("No available LLM config")}
-                  </TooltipContent>
-                </Tooltip>
-              )}
-              {activeAssets && activeAssets.length > 0 && <WorkerAssetBadge assets={activeAssets} />}
-              {active.inherited && active.source_task_id && (
-                <Badge variant="outline">
-                  {t("Source task #{id} · read-only history", { id: active.source_task_id })}
-                </Badge>
-              )}
-              {active.live && (
-                <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
-                  <span className="size-1 animate-pulse rounded-full bg-blue-500" />
-                  {t("Live")}
-                </span>
-              )}
-              {activeState?.hasMore && (
-                <span className="text-[10px] text-muted-foreground" title={t("Scroll up to load earlier history")}>
-                  ↑ {t("Earlier history")}
-                </span>
-              )}
-              <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground max-sm:w-full max-sm:flex-wrap">
-                {tokenTotal.any && (
+                  activeHeaderTitleEl
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <SideQuestionButton side={side} />
+                {activeResolution && (
                   <Tooltip>
-                    {/* Mobile uses short labels (In/Cache/Out): long labels wrap this row onto two lines, further squeezing the transcript. */}
                     <TooltipTrigger asChild>
-                      <span className="inline-flex min-w-0 items-center">
-                        <TokenMetrics
-                          input={tokenTotal.i}
-                          cache={tokenTotal.cr}
-                          output={tokenTotal.o}
-                          labels="short"
-                          className="sm:hidden"
-                        />
-                        <TokenMetrics
-                          input={tokenTotal.i}
-                          cache={tokenTotal.cr}
-                          output={tokenTotal.o}
-                          labels="long"
-                          className="max-sm:hidden"
-                        />
-                      </span>
+                      <Badge
+                        variant="outline"
+                        className="hidden max-w-28 shrink-0 font-normal @xl/session:inline-flex"
+                        aria-label={
+                          activeResolution.available
+                            ? t("Current config: {name}", { name: resolutionLabel(activeResolution) })
+                            : t("Model unavailable")
+                        }
+                      >
+                        <span className="truncate">
+                          {activeResolution.available ? resolutionLabel(activeResolution) : t("Model unavailable")}
+                        </span>
+                      </Badge>
                     </TooltipTrigger>
-                    <TooltipContent>
-                      {t("Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}", {
-                        input: activeTokens.input_tokens.toLocaleString(intlLocale),
-                        output: activeTokens.output_tokens.toLocaleString(intlLocale),
-                        cacheRead: activeTokens.cache_read_tokens.toLocaleString(intlLocale),
-                        cacheWrite: activeTokens.cache_write_tokens.toLocaleString(intlLocale),
-                      })}
+                    <TooltipContent side="bottom" className="max-w-xs [overflow-wrap:anywhere]">
+                      {activeResolution.available
+                        ? [resolutionLabel(activeResolution), activeResolution.model].filter(Boolean).join(" / ")
+                        : activeResolution.reason || t("No available LLM config")}
                     </TooltipContent>
                   </Tooltip>
                 )}
-                {runDuration != null && (
-                  <span className="inline-flex items-center gap-1" title={t("Run duration (first step → last step)")}>
-                    <ClockIcon className="size-3" />
-                    {formatDurationMs(runDuration)}
+                {activeAssets && activeAssets.length > 0 && <WorkerAssetBadge assets={activeAssets} />}
+                {active.inherited && active.source_task_id && (
+                  <Badge variant="outline" className="hidden @2xl/session:inline-flex">
+                    {t("Source task #{id} · read-only history", { id: active.source_task_id })}
+                  </Badge>
+                )}
+                {active.live && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                    <span className="size-1 animate-pulse rounded-full bg-blue-500" />
+                    {t("Live")}
                   </span>
                 )}
-                {isMain && <span>{t("Interactive")}</span>}
+                {activeState?.hasMore && (
+                  <span
+                    className="hidden text-[10px] text-muted-foreground @2xl/session:inline"
+                    title={t("Scroll up to load earlier history")}
+                  >
+                    ↑ {t("Earlier history")}
+                  </span>
+                )}
+                <div className="hidden items-center gap-x-3 text-xs text-muted-foreground @3xl/session:flex">
+                  {tokenTotal.any && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="inline-flex min-w-0 items-center">
+                          <TokenMetrics
+                            input={tokenTotal.i}
+                            cache={tokenTotal.cr}
+                            output={tokenTotal.o}
+                            labels="long"
+                          />
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {t("Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}", {
+                          input: activeTokens.input_tokens.toLocaleString(intlLocale),
+                          output: activeTokens.output_tokens.toLocaleString(intlLocale),
+                          cacheRead: activeTokens.cache_read_tokens.toLocaleString(intlLocale),
+                          cacheWrite: activeTokens.cache_write_tokens.toLocaleString(intlLocale),
+                        })}
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+                  {runDuration != null && (
+                    <span className="inline-flex items-center gap-1" title={t("Run duration (first step → last step)")}>
+                      <ClockIcon className="size-3" />
+                      {formatDurationMs(runDuration)}
+                    </span>
+                  )}
+                  {isMain && <span>{t("Interactive")}</span>}
+                </div>
+                {hasSessionDetails && (
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 shrink-0 gap-1 px-1.5 text-xs text-muted-foreground @3xl/session:hidden"
+                        aria-label={t("Session details")}
+                        title={t("Session details")}
+                      >
+                        <CoinsIcon className="size-3.5" />
+                        {compactMetricLabel && <span className="tabular-nums">{compactMetricLabel}</span>}
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="w-[min(20rem,calc(100vw-2rem))] gap-2.5 p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-foreground">{t("Session details")}</span>
+                        {sseStatusBadge}
+                      </div>
+                      {activeResolution && (
+                        <div className="text-muted-foreground [overflow-wrap:anywhere]">
+                          {activeResolution.available
+                            ? [resolutionLabel(activeResolution), activeResolution.model].filter(Boolean).join(" / ")
+                            : activeResolution.reason || t("No available LLM config")}
+                        </div>
+                      )}
+                      {tokenTotal.any && (
+                        <div className="flex flex-col gap-1.5 border-t pt-2">
+                          <TokenMetrics
+                            input={tokenTotal.i}
+                            cache={tokenTotal.cr}
+                            output={tokenTotal.o}
+                            labels="long"
+                          />
+                          <div className="text-[11px] text-muted-foreground">
+                            {t("Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}", {
+                              input: activeTokens.input_tokens.toLocaleString(intlLocale),
+                              output: activeTokens.output_tokens.toLocaleString(intlLocale),
+                              cacheRead: activeTokens.cache_read_tokens.toLocaleString(intlLocale),
+                              cacheWrite: activeTokens.cache_write_tokens.toLocaleString(intlLocale),
+                            })}
+                          </div>
+                        </div>
+                      )}
+                      {(runDuration != null || isMain || (active.inherited && active.source_task_id)) && (
+                        <div className="flex flex-wrap items-center gap-2 border-t pt-2 text-muted-foreground">
+                          {runDuration != null && (
+                            <span className="inline-flex items-center gap-1">
+                              <ClockIcon className="size-3" />
+                              {formatDurationMs(runDuration)}
+                            </span>
+                          )}
+                          {isMain && <span>{t("Interactive")}</span>}
+                          {active.inherited && active.source_task_id && (
+                            <Badge variant="outline">
+                              {t("Source task #{id} · read-only history", { id: active.source_task_id })}
+                            </Badge>
+                          )}
+                        </div>
+                      )}
+                    </PopoverContent>
+                  </Popover>
+                )}
               </div>
             </div>
             {(() => {
@@ -1746,7 +1863,7 @@ export function SessionsTab({
                 type="auto"
                 className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
               >
-                <div className="min-w-0 max-w-full p-4" ref={contentRef}>
+                <div className="min-w-0 max-w-full p-2.5 sm:p-4" ref={contentRef}>
                   {activeState?.loadingMore && (
                     <div className="flex items-center justify-center gap-2 pb-2 text-xs text-muted-foreground">
                       <Loader2Icon className="size-3.5 animate-spin" />
@@ -1754,12 +1871,12 @@ export function SessionsTab({
                     </div>
                   )}
                   {showLoader ? (
-                    <div className="flex items-center gap-2 pl-9 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-2 px-2 text-xs text-muted-foreground sm:pl-6">
                       <Loader2Icon className="size-3.5 animate-spin" />
                       {t("Loading activity stream…")}
                     </div>
                   ) : activeState?.error ? (
-                    <div className="flex items-center gap-2 pl-9 text-xs text-red-500">
+                    <div className="flex items-center gap-2 px-2 text-xs text-red-500 sm:pl-6">
                       <CircleXIcon className="size-3.5" />
                       {t("Failed to load: {error}", { error: activeState.error })}
                       <Button
@@ -1780,7 +1897,7 @@ export function SessionsTab({
                       focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
                     />
                   ) : (
-                    <div className="pl-9 text-xs text-muted-foreground">
+                    <div className="px-2 text-xs text-muted-foreground sm:pl-6">
                       {isMain
                         ? t(
                             "No conversation yet. Message the main agent below to steer exploration or step into the flow.",
@@ -1793,7 +1910,7 @@ export function SessionsTab({
               <ScrollToBottomButton visible={showScrollToBottom} onClick={scrollToBottom} />
             </div>
             {isMain ? (
-              <div className="border-t p-3">
+              <div className="border-t p-2.5 sm:p-3">
                 {attachments.length > 0 && (
                   <div className="mb-2 flex flex-wrap gap-1.5">
                     {attachments.map((a) => (
@@ -1803,7 +1920,7 @@ export function SessionsTab({
                         title={a.path}
                       >
                         <PaperclipIcon className="size-3 shrink-0 text-primary" />
-                        <span className="max-w-[160px] truncate">{a.name}</span>
+                        <span className="max-w-[min(12rem,55vw)] truncate">{a.name}</span>
                         <span className="text-muted-foreground">{formatBytes(a.size)}</span>
                         <button
                           type="button"
@@ -1891,7 +2008,7 @@ export function SessionsTab({
             ) : active.role === "worker" &&
               !active.inherited &&
               (active.status === "running" || active.status === "paused") ? (
-              <div className="border-t p-3">
+              <div className="border-t p-2.5 sm:p-3">
                 <InputGroup className="min-h-9 has-disabled:opacity-100">
                   <MentionTextarea
                     inputGroup
@@ -2013,7 +2130,7 @@ export function SessionsTab({
               </AlertDialogDescription>
             </AlertDialogHeader>
             <div className="grid gap-3 py-1">
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <button
                   type="button"
                   onClick={() => dispatch({ type: "workerControlChanged", patch: { deleteMode: "soft" } })}

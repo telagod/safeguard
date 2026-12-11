@@ -54,83 +54,88 @@ function Row({
   const [open, setOpen] = React.useState(false);
   return (
     <div className="border-b last:border-b-0">
-      <div className="flex w-full items-center gap-3 px-4 py-3 text-sm hover:bg-accent/40">
+      <div className="flex flex-col gap-2 px-3 py-3 text-sm hover:bg-accent/40 sm:px-4 md:flex-row md:items-center md:gap-3">
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          className="flex min-w-0 flex-1 items-start gap-2 text-left sm:gap-3 md:items-center"
         >
           <ChevronRightIcon
-            className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+            className={cn(
+              "mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform md:mt-0",
+              open && "rotate-90",
+            )}
           />
           <StatusBadge domain="severity" value={f.severity} dot />
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate font-medium">{findingLabel(f)}</span>
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
+              <span className="min-w-0 truncate font-medium">{findingLabel(f)}</span>
               {f.inherited && f.source_task_id && (
                 <Badge variant="outline" className="shrink-0">
                   {t("Source #{id} · read-only", { id: f.source_task_id })}
                 </Badge>
               )}
             </div>
-            <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
+            <span className="line-clamp-2 text-xs text-muted-foreground sm:truncate">{f.summary}</span>
           </div>
         </button>
-        <Badge variant="outline">{t("Traffic evidence {count}", { count: f.traffic_count ?? 0 })}</Badge>
-        {f.assets && f.assets.length > 0 && (
-          <div className="hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">
-            {f.assets.slice(0, 2).map((a) => (
-              <code
-                key={a.id}
-                className="max-w-[10rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
-                title={`${a.type} · ${a.label}`}
-              >
-                {a.label}
-              </code>
-            ))}
-            {f.assets.length > 2 && <span className="text-xs text-muted-foreground">+{f.assets.length - 2}</span>}
-          </div>
-        )}
-        {f.finding_id && !f.inherited ? (
-          <Select value={f.status} onValueChange={(v) => onStatus(f, v as FindingStatus)}>
-            <SelectTrigger size="sm" className="h-7 w-28 shrink-0 border-none px-1 shadow-none focus-visible:ring-0">
-              <StatusBadge domain="finding" value={f.status} dot />
-            </SelectTrigger>
-            <SelectContent position="popper" align="end">
-              <SelectGroup>
-                {FINDING_STATUSES.map((st) => (
-                  <SelectItem key={st} value={st}>
-                    {statusMeta("finding", st).label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        ) : (
-          <StatusBadge domain="finding" value={f.status} dot />
-        )}
-        <span className="hidden shrink-0 text-xs text-muted-foreground md:block">
-          {new Date(f.ts).toLocaleString(intlLocale)}
-        </span>
-        {f.finding_id && (
-          <Link
-            href={
-              f.inherited
-                ? `/function/findings/detail?id=${f.finding_id}&context_task=${contextTaskId}&from_task=${contextTaskId}`
-                : `/function/findings/detail?id=${f.finding_id}&from_task=${contextTaskId}`
-            }
-            className="text-muted-foreground hover:text-primary inline-flex shrink-0 items-center gap-0.5 text-xs"
-            title={t("View weakness details")}
-          >
-            {t("Details")}
-            <ArrowUpRightIcon className="size-3" />
-          </Link>
-        )}
+        <div className="flex flex-wrap items-center gap-2 pl-6 md:shrink-0 md:pl-0">
+          <Badge variant="outline">{t("Traffic evidence {count}", { count: f.traffic_count ?? 0 })}</Badge>
+          {f.assets && f.assets.length > 0 && (
+            <div className="hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">
+              {f.assets.slice(0, 2).map((a) => (
+                <code
+                  key={a.id}
+                  className="max-w-[10rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+                  title={`${a.type} · ${a.label}`}
+                >
+                  {a.label}
+                </code>
+              ))}
+              {f.assets.length > 2 && <span className="text-xs text-muted-foreground">+{f.assets.length - 2}</span>}
+            </div>
+          )}
+          {f.finding_id && !f.inherited ? (
+            <Select value={f.status} onValueChange={(v) => onStatus(f, v as FindingStatus)}>
+              <SelectTrigger size="sm" className="h-7 w-28 shrink-0 border-none px-1 shadow-none focus-visible:ring-0">
+                <StatusBadge domain="finding" value={f.status} dot />
+              </SelectTrigger>
+              <SelectContent position="popper" align="end">
+                <SelectGroup>
+                  {FINDING_STATUSES.map((st) => (
+                    <SelectItem key={st} value={st}>
+                      {statusMeta("finding", st).label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          ) : (
+            <StatusBadge domain="finding" value={f.status} dot />
+          )}
+          <span className="hidden shrink-0 text-xs text-muted-foreground lg:block">
+            {new Date(f.ts).toLocaleString(intlLocale)}
+          </span>
+          {f.finding_id && (
+            <Link
+              href={
+                f.inherited
+                  ? `/function/findings/detail?id=${f.finding_id}&context_task=${contextTaskId}&from_task=${contextTaskId}`
+                  : `/function/findings/detail?id=${f.finding_id}&from_task=${contextTaskId}`
+              }
+              className="text-muted-foreground hover:text-primary ml-auto inline-flex shrink-0 items-center gap-0.5 text-xs md:ml-0"
+              title={t("View weakness details")}
+            >
+              {t("Details")}
+              <ArrowUpRightIcon className="size-3" />
+            </Link>
+          )}
+        </div>
       </div>
       {open && (
-        <div className="bg-muted/30 px-4 pb-4 pl-11">
+        <div className="bg-muted/30 px-3 pb-3 sm:px-4 sm:pb-4 sm:pl-11">
           <div className="mb-1 text-xs font-medium text-muted-foreground">{t("Evidence / PoC")}</div>
-          <pre className="overflow-auto rounded-md border bg-background p-3 font-mono text-xs whitespace-pre-wrap">
+          <pre className="overflow-x-auto rounded-md border bg-background p-3 font-mono text-xs break-words whitespace-pre-wrap">
             {f.evidence}
           </pre>
         </div>

@@ -3080,5 +3080,15 @@
   "Conversations": "Conversations",
   "Open conversations": "Ouvrir les conversations",
   "Show conversations": "Afficher les conversations",
-  "Hide conversations": "Masquer les conversations"
+  "Hide conversations": "Masquer les conversations",
+  "Destination approvals off": "Approbations de destination désactivées",
+  "Destination approvals off ({count})": "Approbations de destination désactivées ({count})",
+  "Destination-gate status unavailable": "Statut des approbations indisponible",
+  "More actions": "Plus d'actions",
+  "Extend +15m": "Prolonger +15 min",
+  "Open sessions": "Ouvrir les sessions",
+  "Show sessions": "Afficher les sessions",
+  "Hide sessions": "Masquer les sessions",
+  "Session details": "Détails de la session",
+  "Toggle legend": "Afficher/masquer la légende"
 }

@@ -206,7 +206,7 @@ function AssetCard({
         </Table>
       </CardContent>
       {total > 0 ? (
-        <CardFooter className="gap-2 px-3 py-1.5 text-muted-foreground text-xs">
+        <CardFooter className="flex-wrap gap-2 px-3 py-1.5 text-muted-foreground text-xs">
           <Select
             value={String(size)}
             onValueChange={(value) => {

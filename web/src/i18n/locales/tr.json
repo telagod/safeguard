@@ -3080,5 +3080,15 @@
   "Conversations": "Sohbetler",
   "Open conversations": "Sohbetleri aç",
   "Show conversations": "Sohbetleri göster",
-  "Hide conversations": "Sohbetleri gizle"
+  "Hide conversations": "Sohbetleri gizle",
+  "Destination approvals off": "Hedef onayları kapalı",
+  "Destination approvals off ({count})": "Hedef onayları kapalı ({count})",
+  "Destination-gate status unavailable": "Hedef onayı durumu kullanılamıyor",
+  "More actions": "Diğer işlemler",
+  "Extend +15m": "+15 dk uzat",
+  "Open sessions": "Oturumları aç",
+  "Show sessions": "Oturumları göster",
+  "Hide sessions": "Oturumları gizle",
+  "Session details": "Oturum ayrıntıları",
+  "Toggle legend": "Göstergeyi aç/kapat"
 }
