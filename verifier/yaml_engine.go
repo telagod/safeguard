@@ -472,6 +472,20 @@ func checkAllowedTargetURL(rawURL string, allowLoopback bool) (string, error) {
 	return host, nil
 }
 
+// ExecuteHTTPProbe runs a single SSRF-guarded HTTP probe via clientFn (or default client).
+func ExecuteHTTPProbe(
+	ctx context.Context,
+	clientFn HTTPClientProvider,
+	method, rawURL string,
+	headers map[string]string,
+	body []byte,
+	contentType string,
+	timeoutMS int,
+	allowLoopback bool,
+) (status int, respBody string, respHeaders map[string]string, proof *ProofCapture, err error) {
+	return executeHTTPProbe(ctx, clientFn, method, rawURL, headers, body, contentType, timeoutMS, allowLoopback)
+}
+
 func executeHTTPProbe(
 	ctx context.Context,
 	clientFn HTTPClientProvider,

@@ -10,7 +10,7 @@ import (
 const outputLanguageHeader = "[Output language policy: "
 
 func isReportRole(agentKey string) bool {
-	return agentKey == "reporter" || agentKey == db.FindingRetestAgentKey
+	return agentKey == "reporter" || agentKey == db.FindingRetestAgentKey || agentKey == db.LootVerifierAgentKey
 }
 
 func effectiveAgentLanguage(agentKey string) string {
@@ -56,6 +56,10 @@ func outputLanguageBlock(agentKey string) string {
 		b.WriteString("Write the summary, Markdown evidence narrative, and all conversation replies in ")
 		b.WriteString(label)
 		b.WriteString(". Keep raw commands, HTTP messages, payloads, and URLs strictly verbatim.")
+	case db.LootVerifierAgentKey:
+		b.WriteString(`Keep enum/identifier arguments passed to record_loot_verification strictly exact (liveness, value_tier, provider, category, secret_sha16). Keep actual_request, verify_cmd, HTTP status codes, header names, and measured metrics verbatim, and write descriptive billing_tier / notes and your final reply in `)
+		b.WriteString(label)
+		b.WriteString(".")
 	case "compactor":
 		b.WriteString("Write the consolidated digest body in ")
 		b.WriteString(label)

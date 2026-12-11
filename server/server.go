@@ -198,8 +198,10 @@ type Server struct {
 	autoscaler      *workerAutoscaler
 	proxyRotator    *proxyPoolRotator
 
-	briefingSyncMu      sync.Mutex
-	briefingSyncPending map[int64]bool
+	briefingSyncMu        sync.Mutex
+	briefingSyncPending   map[int64]bool
+	lootVerify            *lootVerifyQueue
+	allowVerifierLoopback bool
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -240,6 +242,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	s.lootVerify = newLootVerifyQueue(s)
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
@@ -336,6 +339,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedOrchestrationTools()   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
+		}
+		if err := s.seedLootVerifierAgent(); err != nil {
+			log.Printf("[loot-verifier] seed: %v", err)
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
@@ -1004,8 +1010,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
 	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
 	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
-	// V2 Gated Verification Funnel + custom YAML verifiers
+	// V2 Gated Verification Funnel + Agent Loot Verifier + custom YAML verifiers
 	s.handle(mux, "GET /api/loot/funnel", perm.Authenticated, s.lootFunnelHandler)
+	s.handle(mux, "POST /api/loot/verify", perm.Authenticated, s.lootVerifyHandler)
+	s.handle(mux, "POST /api/loot/sweep", perm.Authenticated, s.lootSweepHandler)
 	s.handle(mux, "GET /api/funnels/stats", perm.Authenticated, s.funnelStatsHandler)
 	s.handle(mux, "GET /api/funnels/runs", perm.Authenticated, s.funnelRunsHandler)
 	s.handle(mux, "POST /api/funnels/sweep", perm.Authenticated, s.funnelSweepHandler)

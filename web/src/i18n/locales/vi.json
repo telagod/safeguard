@@ -3474,5 +3474,17 @@
   "Other LLM": "LLM khác",
   "AI Gateway": "Cổng AI",
   "Cloud / IAM": "Đám mây / IAM",
-  "Data / Infra": "Dữ liệu / Hạ tầng"
+  "Data / Infra": "Dữ liệu / Hạ tầng",
+  "Agent verification queued {queued} of {candidates} candidates": "Đã xếp hàng xác minh Agent {queued} / {candidates} mục",
+  "Agent verification {status}": "Xác minh Agent: {status}",
+  "Agent verifying: {running} running · {queued} queued": "Agent đang xác minh: {running} đang chạy · {queued} chờ",
+  "Agent-verified credentials and surfaces tagged with billing tier, concurrency, and real request proofs": "Thông tin xác thực và bề mặt được Agent xác minh, gắn nhãn gói cước, độ đồng thời thực tế và bằng chứng yêu cầu thật",
+  "Agent Verify Sweep": "Quét xác minh Agent",
+  "No matching items in this funnel stage. Try switching stage filters or running Agent Verify Sweep.": "Không có mục phù hợp trong giai đoạn này. Thử đổi bộ lọc hoặc chạy Quét xác minh Agent.",
+  "View verification session": "Xem phiên xác minh",
+  "Verifying...": "Đang xác minh...",
+  "Agent Verify": "Xác minh Agent",
+  "Billing Tier": "Gói cước",
+  "Actual Request": "Yêu cầu thực tế",
+  "Proof": "Bằng chứng"
 }

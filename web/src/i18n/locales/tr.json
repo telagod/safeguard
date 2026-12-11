@@ -3474,5 +3474,17 @@
   "Other LLM": "Diğer LLM",
   "AI Gateway": "Yapay Zeka Ağ Geçidi",
   "Cloud / IAM": "Bulut / IAM",
-  "Data / Infra": "Veri / Altyapı"
+  "Data / Infra": "Veri / Altyapı",
+  "Agent verification queued {queued} of {candidates} candidates": "Ajan doğrulaması kuyruğa alındı: {queued} / {candidates} aday",
+  "Agent verification {status}": "Ajan doğrulama durumu: {status}",
+  "Agent verifying: {running} running · {queued} queued": "Ajan doğruluyor: {running} çalışıyor · {queued} kuyrukta",
+  "Agent-verified credentials and surfaces tagged with billing tier, concurrency, and real request proofs": "Faturalandırma katmanı, gerçek eşzamanlılık ve gerçek istek kanıtlarıyla etiketlenmiş ajan doğrulamalı kimlik bilgileri ve yüzeyler",
+  "Agent Verify Sweep": "Ajan Doğrulama Taraması",
+  "No matching items in this funnel stage. Try switching stage filters or running Agent Verify Sweep.": "Bu huni aşamasında eşleşen öğe yok. Aşama filtrelerini değiştirmeyi veya Ajan Doğrulama Taramasını çalıştırmayı deneyin.",
+  "View verification session": "Doğrulama oturumunu görüntüle",
+  "Verifying...": "Doğrulanıyor...",
+  "Agent Verify": "Ajanla Doğrula",
+  "Billing Tier": "Faturalandırma Katmanı",
+  "Actual Request": "Gerçek İstek",
+  "Proof": "Kanıt"
 }

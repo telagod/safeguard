@@ -1,0 +1,705 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/telagod/safeguard/agent"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/sandbox"
+	"github.com/telagod/safeguard/verifier"
+	actool "github.com/Autumn-27/norma/tool"
+)
+
+const (
+	maxLootVerifyWorkers = 3
+	maxLootVerifyQueued  = 200
+)
+
+type lootVerifyJob struct {
+	Item          db.LootFunnelItem
+	Finding       *db.DBFinding
+	Conv          *db.Conversation
+	Prompt        string
+	SourceTaskIDs []int64
+}
+
+// lootVerifyQueue runs at most maxLootVerifyWorkers concurrent loot_verifier agent
+// conversations while deduplicating active/queued items by dedup_key.
+type lootVerifyQueue struct {
+	srv           *Server
+	mu            sync.Mutex
+	running       map[string]int64
+	queued        map[string]*lootVerifyJob
+	order         []string
+	activeWorkers int
+}
+
+func newLootVerifyQueue(srv *Server) *lootVerifyQueue {
+	return &lootVerifyQueue{
+		srv:     srv,
+		running: map[string]int64{},
+		queued:  map[string]*lootVerifyJob{},
+	}
+}
+
+func (q *lootVerifyQueue) IsVerifying(dedupKey string) bool {
+	if q == nil || dedupKey == "" {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, ok := q.running[dedupKey]; ok {
+		return true
+	}
+	_, ok := q.queued[dedupKey]
+	return ok
+}
+
+func (q *lootVerifyQueue) Snapshot() db.LootAgentQueueStatus {
+	if q == nil {
+		return db.LootAgentQueueStatus{}
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	active := make([]string, 0, len(q.running)+len(q.queued))
+	for k := range q.running {
+		active = append(active, k)
+	}
+	for k := range q.queued {
+		active = append(active, k)
+	}
+	slices.Sort(active)
+	return db.LootAgentQueueStatus{
+		Running:    len(q.running),
+		Queued:     len(q.queued),
+		ActiveKeys: active,
+	}
+}
+
+func (q *lootVerifyQueue) Enqueue(item db.LootFunnelItem, finding *db.DBFinding) (string, int64, error) {
+	if q == nil || q.srv == nil || q.srv.m == nil || q.srv.m.pg == nil {
+		return "", 0, errors.New("database unavailable")
+	}
+	pg := q.srv.m.pg
+	if item.DedupKey == "" {
+		return "", 0, errors.New("missing dedup_key")
+	}
+
+	q.mu.Lock()
+	if cid, ok := q.running[item.DedupKey]; ok {
+		q.mu.Unlock()
+		return "running", cid, nil
+	}
+	if existing, ok := q.queued[item.DedupKey]; ok {
+		q.mu.Unlock()
+		return "queued", existing.Conv.ID, nil
+	}
+	if len(q.queued) >= maxLootVerifyQueued {
+		q.mu.Unlock()
+		return "", 0, errors.New("loot verification queue is full")
+	}
+	q.mu.Unlock()
+
+	a, err := pg.GetAgentByKey(db.LootVerifierAgentKey)
+	if err != nil {
+		return "", 0, err
+	}
+	if a == nil || !a.Enabled {
+		return "", 0, errors.New("loot_verifier agent is disabled or missing")
+	}
+	if q.srv.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
+		return "", 0, errors.New(q.srv.chatUnavailableReason())
+	}
+	if q.srv.ctx != nil && q.srv.ctx.Err() != nil {
+		return "", 0, errors.New("server is shutting down")
+	}
+
+	title := fmt.Sprintf("Verify %s · #%d", firstNonEmptyStr(item.Provider, item.Category, "loot"), item.FindingID)
+	if len([]rune(title)) > 96 {
+		title = string([]rune(title)[:96])
+	}
+	conv, err := pg.CreateConversationGated(db.LootVerifierAgentKey, title, nil, false)
+	if err != nil {
+		return "", 0, err
+	}
+	prompt := buildLootVerifierUserPrompt(item, finding)
+	if _, err := pg.AppendConvActivity(conv.ID, db.Activity{
+		Worker:  db.LootVerifierAgentKey,
+		Kind:    "user",
+		Summary: firstLine(prompt, 200),
+		Detail:  prompt,
+	}); err != nil {
+		log.Printf("[loot-verify conv %d] append initial prompt: %v", conv.ID, err)
+	}
+
+	var srcTasks []int64
+	if item.TaskID != nil && *item.TaskID > 0 {
+		srcTasks = []int64{*item.TaskID}
+	} else if finding != nil && finding.TaskID != nil && *finding.TaskID > 0 {
+		srcTasks = []int64{*finding.TaskID}
+	}
+
+	job := &lootVerifyJob{
+		Item:          item,
+		Finding:       finding,
+		Conv:          conv,
+		Prompt:        prompt,
+		SourceTaskIDs: srcTasks,
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if cid, ok := q.running[item.DedupKey]; ok {
+		return "running", cid, nil
+	}
+	if existing, ok := q.queued[item.DedupKey]; ok {
+		return "queued", existing.Conv.ID, nil
+	}
+	q.queued[item.DedupKey] = job
+	q.order = append(q.order, item.DedupKey)
+	q.pumpLocked()
+	if _, isRun := q.running[item.DedupKey]; isRun {
+		return "running", conv.ID, nil
+	}
+	return "queued", conv.ID, nil
+}
+
+func (q *lootVerifyQueue) pumpLocked() {
+	if q.srv == nil || (q.srv.ctx != nil && q.srv.ctx.Err() != nil) {
+		return
+	}
+	for q.activeWorkers < maxLootVerifyWorkers && len(q.order) > 0 {
+		dk := q.order[0]
+		q.order = q.order[1:]
+		job, ok := q.queued[dk]
+		if !ok {
+			continue
+		}
+		delete(q.queued, dk)
+		q.running[dk] = job.Conv.ID
+		q.activeWorkers++
+		q.srv.conversationWG.Add(1)
+		go q.runJob(job)
+	}
+}
+
+func (q *lootVerifyQueue) runJob(job *lootVerifyJob) {
+	defer func() {
+		q.mu.Lock()
+		delete(q.running, job.Item.DedupKey)
+		q.activeWorkers--
+		q.pumpLocked()
+		q.mu.Unlock()
+		q.srv.conversationWG.Done()
+	}()
+	if q.srv.ctx != nil && q.srv.ctx.Err() != nil {
+		return
+	}
+	busyKey := q.srv.convBusyKey(job.Conv.ID)
+	q.srv.chatMu.Lock()
+	q.srv.chatBusy[busyKey] = true
+	q.srv.chatMu.Unlock()
+	q.srv.runConversationSync(job.Conv, job.Prompt, busyKey, job.SourceTaskIDs)
+}
+
+func buildLootVerifierUserPrompt(item db.LootFunnelItem, finding *db.DBFinding) string {
+	var b strings.Builder
+	keyID := firstNonEmptyStr(item.SecretSHA16, "default")
+	fmt.Fprintf(&b, "Verify loot item on Finding #%d (secret_sha16=%q).\n", item.FindingID, keyID)
+	fmt.Fprintf(&b, "- Suspected category: %s\n", firstNonEmptyStr(item.Category, "ai_llm_keys"))
+	fmt.Fprintf(&b, "- Suspected provider/type: %s\n", firstNonEmptyStr(item.Provider, item.VulnClass, "unknown"))
+	if strings.TrimSpace(item.Target) != "" {
+		fmt.Fprintf(&b, "- Target URL / Endpoint: %s\n", item.Target)
+	}
+	if strings.TrimSpace(item.SecretPlain) != "" {
+		fmt.Fprintf(&b, "- Credential / Secret to verify: %s\n", item.SecretPlain)
+	}
+	if strings.TrimSpace(item.VerifyCmd) != "" {
+		fmt.Fprintf(&b, "- Suggested baseline command: %s\n", item.VerifyCmd)
+	}
+	if finding != nil {
+		if strings.TrimSpace(finding.Name) != "" {
+			fmt.Fprintf(&b, "- Finding title: %s\n", finding.Name)
+		}
+		ev := strings.TrimSpace(finding.Evidence)
+		if len([]rune(ev)) > 2500 {
+			ev = string([]rune(ev)[:2500]) + "\n...(truncated)"
+		}
+		if ev != "" {
+			fmt.Fprintf(&b, "\n[Evidence Context]\n%s\n", ev)
+		}
+	}
+	fmt.Fprintf(&b, "\nTasks:\n"+
+		"1) Test liveness and real inference/capability (not just /models).\n"+
+		"2) Identify exact billing_tier from balance/credits/rate-limit headers/unlocked models.\n"+
+		"3) If live, measure actual_concurrency safely via probe_loot_http (concurrency=3 then up to 5).\n"+
+		"4) Capture exact actual_request, actual_response, and verify_cmd.\n"+
+		"5) Call record_loot_verification with finding_id=%d and secret_sha16=%q.", item.FindingID, keyID)
+	return b.String()
+}
+
+func (s *Server) lootVerifySandboxContext(ctx context.Context, convID, sourceTaskID int64) (context.Context, func(), error) {
+	cleanup := func() {}
+	if s.sandboxMode != sandbox.ModeRequired {
+		return ctx, cleanup, nil
+	}
+	if convID <= 0 {
+		return ctx, cleanup, errors.New("loot verify has no conversation")
+	}
+	if err := s.checkSandboxReady(ctx); err != nil {
+		return ctx, cleanup, err
+	}
+	var info agent.SandboxRunInfo
+	if sourceTaskID > 0 {
+		srcStr := strconv.FormatInt(sourceTaskID, 10)
+		var err error
+		info, err = taskSandboxRunInfoChecked(s.m.pg, s.m.dir, srcStr)
+		if err == nil {
+			pg, dir := s.m.pg, s.m.dir
+			info.ResolveScope = func() ([]string, []string) {
+				fresh := taskSandboxRunInfo(pg, dir, srcStr)
+				return fresh.ScopeDomains, fresh.ScopeCIDRs
+			}
+		}
+	}
+	info.TaskID = "lootverify-" + strconv.FormatInt(convID, 10)
+	info.TaskDir = filepath.Join(s.m.dir, "tasks", info.TaskID)
+	client := s.sandboxClient
+	cleanup = func() {
+		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := client.Delete(stop, info.TaskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+			log.Printf("[loot-verify] sandbox cleanup %s: %v", info.TaskID, err)
+		}
+	}
+	return agent.WithSandboxRunInfo(ctx, info), cleanup, nil
+}
+
+// seedLootVerifierAgent idempotently seeds the probe_loot_http + record_loot_verification
+// tools and creates the editable loot_verifier agent on first startup.
+func (s *Server) seedLootVerifierAgent() error {
+	for _, t := range s.lootVerifierTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		bindings, _ := json.Marshal([]string{db.LootVerifierAgentKey})
+		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, bindings); err != nil {
+			return err
+		}
+	}
+	const flag = "loot_verifier_agent_seed_v1"
+	tx, err := s.m.pg.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`SELECT pg_advisory_xact_lock(7337741011)`); err != nil {
+		return err
+	}
+	var done string
+	err = tx.QueryRow(`SELECT value FROM settings WHERE key=$1`, flag).Scan(&done)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if done == "true" {
+		return nil
+	}
+	var id int64
+	err = tx.QueryRow(`INSERT INTO agents(key,name,description,role,builtin,enabled,max_turns,run_seconds)
+VALUES ($1,'Loot & Key Verifier','Verifies API keys, cloud credentials, and exposed endpoints for billing tier, actual concurrency, and real HTTP proof requests.','assistant',false,true,12,180)
+ON CONFLICT (key) DO NOTHING RETURNING id`, db.LootVerifierAgentKey).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if id > 0 {
+		var pid int64
+		if err = tx.QueryRow(`INSERT INTO agent_prompts(agent_id,version,template_text,note,updated_by)
+VALUES ($1,1,$2,'built-in default','system') RETURNING id`, id, agent.LootVerifierDefaultPrompt).Scan(&pid); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`UPDATE agents SET current_prompt_id=$1 WHERE id=$2`, pid, id); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(`INSERT INTO settings(key,value) VALUES ($1,'true') ON CONFLICT(key) DO UPDATE SET value='true'`, flag); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Server) lootVerifierTools() []actool.CoreTool {
+	return []actool.CoreTool{
+		roTool("probe_loot_http",
+			"Execute 1 to 5 bounded non-destructive HTTP requests concurrently against a target or API provider to verify liveness, inspect billing/rate-limit headers, and measure actual safe concurrency.",
+			objSchema(map[string]any{
+				"method":      map[string]any{"type": "string", "enum": []string{"GET", "POST", "HEAD"}, "description": "HTTP method (GET/POST/HEAD only, default GET)"},
+				"url":         strParam("Full http:// or https:// URL to probe"),
+				"headers":     map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Optional HTTP headers"},
+				"body":        strParam("Optional minimal request body (e.g., 1-token chat/generateContent payload)"),
+				"concurrency": map[string]any{"type": "integer", "minimum": 1, "maximum": 5, "description": "Parallel request count between 1 and 5 (clamped to max 5)"},
+				"timeout_ms":  map[string]any{"type": "integer", "minimum": 1000, "maximum": 15000, "description": "Per-request timeout in ms (default 10000)"},
+			}, "url"),
+			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+				var a struct {
+					Method      string            `json:"method"`
+					URL         string            `json:"url"`
+					Headers     map[string]string `json:"headers"`
+					Body        string            `json:"body"`
+					Concurrency int               `json:"concurrency"`
+					TimeoutMS   int               `json:"timeout_ms"`
+				}
+				if err := json.Unmarshal(in, &a); err != nil {
+					return actool.Errorf("invalid input: " + err.Error()), nil
+				}
+				method := strings.ToUpper(strings.TrimSpace(a.Method))
+				if method == "" {
+					method = http.MethodGet
+				}
+				if method != http.MethodGet && method != http.MethodPost && method != http.MethodHead {
+					return actool.Errorf(fmt.Sprintf("unsupported method %q; allowed: GET, POST, HEAD", method)), nil
+				}
+				rawURL := strings.TrimSpace(a.URL)
+				if rawURL == "" {
+					return actool.Errorf("url is required"), nil
+				}
+				conc := a.Concurrency
+				if conc < 1 {
+					conc = 1
+				} else if conc > 5 {
+					conc = 5
+				}
+				timeoutMS := a.TimeoutMS
+				if timeoutMS < 1000 {
+					timeoutMS = 10000
+				} else if timeoutMS > 15000 {
+					timeoutMS = 15000
+				}
+				var ct string
+				for k, v := range a.Headers {
+					if strings.EqualFold(k, "Content-Type") {
+						ct = v
+						break
+					}
+				}
+				var bodyBytes []byte
+				if a.Body != "" {
+					bodyBytes = []byte(a.Body)
+					if ct == "" {
+						trimmed := strings.TrimSpace(a.Body)
+						if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+							ct = "application/json"
+						}
+					}
+				}
+
+				type probeSample struct {
+					status  int
+					body    string
+					headers map[string]string
+					durMS   int64
+					err     error
+				}
+				samples := make([]probeSample, conc)
+				var wg sync.WaitGroup
+				for i := 0; i < conc; i++ {
+					wg.Add(1)
+					go func(idx int) {
+						defer wg.Done()
+						t0 := time.Now()
+						st, b, rh, _, err := verifier.ExecuteHTTPProbe(
+							ctx, s.verifierHTTPClient, method, rawURL, a.Headers, bodyBytes, ct, timeoutMS, s.allowVerifierLoopback,
+						)
+						samples[idx] = probeSample{
+							status:  st,
+							body:    b,
+							headers: rh,
+							durMS:   time.Since(t0).Milliseconds(),
+							err:     err,
+						}
+					}(i)
+				}
+				wg.Wait()
+
+				// Redact secret header values (plus bare tokens without scheme prefixes) and
+				// sensitive query params if an error message or body echoed them.
+				var secretsToMask []string
+				for k, v := range a.Headers {
+					low := strings.ToLower(k)
+					if strings.Contains(low, "auth") || strings.Contains(low, "key") || strings.Contains(low, "token") {
+						trimmed := strings.TrimSpace(v)
+						if trimmed != "" {
+							secretsToMask = append(secretsToMask, trimmed)
+						}
+						lowVal := strings.ToLower(trimmed)
+						for _, prefix := range []string{"bearer ", "basic ", "token ", "apikey ", "key "} {
+							if strings.HasPrefix(lowVal, prefix) {
+								bare := strings.TrimSpace(trimmed[len(prefix):])
+								if len(bare) >= 8 {
+									secretsToMask = append(secretsToMask, bare)
+								}
+								break
+							}
+						}
+					}
+				}
+				if pu, perr := url.Parse(rawURL); perr == nil {
+					for qk, qvs := range pu.Query() {
+						low := strings.ToLower(qk)
+						if low == "key" || strings.Contains(low, "token") || strings.Contains(low, "secret") || strings.Contains(low, "sig") {
+							secretsToMask = append(secretsToMask, qvs...)
+						}
+					}
+				}
+
+				statusCounts := map[string]int{}
+				succeeded := 0
+				rateLimited := 0
+				var totalDur, maxDur int64
+				var errMsgs []string
+				var chosenSample probeSample
+				rateHeaders := map[string]string{}
+
+				for _, sp := range samples {
+					totalDur += sp.durMS
+					if sp.durMS > maxDur {
+						maxDur = sp.durMS
+					}
+					if sp.err != nil {
+						statusCounts["error"]++
+						if len(errMsgs) < 2 {
+							errMsgs = append(errMsgs, redactHeaderValues(sp.err.Error(), secretsToMask))
+						}
+						continue
+					}
+					statusCounts[strconv.Itoa(sp.status)]++
+					if sp.status >= 200 && sp.status < 300 {
+						succeeded++
+					}
+					if sp.status == 429 {
+						rateLimited++
+					}
+					for hk, hv := range sp.headers {
+						if strings.Contains(hk, "ratelimit") || hk == "retry-after" || strings.HasPrefix(hk, "openai-") {
+							rateHeaders[hk] = hv
+						}
+					}
+					if chosenSample.status == 0 || (sp.status >= 200 && sp.status < 300 && chosenSample.status >= 400) {
+						chosenSample = sp
+					}
+				}
+
+				avgDur := totalDur / int64(conc)
+				excerpt := redactHeaderValues(truncateLootProbeStr(chosenSample.body, 500), secretsToMask)
+				reqSummary := fmt.Sprintf("%s %s", method, sanitizeURLForSummary(rawURL))
+				if chosenSample.status > 0 {
+					reqSummary = fmt.Sprintf("%s -> HTTP %d", reqSummary, chosenSample.status)
+				}
+				return jsonResult(map[string]any{
+					"concurrency_requested": conc,
+					"succeeded":             succeeded,
+					"rate_limited_429":      rateLimited,
+					"status_counts":         statusCounts,
+					"avg_latency_ms":        avgDur,
+					"max_latency_ms":        maxDur,
+					"rate_limit_headers":    rateHeaders,
+					"sample_status":         chosenSample.status,
+					"sample_body_excerpt":   excerpt,
+					"errors":                errMsgs,
+					"request_summary":       reqSummary,
+				})
+			}),
+
+		wrTool("record_loot_verification",
+			"Persist per-key verification results (provider, category, liveness, value_tier, billing_tier, actual_concurrency, actual_request, actual_response, verify_cmd) back onto a finding.",
+			objSchema(map[string]any{
+				"finding_id":         map[string]any{"type": "integer", "description": "Finding ID"},
+				"secret_sha16":       strParam("16-char secret SHA256 prefix from prompt, or 'default' for non-secret findings"),
+				"provider":           strParam("Normalized vendor/provider key (e.g. aistudio, vertex_ai, claude, openai, azure_openai, aws_bedrock, openrouter, deepseek, groq, xai, huggingface, dashscope, aws_iam, gcp_iam, github, redis, sqli)"),
+				"category":           map[string]any{"type": "string", "enum": db.OrderedFindingCategories, "description": "Optional top-level built-in category override"},
+				"liveness":           map[string]any{"type": "string", "enum": []string{"live", "limited", "observed", "exhausted", "revoked", "unreachable", "unverified"}, "description": "Empirically observed liveness state"},
+				"value_tier":         map[string]any{"type": "string", "enum": []string{"P0", "P1", "P2", "P3"}, "description": "Assessed value tier"},
+				"billing_tier":       strParam("Observed billing/plan tier or credit status (e.g. Pay-as-you-go Tier 2 · $42.50 credit, Free Tier 429 quota-locked)"),
+				"actual_concurrency": strParam("Measured safe concurrency result & limits (e.g. 5/5 OK · 210ms (RPM=500, TPM=200k))"),
+				"actual_request":     strParam("Exact HTTP method, URL, and observed status executed (e.g. POST https://... -> HTTP 200)"),
+				"actual_response":    strParam("Concise response status/headers/excerpt proving liveness and tier"),
+				"verify_cmd":         strParam("Single deterministic curl command to reproduce"),
+				"models_summary":     strParam("Optional short summary of accessible models or roles (e.g. 38 models · gemini-2.5-pro)"),
+				"secret_plain":       strParam("Optional confirmed live secret to register as a reusable CapabilityHandle"),
+				"target_scope":       strParam("Optional endpoint/domain scope"),
+			}, "finding_id", "provider", "liveness", "value_tier", "billing_tier", "actual_concurrency", "actual_request"),
+			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+				if s.m == nil || s.m.pg == nil {
+					return actool.Errorf("database unavailable"), nil
+				}
+				var a struct {
+					FindingID         int64  `json:"finding_id"`
+					SecretSHA16       string `json:"secret_sha16"`
+					Provider          string `json:"provider"`
+					Category          string `json:"category"`
+					Liveness          string `json:"liveness"`
+					ValueTier         string `json:"value_tier"`
+					BillingTier       string `json:"billing_tier"`
+					ActualConcurrency string `json:"actual_concurrency"`
+					ActualRequest     string `json:"actual_request"`
+					ActualResponse    string `json:"actual_response"`
+					VerifyCmd         string `json:"verify_cmd"`
+					ModelsSummary     string `json:"models_summary"`
+					SecretPlain       string `json:"secret_plain"`
+					TargetScope       string `json:"target_scope"`
+				}
+				if err := json.Unmarshal(in, &a); err != nil {
+					return actool.Errorf("invalid input: " + err.Error()), nil
+				}
+				if a.FindingID <= 0 {
+					return actool.Errorf("finding_id must be positive"), nil
+				}
+				var maskVals []string
+				if strings.TrimSpace(a.SecretPlain) != "" {
+					maskVals = append(maskVals, a.SecretPlain)
+				}
+				if strings.TrimSpace(a.SecretSHA16) == "" && strings.TrimSpace(a.SecretPlain) != "" {
+					a.SecretSHA16 = verifier.SecretSHA16(a.SecretPlain)
+				}
+				convID := intercept.ConvIDFromContext(ctx)
+				rec := db.KeyVerificationRecord{
+					KeyID:             firstNonEmptyStr(a.SecretSHA16, "default"),
+					Provider:          strings.TrimSpace(a.Provider),
+					Category:          strings.TrimSpace(a.Category),
+					Liveness:          strings.ToLower(strings.TrimSpace(a.Liveness)),
+					ValueTier:         strings.ToUpper(strings.TrimSpace(a.ValueTier)),
+					BillingTier:       redactHeaderValues(a.BillingTier, maskVals),
+					ActualConcurrency: a.ActualConcurrency,
+					ActualRequest:     sanitizeURLQuerySecrets(redactHeaderValues(a.ActualRequest, maskVals)),
+					ActualResponse:    redactHeaderValues(a.ActualResponse, maskVals),
+					VerifyCmd:         a.VerifyCmd,
+					ModelsSummary:     redactHeaderValues(a.ModelsSummary, maskVals),
+					VerifiedBy:        "agent",
+					ConversationID:    convID,
+				}
+				updated, err := s.m.pg.RecordLootKeyVerification(a.FindingID, rec)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				effTaskID := int64(0)
+				if updated.TaskID != nil {
+					effTaskID = *updated.TaskID
+				}
+				if (rec.Liveness == "live" || rec.Liveness == "limited" || rec.Liveness == "observed") &&
+					(strings.TrimSpace(a.SecretPlain) != "" || strings.TrimSpace(a.TargetScope) != "") {
+					var tidPtr *int64
+					if effTaskID > 0 {
+						tid := effTaskID
+						tidPtr = &tid
+					}
+					caps := map[string]any{
+						"provider":           rec.Provider,
+						"billing_tier":       rec.BillingTier,
+						"actual_concurrency": rec.ActualConcurrency,
+						"actual_request":     rec.ActualRequest,
+						"verify_cmd":         rec.VerifyCmd,
+					}
+					lvHandle := "verified_live"
+					if rec.Liveness == "limited" {
+						lvHandle = "quota_limited"
+					} else if rec.Liveness == "observed" {
+						lvHandle = "observed_usable"
+					}
+					_, _ = s.m.pg.UpsertCapabilityHandle(db.CapabilityHandleInput{
+						TaskID:          tidPtr,
+						SourceFindingID: &updated.ID,
+						Kind:            "api_key",
+						Label:           firstNonEmptyStr(updated.Name, rec.Provider),
+						TargetScope:     firstNonEmptyStr(a.TargetScope, s.resolveFindingTargetURL(updated)),
+						SecretPlain:     strings.TrimSpace(a.SecretPlain),
+						Capabilities:    caps,
+						Liveness:        lvHandle,
+					})
+				} else if (rec.Liveness == "revoked" || rec.Liveness == "exhausted") && effTaskID > 0 {
+					surface := firstNonEmptyStr(a.TargetScope, s.resolveFindingTargetURL(updated), updated.Name)
+					if surface != "" {
+						_, _ = s.m.pg.RecordDeadEndStrike(effTaskID, surface, updated.VulnClass, "agent_loot_rejected", rec.BillingTier, "")
+					}
+				}
+				s.onFindingIntelUpdated(effTaskID, a.FindingID)
+				return jsonResult(map[string]any{
+					"saved":              true,
+					"finding_id":         a.FindingID,
+					"secret_sha16":       rec.KeyID,
+					"liveness":           updated.FunnelVerdict,
+					"value_tier":         updated.ValueTier,
+					"billing_tier":       rec.BillingTier,
+					"actual_concurrency": rec.ActualConcurrency,
+					"actual_request":     rec.ActualRequest,
+				})
+			}),
+	}
+}
+
+func truncateLootProbeStr(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "…"
+}
+
+func redactHeaderValues(s string, secrets []string) string {
+	out := s
+	for _, sec := range secrets {
+		sec = strings.TrimSpace(sec)
+		if sec != "" {
+			out = strings.ReplaceAll(out, sec, verifier.MaskSecret(sec))
+		}
+	}
+	return out
+}
+
+func sanitizeURLForSummary(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return rawURL
+	}
+	q := u.Query()
+	for k, vs := range q {
+		low := strings.ToLower(k)
+		if low == "key" || strings.Contains(low, "token") || strings.Contains(low, "secret") || strings.Contains(low, "sig") {
+			for i, v := range vs {
+				vs[i] = verifier.MaskSecret(v)
+			}
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func sanitizeURLQuerySecrets(s string) string {
+	for _, prefix := range []string{"?key=", "&key=", "?api_key=", "&api_key="} {
+		idx := strings.Index(strings.ToLower(s), prefix)
+		if idx < 0 {
+			continue
+		}
+		start := idx + len(prefix)
+		end := start
+		for end < len(s) && s[end] != '&' && s[end] != ' ' && s[end] != '"' && s[end] != '\'' {
+			end++
+		}
+		if end > start {
+			tok := s[start:end]
+			s = s[:start] + verifier.MaskSecret(tok) + s[end:]
+		}
+	}
+	return s
+}

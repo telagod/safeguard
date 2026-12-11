@@ -197,3 +197,121 @@ func TestBuildLootFunnelClassificationDedupAndFiltering(t *testing.T) {
 		t.Fatalf("expected 1 vertex_ai item, got %+v", vOnly.Items)
 	}
 }
+
+func TestRecordLootKeyVerificationPerKeyAnnotations(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	tk, err := d.CreateTaskWithOptions("per-key loot verification test", "verify keys independently", TaskCreateOptions{
+		EngagementMode: ModeHunt,
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM verification_runs WHERE task_id=$1 OR finding_id IN (SELECT id FROM findings WHERE task_id=$1)`, tk.ID)
+		_, _ = d.DeleteFindingsByTask(tk.ID)
+		_ = d.DeleteTask(tk.ID)
+		d.Close()
+	})
+
+	k1 := "sk-proj-M3pQ9rT2vN7bZ5cY1nW8xK4jH6fD0sA"
+	k2 := "sk-ant-api03-M3pQ9rT2vN7bZ5cY1nW8xK4jH6fD"
+	sha1 := verifier.SecretSHA16(k1)
+	sha2 := verifier.SecretSHA16(k2)
+
+	fid, err := d.AddFinding(
+		tk.ID, 0, "ai_key_leak", "Multi-key config dump", "high",
+		"Exposed OpenAI and Claude keys",
+		"OPENAI_API_KEY="+k1+"\nANTHROPIC_API_KEY="+k2+"\nhttps://app.demo.test/.env",
+		"w-test", nil,
+	)
+	if err != nil {
+		t.Fatalf("AddFinding: %v", err)
+	}
+
+	updated1, err := d.RecordLootKeyVerification(fid, KeyVerificationRecord{
+		KeyID:             sha1,
+		Provider:          "openai",
+		Category:          FindingCatAILLMKeys,
+		Liveness:          "live",
+		ValueTier:         "P0",
+		BillingTier:       "Pay-as-you-go · Tier 2 (RPM=500)",
+		ActualConcurrency: "5/5 OK · avg 190ms",
+		ActualRequest:     "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
+		ActualResponse:    "HTTP 200 · model=gpt-4o-mini · x-ratelimit-limit-requests=500",
+		VerifyCmd:         "curl -sS https://api.openai.com/v1/models -H 'Authorization: Bearer " + verifier.MaskSecret(k1) + "'",
+		ModelsSummary:     "gpt-4o + o3",
+		ConversationID:    77,
+	})
+	if err != nil {
+		t.Fatalf("RecordLootKeyVerification(k1): %v", err)
+	}
+	if updated1.FunnelVerdict != "confirmed" || updated1.ValueTier != "P0" {
+		t.Fatalf("unexpected finding state after k1: verdict=%q tier=%q", updated1.FunnelVerdict, updated1.ValueTier)
+	}
+
+	// Recording a revoked sibling key on the same finding must NOT downgrade k1
+	// or overwrite finding-level billing_tier / actual_concurrency / actual_request.
+	updated2, err := d.RecordLootKeyVerification(fid, KeyVerificationRecord{
+		KeyID:             sha2,
+		Provider:          "claude",
+		Category:          FindingCatAILLMKeys,
+		Liveness:          "revoked",
+		ValueTier:         "P3",
+		BillingTier:       "Invalid / Revoked (HTTP 401)",
+		ActualConcurrency: "0/0 (revoked)",
+		ActualRequest:     "POST https://api.anthropic.com/v1/messages -> HTTP 401",
+		ActualResponse:    "HTTP 401 authentication_error: invalid x-api-key",
+		ConversationID:    78,
+	})
+	if err != nil {
+		t.Fatalf("RecordLootKeyVerification(k2): %v", err)
+	}
+	if updated2.FunnelVerdict != "confirmed" || updated2.ValueTier != "P0" {
+		t.Fatalf("revoked sibling downgraded finding: verdict=%q tier=%q", updated2.FunnelVerdict, updated2.ValueTier)
+	}
+	if gotBT, _ := updated2.IntelMeta["billing_tier"].(string); gotBT != "Pay-as-you-go · Tier 2 (RPM=500)" {
+		t.Fatalf("expected finding-level billing_tier to preserve k1, got %q", gotBT)
+	}
+	if gotAC, _ := updated2.IntelMeta["actual_concurrency"].(string); gotAC != "5/5 OK · avg 190ms" {
+		t.Fatalf("expected finding-level actual_concurrency to preserve k1, got %q", gotAC)
+	}
+	if gotAR, _ := updated2.IntelMeta["actual_request"].(string); gotAR != "POST https://api.openai.com/v1/chat/completions -> HTTP 200" {
+		t.Fatalf("expected finding-level actual_request to preserve k1, got %q", gotAR)
+	}
+
+	resp, err := d.BuildLootFunnel(LootFunnelFilter{TaskID: tk.ID, Stage: "all"})
+	if err != nil {
+		t.Fatalf("BuildLootFunnel: %v", err)
+	}
+	if len(resp.Items) != 2 {
+		t.Fatalf("expected 2 per-key funnel items, got %d (%+v)", len(resp.Items), resp.Items)
+	}
+	bySHA := map[string]LootFunnelItem{}
+	for _, it := range resp.Items {
+		bySHA[it.SecretSHA16] = it
+	}
+	got1, ok1 := bySHA[sha1]
+	got2, ok2 := bySHA[sha2]
+	if !ok1 || !ok2 {
+		t.Fatalf("missing expected per-key items in %+v", bySHA)
+	}
+	if got1.Provider != "openai" || got1.Liveness != "live" || got1.Stage != "usable" || got1.ValueTier != "P0" ||
+		got1.BillingTier != "Pay-as-you-go · Tier 2 (RPM=500)" ||
+		got1.ActualConcurrency != "5/5 OK · avg 190ms" ||
+		got1.ActualRequest != "POST https://api.openai.com/v1/chat/completions -> HTTP 200" ||
+		got1.ActualResponse != "HTTP 200 · model=gpt-4o-mini · x-ratelimit-limit-requests=500" ||
+		got1.VerifiedBy != "agent" || got1.AgentConvID != 77 {
+		t.Fatalf("unexpected item1 annotations: %+v", got1)
+	}
+	if got2.Provider != "claude" || got2.Liveness != "revoked" || got2.Stage != "rejected" || got2.ValueTier != "P3" ||
+		got2.BillingTier != "Invalid / Revoked (HTTP 401)" ||
+		got2.ActualConcurrency != "0/0 (revoked)" ||
+		got2.ActualRequest != "POST https://api.anthropic.com/v1/messages -> HTTP 401" ||
+		got2.ActualResponse != "HTTP 401 authentication_error: invalid x-api-key" ||
+		got2.VerifiedBy != "agent" || got2.AgentConvID != 78 {
+		t.Fatalf("unexpected item2 annotations: %+v", got2)
+	}
+}

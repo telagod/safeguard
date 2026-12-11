@@ -3210,7 +3210,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       categories: [],
       items: [],
       total_items: 0,
+      agent_queue: { running: 0, queued: 0, active_keys: [] },
     };
+  if (path === "/loot/verify" && m === "POST")
+    return {
+      status: "queued",
+      mode: "agent",
+      dedup_key: "sec:demo",
+      conversation_id: 1,
+      agent_queue: { running: 1, queued: 0 },
+    };
+  if (path === "/loot/sweep" && m === "POST")
+    return { queued: 0, already_active: 0, candidates: 0, agent_queue: { running: 0, queued: 0 } };
   if (path === "/evolution/radar") return { capability_gaps: [], skill_gaps: [], funnel_rejections: [] };
   if (path === "/system/update/status" || path === "/system/update/check")
     return {

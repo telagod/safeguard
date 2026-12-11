@@ -240,6 +240,9 @@ func (t *ToolSet) updateFindingIntel() actool.CoreTool {
 			"value_tier":             map[string]any{"type": "string", "enum": []string{"P0", "P1", "P2", "P3"}, "description": "optional assessed impact tier"},
 			"severity":               map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low"}, "description": "optional upgraded severity"},
 			"quota_or_permissions":   str("optional exact quota, accessible models, org/project, or privilege boundary"),
+			"billing_tier":           str("optional paid/billing tier observed (e.g. Pay-as-you-go Tier 2, Credits $42.50, Free Tier)"),
+			"actual_concurrency":     str("optional measured safe concurrency & rate-limit headers (e.g. 5/5 OK · 240ms (RPM=500))"),
+			"actual_request":         str("optional exact HTTP request method, endpoint, and status executed during verification"),
 			"related_resources":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional related repos, buckets, hosts, or accounts discovered"},
 			"verify_cmd":             str("optional deterministic curl/python verification one-liner"),
 			"secret_plain":           str("optional confirmed usable credential/token to register as a reusable CapabilityHandle"),
@@ -258,6 +261,9 @@ func (t *ToolSet) updateFindingIntel() actool.CoreTool {
 				ValueTier             string          `json:"value_tier"`
 				Severity              string          `json:"severity"`
 				QuotaOrPermissions    string          `json:"quota_or_permissions"`
+				BillingTier           string          `json:"billing_tier"`
+				ActualConcurrency     string          `json:"actual_concurrency"`
+				ActualRequest         string          `json:"actual_request"`
 				RelatedResources      []string        `json:"related_resources"`
 				VerifyCmd             string          `json:"verify_cmd"`
 				SecretPlain           string          `json:"secret_plain"`
@@ -277,6 +283,9 @@ func (t *ToolSet) updateFindingIntel() actool.CoreTool {
 				ValueTier:             a.ValueTier,
 				Severity:              a.Severity,
 				QuotaOrPermissions:    a.QuotaOrPermissions,
+				BillingTier:           a.BillingTier,
+				ActualConcurrency:     a.ActualConcurrency,
+				ActualRequest:         a.ActualRequest,
 				RelatedResources:      a.RelatedResources,
 				VerifyCmd:             a.VerifyCmd,
 				SupplementaryEvidence: a.SupplementaryEvidence,

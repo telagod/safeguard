@@ -3474,5 +3474,17 @@
   "Other LLM": "其他大模型 Key",
   "AI Gateway": "其他 AI 网关",
   "Cloud / IAM": "其他云与 IAM",
-  "Data / Infra": "其他数据基建"
+  "Data / Infra": "其他数据基建",
+  "Agent verification queued {queued} of {candidates} candidates": "已加入 Agent 验活队列 {queued}/{candidates} 项",
+  "Agent verification {status}": "Agent 验活状态：{status}",
+  "Agent verifying: {running} running · {queued} queued": "Agent 验活中：{running} 运行中 · {queued} 排队中",
+  "Agent-verified credentials and surfaces tagged with billing tier, concurrency, and real request proofs": "由 Agent 实测验活，按厂商精准归类并标注付费层级、实际并发与真实请求回执",
+  "Agent Verify Sweep": "Agent 一键验活",
+  "No matching items in this funnel stage. Try switching stage filters or running Agent Verify Sweep.": "当前阶段暂无匹配条目，可切换筛选阶段或点击“Agent 一键验活”。",
+  "View verification session": "查看验活会话",
+  "Verifying...": "验活中...",
+  "Agent Verify": "Agent 验活",
+  "Billing Tier": "付费层级",
+  "Actual Request": "实际请求",
+  "Proof": "回执"
 }

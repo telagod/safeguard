@@ -5,16 +5,23 @@ import * as React from "react";
 import Link from "next/link";
 
 import {
+  ActivityIcon,
   ArrowUpRightIcon,
+  BotIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   DownloadIcon,
   EyeIcon,
   EyeOffIcon,
   FlaskConicalIcon,
+  GaugeIcon,
   Loader2Icon,
   PlayIcon,
   RefreshCwIcon,
   SearchIcon,
   ShieldCheckIcon,
+  TerminalIcon,
+  WalletIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -149,12 +156,12 @@ export function BriefingsWorkbench() {
   const [debouncedQuery, setDebouncedQuery] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [sweeping, setSweeping] = React.useState(false);
-  const [verifyingIds, setVerifyingIds] = React.useState<Set<number>>(() => new Set());
+  const [pendingKeys, setPendingKeys] = React.useState<Set<string>>(() => new Set());
   const [revealedKeys, setRevealedKeys] = React.useState<Set<string>>(() => new Set());
+  const [expandedProofs, setExpandedProofs] = React.useState<Set<string>>(() => new Set());
   const [deepenTarget, setDeepenTarget] = React.useState<FindingDeepenTarget | null>(null);
 
   const stageTouchedRef = React.useRef(false);
-  const sweepTimersRef = React.useRef<ReturnType<typeof setTimeout>[]>([]);
 
   React.useEffect(() => {
     const id = setTimeout(() => setDebouncedQuery(searchInput.trim()), 250);
@@ -168,42 +175,49 @@ export function BriefingsWorkbench() {
       .catch(() => setTasks([]));
   }, []);
 
-  React.useEffect(() => {
-    return () => {
-      for (const id of sweepTimersRef.current) clearTimeout(id);
-      sweepTimersRef.current = [];
-    };
-  }, []);
-
-  const load = React.useCallback(() => {
-    setLoading(true);
-    api
-      .lootFunnel({
-        task_id: taskIdFilter !== "all" ? Number(taskIdFilter) : undefined,
-        stage,
-        category: selectedCategory !== "all" ? selectedCategory : undefined,
-        provider: selectedProvider !== "all" ? selectedProvider : undefined,
-        q: debouncedQuery || undefined,
-      })
-      .then((res) => {
-        setData(res);
-        if (
-          !stageTouchedRef.current &&
-          stage === "usable" &&
-          res.summary.usable_total === 0 &&
-          res.summary.unique_items > 0
-        ) {
-          stageTouchedRef.current = true;
-          setStage("all");
-        }
-      })
-      .catch((e) => toast.error((e as Error).message))
-      .finally(() => setLoading(false));
-  }, [taskIdFilter, stage, selectedCategory, selectedProvider, debouncedQuery]);
+  const load = React.useCallback(
+    (silent = false) => {
+      if (!silent) setLoading(true);
+      api
+        .lootFunnel({
+          task_id: taskIdFilter !== "all" ? Number(taskIdFilter) : undefined,
+          stage,
+          category: selectedCategory !== "all" ? selectedCategory : undefined,
+          provider: selectedProvider !== "all" ? selectedProvider : undefined,
+          q: debouncedQuery || undefined,
+        })
+        .then((res) => {
+          setData(res);
+          if (
+            !stageTouchedRef.current &&
+            stage === "usable" &&
+            res.summary.usable_total === 0 &&
+            res.summary.unique_items > 0
+          ) {
+            stageTouchedRef.current = true;
+            setStage("all");
+          }
+        })
+        .catch((e) => toast.error((e as Error).message))
+        .finally(() => {
+          if (!silent) setLoading(false);
+        });
+    },
+    [taskIdFilter, stage, selectedCategory, selectedProvider, debouncedQuery],
+  );
 
   React.useEffect(() => {
-    load();
+    load(false);
   }, [load]);
+
+  const queueTotal = (data?.agent_queue?.running ?? 0) + (data?.agent_queue?.queued ?? 0);
+  React.useEffect(() => {
+    if (queueTotal <= 0 && pendingKeys.size === 0) return;
+    const timer = setInterval(() => {
+      load(true);
+    }, 3500);
+    return () => clearInterval(timer);
+  }, [queueTotal, pendingKeys.size, load]);
 
   function selectStage(next: FunnelStage) {
     stageTouchedRef.current = true;
@@ -216,19 +230,24 @@ export function BriefingsWorkbench() {
     setSelectedProvider("all");
   }
 
-  async function runSweep() {
+  async function runAgentSweep() {
     setSweeping(true);
     try {
       const tid = taskIdFilter !== "all" ? Number(taskIdFilter) : undefined;
-      const res = await api.funnelSweep({ task_id: tid, include_inconclusive: true, limit: 200 });
+      const res = await api.sweepLootWithAgent({
+        task_id: tid,
+        stage,
+        category: selectedCategory !== "all" ? selectedCategory : undefined,
+        provider: selectedProvider !== "all" ? selectedProvider : undefined,
+        limit: 30,
+      });
       toast.success(
-        t("Funnel sweep queued {queued} of {candidates} candidates", {
+        t("Agent verification queued {queued} of {candidates} candidates", {
           queued: res.queued ?? 0,
           candidates: res.candidates ?? 0,
         }),
       );
-      for (const old of sweepTimersRef.current) clearTimeout(old);
-      sweepTimersRef.current = [setTimeout(() => load(), 1500), setTimeout(() => load(), 4500)];
+      load(true);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -236,23 +255,31 @@ export function BriefingsWorkbench() {
     }
   }
 
-  async function reVerify(findingId: number) {
-    setVerifyingIds((prev) => {
+  async function verifyWithAgent(it: LootFunnelItem) {
+    setPendingKeys((prev) => {
       const next = new Set(prev);
-      next.add(findingId);
+      next.add(it.dedup_key);
       return next;
     });
     try {
-      const res = await api.verifyFinding(findingId);
-      const verdict = res.run?.verdict ?? res.finding?.funnel_verdict ?? "inconclusive";
-      toast.success(t("Verification completed: {verdict}", { verdict }));
-      load();
+      const res = await api.verifyLootItem({
+        finding_id: it.finding_id,
+        secret_sha16: it.secret_sha16 ? it.secret_sha16 : undefined,
+        dedup_key: it.dedup_key,
+        mode: "agent",
+      });
+      toast.success(
+        t("Agent verification {status}", {
+          status: res.status || "queued",
+        }),
+      );
+      load(true);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
-      setVerifyingIds((prev) => {
+      setPendingKeys((prev) => {
         const next = new Set(prev);
-        next.delete(findingId);
+        next.delete(it.dedup_key);
         return next;
       });
     }
@@ -260,6 +287,15 @@ export function BriefingsWorkbench() {
 
   function toggleReveal(key: string) {
     setRevealedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function toggleProof(key: string) {
+    setExpandedProofs((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -346,10 +382,15 @@ export function BriefingsWorkbench() {
         provider: it.provider,
         value_tier: it.value_tier,
         liveness: it.liveness,
+        billing_tier: it.billing_tier || undefined,
+        actual_concurrency: it.actual_concurrency || undefined,
+        actual_request: it.actual_request || undefined,
+        actual_response: it.actual_response || undefined,
         secret: it.secret_plain || undefined,
         target: it.target || undefined,
         metric: it.metric || undefined,
         verify_cmd: it.verify_cmd || undefined,
+        verified_by: it.verified_by || undefined,
         finding_ids: it.finding_ids,
       }));
       triggerFileDownload(`loot-funnel-${stamp}.json`, JSON.stringify(payload, null, 2), "application/json");
@@ -364,7 +405,15 @@ export function BriefingsWorkbench() {
         lines.push(`[${pmeta.label}]`);
         for (const it of pg.items) {
           const val = it.secret_plain || it.target || it.finding_name;
-          const metaPart = [it.value_tier, it.liveness, it.metric].filter(Boolean).join(" | ");
+          const metaPart = [
+            it.value_tier,
+            it.liveness,
+            it.billing_tier || it.metric,
+            it.actual_concurrency,
+            it.actual_request,
+          ]
+            .filter(Boolean)
+            .join(" | ");
           const refs = it.finding_ids.map((id) => `#${id}`).join(",");
           lines.push(`- ${val}  [${metaPart}]  (${refs})`);
         }
@@ -407,10 +456,24 @@ export function BriefingsWorkbench() {
       {/* Compact Header & Toolbar */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h1 className="flex items-center gap-2 font-semibold text-xl">
-            <ShieldCheckIcon className="size-5 text-emerald-500" />
-            {t("Verified Loot Funnel")}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="flex items-center gap-2 font-semibold text-xl">
+              <ShieldCheckIcon className="size-5 text-emerald-500" />
+              {t("Verified Loot Funnel")}
+            </h1>
+            {queueTotal > 0 && (
+              <Badge
+                variant="outline"
+                className="gap-1.5 border-sky-500/40 bg-sky-500/10 text-sky-600 text-xs dark:text-sky-300"
+              >
+                <Loader2Icon className="size-3 animate-spin" />
+                {t("Agent verifying: {running} running · {queued} queued", {
+                  running: data?.agent_queue?.running ?? 0,
+                  queued: data?.agent_queue?.queued ?? 0,
+                })}
+              </Badge>
+            )}
+          </div>
           <p className="mt-0.5 text-muted-foreground text-xs">
             {summary
               ? t("{total} findings → {usable} usable · {pending} pending · {filtered} dead or noise filtered", {
@@ -419,7 +482,9 @@ export function BriefingsWorkbench() {
                   pending: summary.unverified,
                   filtered: summary.rejected_dead + summary.excluded_noise,
                 })
-              : t("Categorized credentials, AI keys, endpoints and verified weaknesses grouped by vendor")}
+              : t(
+                  "Agent-verified credentials and surfaces tagged with billing tier, concurrency, and real request proofs",
+                )}
           </p>
         </div>
 
@@ -448,9 +513,9 @@ export function BriefingsWorkbench() {
             </SelectContent>
           </Select>
 
-          <Button size="sm" onClick={runSweep} disabled={sweeping}>
+          <Button size="sm" onClick={runAgentSweep} disabled={sweeping}>
             {sweeping ? <Loader2Icon className="size-3.5 animate-spin" /> : <PlayIcon className="size-3.5" />}
-            {t("Run Funnel Sweep")}
+            {t("Agent Verify Sweep")}
           </Button>
 
           <Button size="sm" variant="outline" onClick={() => exportClean("txt")}>
@@ -462,7 +527,7 @@ export function BriefingsWorkbench() {
             JSON
           </Button>
 
-          <Button size="sm" variant="ghost" onClick={load} disabled={loading} title={t("Refresh")}>
+          <Button size="sm" variant="ghost" onClick={() => load(false)} disabled={loading} title={t("Refresh")}>
             <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
           </Button>
         </div>
@@ -596,7 +661,7 @@ export function BriefingsWorkbench() {
         </Card>
       ) : groupedItems.length === 0 ? (
         <Card className="p-8 text-center text-muted-foreground text-sm">
-          {t("No matching items in this funnel stage. Try switching stage filters or running a Funnel Sweep.")}
+          {t("No matching items in this funnel stage. Try switching stage filters or running Agent Verify Sweep.")}
         </Card>
       ) : (
         <div className="space-y-5">
@@ -651,129 +716,198 @@ export function BriefingsWorkbench() {
                                 ? it.secret_plain
                                 : it.secret_masked || it.secret_plain
                               : it.target || it.finding_name;
-                            const isVerifying = verifyingIds.has(it.finding_id);
+                            const isVerifying = Boolean(it.verifying) || pendingKeys.has(it.dedup_key);
+                            const proofExpanded = expandedProofs.has(it.dedup_key);
+                            const billingText = it.billing_tier || it.metric;
                             return (
-                              <div
-                                key={it.dedup_key}
-                                className="flex flex-col gap-2 px-3 py-2 text-xs md:flex-row md:items-center md:justify-between"
-                              >
-                                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                                  <Badge
-                                    variant="outline"
-                                    className={cn(
-                                      "shrink-0 font-mono text-[10px]",
-                                      priorityTierClass(normalizeTier(it.value_tier)),
-                                    )}
-                                  >
-                                    {normalizeTier(it.value_tier)}
-                                  </Badge>
-                                  <Badge variant="outline" className={cn("shrink-0 text-[10px]", lv.badgeClass)}>
-                                    {lv.label()}
-                                  </Badge>
-
-                                  <div className="flex min-w-0 max-w-full items-center gap-1">
-                                    <code className="max-w-md truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] select-all">
-                                      {displayValue}
-                                    </code>
-                                    {isSecret && (
-                                      <Button
-                                        type="button"
-                                        size="icon-sm"
-                                        variant="ghost"
-                                        className="size-6 shrink-0"
-                                        onClick={() => toggleReveal(it.dedup_key)}
-                                        title={revealed ? t("Mask") : t("Reveal")}
-                                      >
-                                        {revealed ? <EyeOffIcon className="size-3" /> : <EyeIcon className="size-3" />}
-                                      </Button>
-                                    )}
-                                    <CopyButton
-                                      text={it.secret_plain || it.target || it.finding_name}
-                                      label=""
-                                      size="sm"
-                                      variant="ghost"
-                                      className="h-6 px-1.5"
-                                    />
-                                  </div>
-
-                                  {isSecret && it.target && (
-                                    <span className="max-w-56 truncate font-mono text-[11px] text-muted-foreground">
-                                      @ {it.target}
-                                    </span>
-                                  )}
-                                  {!isSecret && it.target && it.finding_name && it.target !== it.finding_name && (
-                                    <span className="max-w-60 truncate text-[11px] text-muted-foreground">
-                                      {it.finding_name}
-                                    </span>
-                                  )}
-
-                                  {it.metric && (
-                                    <Badge variant="secondary" className="max-w-xs truncate font-normal text-[10px]">
-                                      {it.metric}
-                                    </Badge>
-                                  )}
-                                </div>
-
-                                <div className="flex shrink-0 flex-wrap items-center gap-1">
-                                  {it.verify_cmd && (
-                                    <CopyButton
-                                      text={it.verify_cmd}
-                                      label={t("Verify Cmd")}
-                                      size="sm"
+                              <div key={it.dedup_key} className="space-y-1.5 px-3 py-2.5 text-xs">
+                                {/* Line 1: Tier, Liveness, Secret/Target, Actions */}
+                                <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+                                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                                    <Badge
                                       variant="outline"
-                                      className="h-6 px-2 text-[11px]"
-                                    />
-                                  )}
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 px-2 text-[11px]"
-                                    disabled={isVerifying}
-                                    onClick={() => reVerify(it.finding_id)}
-                                  >
-                                    {isVerifying ? (
-                                      <Loader2Icon className="size-3 animate-spin" />
-                                    ) : (
-                                      <RefreshCwIcon className="size-3" />
-                                    )}
-                                    {t("Verify")}
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 px-2 text-[11px]"
-                                    onClick={() =>
-                                      setDeepenTarget({
-                                        finding_id: String(it.finding_id),
-                                        task_id: it.task_id ? String(it.task_id) : undefined,
-                                        name: it.finding_name,
-                                        vulnclass: it.vulnclass,
-                                        finding_category: it.category,
-                                      })
-                                    }
-                                  >
-                                    <FlaskConicalIcon className="size-3" />
-                                    {t("Deepen")}
-                                  </Button>
+                                      className={cn(
+                                        "shrink-0 font-mono text-[10px]",
+                                        priorityTierClass(normalizeTier(it.value_tier)),
+                                      )}
+                                    >
+                                      {normalizeTier(it.value_tier)}
+                                    </Badge>
+                                    <Badge variant="outline" className={cn("shrink-0 text-[10px]", lv.badgeClass)}>
+                                      {lv.label()}
+                                    </Badge>
+                                    {it.verified_by === "agent" &&
+                                      (it.agent_conv_id && it.agent_conv_id > 0 ? (
+                                        <Link
+                                          href={`/chat?c=${it.agent_conv_id}`}
+                                          className="inline-flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 hover:underline dark:text-violet-300"
+                                          title={t("View verification session")}
+                                        >
+                                          <BotIcon className="size-2.5" />
+                                          Agent
+                                        </Link>
+                                      ) : (
+                                        <Badge
+                                          variant="outline"
+                                          className="gap-1 border-violet-500/35 bg-violet-500/10 text-[10px] text-violet-600 dark:text-violet-300"
+                                        >
+                                          <BotIcon className="size-2.5" />
+                                          Agent
+                                        </Badge>
+                                      ))}
 
-                                  <div className="flex items-center gap-0.5 pl-1">
-                                    {it.finding_ids.slice(0, 3).map((fid) => (
-                                      <Link
-                                        key={fid}
-                                        href={`/function/findings/detail?id=${fid}`}
-                                        className="inline-flex items-center gap-0.5 rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:underline"
-                                      >
-                                        #{fid}
-                                        <ArrowUpRightIcon className="size-2.5" />
-                                      </Link>
-                                    ))}
-                                    {it.finding_ids.length > 3 && (
-                                      <span className="px-1 font-mono text-[10px] text-muted-foreground">
-                                        +{it.finding_ids.length - 3}
+                                    <div className="flex min-w-0 max-w-full items-center gap-1">
+                                      <code className="max-w-md truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] select-all">
+                                        {displayValue}
+                                      </code>
+                                      {isSecret && (
+                                        <Button
+                                          type="button"
+                                          size="icon-sm"
+                                          variant="ghost"
+                                          className="size-6 shrink-0"
+                                          onClick={() => toggleReveal(it.dedup_key)}
+                                          title={revealed ? t("Mask") : t("Reveal")}
+                                        >
+                                          {revealed ? (
+                                            <EyeOffIcon className="size-3" />
+                                          ) : (
+                                            <EyeIcon className="size-3" />
+                                          )}
+                                        </Button>
+                                      )}
+                                      <CopyButton
+                                        text={it.secret_plain || it.target || it.finding_name}
+                                        label=""
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-6 px-1.5"
+                                      />
+                                    </div>
+
+                                    {isSecret && it.target && (
+                                      <span className="max-w-56 truncate font-mono text-[11px] text-muted-foreground">
+                                        @ {it.target}
+                                      </span>
+                                    )}
+                                    {!isSecret && it.target && it.finding_name && it.target !== it.finding_name && (
+                                      <span className="max-w-60 truncate text-[11px] text-muted-foreground">
+                                        {it.finding_name}
                                       </span>
                                     )}
                                   </div>
+
+                                  <div className="flex shrink-0 flex-wrap items-center gap-1">
+                                    {it.verify_cmd && (
+                                      <CopyButton
+                                        text={it.verify_cmd}
+                                        label={t("Verify Cmd")}
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-6 px-2 text-[11px]"
+                                      />
+                                    )}
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      className="h-6 px-2 text-[11px]"
+                                      disabled={isVerifying}
+                                      onClick={() => verifyWithAgent(it)}
+                                    >
+                                      {isVerifying ? (
+                                        <Loader2Icon className="size-3 animate-spin" />
+                                      ) : (
+                                        <BotIcon className="size-3" />
+                                      )}
+                                      {isVerifying ? t("Verifying...") : t("Agent Verify")}
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-6 px-2 text-[11px]"
+                                      onClick={() =>
+                                        setDeepenTarget({
+                                          finding_id: String(it.finding_id),
+                                          task_id: it.task_id ? String(it.task_id) : undefined,
+                                          name: it.finding_name,
+                                          vulnclass: it.vulnclass,
+                                          finding_category: it.category,
+                                        })
+                                      }
+                                    >
+                                      <FlaskConicalIcon className="size-3" />
+                                      {t("Deepen")}
+                                    </Button>
+
+                                    <div className="flex items-center gap-0.5 pl-1">
+                                      {it.finding_ids.slice(0, 3).map((fid) => (
+                                        <Link
+                                          key={fid}
+                                          href={`/function/findings/detail?id=${fid}`}
+                                          className="inline-flex items-center gap-0.5 rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:underline"
+                                        >
+                                          #{fid}
+                                          <ArrowUpRightIcon className="size-2.5" />
+                                        </Link>
+                                      ))}
+                                      {it.finding_ids.length > 3 && (
+                                        <span className="px-1 font-mono text-[10px] text-muted-foreground">
+                                          +{it.finding_ids.length - 3}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
                                 </div>
+
+                                {/* Line 2: Structured Per-Key Annotations — Billing Tier · Actual Concurrency · Actual Request */}
+                                <div className="grid gap-1.5 rounded-md bg-muted/30 px-2.5 py-1.5 text-[11px] lg:grid-cols-3">
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <WalletIcon className="size-3 shrink-0 text-amber-500" />
+                                    <span className="shrink-0 text-muted-foreground">{t("Billing Tier")}:</span>
+                                    <span className="truncate font-medium" title={billingText || undefined}>
+                                      {billingText || "—"}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <GaugeIcon className="size-3 shrink-0 text-sky-500" />
+                                    <span className="shrink-0 text-muted-foreground">{t("Concurrency")}:</span>
+                                    <span className="truncate font-mono" title={it.actual_concurrency || undefined}>
+                                      {it.actual_concurrency || "—"}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex min-w-0 items-center justify-between gap-1.5">
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <TerminalIcon className="size-3 shrink-0 text-emerald-500" />
+                                      <span className="shrink-0 text-muted-foreground">{t("Actual Request")}:</span>
+                                      <span className="truncate font-mono" title={it.actual_request || undefined}>
+                                        {it.actual_request || "—"}
+                                      </span>
+                                    </div>
+                                    {it.actual_response && (
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleProof(it.dedup_key)}
+                                        className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-primary hover:underline"
+                                      >
+                                        <ActivityIcon className="size-2.5" />
+                                        {t("Proof")}
+                                        {proofExpanded ? (
+                                          <ChevronUpIcon className="size-2.5" />
+                                        ) : (
+                                          <ChevronDownIcon className="size-2.5" />
+                                        )}
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {proofExpanded && it.actual_response && (
+                                  <pre className="max-h-36 overflow-auto rounded border bg-muted/40 p-2 font-mono text-[10px] whitespace-pre-wrap break-all text-muted-foreground">
+                                    {it.actual_response}
+                                  </pre>
+                                )}
                               </div>
                             );
                           })}
@@ -794,7 +928,7 @@ export function BriefingsWorkbench() {
         onOpenChange={(open) => {
           if (!open) setDeepenTarget(null);
         }}
-        onSuccess={() => load()}
+        onSuccess={() => load(true)}
       />
     </div>
   );

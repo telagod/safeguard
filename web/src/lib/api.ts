@@ -1875,6 +1875,28 @@ export const api = {
     const qs = sp.toString();
     return get<import("@/lib/types").LootFunnelResponse>(`/loot/funnel${qs ? `?${qs}` : ""}`);
   },
+  verifyLootItem: (body: { finding_id: number; secret_sha16?: string; dedup_key?: string; mode?: "agent" | "fast" }) =>
+    post<{
+      status: string;
+      mode: string;
+      dedup_key?: string;
+      conversation_id?: number;
+      agent_queue?: import("@/lib/types").LootAgentQueueStatus;
+    }>("/loot/verify", body),
+  sweepLootWithAgent: (body?: {
+    task_id?: number;
+    stage?: string;
+    category?: string;
+    provider?: string;
+    limit?: number;
+    include_reverify?: boolean;
+  }) =>
+    post<{
+      queued: number;
+      already_active: number;
+      candidates: number;
+      agent_queue?: import("@/lib/types").LootAgentQueueStatus;
+    }>("/loot/sweep", body ?? {}),
   actionReports: (findingId?: string | number) =>
     get<{ reports: import("@/lib/types").ActionReport[] }>(
       `/action-reports${findingId ? `?finding_id=${encodeURIComponent(String(findingId))}` : ""}`,

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -8,9 +9,40 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/telagod/safeguard/verifier"
 )
+
+// LootVerifierAgentKey identifies the editable LLM agent that verifies loot items
+// for billing tier, actual concurrency, and reproducible requests.
+const LootVerifierAgentKey = "loot_verifier"
+
+// KeyVerificationRecord stores per-key verification annotations inside
+// findings.intel_meta["key_verifications"][key_id] without requiring schema migrations.
+type KeyVerificationRecord struct {
+	KeyID             string `json:"key_id"`                       // secret_sha16 or "default"
+	Provider          string `json:"provider,omitempty"`
+	Category          string `json:"category,omitempty"`
+	Liveness          string `json:"liveness,omitempty"`           // live | limited | exhausted | revoked | unreachable | unverified
+	ValueTier         string `json:"value_tier,omitempty"`         // P0 | P1 | P2 | P3
+	BillingTier       string `json:"billing_tier,omitempty"`       // e.g. "Pay-as-you-go Tier 2", "Credits $42.50"
+	ActualConcurrency string `json:"actual_concurrency,omitempty"` // e.g. "5/5 OK · 260ms (RPM=500)"
+	ActualRequest     string `json:"actual_request,omitempty"`     // e.g. "POST https://... -> HTTP 200"
+	ActualResponse    string `json:"actual_response,omitempty"`    // concise response status/headers/excerpt
+	VerifyCmd         string `json:"verify_cmd,omitempty"`
+	ModelsSummary     string `json:"models_summary,omitempty"`
+	VerifiedBy        string `json:"verified_by,omitempty"`        // agent | builtin
+	ConversationID    int64  `json:"conversation_id,omitempty"`
+	VerifiedAt        string `json:"verified_at,omitempty"`
+}
+
+// LootAgentQueueStatus reports live background progress of loot_verifier jobs.
+type LootAgentQueueStatus struct {
+	Running    int      `json:"running"`
+	Queued     int      `json:"queued"`
+	ActiveKeys []string `json:"active_keys,omitempty"`
+}
 
 type LootFunnelFilter struct {
 	TaskID   int64
@@ -57,33 +89,42 @@ type LootCategoryBucket struct {
 }
 
 type LootFunnelItem struct {
-	DedupKey     string   `json:"dedup_key"`
-	Category     string   `json:"category"`
-	Provider     string   `json:"provider"`
-	VulnClass    string   `json:"vulnclass"`
-	ValueTier    string   `json:"value_tier"`
-	Liveness     string   `json:"liveness"`
-	Stage        string   `json:"stage"`
-	Metric       string   `json:"metric"`
-	Target       string   `json:"target"`
-	SecretPlain  string   `json:"secret_plain,omitempty"`
-	SecretMasked string   `json:"secret_masked,omitempty"`
-	SecretKind   string   `json:"secret_kind,omitempty"`
-	VerifyCmd    string   `json:"verify_cmd,omitempty"`
-	VerifierKey  string   `json:"verifier_key,omitempty"`
-	POECount     int      `json:"poe_count"`
-	FindingID    int64    `json:"finding_id"`
-	FindingIDs   []int64  `json:"finding_ids"`
-	TaskID       *int64   `json:"task_id,omitempty"`
-	FindingName  string   `json:"finding_name"`
-	UpdatedAt    string   `json:"updated_at"`
+	DedupKey          string   `json:"dedup_key"`
+	SecretSHA16       string   `json:"secret_sha16,omitempty"`
+	Category          string   `json:"category"`
+	Provider          string   `json:"provider"`
+	VulnClass         string   `json:"vulnclass"`
+	ValueTier         string   `json:"value_tier"`
+	Liveness          string   `json:"liveness"`
+	Stage             string   `json:"stage"`
+	Metric            string   `json:"metric"`
+	BillingTier       string   `json:"billing_tier,omitempty"`
+	ActualConcurrency string   `json:"actual_concurrency,omitempty"`
+	ActualRequest     string   `json:"actual_request,omitempty"`
+	ActualResponse    string   `json:"actual_response,omitempty"`
+	VerifiedBy        string   `json:"verified_by,omitempty"`
+	AgentConvID       int64    `json:"agent_conv_id,omitempty"`
+	Verifying         bool     `json:"verifying,omitempty"`
+	Target            string   `json:"target"`
+	SecretPlain       string   `json:"secret_plain,omitempty"`
+	SecretMasked      string   `json:"secret_masked,omitempty"`
+	SecretKind        string   `json:"secret_kind,omitempty"`
+	VerifyCmd         string   `json:"verify_cmd,omitempty"`
+	VerifierKey       string   `json:"verifier_key,omitempty"`
+	POECount          int      `json:"poe_count"`
+	FindingID         int64    `json:"finding_id"`
+	FindingIDs        []int64  `json:"finding_ids"`
+	TaskID            *int64   `json:"task_id,omitempty"`
+	FindingName       string   `json:"finding_name"`
+	UpdatedAt         string   `json:"updated_at"`
 }
 
 type LootFunnelResponse struct {
-	Summary    LootFunnelSummary    `json:"summary"`
-	Categories []LootCategoryBucket `json:"categories"`
-	Items      []LootFunnelItem     `json:"items"`
-	TotalItems int                  `json:"total_items"`
+	Summary    LootFunnelSummary     `json:"summary"`
+	Categories []LootCategoryBucket  `json:"categories"`
+	Items      []LootFunnelItem      `json:"items"`
+	TotalItems int                   `json:"total_items"`
+	AgentQueue *LootAgentQueueStatus `json:"agent_queue,omitempty"`
 }
 
 var lootHostPortRe = regexp.MustCompile(`\b(?:[a-zA-Z0-9\-]+\.)+[a-zA-Z]{2,}(?::\d{2,5})?\b`)
@@ -753,8 +794,11 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 		}
 		lrNew := livenessRank(it.Liveness)
 		lrOld := livenessRank(ex.Liveness)
-		if lrNew > lrOld || (lrNew == lrOld && it.FindingID > ex.FindingID) {
-			if lrNew > lrOld {
+		takeNewer := lrNew > lrOld ||
+			(lrNew == lrOld && it.VerifiedBy == "agent" && ex.VerifiedBy != "agent") ||
+			(lrNew == lrOld && it.VerifiedBy == ex.VerifiedBy && it.FindingID > ex.FindingID)
+		if takeNewer {
+			if lrNew > lrOld || (it.VerifiedBy == "agent" && ex.VerifiedBy != "agent") {
 				ex.Category = it.Category
 				ex.Provider = it.Provider
 				if it.VerifyCmd != "" {
@@ -769,11 +813,49 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 			if it.VerifierKey != "" {
 				ex.VerifierKey = it.VerifierKey
 			}
+			if it.BillingTier != "" {
+				ex.BillingTier = it.BillingTier
+			}
+			if it.ActualConcurrency != "" {
+				ex.ActualConcurrency = it.ActualConcurrency
+			}
+			if it.ActualRequest != "" {
+				ex.ActualRequest = it.ActualRequest
+			}
+			if it.ActualResponse != "" {
+				ex.ActualResponse = it.ActualResponse
+			}
+			if it.VerifiedBy != "" {
+				ex.VerifiedBy = it.VerifiedBy
+			}
+			if it.AgentConvID > 0 {
+				ex.AgentConvID = it.AgentConvID
+			}
 			ex.FindingID = it.FindingID
 			ex.FindingName = it.FindingName
 			ex.UpdatedAt = it.UpdatedAt
-		} else if ex.Metric == "" && it.Metric != "" {
-			ex.Metric = it.Metric
+		} else {
+			if ex.Metric == "" && it.Metric != "" {
+				ex.Metric = it.Metric
+			}
+			if ex.BillingTier == "" && it.BillingTier != "" {
+				ex.BillingTier = it.BillingTier
+			}
+			if ex.ActualConcurrency == "" && it.ActualConcurrency != "" {
+				ex.ActualConcurrency = it.ActualConcurrency
+			}
+			if ex.ActualRequest == "" && it.ActualRequest != "" {
+				ex.ActualRequest = it.ActualRequest
+			}
+			if ex.ActualResponse == "" && it.ActualResponse != "" {
+				ex.ActualResponse = it.ActualResponse
+			}
+			if ex.VerifiedBy == "" && it.VerifiedBy != "" {
+				ex.VerifiedBy = it.VerifiedBy
+			}
+			if ex.AgentConvID == 0 && it.AgentConvID > 0 {
+				ex.AgentConvID = it.AgentConvID
+			}
 		}
 	}
 
@@ -803,10 +885,13 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 			limit := min(25, len(secrets))
 			for idx, sec := range secrets[:limit] {
 				secCopy := sec
+				sha16 := verifier.SecretSHA16(secCopy.Secret)
 				target := resolveLootTarget(f, tr, assetURLs, &secCopy)
 				cat, prov := ClassifyLootProviderAndCategory(f, run, &secCopy, target)
+				kv := lookupKeyVerification(f.IntelMeta, sha16)
+
 				matchedRun := run != nil && (len(secrets) == 1 ||
-					(verifiedSHA != "" && verifiedSHA == verifier.SecretSHA16(secCopy.Secret)) ||
+					(verifiedSHA != "" && verifiedSHA == sha16) ||
 					(verifiedSHA == "" && strings.EqualFold(run.Verdict, "rejected")) ||
 					(verifiedSHA == "" && idx == 0))
 				unprobedSibling := run != nil && len(secrets) > 1 && !matchedRun
@@ -822,27 +907,43 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 					metric = buildConciseMetric(f, runForItem, poeCount)
 				}
 				vcmd := buildDeterministicVerifyCmd(prov, secCopy.Secret, target, tr)
-				dedupKey := fmt.Sprintf("sec:%s", verifier.SecretSHA16(secCopy.Secret))
+				billingTier, actualReq, actualResp, verifiedBy := fallbackFieldsFromRun(runForItem)
+				var agentConvID int64
+
+				if kv != nil {
+					cat, prov, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, verifiedBy, agentConvID = applyKeyVerificationOverride(
+						kv, cat, prov, lv, tier, billingTier, actualReq, actualResp, vcmd, metric,
+					)
+				}
+
+				dedupKey := fmt.Sprintf("sec:%s", sha16)
 				item := LootFunnelItem{
-					DedupKey:     dedupKey,
-					Category:     cat,
-					Provider:     prov,
-					VulnClass:    DeriveCanonicalVulnClass(f.VulnClass, f.Name, f.Summary),
-					ValueTier:    tier,
-					Liveness:     lv,
-					Stage:        lootStageForLiveness(lv),
-					Metric:       metric,
-					Target:       target,
-					SecretPlain:  secCopy.Secret,
-					SecretMasked: MaskSecretValue(secCopy.Secret),
-					SecretKind:   secCopy.SecretKind,
-					VerifyCmd:    vcmd,
-					VerifierKey:  vkey,
-					POECount:     poeCount,
-					FindingID:    f.ID,
-					TaskID:       f.TaskID,
-					FindingName:  truncateStr(firstNonEmptyLootStr(f.Name, f.VulnClass), 80),
-					UpdatedAt:    f.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+					DedupKey:          dedupKey,
+					SecretSHA16:       sha16,
+					Category:          cat,
+					Provider:          prov,
+					VulnClass:         DeriveCanonicalVulnClass(f.VulnClass, f.Name, f.Summary),
+					ValueTier:         tier,
+					Liveness:          lv,
+					Stage:             lootStageForLiveness(lv),
+					Metric:            metric,
+					BillingTier:       billingTier,
+					ActualConcurrency: valueOrEmpty(kv, func(r *KeyVerificationRecord) string { return r.ActualConcurrency }),
+					ActualRequest:     actualReq,
+					ActualResponse:    actualResp,
+					VerifiedBy:        verifiedBy,
+					AgentConvID:       agentConvID,
+					Target:            target,
+					SecretPlain:       secCopy.Secret,
+					SecretMasked:      MaskSecretValue(secCopy.Secret),
+					SecretKind:        secCopy.SecretKind,
+					VerifyCmd:         vcmd,
+					VerifierKey:       vkey,
+					POECount:          poeCount,
+					FindingID:         f.ID,
+					TaskID:            f.TaskID,
+					FindingName:       truncateStr(firstNonEmptyLootStr(f.Name, f.VulnClass), 80),
+					UpdatedAt:         f.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 				}
 				mergeItem(item)
 			}
@@ -857,23 +958,41 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 		canonVuln := DeriveCanonicalVulnClass(f.VulnClass, f.Name, f.Summary)
 		dedupKey := fmt.Sprintf("surf:%s:%s:%s:%s", cat, prov, firstNonEmptyLootStr(normalizeDedupTarget(target), fmt.Sprintf("f%d", f.ID)), canonVuln)
 
+		billingTier, actualReq, actualResp, verifiedBy := fallbackFieldsFromRun(run)
+		var agentConvID int64
+		kv := lookupKeyVerification(f.IntelMeta, "default")
+		if kv == nil {
+			kv = lookupKeyVerification(f.IntelMeta, dedupKey)
+		}
+		if kv != nil {
+			cat, prov, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, verifiedBy, agentConvID = applyKeyVerificationOverride(
+				kv, cat, prov, lv, tier, billingTier, actualReq, actualResp, vcmd, metric,
+			)
+		}
+
 		item := LootFunnelItem{
-			DedupKey:    dedupKey,
-			Category:    cat,
-			Provider:    prov,
-			VulnClass:   canonVuln,
-			ValueTier:   tier,
-			Liveness:    lv,
-			Stage:       lootStageForLiveness(lv),
-			Metric:      metric,
-			Target:      target,
-			VerifyCmd:   vcmd,
-			VerifierKey: vkey,
-			POECount:    poeCount,
-			FindingID:   f.ID,
-			TaskID:      f.TaskID,
-			FindingName: truncateStr(firstNonEmptyLootStr(f.Name, f.VulnClass), 80),
-			UpdatedAt:   f.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+			DedupKey:          dedupKey,
+			Category:          cat,
+			Provider:          prov,
+			VulnClass:         canonVuln,
+			ValueTier:         tier,
+			Liveness:          lv,
+			Stage:             lootStageForLiveness(lv),
+			Metric:            metric,
+			BillingTier:       billingTier,
+			ActualConcurrency: valueOrEmpty(kv, func(r *KeyVerificationRecord) string { return r.ActualConcurrency }),
+			ActualRequest:     actualReq,
+			ActualResponse:    actualResp,
+			VerifiedBy:        verifiedBy,
+			AgentConvID:       agentConvID,
+			Target:            target,
+			VerifyCmd:         vcmd,
+			VerifierKey:       vkey,
+			POECount:          poeCount,
+			FindingID:         f.ID,
+			TaskID:            f.TaskID,
+			FindingName:       truncateStr(firstNonEmptyLootStr(f.Name, f.VulnClass), 80),
+			UpdatedAt:         f.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		}
 		mergeItem(item)
 	}
@@ -887,6 +1006,7 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 		if queryLower != "" {
 			qHay := strings.ToLower(strings.Join([]string{
 				it.Category, it.Provider, it.VulnClass, it.Target, it.Metric,
+				it.BillingTier, it.ActualConcurrency, it.ActualRequest,
 				it.FindingName, it.SecretMasked, fmt.Sprintf("#%d", it.FindingID),
 			}, " "))
 			if !strings.Contains(qHay, queryLower) {
@@ -1042,4 +1162,383 @@ func firstNonEmptyLootStr(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func valueOrEmpty(kv *KeyVerificationRecord, fn func(*KeyVerificationRecord) string) string {
+	if kv == nil {
+		return ""
+	}
+	return strings.TrimSpace(fn(kv))
+}
+
+func normalizeAgentLiveness(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "live", "verified_live":
+		return "live"
+	case "limited", "quota_limited":
+		return "limited"
+	case "observed", "observed_usable":
+		return "observed"
+	case "exhausted":
+		return "exhausted"
+	case "revoked":
+		return "revoked"
+	case "unreachable":
+		return "unreachable"
+	default:
+		return "unverified"
+	}
+}
+
+func verdictForLootLiveness(lv string) string {
+	switch lv {
+	case "live", "limited", "observed":
+		return "confirmed"
+	case "revoked", "exhausted":
+		return "rejected"
+	case "unreachable":
+		return "error"
+	default:
+		return "inconclusive"
+	}
+}
+
+func lookupKeyVerification(intelMeta map[string]any, keyID string) *KeyVerificationRecord {
+	if len(intelMeta) == 0 || strings.TrimSpace(keyID) == "" {
+		return nil
+	}
+	rawKVs, ok := intelMeta["key_verifications"]
+	if !ok || rawKVs == nil {
+		return nil
+	}
+	kvMap, ok := rawKVs.(map[string]any)
+	if !ok {
+		return nil
+	}
+	entry, ok := kvMap[keyID]
+	if !ok || entry == nil {
+		return nil
+	}
+	b, err := json.Marshal(entry)
+	if err != nil {
+		return nil
+	}
+	var rec KeyVerificationRecord
+	if json.Unmarshal(b, &rec) != nil {
+		return nil
+	}
+	return &rec
+}
+
+func fallbackFieldsFromRun(run *VerificationRun) (billingTier, actualReq, actualResp, verifiedBy string) {
+	if run == nil {
+		return "", "", "", ""
+	}
+	verifiedBy = "builtin"
+	if vb, ok := run.Metadata["verified_by"].(string); ok && strings.TrimSpace(vb) != "" {
+		verifiedBy = strings.TrimSpace(vb)
+	}
+	if bt, ok := run.Metadata["billing_tier"].(string); ok && strings.TrimSpace(bt) != "" {
+		billingTier = strings.TrimSpace(bt)
+	} else if q, ok := run.Metadata["quota_note"].(string); ok && strings.TrimSpace(q) != "" {
+		billingTier = strings.TrimSpace(q)
+	} else if bal, ok := run.Metadata["balance"].(string); ok && strings.TrimSpace(bal) != "" {
+		billingTier = strings.TrimSpace(bal)
+	} else if ft, ok := run.Metadata["free_tier"].(bool); ok && ft {
+		billingTier = "Free tier"
+	}
+	if ar, ok := run.Metadata["actual_request"].(string); ok && strings.TrimSpace(ar) != "" {
+		actualReq = strings.TrimSpace(ar)
+	} else if strings.TrimSpace(run.RequestSummary) != "" {
+		actualReq = strings.TrimSpace(run.RequestSummary)
+		if run.ResponseStatus > 0 {
+			actualReq += fmt.Sprintf(" -> HTTP %d", run.ResponseStatus)
+		}
+	}
+	actualResp = strings.TrimSpace(run.ResponseExcerpt)
+	return billingTier, actualReq, actualResp, verifiedBy
+}
+
+func applyKeyVerificationOverride(
+	kv *KeyVerificationRecord,
+	cat, prov, lv, tier, billingTier, actualReq, actualResp, vcmd, metric string,
+) (outCat, outProv, outLv, outTier, outBilling, outReq, outResp, outCmd, outMetric, outVerifiedBy string, outConvID int64) {
+	outCat, outProv, outLv, outTier = cat, prov, lv, tier
+	outBilling, outReq, outResp, outCmd, outMetric = billingTier, actualReq, actualResp, vcmd, metric
+
+	if strings.TrimSpace(kv.Provider) != "" {
+		nc, np := NormalizeLootProvider(kv.Provider, "", "", strings.ToLower(kv.Provider+" "+kv.Category))
+		if np != "" {
+			outProv = np
+			if nc != "" {
+				outCat = nc
+			}
+		} else {
+			outProv = strings.ToLower(strings.TrimSpace(kv.Provider))
+		}
+	}
+	if ValidFindingCategory(kv.Category) {
+		outCat = strings.ToLower(strings.TrimSpace(kv.Category))
+	}
+	if nl := strings.TrimSpace(kv.Liveness); nl != "" {
+		outLv = normalizeAgentLiveness(nl)
+	}
+	if nt := strings.ToUpper(strings.TrimSpace(kv.ValueTier)); nt == "P0" || nt == "P1" || nt == "P2" || nt == "P3" {
+		outTier = nt
+	}
+	if bt := strings.TrimSpace(kv.BillingTier); bt != "" {
+		outBilling = bt
+	}
+	if ar := strings.TrimSpace(kv.ActualRequest); ar != "" {
+		outReq = ar
+	}
+	if resp := strings.TrimSpace(kv.ActualResponse); resp != "" {
+		outResp = resp
+	}
+	if cmd := strings.TrimSpace(kv.VerifyCmd); cmd != "" {
+		outCmd = cmd
+	}
+	if ms := firstNonEmptyLootStr(kv.ModelsSummary, kv.BillingTier, kv.ActualConcurrency); ms != "" {
+		outMetric = truncateStr(ms, 72)
+	}
+	outVerifiedBy = firstNonEmptyLootStr(kv.VerifiedBy, "agent")
+	outConvID = kv.ConversationID
+	return
+}
+
+var httpStatusCodeRe = regexp.MustCompile(`\bHTTP\s+(\d{3})\b`)
+
+// RecordLootKeyVerification atomically persists per-key agent verification metadata
+// (billing_tier, actual_concurrency, actual_request, actual_response, verify_cmd) into
+// findings.intel_meta["key_verifications"][rec.KeyID], reconciles overall finding state
+// across sibling keys, and records a matching audit row in verification_runs.
+func (d *DB) RecordLootKeyVerification(findingID int64, rec KeyVerificationRecord) (*DBFinding, error) {
+	if d == nil || d.DB == nil || findingID <= 0 {
+		return nil, ErrFindingNotFound
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var (
+		curMetaRaw, curCat, curVuln, curName, curSummary string
+		curStatus, curVerStatus, curVerdict, curTier     string
+		curVerifierKey                                   string
+		taskID                                           sql.NullInt64
+	)
+	if err := tx.QueryRow(`
+SELECT COALESCE(intel_meta,'{}'::jsonb)::text, COALESCE(finding_category,''),
+       COALESCE(vulnclass,''), COALESCE(name,''), COALESCE(summary,''),
+       COALESCE(status,'pending'), COALESCE(verification_status,'unverified'),
+       COALESCE(funnel_verdict,'unverified'), COALESCE(value_tier,''),
+       COALESCE(verifier_key,''), task_id
+FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
+		&curMetaRaw, &curCat, &curVuln, &curName, &curSummary,
+		&curStatus, &curVerStatus, &curVerdict, &curTier, &curVerifierKey, &taskID,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrFindingNotFound
+		}
+		return nil, err
+	}
+
+	rec.KeyID = firstNonEmptyLootStr(rec.KeyID, "default")
+	rec.Liveness = normalizeAgentLiveness(rec.Liveness)
+	rec.ValueTier = strings.ToUpper(strings.TrimSpace(rec.ValueTier))
+	if rec.ValueTier != "P0" && rec.ValueTier != "P1" && rec.ValueTier != "P2" && rec.ValueTier != "P3" {
+		switch rec.Liveness {
+		case "live":
+			rec.ValueTier = "P1"
+		case "revoked", "exhausted":
+			rec.ValueTier = "P3"
+		default:
+			rec.ValueTier = firstNonEmptyLootStr(curTier, "P2")
+		}
+	}
+	if rec.Provider != "" {
+		normCat, normProv := NormalizeLootProvider(rec.Provider, "", "", strings.ToLower(rec.Provider+" "+rec.Category+" "+curName))
+		if normProv != "" {
+			rec.Provider = normProv
+			if rec.Category == "" && normCat != "" {
+				rec.Category = normCat
+			}
+		} else {
+			rec.Provider = strings.ToLower(strings.TrimSpace(rec.Provider))
+		}
+	}
+	if !ValidFindingCategory(rec.Category) {
+		rec.Category = firstNonEmptyLootStr(curCat, DeriveFindingCategory(curVuln, curName, curSummary))
+	}
+	rec.BillingTier = truncateStr(strings.TrimSpace(rec.BillingTier), 140)
+	rec.ActualConcurrency = truncateStr(strings.TrimSpace(rec.ActualConcurrency), 140)
+	rec.ActualRequest = truncateStr(strings.TrimSpace(rec.ActualRequest), 240)
+	rec.ActualResponse = truncateStr(strings.TrimSpace(rec.ActualResponse), 320)
+	rec.VerifyCmd = strings.TrimSpace(rec.VerifyCmd)
+	rec.ModelsSummary = truncateStr(strings.TrimSpace(rec.ModelsSummary), 140)
+	rec.VerifiedBy = firstNonEmptyLootStr(rec.VerifiedBy, "agent")
+	rec.VerifiedAt = time.Now().UTC().Format(time.RFC3339)
+
+	meta := map[string]any{}
+	if curMetaRaw != "" {
+		_ = json.Unmarshal([]byte(curMetaRaw), &meta)
+	}
+	kvMap, _ := meta["key_verifications"].(map[string]any)
+	if kvMap == nil {
+		kvMap = map[string]any{}
+	}
+	recJSON, _ := json.Marshal(rec)
+	var recMap map[string]any
+	_ = json.Unmarshal(recJSON, &recMap)
+	kvMap[rec.KeyID] = recMap
+	meta["key_verifications"] = kvMap
+
+	// Recompute finding-level state across all per-key verifications before writing
+	// finding-level summary fields so a dead sibling key never overwrites a live key
+	// on the same finding.
+	bestRank := -1
+	bestTierRank := -1
+	best := rec
+	anyUsable := false
+	allRejected := len(kvMap) > 0
+	for _, rawEntry := range kvMap {
+		eb, merr := json.Marshal(rawEntry)
+		if merr != nil {
+			continue
+		}
+		var itemRec KeyVerificationRecord
+		if json.Unmarshal(eb, &itemRec) != nil {
+			continue
+		}
+		itemLv := normalizeAgentLiveness(itemRec.Liveness)
+		st := lootStageForLiveness(itemLv)
+		if st == "usable" {
+			anyUsable = true
+		}
+		if st != "rejected" {
+			allRejected = false
+		}
+		lr := livenessRank(itemLv)
+		tr := valueTierRank(itemRec.ValueTier)
+		if lr > bestRank || (lr == bestRank && tr > bestTierRank) {
+			bestRank = lr
+			bestTierRank = tr
+			best = itemRec
+		}
+	}
+
+	if best.BillingTier != "" {
+		meta["billing_tier"] = best.BillingTier
+	}
+	if best.ActualConcurrency != "" {
+		meta["actual_concurrency"] = best.ActualConcurrency
+	}
+	if best.ActualRequest != "" {
+		meta["actual_request"] = best.ActualRequest
+	}
+	if best.VerifyCmd != "" {
+		meta["verify_cmd"] = best.VerifyCmd
+	}
+	meta["updated_at"] = rec.VerifiedAt
+	metaBytes, _ := json.Marshal(meta)
+
+	nextCat := curCat
+	if ValidFindingCategory(best.Category) && anyUsable {
+		nextCat = best.Category
+	}
+	nextTier := curTier
+	if best.ValueTier != "" {
+		nextTier = best.ValueTier
+	}
+	nextVerifier := curVerifierKey
+	if bp := firstNonEmptyLootStr(best.Provider, rec.Provider); bp != "" {
+		nextVerifier = "agent:" + bp
+	}
+
+	nextFunnelVerdict := curVerdict
+	nextFunnelStage := 2
+	nextVerStatus := curVerStatus
+	nextStatus := curStatus
+	if anyUsable {
+		nextFunnelVerdict = "confirmed"
+		nextFunnelStage = 3
+		nextVerStatus = "verified"
+		if strings.EqualFold(curStatus, FindingPending) || strings.EqualFold(curStatus, FindingFalsePositive) {
+			nextStatus = FindingConfirmed
+		}
+	} else if allRejected {
+		nextFunnelVerdict = "rejected"
+		nextFunnelStage = -1
+		if strings.EqualFold(curVerStatus, "unverified") {
+			nextVerStatus = "false_positive"
+		}
+		if strings.EqualFold(curStatus, FindingPending) {
+			nextStatus = FindingFalsePositive
+		}
+	} else {
+		nextFunnelVerdict = verdictForLootLiveness(best.Liveness)
+	}
+
+	if _, err := tx.Exec(`
+UPDATE findings SET
+    intel_meta = $2,
+    finding_category = $3,
+    funnel_stage = $4,
+    funnel_verdict = $5,
+    funnel_reason = $6,
+    verifier_key = $7,
+    value_tier = CASE WHEN $8 <> '' THEN $8 ELSE value_tier END,
+    verification_status = $9,
+    status = $10,
+    verified_at = now()
+WHERE id = $1`,
+		findingID, string(metaBytes), nextCat, nextFunnelStage, nextFunnelVerdict,
+		firstNonEmptyLootStr(best.ModelsSummary, best.BillingTier, best.ActualRequest),
+		nextVerifier, nextTier, nextVerStatus, nextStatus,
+	); err != nil {
+		return nil, err
+	}
+
+	var tidPtr *int64
+	if taskID.Valid && taskID.Int64 > 0 {
+		v := taskID.Int64
+		tidPtr = &v
+	}
+	respStatus := 0
+	if m := httpStatusCodeRe.FindStringSubmatch(rec.ActualRequest + " " + rec.ActualResponse); len(m) == 2 {
+		respStatus, _ = strconv.Atoi(m[1])
+	}
+	runMeta, _ := json.Marshal(map[string]any{
+		"billing_tier":          rec.BillingTier,
+		"actual_concurrency":    rec.ActualConcurrency,
+		"actual_request":        rec.ActualRequest,
+		"models_summary":        rec.ModelsSummary,
+		"verified_by":           rec.VerifiedBy,
+		"verified_secret_sha16": rec.KeyID,
+		"conversation_id":       rec.ConversationID,
+	})
+	reasonSummary := firstNonEmptyLootStr(
+		strings.Trim(strings.Join([]string{rec.BillingTier, rec.ActualConcurrency, rec.ModelsSummary}, " · "), " ·"),
+		rec.ActualRequest,
+		"agent verified",
+	)
+	if _, err := tx.Exec(`
+INSERT INTO verification_runs(
+    finding_id, task_id, verifier_key, gate_stage, verdict, liveness, value_tier,
+    provider, reason, request_summary, response_status, response_excerpt,
+    duration_ms, metadata
+) VALUES ($1,$2,$3,2,$4,$5,$6,$7,$8,$9,$10,$11,0,$12::jsonb)`,
+		findingID, tidPtr, "agent:"+firstNonEmptyLootStr(rec.Provider, "loot"),
+		verdictForLootLiveness(rec.Liveness), rec.Liveness, rec.ValueTier,
+		rec.Provider, truncateStr(reasonSummary, 220), rec.ActualRequest,
+		respStatus, rec.ActualResponse, string(runMeta),
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return d.GetFinding(findingID)
 }

@@ -3474,5 +3474,17 @@
   "Other LLM": "Outro LLM",
   "AI Gateway": "Gateway de IA",
   "Cloud / IAM": "Nuvem / IAM",
-  "Data / Infra": "Dados / Infra"
+  "Data / Infra": "Dados / Infra",
+  "Agent verification queued {queued} of {candidates} candidates": "Verificação por agente na fila: {queued} de {candidates} candidatos",
+  "Agent verification {status}": "Verificação por agente: {status}",
+  "Agent verifying: {running} running · {queued} queued": "Agente verificando: {running} em execução · {queued} na fila",
+  "Agent-verified credentials and surfaces tagged with billing tier, concurrency, and real request proofs": "Credenciais e superfícies verificadas por agente, marcadas com nível de cobrança, concorrência real e provas de requisição",
+  "Agent Verify Sweep": "Varredura de Verificação Agent",
+  "No matching items in this funnel stage. Try switching stage filters or running Agent Verify Sweep.": "Nenhum item correspondente nesta etapa do funil. Tente alternar os filtros ou executar a Varredura de Verificação Agent.",
+  "View verification session": "Ver sessão de verificação",
+  "Verifying...": "Verificando...",
+  "Agent Verify": "Verificar (Agent)",
+  "Billing Tier": "Nível de cobrança",
+  "Actual Request": "Requisição real",
+  "Proof": "Prova"
 }

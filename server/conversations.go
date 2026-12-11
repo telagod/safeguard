@@ -731,6 +731,19 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			defer cleanup()
 		}
 	}
+	if c.AgentKey == db.LootVerifierAgentKey {
+		var srcTaskID int64
+		if srcTasks := agent.SourceTasksFrom(ctx); len(srcTasks) > 0 && srcTasks[0] > 0 {
+			srcTaskID = srcTasks[0]
+		}
+		sandboxCtx, cleanup, err := s.lootVerifySandboxContext(ctx, c.ID, srcTaskID)
+		if err != nil {
+			finishReason = err.Error()
+			return
+		}
+		ctx = sandboxCtx
+		defer cleanup()
+	}
 	if ctx.Err() != nil {
 		return
 	}

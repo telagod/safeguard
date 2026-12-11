@@ -186,18 +186,24 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if !sessionDirInside(c.workDir, sessionWorkDir) {
 		return "", fmt.Errorf("invalid session id %q", sessionID)
 	}
-	// Sandboxed retests share the runner's task workspace with file tools. Bind
-	// this exception to the retester, conversation, and exact task directory;
+	// Sandboxed retests and loot verifications share the runner's task workspace with file tools.
+	// Bind these exceptions strictly to their owning agent key, conversation, and exact directory;
 	// ordinary conversations keep the sessions/ boundary above.
-	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.HasPrefix(info.TaskID, "retest-") {
+	if info, ok := SandboxRunInfoFromContext(ctx); ok && (strings.HasPrefix(info.TaskID, "retest-") || strings.HasPrefix(info.TaskID, "lootverify-")) {
 		raw, isConversation := strings.CutPrefix(sessionID, "conv-")
 		id, err := strconv.ParseInt(raw, 10, 64)
-		taskID := "retest-" + raw
+		expectedAgent := db.FindingRetestAgentKey
+		prefix := "retest-"
+		if strings.HasPrefix(info.TaskID, "lootverify-") {
+			expectedAgent = db.LootVerifierAgentKey
+			prefix = "lootverify-"
+		}
+		taskID := prefix + raw
 		taskDir := filepath.Join(c.workDir, "tasks", taskID)
-		if agentKey != db.FindingRetestAgentKey || !isConversation ||
+		if agentKey != expectedAgent || !isConversation ||
 			err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw ||
 			info.TaskID != taskID || info.TaskDir != taskDir {
-			return "", fmt.Errorf("invalid retest workspace for session %q", sessionID)
+			return "", fmt.Errorf("invalid sandbox workspace for session %q", sessionID)
 		}
 		sessionWorkDir = taskDir
 	}
@@ -218,7 +224,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	}
 
 	systemPrompt := chatSystem(agentKey, c.workDir, sessionWorkDir)
-	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.HasPrefix(info.TaskID, "retest-") {
+	if info, ok := SandboxRunInfoFromContext(ctx); ok && (strings.HasPrefix(info.TaskID, "retest-") || strings.HasPrefix(info.TaskID, "lootverify-")) {
 		systemPrompt += "\n**Sandbox paths**: Bash runs in /workspace, which is the same directory as the file-tool working directory above. Prefer relative paths when sharing files between Bash and file tools; their absolute path prefixes differ."
 	}
 	system, boundary := deferredSystem(systemPrompt, def)

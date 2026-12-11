@@ -1076,13 +1076,16 @@ func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
 
 // FindingIntelPatch describes structured deep-dive intelligence to merge onto a finding.
 type FindingIntelPatch struct {
-	Liveness             string   `json:"liveness,omitempty"`
-	ValueTier            string   `json:"value_tier,omitempty"`
-	Severity             string   `json:"severity,omitempty"`
-	QuotaOrPermissions   string   `json:"quota_or_permissions,omitempty"`
-	RelatedResources     []string `json:"related_resources,omitempty"`
-	VerifyCmd            string   `json:"verify_cmd,omitempty"`
-	SupplementaryEvidence string  `json:"supplementary_evidence,omitempty"`
+	Liveness              string   `json:"liveness,omitempty"`
+	ValueTier             string   `json:"value_tier,omitempty"`
+	Severity              string   `json:"severity,omitempty"`
+	QuotaOrPermissions    string   `json:"quota_or_permissions,omitempty"`
+	BillingTier           string   `json:"billing_tier,omitempty"`
+	ActualConcurrency     string   `json:"actual_concurrency,omitempty"`
+	ActualRequest         string   `json:"actual_request,omitempty"`
+	RelatedResources      []string `json:"related_resources,omitempty"`
+	VerifyCmd             string   `json:"verify_cmd,omitempty"`
+	SupplementaryEvidence string   `json:"supplementary_evidence,omitempty"`
 }
 
 // UpdateFindingIntel merges deep-dive exploitation intelligence onto an existing finding.
@@ -1117,6 +1120,15 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(&curMetaRaw, &curEvidence
 	}
 	if q := strings.TrimSpace(patch.QuotaOrPermissions); q != "" {
 		meta["quota_or_permissions"] = q
+	}
+	if b := strings.TrimSpace(patch.BillingTier); b != "" {
+		meta["billing_tier"] = b
+	}
+	if ac := strings.TrimSpace(patch.ActualConcurrency); ac != "" {
+		meta["actual_concurrency"] = ac
+	}
+	if ar := strings.TrimSpace(patch.ActualRequest); ar != "" {
+		meta["actual_request"] = ar
 	}
 	if len(patch.RelatedResources) > 0 {
 		meta["related_resources"] = patch.RelatedResources

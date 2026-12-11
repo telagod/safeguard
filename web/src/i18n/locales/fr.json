@@ -3474,5 +3474,17 @@
   "Other LLM": "Autre LLM",
   "AI Gateway": "Passerelle IA",
   "Cloud / IAM": "Cloud / IAM",
-  "Data / Infra": "Données / Infra"
+  "Data / Infra": "Données / Infra",
+  "Agent verification queued {queued} of {candidates} candidates": "Vérification par agent en file : {queued} sur {candidates} candidats",
+  "Agent verification {status}": "Vérification par agent : {status}",
+  "Agent verifying: {running} running · {queued} queued": "Vérification agent : {running} en cours · {queued} en file",
+  "Agent-verified credentials and surfaces tagged with billing tier, concurrency, and real request proofs": "Identifiants et surfaces vérifiés par agent, étiquetés avec niveau tarifaire, concurrence réelle et preuves de requête",
+  "Agent Verify Sweep": "Balayage de vérification Agent",
+  "No matching items in this funnel stage. Try switching stage filters or running Agent Verify Sweep.": "Aucun élément correspondant dans cette étape. Essayez de changer de filtre ou de lancer le balayage de vérification Agent.",
+  "View verification session": "Voir la session de vérification",
+  "Verifying...": "Vérification...",
+  "Agent Verify": "Vérifier (Agent)",
+  "Billing Tier": "Niveau tarifaire",
+  "Actual Request": "Requête réelle",
+  "Proof": "Preuve"
 }

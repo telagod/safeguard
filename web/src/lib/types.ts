@@ -2756,8 +2756,15 @@ export interface LootCategoryBucket {
   providers: LootProviderBucket[];
 }
 
+export interface LootAgentQueueStatus {
+  running: number;
+  queued: number;
+  active_keys?: string[];
+}
+
 export interface LootFunnelItem {
   dedup_key: string;
+  secret_sha16?: string;
   category: string;
   provider: string;
   vulnclass: string;
@@ -2765,6 +2772,13 @@ export interface LootFunnelItem {
   liveness: "live" | "limited" | "observed" | "unverified" | "revoked" | "exhausted" | "unreachable" | string;
   stage: "usable" | "unverified" | "rejected" | string;
   metric: string;
+  billing_tier?: string;
+  actual_concurrency?: string;
+  actual_request?: string;
+  actual_response?: string;
+  verified_by?: string;
+  agent_conv_id?: number;
+  verifying?: boolean;
   target: string;
   secret_plain?: string;
   secret_masked?: string;
@@ -2784,4 +2798,5 @@ export interface LootFunnelResponse {
   categories: LootCategoryBucket[];
   items: LootFunnelItem[];
   total_items: number;
+  agent_queue?: LootAgentQueueStatus;
 }
