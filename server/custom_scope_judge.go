@@ -13,6 +13,7 @@ import (
 
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/lang"
 	"github.com/telagod/safeguard/llmrec"
 )
 
@@ -126,7 +127,11 @@ func (s *Server) reviewNetworkAccessScope(ctx context.Context, taskID int64, kin
 	defer cancel()
 	rctx = llmrec.WithWorker(rctx, judgeWorkerLane)
 
-	text, err := streamCollectText(rctx, prov, customScopeJudgePrompt, string(modelInputBytes), scopeJudgeMaxOutputTokens)
+	prompt := customScopeJudgePrompt
+	if code := s.m.OutputLanguage(); code != lang.EN {
+		prompt += "\nWrite the JSON \"reason\" explanation in " + lang.PromptName(code) + `; keep "decision" strictly "allow", "ask", or "deny".`
+	}
+	text, err := streamCollectText(rctx, prov, prompt, string(modelInputBytes), scopeJudgeMaxOutputTokens)
 	if err != nil {
 		log.Printf("[scope-judge] task=%d host=%s llm call failed (falling back to ask): %v", taskID, host, err)
 		return agent.NetworkAccessDecision{

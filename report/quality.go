@@ -101,22 +101,26 @@ func qualityFromDBFinding(f *db.DBFinding) Quality {
 // a verification line and always accounts for bound traffic, including the
 // honest "nothing bound" case, and ends with a blank line when non-empty.
 func qualityBullets(q Quality, alwaysProof bool) string {
+	return qualityBulletsLang(q, alwaysProof, dictFor(""))
+}
+
+func qualityBulletsLang(q Quality, alwaysProof bool, d localeDict) string {
 	var b strings.Builder
 	// A failed lookup is not an absence: say the fields could not be read, and say
 	// nothing else. A DB error must never turn into a claim about the finding.
 	if q.Unavailable {
-		b.WriteString("- **Verification**: unknown (quality lookup failed — proof strength unavailable)\n\n")
+		b.WriteString(d.VerificationUnavailable)
 		return b.String()
 	}
 	if q.Missing {
-		b.WriteString("- **Verification**: not assessed (no finding record — quality fields unavailable)\n\n")
+		b.WriteString(d.VerificationMissing)
 		return b.String()
 	}
 	if q.RecordID > 0 {
-		fmt.Fprintf(&b, "- **Finding record**: #%d\n", q.RecordID)
+		fmt.Fprintf(&b, d.FindingRecordLine, q.RecordID)
 	}
-	fmt.Fprintf(&b, "- **PoE level**: %d\n", q.PoE)
-	fmt.Fprintf(&b, "- **Verification**: %s\n", verificationLabel(q.Verification))
+	fmt.Fprintf(&b, d.PoELevelLine, q.PoE)
+	fmt.Fprintf(&b, d.VerificationLine, verificationLabelLang(q.Verification, d))
 	// alwaysProof is true for the task report, which has no traffic section of its own.
 	// The findings export passes false: when anything is bound its traffic section
 	// already states the count ("bindings: N"), so a bullet would be the same number
@@ -125,13 +129,13 @@ func qualityBullets(q Quality, alwaysProof bool) string {
 	// the finding, not a duplicate of a count.
 	if alwaysProof || q.TrafficCount == 0 {
 		if q.TrafficCount > 0 {
-			fmt.Fprintf(&b, "- **Proof**: %d bound traffic exchange(s)\n", q.TrafficCount)
+			fmt.Fprintf(&b, d.ProofCountLine, q.TrafficCount)
 		} else {
-			b.WriteString("- **Proof**: no bound traffic evidence\n")
+			b.WriteString(d.ProofNoneLine)
 		}
 	}
 	if note := oneLine(q.VerificationNote); note != "" {
-		fmt.Fprintf(&b, "- **Verification note**: %s\n", note)
+		fmt.Fprintf(&b, d.VerificationNoteLine, note)
 	}
 	b.WriteString("\n")
 	return b.String()
@@ -141,15 +145,19 @@ func qualityBullets(q Quality, alwaysProof bool) string {
 // actually written — an absent one produces no heading at all, so a reader can
 // never mistake an empty field for an empty claim.
 func qualityNarrative(q Quality) string {
+	return qualityNarrativeLang(q, dictFor(""))
+}
+
+func qualityNarrativeLang(q Quality, d localeDict) string {
 	if q.Missing || q.Unavailable {
 		return ""
 	}
 	var b strings.Builder
 	if s := strings.TrimSpace(q.ConfidenceRationale); s != "" {
-		fmt.Fprintf(&b, "**Confidence rationale**:\n\n%s\n\n", s)
+		fmt.Fprintf(&b, d.ConfidenceRationaleHdr, s)
 	}
 	if s := strings.TrimSpace(q.Counterevidence); s != "" {
-		fmt.Fprintf(&b, "**Counterevidence**:\n\n%s\n\n", s)
+		fmt.Fprintf(&b, d.CounterevidenceHdr, s)
 	}
 	return b.String()
 }
@@ -159,10 +167,14 @@ func qualityNarrative(q Quality) string {
 // it, so the two deliverables can never drift on the same claim. It sits next to
 // Quality.ReportStale so the predicate and its wording stay together.
 func staleReportNotice(stale bool) string {
+	return staleReportNoticeLang(stale, dictFor(""))
+}
+
+func staleReportNoticeLang(stale bool, d localeDict) string {
 	if !stale {
 		return ""
 	}
-	return "The evidence has changed; the detailed report needs updating.\n\n"
+	return d.StaleReportNotice
 }
 
 // reportMaxReportBytes caps the detailed report inlined into the task report, so
@@ -176,16 +188,24 @@ const reportMaxReportBytes = 8 << 10
 // the body stays a section like its siblings. Nothing is rendered when the body
 // was never written.
 func detailedReport(body, heading string) string {
-	return detailedReportLimit(body, heading, reportMaxReportBytes)
+	return detailedReportLang(body, heading, dictFor(""))
+}
+
+func detailedReportLang(body, heading string, d localeDict) string {
+	return detailedReportLimit(body, heading, reportMaxReportBytes, d)
 }
 
 // detailedReportFull renders the same body uncapped. The findings export is the
 // canonical per-finding document, so it must never silently shorten the report.
 func detailedReportFull(body, heading string) string {
-	return detailedReportLimit(body, heading, 0)
+	return detailedReportFullLang(body, heading, dictFor(""))
 }
 
-func detailedReportLimit(body, heading string, limit int) string {
+func detailedReportFullLang(body, heading string, d localeDict) string {
+	return detailedReportLimit(body, heading, 0, d)
+}
+
+func detailedReportLimit(body, heading string, limit int, d localeDict) string {
 	s := strings.TrimSpace(body)
 	if s == "" {
 		return ""
@@ -204,7 +224,7 @@ func detailedReportLimit(body, heading string, limit int) string {
 			cut += "\n```"
 		}
 		return heading + "\n\n" + cut +
-			fmt.Sprintf("\n\n_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", limit>>10)
+			fmt.Sprintf(d.DetailedTruncatedNote, limit>>10)
 	}
 	return heading + "\n\n" + s + "\n\n"
 }
@@ -228,17 +248,21 @@ func unbalancedFence(s string) bool {
 // unrecognised value is printed verbatim instead of hidden, so a new state can
 // never silently disappear from a report.
 func verificationLabel(s string) string {
+	return verificationLabelLang(s, dictFor(""))
+}
+
+func verificationLabelLang(s string, d localeDict) string {
 	switch s {
 	case "", db.VerificationUnverified:
-		return "Unverified"
+		return d.VerifUnverified
 	case db.VerificationVerified:
-		return "Verified"
+		return d.VerifVerified
 	case db.VerificationBlocked:
-		return "Blocked"
+		return d.VerifBlocked
 	case db.VerificationNotAssessed:
-		return "Not assessed"
+		return d.VerifNotAssessed
 	case db.VerificationFalsePositive:
-		return "False positive"
+		return d.VerifFalsePositive
 	}
 	return s
 }

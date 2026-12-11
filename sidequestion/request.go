@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/telagod/safeguard/lang"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -87,6 +88,10 @@ func assemble(req llm.CompletionRequest, base []llm.Message, summary string, his
 	for _, e := range history {
 		req.Messages = append(req.Messages, exchangeMessages(e)...)
 	}
-	req.Messages = append(req.Messages, llm.UserText(instruction+"\n\nQuestion: "+strings.TrimSpace(question)))
+	inst := instruction
+	if lang.Configured() {
+		inst += "\nAnswer in " + lang.PromptName(lang.CurrentProcess()) + "."
+	}
+	req.Messages = append(req.Messages, llm.UserText(inst+"\n\nQuestion: "+strings.TrimSpace(question)))
 	return req
 }

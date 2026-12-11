@@ -47,6 +47,7 @@ import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
+import { OUTPUT_LANGUAGE_OPTIONS, type ReportLanguageSetting } from "@/lib/output-languages";
 import { setVisibleInterval } from "@/lib/polling";
 import { statusMeta } from "@/lib/status";
 import type {
@@ -269,6 +270,7 @@ export default function FindingsPage() {
           company,
         },
         ids: [...selectedIds],
+        lang: exportDialog.lang,
       });
       dispatch({ type: "exportDialogChanged", patch: { open: false } });
       toast.success(t("Export download started"));
@@ -1443,6 +1445,30 @@ export default function FindingsPage() {
                 </label>
               </RadioGroup>
             </div>
+
+            {exportDialog.format !== "json" && exportDialog.format !== "sarif" && (
+              <div className="flex flex-col gap-2">
+                <span className="text-xs text-muted-foreground">{t("Report language")}</span>
+                <Select
+                  value={exportDialog.lang}
+                  onValueChange={(v) =>
+                    dispatch({ type: "exportDialogChanged", patch: { lang: v as ReportLanguageSetting } })
+                  }
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="follow">{t("Follow report setting")}</SelectItem>
+                    {OUTPUT_LANGUAGE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.code} value={opt.code}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
           </div>
 
           <DialogFooter>

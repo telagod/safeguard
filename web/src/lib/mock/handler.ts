@@ -2505,6 +2505,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         mockSettings.global_proxy_pool_entry = { id: first.id, label: first.label };
       }
     }
+    mockSettings.effective_report_language =
+      mockSettings.report_language && mockSettings.report_language !== "follow"
+        ? mockSettings.report_language
+        : (mockSettings.output_language ?? "en");
     return mockSettings;
   }
   if (path === "/proxy-pool" && m === "GET") return { entries: mockProxyPool };

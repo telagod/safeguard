@@ -30,6 +30,7 @@ import (
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/egress"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/lang"
 	"github.com/telagod/safeguard/llmpolicy"
 	"github.com/telagod/safeguard/llmpool"
 	"github.com/telagod/safeguard/llmrec"
@@ -2755,6 +2756,14 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	scope := q.Get("scope")
 	format := q.Get("format")
+	rawLang := strings.TrimSpace(q.Get("lang"))
+	if rawLang != "" && !strings.EqualFold(rawLang, lang.Follow) {
+		if _, ok := lang.ParseProcessLanguage(rawLang); !ok {
+			writeErr(w, 400, "bad lang: "+rawLang)
+			return
+		}
+	}
+	repLang := lang.ResolveOverride(rawLang, s.m.EffectiveReportLanguage())
 
 	var ids []int64
 	var filter db.FindingFilter
@@ -2811,10 +2820,10 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	switch format {
 	case "md-single":
 		setDownload("text/markdown; charset=utf-8", "findings-"+stamp+".md")
-		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
+		_, _ = w.Write([]byte(report.FindingsMarkdownLang(fs, now, repLang)))
 	case "md-zip":
 		path := filepath.Join(stage, "findings.zip")
-		if err := buildFindingsEvidenceZip(path, fs, stage, now); err != nil {
+		if err := buildFindingsEvidenceZipLang(path, fs, stage, now, repLang); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -2828,7 +2837,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, "findings.zip", now, file)
 	case "csv":
 		setDownload("text/csv; charset=utf-8", "findings-"+stamp+".csv")
-		_, _ = w.Write(report.FindingsCSV(fs))
+		_, _ = w.Write(report.FindingsCSVLang(fs, repLang))
 	case "sarif":
 		payload, serr := report.FindingsSARIF(fs, BuildVersion, now)
 		if serr != nil {
@@ -4291,6 +4300,10 @@ func (s *Server) settingsPayload() map[string]any {
 		"notify_assets_max_shown":  limits.AssetsShown,
 		// Effective destination noise profile (off by default): the stored setting, else SAFEGUARD_NOISE_PROFILE.
 		"noise_profile": egress.CurrentProfile().Name,
+		// Process and report output languages.
+		"output_language":           s.m.OutputLanguage(),
+		"report_language":           s.m.ReportLanguage(),
+		"effective_report_language": s.m.EffectiveReportLanguage(),
 	}
 }
 
@@ -4393,6 +4406,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NotifyAssetsMaxShown  *int `json:"notify_assets_max_shown"`
 		// Destination noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
+		// Process and report output languages; null = unchanged. Applies immediately on next turn/render.
+		OutputLanguage *string `json:"output_language"`
+		ReportLanguage *string `json:"report_language"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -4415,6 +4431,18 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Validated before any other field is written, so a bad value changes nothing.
+	if req.OutputLanguage != nil {
+		if _, ok := lang.ParseProcessLanguage(*req.OutputLanguage); !ok {
+			writeErr(w, 400, "output_language must be one of: en, zh-CN, zh-TW, ja, ko, tr, fr, pt-BR, vi")
+			return
+		}
+	}
+	if req.ReportLanguage != nil {
+		if _, ok := lang.ParseReportLanguage(*req.ReportLanguage); !ok {
+			writeErr(w, 400, "report_language must be follow or one of: en, zh-CN, zh-TW, ja, ko, tr, fr, pt-BR, vi")
+			return
+		}
+	}
 	var noise egress.Profile
 	if req.NoiseProfile != nil {
 		var ok bool
@@ -4527,6 +4555,18 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TriageProfileID != nil {
 		if err := s.m.pg.SetSetting(settingTriageProfile, strconv.FormatInt(*req.TriageProfileID, 10)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.OutputLanguage != nil {
+		if err := s.m.SetOutputLanguage(*req.OutputLanguage); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.ReportLanguage != nil {
+		if err := s.m.SetReportLanguage(*req.ReportLanguage); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -5165,6 +5205,14 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 }
 
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
+	rawLang := strings.TrimSpace(r.URL.Query().Get("lang"))
+	if rawLang != "" && !strings.EqualFold(rawLang, lang.Follow) {
+		if _, ok := lang.ParseProcessLanguage(rawLang); !ok {
+			writeErr(w, 400, "invalid lang")
+			return
+		}
+	}
+	repLang := lang.ResolveOverride(rawLang, s.m.EffectiveReportLanguage())
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
 		writeErr(w, 404, "no active task")
@@ -5203,7 +5251,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	md := report.Markdown(report.Input{
-		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
+		Title: t.Description, Goal: t.Goal, Lang: repLang, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
 		Quality: quality,
 	})

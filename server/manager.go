@@ -326,6 +326,9 @@ type Manager struct {
 	// value, the active pool entry and what is applied all come from the same
 	// write. Never held with mu by the caller: apply takes mu itself.
 	globalProxyMu sync.Mutex
+	langMu        sync.RWMutex
+	outputLang    string
+	reportLang    string
 }
 
 // Settings keys the UI toggles at runtime.
@@ -506,6 +509,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		log.Printf("[triage] backfilled %d untriaged asset(s)", n)
 	}
 	egress.SetProfile(startupNoiseProfile(pg))
+	outLang, repLang := applyStartupLanguages(pg)
 	if err := pg.EnsureLLMRecordsTable(); err != nil {
 		log.Printf("[llmrec] create table: %v", err)
 	}
@@ -523,6 +527,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m := &Manager{
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
+		outputLang:     outLang,
+		reportLang:     repLang,
 	}
 	// Load the global egress proxy before starting listeners so a read error
 	// fails closed instead of silently serving direct egress.

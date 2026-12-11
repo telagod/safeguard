@@ -109,36 +109,46 @@ func defaultCVSSForSeverity(sev, tier string) (string, float64) {
 }
 
 // BuildActionReportFromFinding deterministically renders a structured POE-backed
-// report tailored to audience (bug_bounty | blue_team | executive).
+// report tailored to audience (bug_bounty | blue_team | executive) in the current
+// runtime report language.
 func BuildActionReportFromFinding(f *DBFinding, bindings []FindingTrafficBinding, latestRun *VerificationRun, audience string) *ActionReport {
+	return BuildActionReportFromFindingLang(f, bindings, latestRun, audience, "")
+}
+
+// BuildActionReportFromFindingLang deterministically renders a structured POE-backed
+// report tailored to audience and localized to langCode (or runtime report language when empty/"follow").
+func BuildActionReportFromFindingLang(f *DBFinding, bindings []FindingTrafficBinding, latestRun *VerificationRun, audience, langCode string) *ActionReport {
+	d := actionReportDictFor(langCode)
 	aud := validReportAudience(audience)
 	title := strings.TrimSpace(f.Name)
 	if title == "" {
 		title = strings.TrimSpace(f.VulnClass)
 	}
 	if title == "" {
-		title = fmt.Sprintf("Finding #%d", f.ID)
+		title = fmt.Sprintf(d.FindingFallbackTitle, f.ID)
 	}
 	cvssVec, cvssScore := defaultCVSSForSeverity(f.Severity, f.ValueTier)
 
 	var poeIDs []string
 	var repro strings.Builder
 	if f.Summary != "" {
-		repro.WriteString("### Summary\n\n" + f.Summary + "\n\n")
+		repro.WriteString(d.FindingSummaryH3 + f.Summary + "\n\n")
 	}
 	if f.Evidence != "" {
-		repro.WriteString("### Raw Evidence\n\n```\n" + f.Evidence + "\n```\n\n")
+		repro.WriteString(d.RawEvidenceH3 + "```\n" + f.Evidence + "\n```\n\n")
 	}
 	if latestRun != nil {
-		fmt.Fprintf(&repro, "### Automated Verification (V2 Funnel)\n\n- **Verifier**: `%s` (`stage=%d`, `verdict=%s`, `liveness=%s`, `tier=%s`)\n- **Request**: `%s`\n- **Response Status**: `%d`\n- **Outcome**: %s\n\n",
+		repro.WriteString(d.AutoVerifH3)
+		fmt.Fprintf(&repro, d.AutoVerifLineFmt,
 			latestRun.VerifierKey, latestRun.GateStage, latestRun.Verdict, latestRun.Liveness, latestRun.ValueTier,
 			latestRun.RequestSummary, latestRun.ResponseStatus, latestRun.Reason)
 	}
 	if len(bindings) > 0 {
-		repro.WriteString("### Proof-of-Execution (POE) Traffic Snapshots\n\n")
+		repro.WriteString(d.POESnapshotsH3)
 		for _, b := range bindings {
 			poeIDs = append(poeIDs, b.SnapshotID)
-			fmt.Fprintf(&repro, "- `%s` (%s): `%s %s` -> HTTP %d\n", b.SnapshotID, b.Role, b.Snapshot.Method, b.Snapshot.URL, b.Snapshot.Status)
+			statusStr := fmt.Sprintf(d.SnapshotStatusLabel, b.Snapshot.Status)
+			fmt.Fprintf(&repro, "- `%s` (%s): `%s %s` -> %s\n", b.SnapshotID, b.Role, b.Snapshot.Method, b.Snapshot.URL, statusStr)
 		}
 		repro.WriteString("\n")
 	}
@@ -146,19 +156,19 @@ func BuildActionReportFromFinding(f *DBFinding, bindings []FindingTrafficBinding
 	var impact strings.Builder
 	switch aud {
 	case "executive":
-		fmt.Fprintf(&impact, "Severity **%s** (CVSS %.1f, Tier %s). Confirmed exposure risks direct unauthorized access, credential/quota abuse, or data exfiltration across internet-facing infrastructure.", strings.ToUpper(f.Severity), cvssScore, f.ValueTier)
+		fmt.Fprintf(&impact, d.ExecImpactFmt, strings.ToUpper(f.Severity), cvssScore, f.ValueTier)
 	case "blue_team":
-		fmt.Fprintf(&impact, "SOC/Blue-Team triage priority **%s** (CVSS `%s`, %.1f). Search WAF, API gateway, and provider audit logs for anomalous calls matching bound POE endpoints above and rotate impacted secrets immediately.", strings.ToUpper(f.Severity), cvssVec, cvssScore)
+		fmt.Fprintf(&impact, d.BlueImpactFmt, strings.ToUpper(f.Severity), cvssVec, cvssScore)
 	default:
-		fmt.Fprintf(&impact, "**Severity**: %s (`%s`, score %.1f) · **PoE Level**: %d\n\n%s", strings.ToUpper(f.Severity), cvssVec, cvssScore, f.PoELevel, f.Summary)
+		fmt.Fprintf(&impact, d.BountyImpactFmt, strings.ToUpper(f.Severity), cvssVec, cvssScore, f.PoELevel, f.Summary)
 	}
 
-	remediation := "- Restrict network access / enforce strong authentication and authorization checks at the boundary.\n- Rotate and revoke any exposed credentials or tokens immediately and audit downstream provider logs.\n- Re-run verification via the SAFEGUARD V2 Funnel (`POST /api/findings/" + fmt.Sprintf("%d", f.ID) + "/verify`) to confirm remediation."
+	remediation := fmt.Sprintf(d.RemediationBaseFmt, f.ID)
 	if aud == "blue_team" {
-		remediation += "\n- Add SIEM detection rules for the offending request signatures and verify no persistence backdoors remain."
+		remediation += d.RemediationBlueExtra
 	}
 
-	body := fmt.Sprintf("# %s\n\n- **Audience**: %s\n- **Severity**: %s (%.1f `%s`)\n- **Funnel Verdict**: %s\n\n## Reproduction & POE\n\n%s## Impact\n\n%s\n\n## Remediation\n\n%s\n",
+	body := fmt.Sprintf(d.FindingDocFmt,
 		title, aud, strings.ToUpper(f.Severity), cvssScore, cvssVec, f.FunnelVerdict, repro.String(), impact.String(), remediation)
 
 	var runMap map[int64]*VerificationRun
@@ -187,7 +197,7 @@ func BuildActionReportFromFinding(f *DBFinding, bindings []FindingTrafficBinding
 		NextSteps:      remediation,
 		GeneratedBy:    "finding-auto",
 		Revision:       1,
-		ChangeSummary:  "v1 · 基于单漏洞 POE 证据生成",
+		ChangeSummary:  d.SingleChangeSummary,
 		CVSSVector:     cvssVec,
 		CVSSScore:      cvssScore,
 		ReproductionMD: repro.String(),
@@ -304,6 +314,11 @@ type BriefingInputs struct {
 }
 
 func (d *DB) AssembleLivingBriefingInputs(taskID, companyID int64, findingIDs []int64, customTitle string) (*BriefingInputs, error) {
+	return d.AssembleLivingBriefingInputsLang(taskID, companyID, findingIDs, customTitle, "")
+}
+
+func (d *DB) AssembleLivingBriefingInputsLang(taskID, companyID int64, findingIDs []int64, customTitle, langCode string) (*BriefingInputs, error) {
+	dict := actionReportDictFor(langCode)
 	in := &BriefingInputs{
 		Runs:     map[int64]*VerificationRun{},
 		Bindings: map[int64][]FindingTrafficBinding{},
@@ -418,11 +433,11 @@ func (d *DB) AssembleLivingBriefingInputs(taskID, companyID int64, findingIDs []
 	if strings.TrimSpace(customTitle) != "" {
 		in.DefaultTitle = strings.TrimSpace(customTitle)
 	} else if in.TaskTitle != "" {
-		in.DefaultTitle = in.TaskTitle + " · 战利品与行动简报"
+		in.DefaultTitle = fmt.Sprintf(dict.TaskBriefingTitleFmt, in.TaskTitle)
 	} else if companyID > 0 {
-		in.DefaultTitle = fmt.Sprintf("公司 #%d 攻击面战果简报", companyID)
+		in.DefaultTitle = fmt.Sprintf(dict.CompanyBriefingTitleFmt, companyID)
 	} else {
-		in.DefaultTitle = "全局可用战利品与实战简报"
+		in.DefaultTitle = dict.GlobalBriefingTitle
 	}
 	return in, nil
 }
@@ -600,6 +615,11 @@ func truncateStr(s string, max int) string {
 }
 
 func BuildDeterministicLivingBriefing(in *BriefingInputs, audience string) *ActionReport {
+	return BuildDeterministicLivingBriefingLang(in, audience, "")
+}
+
+func BuildDeterministicLivingBriefingLang(in *BriefingInputs, audience, langCode string) *ActionReport {
+	d := actionReportDictFor(langCode)
 	loot := ExtractDeterministicLoot(in.Findings, in.Runs, in.Bindings)
 	liveCount, limitedCount, unverifiedCount := 0, 0, 0
 	var snapSet = map[string]bool{}
@@ -632,25 +652,25 @@ func BuildDeterministicLivingBriefing(in *BriefingInputs, audience string) *Acti
 		}
 	}
 
-	whatIsIt := fmt.Sprintf("本次共分析 **%d** 项活跃安全发现（覆盖 **%d** 个资产，其中高危攻击面资产 **%d** 个），共沉淀 **%d** 条高价值可利用战利品（已实测活性可用 **%d** 条、配额受限 **%d** 条、待复测/观察可用 **%d** 条）。",
+	whatIsIt := fmt.Sprintf(d.WhatIsItActiveFmt,
 		len(in.Findings), len(in.Assets), highAssets, len(loot), liveCount, limitedCount, unverifiedCount)
 	if len(loot) == 0 && len(in.Findings) == 0 {
-		whatIsIt = fmt.Sprintf("当前范围内共追踪 **%d** 个资产（高优先级 **%d** 个），暂未产生待汇报的活跃漏洞或已验证可用战利品。", len(in.Assets), highAssets)
+		whatIsIt = fmt.Sprintf(d.WhatIsItEmptyFmt, len(in.Assets), highAssets)
 	}
 
-	whatCanItDo := "已沉淀的明文凭证、管理入口或接口暴露可直接用于验证权限边界与下游依赖访问范围；请优先核对 P0/P1 实测活体条目。"
+	whatCanItDo := d.WhatCanItDoDefault
 	if in.RiskLevel == "critical" || in.RiskLevel == "high" {
-		whatCanItDo = "存在高风险可直接利用条目，可能造成未授权后台访问、云/模型 API 配额滥用或核心业务数据读取。"
+		whatCanItDo = d.WhatCanItDoHigh
 	}
 
-	howToUse := "可直接使用上方每条战利品卡片中的「验证/复测命令」进行一键复现，或点击关联漏洞跳转详情页触发 V2 漏斗重新验活。"
+	howToUse := d.HowToUseDefault
 	if len(loot) > 0 && loot[0].VerifyCmd != "" {
-		howToUse = fmt.Sprintf("优先执行最高优先级验证命令确认当前可用性，随后按 POE 抓包快照逐项加固：\n```bash\n%s\n```", loot[0].VerifyCmd)
+		howToUse = fmt.Sprintf(d.HowToUseCmdFmt, loot[0].VerifyCmd)
 	}
 
-	nextSteps := "1. 对实测可用（live / retest_verified）的 Key、Token 与弱口令立即执行吊销与轮换。\n2. 针对 P0/P1 高优先暴露面资产（AI/运维后台/数据存储/认证入口）在「资产 -> 攻击面分类」中逐项排查并关闭公网暴露。\n3. 加固后点击单漏洞「Verify now」或「刷新简报版本」对比整改成效。"
+	nextSteps := d.NextStepsDefault
 	if validReportAudience(audience) == "bug_bounty" {
-		nextSteps = "1. 使用各战利品卡片中的完整明文 PoC 命令附带 POE 快照提交报告。\n2. 若需进一步深化横向利用或复验，可在「漏洞详情」直接触发 V2 漏斗验活或派生专项核验任务。"
+		nextSteps = d.NextStepsBugBounty
 	}
 
 	cvssVec, cvssScore := defaultCVSSForSeverity(in.RiskLevel, "P0")
@@ -685,7 +705,7 @@ func BuildDeterministicLivingBriefing(in *BriefingInputs, audience string) *Acti
 		POESnapshotIDs: snapIDs,
 		Status:         "unread",
 	}
-	rep.BodyMD = RenderLivingBriefingMarkdown(rep)
+	rep.BodyMD = RenderLivingBriefingMarkdownLang(rep, langCode)
 	return rep
 }
 
@@ -694,13 +714,18 @@ func (in *BriefingInputs) FindingIDOnly() bool {
 }
 
 func RenderLivingBriefingMarkdown(r *ActionReport) string {
+	return RenderLivingBriefingMarkdownLang(r, "")
+}
+
+func RenderLivingBriefingMarkdownLang(r *ActionReport, langCode string) string {
+	d := actionReportDictFor(langCode)
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s（风险：%s · v%d）\n\n", r.Title, strings.ToUpper(r.RiskLevel), max(1, r.Revision))
+	fmt.Fprintf(&b, d.BriefingHeaderFmt, r.Title, strings.ToUpper(r.RiskLevel), max(1, r.Revision))
 	if r.ChangeSummary != "" {
-		fmt.Fprintf(&b, "> 变更摘要：%s\n\n", r.ChangeSummary)
+		fmt.Fprintf(&b, d.ChangeSummaryQuoteFmt, r.ChangeSummary)
 	}
 	if len(r.LootItems) > 0 {
-		b.WriteString("## 可用战利品（明文直出）\n\n")
+		b.WriteString(d.LootSectionH2)
 		for idx, it := range r.LootItems {
 			tier := it.ValueTier
 			if tier != "" {
@@ -708,31 +733,31 @@ func RenderLivingBriefingMarkdown(r *ActionReport) string {
 			}
 			fmt.Fprintf(&b, "### %d. %s[%s] %s\n", idx+1, tier, it.VerifyStatus, it.Title)
 			if it.Target != "" {
-				fmt.Fprintf(&b, "- **目标**: `%s`\n", it.Target)
+				fmt.Fprintf(&b, d.LootTargetLineFmt, it.Target)
 			}
 			if it.QuotaNote != "" {
-				fmt.Fprintf(&b, "- **配额/价值**: %s\n", it.QuotaNote)
+				fmt.Fprintf(&b, d.LootQuotaLineFmt, it.QuotaNote)
 			}
 			if it.SecretPlain != "" {
-				fmt.Fprintf(&b, "- **明文凭据**:\n```text\n%s\n```\n", it.SecretPlain)
+				fmt.Fprintf(&b, d.LootSecretLineFmt, it.SecretPlain)
 			}
 			if it.Capability != "" {
-				fmt.Fprintf(&b, "- **能力与说明**: %s\n", it.Capability)
+				fmt.Fprintf(&b, d.LootCapabilityLineFmt, it.Capability)
 			}
 			if it.VerifyProof != "" {
-				fmt.Fprintf(&b, "- **实测证据**: %s\n", it.VerifyProof)
+				fmt.Fprintf(&b, d.LootProofLineFmt, it.VerifyProof)
 			}
 			if it.VerifyCmd != "" {
-				fmt.Fprintf(&b, "- **验证命令**:\n```bash\n%s\n```\n", it.VerifyCmd)
+				fmt.Fprintf(&b, d.LootVerifyCmdLineFmt, it.VerifyCmd)
 			}
 			b.WriteString("\n")
 		}
 	}
-	fmt.Fprintf(&b, "## 这是什么\n\n%s\n\n## 能做什么\n\n%s\n\n", r.WhatIsIt, r.WhatCanItDo)
+	fmt.Fprintf(&b, "## %s\n\n%s\n\n## %s\n\n%s\n\n", d.WhatIsItH2, r.WhatIsIt, d.WhatCanItDoH2, r.WhatCanItDo)
 	if strings.TrimSpace(r.HowToUse) != "" {
-		fmt.Fprintf(&b, "## 怎么验证与使用\n\n%s\n\n", strings.TrimSpace(r.HowToUse))
+		fmt.Fprintf(&b, "## %s\n\n%s\n\n", d.HowToUseH2, strings.TrimSpace(r.HowToUse))
 	}
-	fmt.Fprintf(&b, "## 下一步建议\n\n%s\n", r.NextSteps)
+	fmt.Fprintf(&b, "## %s\n\n%s\n", d.NextStepsH2, r.NextSteps)
 	return b.String()
 }
 
@@ -838,9 +863,16 @@ INSERT INTO action_reports(
 
 // UpsertLivingActionReport creates v1 or bumps an active non-archived briefing on the same scope_key to v+1.
 func (d *DB) UpsertLivingActionReport(r *ActionReport) (*ActionReport, error) {
+	return d.UpsertLivingActionReportLang(r, "")
+}
+
+// UpsertLivingActionReportLang creates v1 or bumps an active non-archived briefing on the same scope_key to v+1,
+// rendering revision metadata and markdown in langCode.
+func (d *DB) UpsertLivingActionReportLang(r *ActionReport, langCode string) (*ActionReport, error) {
 	if r == nil || strings.TrimSpace(r.Title) == "" {
 		return nil, errors.New("title is required")
 	}
+	dict := actionReportDictFor(langCode)
 	scope := strings.TrimSpace(r.ScopeKey)
 	if scope != "" {
 		existing, err := scanActionReport(d.QueryRow(`SELECT `+actionReportCols+` FROM action_reports WHERE scope_key=$1 AND status <> 'archived' ORDER BY id DESC LIMIT 1`, scope))
@@ -850,10 +882,10 @@ func (d *DB) UpsertLivingActionReport(r *ActionReport) (*ActionReport, error) {
 			deltaLoot := len(r.LootItems) - len(existing.LootItems)
 			deltaSign := fmt.Sprintf("%+d", deltaLoot)
 			if deltaLoot == 0 {
-				deltaSign = "无增减"
+				deltaSign = dict.DeltaZeroLabel
 			}
 			r.Revision = nextRev
-			r.ChangeSummary = fmt.Sprintf("v%d · 战利品 %d 项（较上版 %s），活跃发现 %d 项", nextRev, len(r.LootItems), deltaSign, r.FindingCount)
+			r.ChangeSummary = fmt.Sprintf(dict.VNChangeSummaryFmt, nextRev, len(r.LootItems), deltaSign, r.FindingCount)
 			hist := append([]ActionReportRevision(nil), existing.History...)
 			hist = append(hist, ActionReportRevision{
 				Revision:      prevRev,
@@ -868,7 +900,7 @@ func (d *DB) UpsertLivingActionReport(r *ActionReport) (*ActionReport, error) {
 			}
 			r.History = hist
 			r.Status = "unread"
-			r.BodyMD = RenderLivingBriefingMarkdown(r)
+			r.BodyMD = RenderLivingBriefingMarkdownLang(r, langCode)
 
 			row := d.QueryRow(`
 UPDATE action_reports SET
@@ -890,12 +922,12 @@ WHERE id=$1 RETURNING `+actionReportCols,
 	}
 	r.Revision = 1
 	if strings.TrimSpace(r.ChangeSummary) == "" {
-		r.ChangeSummary = fmt.Sprintf("v1 · 首次生成简报（战利品 %d 项，活跃发现 %d 项）", len(r.LootItems), r.FindingCount)
+		r.ChangeSummary = fmt.Sprintf(dict.V1ChangeSummaryFmt, len(r.LootItems), r.FindingCount)
 	}
 	if ValidActionReportStatus(r.Status) == "" {
 		r.Status = "unread"
 	}
-	r.BodyMD = RenderLivingBriefingMarkdown(r)
+	r.BodyMD = RenderLivingBriefingMarkdownLang(r, langCode)
 	return d.CreateActionReport(r)
 }
 

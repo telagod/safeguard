@@ -756,8 +756,12 @@ export const api = {
     scope: "filtered" | "all" | "selected";
     filters?: Omit<FindingQuery, "page" | "pageSize">;
     ids?: string[];
+    lang?: string;
   }) => {
     const p = new URLSearchParams({ format: opts.format, scope: opts.scope });
+    if (opts.lang && opts.lang !== "follow") {
+      p.set("lang", opts.lang);
+    }
     if (opts.scope === "selected") {
       p.set("ids", (opts.ids ?? []).join(","));
     } else if (opts.scope === "filtered" && opts.filters) {
@@ -1209,9 +1213,13 @@ export const api = {
     post<{ ok: boolean; bot: ChatBridgeIdentity; latency_ms: number }>(
       `/chat-bridges/${encodeURIComponent(kind)}/test`,
     ),
-  report: async (task?: string) => {
+  report: async (task?: string, lang?: string) => {
     if (MOCK) return mockReport(task);
-    const r = await apiFetch(`/report${tq(task)}`);
+    const sp = new URLSearchParams();
+    if (task) sp.set("task", task);
+    if (lang && lang !== "follow") sp.set("lang", lang);
+    const qs = sp.toString();
+    const r = await apiFetch(`/report${qs ? `?${qs}` : ""}`);
     if (!r.ok) throw new Error(t("Report failed: {error}", { error: r.status }));
     return r.text();
   },
@@ -1877,12 +1885,20 @@ export const api = {
     finding_ids?: number[];
     title?: string;
     audience?: "bug_bounty" | "blue_team" | "executive";
+    language?: string;
     use_llm?: boolean;
   }) => post<import("@/lib/types").ActionReport>("/action-reports/generate", body),
   setActionReportStatus: (id: number, status: "unread" | "read" | "archived") =>
     patch<import("@/lib/types").ActionReport>(`/action-reports/${id}/status`, { status }),
-  generateActionReport: (findingId: string | number, audience: "bug_bounty" | "blue_team" | "executive") =>
-    post<import("@/lib/types").ActionReport>(`/findings/${findingId}/action-report`, { audience }),
+  generateActionReport: (
+    findingId: string | number,
+    audience: "bug_bounty" | "blue_team" | "executive",
+    language?: string,
+  ) =>
+    post<import("@/lib/types").ActionReport>(`/findings/${findingId}/action-report`, {
+      audience,
+      ...(language && language !== "follow" ? { language } : {}),
+    }),
   deleteActionReport: (id: number) => del<{ deleted: boolean }>(`/action-reports/${id}`),
   evolutionRadar: (limit = 30) => get<import("@/lib/types").EvolutionRadar>(`/evolution/radar?limit=${limit}`),
   createCapabilityGap: (body: {

@@ -3328,5 +3328,20 @@
   "You can control injection into the <b>planner</b> and the <b>worker</b> separately; both are on by default. Switching takes effect immediately (read on the next turn) without rebuilding agents. When off, the agent no longer sees the constraints.": "可分别控制是否注入<b>规划器</b>和<b>执行器</b>，两者默认开启。切换立即生效（下一轮读取），无需重建智能体。关闭后，智能体将不再看到这些约束。",
   "You have control": "由您控制",
   "You have read all the terms": "您已浏览全部条款",
-  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and assessment testers in your jurisdiction).": "您必须自行遵守所在国家或地区有关网络安全、数据安全、个人信息保护、计算机犯罪等方面的全部法律法规（例如所在司法管辖区关于未授权访问计算机系统、个人数据保护，以及安全研究人员和渗透测试人员责任的规定）。"
+  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and assessment testers in your jurisdiction).": "您必须自行遵守所在国家或地区有关网络安全、数据安全、个人信息保护、计算机犯罪等方面的全部法律法规（例如所在司法管辖区关于未授权访问计算机系统、个人数据保护，以及安全研究人员和渗透测试人员责任的规定）。",
+  "Output language (reports & processes)": "输出语言（报告与过程）",
+  "Configure the natural language used for autonomous processes (planner, worker, goals, compaction, side Q&A, chat) and generated deliverables (reports, briefings, exports). Commands, URLs, payloads, and raw evidence remain verbatim.": "配置自主执行过程（规划器、执行器、目标分解、图谱摘要、旁路问答、对话）与各类生成交付物（报告、简报、导出）的自然语言。命令、URL、Payload 与原始证据始终保持原样。",
+  "Process & interaction language": "过程与交互语言",
+  "Controls planner intents, worker observations/findings, goal decomposition, graph summaries, side Q&A, and chat replies.": "控制规划器意图、执行器观察与发现摘要、目标拆解、图谱摘要、旁路问答及对话回复的输出语言。",
+  "Report & briefing language": "报告与简报语言",
+  "Controls detailed weakness reports, retest verdicts, task assessment reports, exports, and briefings.": "控制详细漏洞报告、复测结论、任务评估报告、批量导出文件以及战果简报的输出语言。",
+  "Follow process language": "跟随过程语言",
+  "Follow report setting": "跟随全局报告设置",
+  "Match current UI language": "匹配当前界面语言",
+  "Saved process language": "已保存过程语言",
+  "Saved report language": "已保存报告语言",
+  "Matched output language to current UI language": "已将输出语言匹配为当前界面语言",
+  "Process output language": "过程输出语言",
+  "Report output language": "报告输出语言",
+  "Report language": "报告语言"
 }

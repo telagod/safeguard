@@ -155,3 +155,28 @@ test("settingsLoaded and actions handle Shodan settings and API key cleanly", ()
   assert.equal(patched.shodan.enabled, false);
   assert.equal(patched.shodan.proxy, "");
 });
+
+test("settingsLoaded and languageChanged manage output and report languages with identity stability", () => {
+  const defaulted = reduce([{ type: "settingsLoaded", settings }]);
+  assert.equal(defaulted.outputLanguage, "en");
+  assert.equal(defaulted.reportLanguage, "follow");
+
+  const loaded = reduce([
+    { type: "settingsLoaded", settings: { ...settings, output_language: "zh-CN", report_language: "ja" } },
+  ]);
+  assert.equal(loaded.outputLanguage, "zh-CN");
+  assert.equal(loaded.reportLanguage, "ja");
+
+  const again = systemSettingsPageReducer(loaded, {
+    type: "settingsLoaded",
+    settings: { ...settings, output_language: "zh-CN", report_language: "ja" },
+  });
+  assert.equal(again, loaded);
+
+  const changed = systemSettingsPageReducer(loaded, {
+    type: "languageChanged",
+    patch: { outputLanguage: "fr", reportLanguage: "follow" },
+  });
+  assert.equal(changed.outputLanguage, "fr");
+  assert.equal(changed.reportLanguage, "follow");
+});

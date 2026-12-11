@@ -1181,6 +1181,10 @@ export interface Settings {
   notify_assets_max_shown?: number; // asset names listed per finding, 0-50, default 3
   // Destination noise profile; the stored setting wins over SAFEGUARD_NOISE_PROFILE. Applies to the next request.
   noise_profile?: NoiseProfileName;
+  // Output languages for processes and reports/briefings.
+  output_language?: import("./output-languages").OutputLanguageCode;
+  report_language?: import("./output-languages").ReportLanguageSetting;
+  effective_report_language?: import("./output-languages").OutputLanguageCode;
 }
 
 export type ProxyPoolRotateMode = "off" | "interval" | "per_request";

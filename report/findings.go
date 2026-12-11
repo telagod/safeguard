@@ -31,95 +31,114 @@ func sortFindingsForExport(fs []*db.DBFinding) {
 	})
 }
 
-// findingTitle returns the weakness's readable title: name → class → "Uncategorized".
+// findingTitle returns the weakness's readable title: name → class → Uncategorized.
 func findingTitle(f *db.DBFinding) string {
-	return nz(f.Name, nz(f.VulnClass, "Uncategorized"))
+	return findingTitleLang(f, dictFor(""))
 }
 
-// FindingsMarkdown combines a batch of findings into a summary report (summary + grouped by severity,
-// each entry with class/status/owning task/evidence/detailed report).
+func findingTitleLang(f *db.DBFinding, d localeDict) string {
+	return nz(f.Name, nz(f.VulnClass, d.Uncategorized))
+}
+
+// FindingsMarkdown combines a batch of findings into a summary report using the
+// configured runtime report language.
 func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
+	return FindingsMarkdownLang(fs, generatedAt, "")
+}
+
+// FindingsMarkdownLang combines a batch of findings into a summary report in langCode
+// (or the configured runtime report language when empty/"follow").
+func FindingsMarkdownLang(fs []*db.DBFinding, generatedAt time.Time, langCode string) string {
+	d := dictFor(langCode)
 	items := append([]*db.DBFinding(nil), fs...)
 	sortFindingsForExport(items)
 
 	var b strings.Builder
-	b.WriteString("# Weakness Findings Summary Report\n\n")
-	fmt.Fprintf(&b, "- **Generated at**: %s\n", generatedAt.Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(&b, "- **Total findings**: %d\n\n", len(items))
+	b.WriteString(d.FindingsSummaryTitle)
+	fmt.Fprintf(&b, strings.TrimSuffix(d.GeneratedAtLabel, "\n"), generatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, d.TotalFindingsLine, len(items))
 
 	// Summary: counts per severity.
 	counts := map[string]int{}
 	for _, f := range items {
 		counts[f.Severity]++
 	}
-	b.WriteString("## Summary\n\n")
-	b.WriteString("| Severity | Count |\n| --- | --- |\n")
+	b.WriteString(d.SummaryHeading)
+	b.WriteString(d.SeverityTableHeader)
 	for _, s := range []struct{ key, label string }{
-		{"critical", "Critical"}, {"high", "High"}, {"medium", "Medium"}, {"low", "Low"},
+		{"critical", d.SevCritical}, {"high", d.SevHigh}, {"medium", d.SevMedium}, {"low", d.SevLow},
 	} {
 		fmt.Fprintf(&b, "| %s | %d |\n", s.label, counts[s.key])
 	}
 	b.WriteString("\n")
 
 	if len(items) == 0 {
-		b.WriteString("_No matching weaknesses._\n")
+		b.WriteString(d.NoMatchingWeaknesses)
 		return b.String()
 	}
 
-	b.WriteString("## Weakness Details\n\n")
+	b.WriteString(d.WeaknessDetailsHdr)
 	for i, f := range items {
-		fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
+		fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), findingTitleLang(f, d))
 		if f.VulnClass != "" {
-			fmt.Fprintf(&b, "- **Class**: %s\n", f.VulnClass)
+			fmt.Fprintf(&b, d.ClassLabel, f.VulnClass)
 		}
-		fmt.Fprintf(&b, "- **Status**: %s\n", nz(f.Status, "pending"))
-		fmt.Fprintf(&b, "- **Report stage**: %s\n", nz(f.ReportState, "none"))
+		fmt.Fprintf(&b, d.StatusLabel, nz(f.Status, "pending"))
+		fmt.Fprintf(&b, d.ReportStageLabel, nz(f.ReportState, "none"))
 		if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
-			fmt.Fprintf(&b, "- **Task**: %s\n", desc)
+			fmt.Fprintf(&b, d.TaskLabel, desc)
 		}
-		fmt.Fprintf(&b, "- **Found at**: %s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(&b, d.FoundAtLabel, f.CreatedAt.Format("2006-01-02 15:04:05"))
 		q := qualityFromDBFinding(f)
-		b.WriteString(qualityBullets(q, false))
+		b.WriteString(qualityBulletsLang(q, false, d))
 		if s := strings.TrimSpace(f.Summary); s != "" {
 			fmt.Fprintf(&b, "%s\n\n", s)
 		}
 		if e := strings.TrimSpace(f.Evidence); e != "" {
-			fmt.Fprintf(&b, "**Evidence:**\n\n%s\n", fencedBlock(e))
+			fmt.Fprintf(&b, "%s\n\n%s\n", d.EvidenceBoldLabel, fencedBlock(e))
 		}
-		b.WriteString(qualityNarrative(q))
-		b.WriteString(detailedReportFull(f.Report, "**Detailed report:**"))
-		b.WriteString(findingTrafficMarkdown(f, false))
+		b.WriteString(qualityNarrativeLang(q, d))
+		b.WriteString(detailedReportFullLang(f.Report, d.DetailedReportLabel, d))
+		b.WriteString(findingTrafficMarkdownLang(f, false, d))
 		b.WriteString("---\n\n")
 	}
 	return b.String()
 }
 
-// SingleFindingMarkdown renders a single weakness as a standalone Markdown (used for "one file per weakness" packaging).
+// SingleFindingMarkdown renders a single weakness as a standalone Markdown using
+// the configured runtime report language.
 func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
+	return SingleFindingMarkdownLang(f, generatedAt, "")
+}
+
+// SingleFindingMarkdownLang renders a single weakness as a standalone Markdown
+// in langCode (or the configured runtime report language when empty/"follow").
+func SingleFindingMarkdownLang(f *db.DBFinding, generatedAt time.Time, langCode string) string {
+	d := dictFor(langCode)
 	var b strings.Builder
-	fmt.Fprintf(&b, "# [%s] %s\n\n", strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
+	fmt.Fprintf(&b, "# [%s] %s\n\n", strings.ToUpper(nz(f.Severity, "info")), findingTitleLang(f, d))
 	if f.VulnClass != "" {
-		fmt.Fprintf(&b, "- **Class**: %s\n", f.VulnClass)
+		fmt.Fprintf(&b, d.ClassLabel, f.VulnClass)
 	}
-	fmt.Fprintf(&b, "- **Severity**: %s\n", nz(f.Severity, "info"))
-	fmt.Fprintf(&b, "- **Status**: %s\n", nz(f.Status, "pending"))
-	fmt.Fprintf(&b, "- **Report stage**: %s\n", nz(f.ReportState, "none"))
+	fmt.Fprintf(&b, d.SeverityLabel, nz(f.Severity, "info"))
+	fmt.Fprintf(&b, d.StatusLabel, nz(f.Status, "pending"))
+	fmt.Fprintf(&b, d.ReportStageLabel, nz(f.ReportState, "none"))
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
-		fmt.Fprintf(&b, "- **Task**: %s\n", desc)
+		fmt.Fprintf(&b, d.TaskLabel, desc)
 	}
-	fmt.Fprintf(&b, "- **Found at**: %s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(&b, "- **Generated at**: %s\n", generatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, d.FoundAtLabel, f.CreatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, strings.TrimSuffix(d.GeneratedAtLabel, "\n"), generatedAt.Format("2006-01-02 15:04:05"))
 	q := qualityFromDBFinding(f)
-	b.WriteString(qualityBullets(q, false))
+	b.WriteString(qualityBulletsLang(q, false, d))
 	if s := strings.TrimSpace(f.Summary); s != "" {
-		fmt.Fprintf(&b, "## Summary\n\n%s\n\n", s)
+		fmt.Fprintf(&b, "%s%s\n\n", d.SummaryHeading, s)
 	}
 	if e := strings.TrimSpace(f.Evidence); e != "" {
-		fmt.Fprintf(&b, "## Evidence\n\n%s\n", fencedBlock(e))
+		fmt.Fprintf(&b, "%s%s\n", d.EvidenceHeading, fencedBlock(e))
 	}
-	b.WriteString(qualityNarrative(q))
-	b.WriteString(detailedReportFull(f.Report, "## Detailed Report"))
-	b.WriteString(findingTrafficMarkdown(f, true))
+	b.WriteString(qualityNarrativeLang(q, d))
+	b.WriteString(detailedReportFullLang(f.Report, d.DetailedReportH2, d))
+	b.WriteString(findingTrafficMarkdownLang(f, true, d))
 	return b.String()
 }
 
@@ -201,17 +220,24 @@ func FindingFilename(f *db.DBFinding) string {
 // FindingsCSV renders a batch of findings as CSV (with a UTF-8 BOM so Excel detects the encoding correctly).
 // It omits the long report/evidence full text and keeps only summary-level fields; use Markdown/JSON export for full text.
 func FindingsCSV(fs []*db.DBFinding) []byte {
+	return FindingsCSVLang(fs, "")
+}
+
+// FindingsCSVLang renders a batch of findings as CSV with headers localized to langCode
+// (or the configured runtime report language when empty/"follow").
+func FindingsCSVLang(fs []*db.DBFinding, langCode string) []byte {
+	d := dictFor(langCode)
 	items := append([]*db.DBFinding(nil), fs...)
 	sortFindingsForExport(items)
 
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs"})
+	_ = w.Write(d.CSVHeaders)
 	for _, f := range items {
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
-			csvCell(findingTitle(f)),
+			csvCell(findingTitleLang(f, d)),
 			csvCell(f.VulnClass),
 			csvCell(nz(f.Severity, "info")),
 			csvCell(nz(f.Status, "pending")),
@@ -249,22 +275,22 @@ func findingTrafficIDs(f *db.DBFinding) string {
 	return strings.Join(ids, ",")
 }
 
-func findingTrafficMarkdown(f *db.DBFinding, attachments bool) string {
+func findingTrafficMarkdownLang(f *db.DBFinding, attachments bool, d localeDict) string {
 	stale := reportStale(f.Report, f.EvidenceVersion, f.ReportEvidenceVersion)
 	if len(f.TrafficBindings) == 0 && !stale {
 		return ""
 	}
 	var out strings.Builder
-	out.WriteString("\n## Related Traffic Evidence\n\n")
-	fmt.Fprintf(&out, "Evidence version: %d; bindings: %d.\n\n", f.EvidenceVersion, len(f.TrafficBindings))
-	out.WriteString(staleReportNotice(stale))
+	out.WriteString(d.RelatedTrafficH2)
+	fmt.Fprintf(&out, d.TrafficMetaLine, f.EvidenceVersion, len(f.TrafficBindings))
+	out.WriteString(staleReportNoticeLang(stale, d))
 	for i, b := range f.TrafficBindings {
-		fmt.Fprintf(&out, "%d. **Evidence #%d · %s** — `%s %s`, status %d\n", i+1, b.ID, b.Role, b.Snapshot.Method, strings.ReplaceAll(b.Snapshot.URL, "`", "%60"), b.Snapshot.Status)
+		fmt.Fprintf(&out, d.TrafficItemLine, i+1, b.ID, b.Role, b.Snapshot.Method, strings.ReplaceAll(b.Snapshot.URL, "`", "%60"), b.Snapshot.Status)
 		if b.Note != "" {
 			fmt.Fprintf(&out, "   %s\n", strings.ReplaceAll(b.Note, "\n", "\n   "))
 		}
 		if attachments {
-			fmt.Fprintf(&out, "   [Request message](evidence/%d/%d/request.http) · [Response message](evidence/%d/%d/response.http)\n", f.ID, b.ID, f.ID, b.ID)
+			fmt.Fprintf(&out, d.TrafficAttachLine, f.ID, b.ID, f.ID, b.ID)
 		}
 	}
 	out.WriteString("\n")

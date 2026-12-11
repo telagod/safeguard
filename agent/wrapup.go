@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/telagod/safeguard/lang"
 	"github.com/Autumn-27/norma/harness"
 )
 
@@ -105,15 +106,26 @@ func WrapupTurnsDefault(agentKey string) int {
 	return genericWrapupTurns
 }
 
+func appendWrapupLanguage(agentKey, prompt string) string {
+	if prompt == "" || !lang.Configured() || agentKey == "planner" {
+		return prompt
+	}
+	code := effectiveAgentLanguage(agentKey)
+	if code == lang.EN {
+		return prompt
+	}
+	return prompt + "\n\n[Output language: write your plain-text summary in " + lang.PromptName(code) + ".]"
+}
+
 // resolveWrapup returns the effective wrap-up prompt: the DB override (if set and
 // non-empty) over the built-in default.
 func resolveWrapup(agentKey string) string {
 	if override := WrapupOverride(); override != nil {
 		if t, ok := override(agentKey); ok && strings.TrimSpace(t) != "" {
-			return t
+			return appendWrapupLanguage(agentKey, t)
 		}
 	}
-	return WrapupDefault(agentKey)
+	return appendWrapupLanguage(agentKey, WrapupDefault(agentKey))
 }
 
 // resolveWrapupTurns returns the effective wrap-up turn budget: a positive DB
@@ -205,10 +217,10 @@ func TaskTimeoutWrapupDefault(agentKey string) string {
 func resolveTaskTimeoutWrapup(agentKey string) string {
 	if override := WrapupTaskTimeoutOverride(); override != nil {
 		if t, ok := override(agentKey); ok && strings.TrimSpace(t) != "" {
-			return t
+			return appendWrapupLanguage(agentKey, t)
 		}
 	}
-	return TaskTimeoutWrapupDefault(agentKey)
+	return appendWrapupLanguage(agentKey, TaskTimeoutWrapupDefault(agentKey))
 }
 
 func resolveTaskTimeoutTurns(agentKey string) int {

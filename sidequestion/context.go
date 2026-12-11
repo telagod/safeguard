@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/telagod/safeguard/lang"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -84,6 +85,10 @@ const summaryInstruction = "You only produce a short summary for independent sid
 // submitting the same oversized request to the summarizer. The call cap spans
 // history, snapshot and overflow recovery under the caller's one deadline.
 func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (string, error) {
+	sysInst := summaryInstruction
+	if lang.Configured() {
+		sysInst += "\nWrite the summary in " + lang.PromptName(lang.CurrentProcess()) + "."
+	}
 	for text != "" {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -91,7 +96,7 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 		if b.calls >= 12 {
 			return "", errors.New("side question context preparation has reached this request's processing limit; narrow the question scope and retry")
 		}
-		overhead := EstimateInputTokens(llm.CompletionRequest{System: []string{summaryInstruction}, Messages: []llm.Message{llm.UserText("[Prior summary]\n" + prior + "\n[New material fragment]\n")}})
+		overhead := EstimateInputTokens(llm.CompletionRequest{System: []string{sysInst}, Messages: []llm.Message{llm.UserText("[Prior summary]\n" + prior + "\n[New material fragment]\n")}})
 		chunkBytes := min(32000, b.window-2048-overhead-512) * 3
 		if chunkBytes < 1024 {
 			return "", ErrContextBudget
@@ -102,7 +107,7 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 		}
 		part := text[:n]
 		req := llm.CompletionRequest{
-			System: []string{summaryInstruction}, Thinking: "disabled", MaxTokens: 2048,
+			System: []string{sysInst}, Thinking: "disabled", MaxTokens: 2048,
 			Messages: []llm.Message{llm.UserText("[Prior summary]\n" + prior + "\n[New material fragment]\n" + part)},
 		}
 		if EstimateInputTokens(req)+req.MaxTokens+512 > b.window {

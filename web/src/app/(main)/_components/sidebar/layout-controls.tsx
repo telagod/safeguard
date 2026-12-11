@@ -2,6 +2,8 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 
+import { toast } from "sonner";
+
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
@@ -10,6 +12,13 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { LOCALES, type Locale, locale, setLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { type FontKey, fontOptions } from "@/lib/fonts/registry";
+import {
+  normalizeOutputLanguage,
+  normalizeReportLanguage,
+  OUTPUT_LANGUAGE_OPTIONS,
+  type OutputLanguageCode,
+  type ReportLanguageSetting,
+} from "@/lib/output-languages";
 import type { ContentLayout, NavbarStyle, SidebarCollapsible, SidebarVariant } from "@/lib/preferences/layout";
 import {
   applyContentLayout,
@@ -38,6 +47,11 @@ export function LayoutControls({
   readonly children: ReactNode;
 }) {
   const [version, setVersion] = useState("");
+  const [outputLang, setOutputLang] = useState<OutputLanguageCode>("en");
+  const [reportLang, setReportLang] = useState<ReportLanguageSetting>("follow");
+  const [langLoaded, setLangLoaded] = useState(false);
+  const [langSaving, setLangSaving] = useState(false);
+
   useEffect(() => {
     if (!open || version) return;
     api
@@ -51,6 +65,57 @@ export function LayoutControls({
       })
       .catch(() => setVersion(""));
   }, [open, version]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    api
+      .settings()
+      .then((s) => {
+        if (!active) return;
+        setOutputLang(normalizeOutputLanguage(s.output_language));
+        setReportLang(normalizeReportLanguage(s.report_language));
+        setLangLoaded(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
+  const handleOutputLangChange = (next: OutputLanguageCode) => {
+    const prev = outputLang;
+    setOutputLang(next);
+    setLangSaving(true);
+    api
+      .setSettings({ output_language: next })
+      .then((s) => {
+        setOutputLang(normalizeOutputLanguage(s.output_language));
+        setReportLang(normalizeReportLanguage(s.report_language));
+      })
+      .catch((e) => {
+        setOutputLang(prev);
+        toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+      })
+      .finally(() => setLangSaving(false));
+  };
+
+  const handleReportLangChange = (next: ReportLanguageSetting) => {
+    const prev = reportLang;
+    setReportLang(next);
+    setLangSaving(true);
+    api
+      .setSettings({ report_language: next })
+      .then((s) => {
+        setOutputLang(normalizeOutputLanguage(s.output_language));
+        setReportLang(normalizeReportLanguage(s.report_language));
+      })
+      .catch((e) => {
+        setReportLang(prev);
+        toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+      })
+      .finally(() => setLangSaving(false));
+  };
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const resolvedThemeMode = usePreferencesStore((s) => s.resolvedThemeMode);
   const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
@@ -145,6 +210,53 @@ export function LayoutControls({
                     {LOCALES.map((l) => (
                       <SelectItem key={l.code} className="text-xs" value={l.code}>
                         {l.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1">
+              <Label className="font-medium text-xs">{t("Process output language")}</Label>
+              <Select
+                value={outputLang}
+                disabled={!langLoaded || langSaving}
+                onValueChange={(v: string) => v && handleOutputLangChange(v as OutputLanguageCode)}
+              >
+                <SelectTrigger size="sm" className="w-full text-xs" aria-label={t("Process output language")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {OUTPUT_LANGUAGE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.code} className="text-xs" value={opt.code}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1">
+              <Label className="font-medium text-xs">{t("Report output language")}</Label>
+              <Select
+                value={reportLang}
+                disabled={!langLoaded || langSaving}
+                onValueChange={(v: string) => v && handleReportLangChange(v as ReportLanguageSetting)}
+              >
+                <SelectTrigger size="sm" className="w-full text-xs" aria-label={t("Report output language")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem className="text-xs" value="follow">
+                      {t("Follow process language")}
+                    </SelectItem>
+                    {OUTPUT_LANGUAGE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.code} className="text-xs" value={opt.code}>
+                        {opt.label}
                       </SelectItem>
                     ))}
                   </SelectGroup>

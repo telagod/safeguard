@@ -3328,5 +3328,20 @@
   "You can control injection into the <b>planner</b> and the <b>worker</b> separately; both are on by default. Switching takes effect immediately (read on the next turn) without rebuilding agents. When off, the agent no longer sees the constraints.": "Vous pouvez contrôler séparément l'injection dans le <b>planificateur</b> et dans le <b>worker</b> ; les deux sont activées par défaut. Le changement prend effet immédiatement (lu au tour suivant) sans reconstruire les agents. Une fois désactivée, l'agent ne voit plus les contraintes.",
   "You have control": "Vous avez la main",
   "You have read all the terms": "Vous avez lu l'ensemble des conditions",
-  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and assessment testers in your jurisdiction).": "Vous devez respecter par vous-même l'ensemble des lois et règlements de votre pays ou de votre région relatifs à la cybersécurité, à la sécurité des données et à la protection des informations personnelles, à la criminalité informatique, etc. (par exemple, les lois sur l'accès non autorisé aux systèmes informatiques, sur la protection des données personnelles et sur les responsabilités des chercheurs en sécurité et des pentesters dans votre juridiction)."
+  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and assessment testers in your jurisdiction).": "Vous devez respecter par vous-même l'ensemble des lois et règlements de votre pays ou de votre région relatifs à la cybersécurité, à la sécurité des données et à la protection des informations personnelles, à la criminalité informatique, etc. (par exemple, les lois sur l'accès non autorisé aux systèmes informatiques, sur la protection des données personnelles et sur les responsabilités des chercheurs en sécurité et des pentesters dans votre juridiction).",
+  "Output language (reports & processes)": "Langue de sortie (rapports et processus)",
+  "Configure the natural language used for autonomous processes (planner, worker, goals, compaction, side Q&A, chat) and generated deliverables (reports, briefings, exports). Commands, URLs, payloads, and raw evidence remain verbatim.": "Configure la langue naturelle utilisée pour les processus autonomes (planificateur, exécutant, objectifs, compaction, questions annexes, chat) et les livrables générés (rapports, synthèses, exports). Les commandes, URL, payloads et preuves brutes restent inchangés.",
+  "Process & interaction language": "Langue des processus et interactions",
+  "Controls planner intents, worker observations/findings, goal decomposition, graph summaries, side Q&A, and chat replies.": "Contrôle les intentions du planificateur, les observations/constats des exécutants, la décomposition des objectifs, les résumés de graphe, les questions annexes et les réponses du chat.",
+  "Report & briefing language": "Langue des rapports et synthèses",
+  "Controls detailed weakness reports, retest verdicts, task assessment reports, exports, and briefings.": "Contrôle les rapports détaillés de vulnérabilités, verdicts de retest, rapports d'évaluation des tâches, exports et synthèses.",
+  "Follow process language": "Suivre la langue des processus",
+  "Follow report setting": "Suivre le réglage des rapports",
+  "Match current UI language": "Aligner sur la langue de l'interface",
+  "Saved process language": "Langue des processus enregistrée",
+  "Saved report language": "Langue des rapports enregistrée",
+  "Matched output language to current UI language": "Langue de sortie alignée sur celle de l'interface",
+  "Process output language": "Langue de sortie des processus",
+  "Report output language": "Langue de sortie des rapports",
+  "Report language": "Langue du rapport"
 }

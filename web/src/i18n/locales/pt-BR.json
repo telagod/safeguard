@@ -3328,5 +3328,20 @@
   "You can control injection into the <b>planner</b> and the <b>worker</b> separately; both are on by default. Switching takes effect immediately (read on the next turn) without rebuilding agents. When off, the agent no longer sees the constraints.": "Você pode controlar a injeção no <b>planner</b> e no <b>worker</b> separadamente; ambos estão ativados por padrão. A alternação entra em vigor imediatamente (lida no próximo turno) sem recriar os agentes. Quando desativado, o agente não vê mais as restrições.",
   "You have control": "You have control",
   "You have read all the terms": "Você leu todos os termos",
-  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and assessment testers in your jurisdiction).": "Você deve cumprir por conta própria todas as leis e regulamentações do seu país ou região sobre cibersegurança, segurança de dados e proteção de informações pessoais, crimes informáticos e assuntos correlatos (por exemplo, leis sobre acesso não autorizado a sistemas computacionais, proteção de dados pessoais e sobre as responsabilidades de pesquisadores de segurança e testadores de penetração na sua jurisdição)."
+  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and assessment testers in your jurisdiction).": "Você deve cumprir por conta própria todas as leis e regulamentações do seu país ou região sobre cibersegurança, segurança de dados e proteção de informações pessoais, crimes informáticos e assuntos correlatos (por exemplo, leis sobre acesso não autorizado a sistemas computacionais, proteção de dados pessoais e sobre as responsabilidades de pesquisadores de segurança e testadores de penetração na sua jurisdição).",
+  "Output language (reports & processes)": "Idioma de saída (relatórios e processos)",
+  "Configure the natural language used for autonomous processes (planner, worker, goals, compaction, side Q&A, chat) and generated deliverables (reports, briefings, exports). Commands, URLs, payloads, and raw evidence remain verbatim.": "Configure o idioma natural usado pelos processos autônomos (planejador, executor, objetivos, compactação, perguntas paralelas, chat) e pelos entregáveis gerados (relatórios, resumos, exportações). Comandos, URLs, payloads e evidências brutas permanecem literais.",
+  "Process & interaction language": "Idioma dos processos e interações",
+  "Controls planner intents, worker observations/findings, goal decomposition, graph summaries, side Q&A, and chat replies.": "Controla intenções do planejador, observações/achados do executor, decomposição de objetivos, resumos do grafo, perguntas paralelas e respostas do chat.",
+  "Report & briefing language": "Idioma dos relatórios e resumos",
+  "Controls detailed weakness reports, retest verdicts, task assessment reports, exports, and briefings.": "Controla relatórios detalhados de vulnerabilidades, veredictos de reteste, relatórios de avaliação de tarefas, exportações e resumos.",
+  "Follow process language": "Seguir idioma dos processos",
+  "Follow report setting": "Seguir configuração de relatório",
+  "Match current UI language": "Igualar ao idioma atual da interface",
+  "Saved process language": "Idioma dos processos salvo",
+  "Saved report language": "Idioma dos relatórios salvo",
+  "Matched output language to current UI language": "Idioma de saída igualado ao idioma atual da interface",
+  "Process output language": "Idioma de saída dos processos",
+  "Report output language": "Idioma de saída dos relatórios",
+  "Report language": "Idioma do relatório"
 }

@@ -3328,5 +3328,20 @@
   "You can control injection into the <b>planner</b> and the <b>worker</b> separately; both are on by default. Switching takes effect immediately (read on the next turn) without rebuilding agents. When off, the agent no longer sees the constraints.": "<b>Planlayıcıya</b> ve <b>çalışana</b> eklemeyi ayrı ayrı denetleyebilirsiniz; ikisi de varsayılan olarak açıktır. Geçiş, ajanlar yeniden oluşturulmadan hemen geçerli olur (bir sonraki turda okunur). Kapalıyken ajan kısıtları artık görmez.",
   "You have control": "Kontrol sizde",
   "You have read all the terms": "Tüm koşulları okudunuz",
-  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and assessment testers in your jurisdiction).": "Ülkenizin veya bölgenizin siber güvenlik, veri güvenliği ve kişisel verilerin korunması, bilişim suçları ve benzeri konulardaki tüm yasa ve yönetmeliklerine kendi sorumluluğunuzda uymanız gerekir (örneğin bilişim sistemlerine yetkisiz erişime, kişisel verilerin korunmasına ve yargı bölgenizdeki güvenlik araştırmacıları ile sızma testi uzmanlarının sorumluluklarına ilişkin yasalar)."
+  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and assessment testers in your jurisdiction).": "Ülkenizin veya bölgenizin siber güvenlik, veri güvenliği ve kişisel verilerin korunması, bilişim suçları ve benzeri konulardaki tüm yasa ve yönetmeliklerine kendi sorumluluğunuzda uymanız gerekir (örneğin bilişim sistemlerine yetkisiz erişime, kişisel verilerin korunmasına ve yargı bölgenizdeki güvenlik araştırmacıları ile sızma testi uzmanlarının sorumluluklarına ilişkin yasalar).",
+  "Output language (reports & processes)": "Çıktı dili (raporlar ve süreçler)",
+  "Configure the natural language used for autonomous processes (planner, worker, goals, compaction, side Q&A, chat) and generated deliverables (reports, briefings, exports). Commands, URLs, payloads, and raw evidence remain verbatim.": "Otonom süreçlerde (planlayıcı, yürütücü, hedefler, sıkıştırma, yan soru-cevap, sohbet) ve üretilen çıktılarda (raporlar, özetler, dışa aktarımlar) kullanılan doğal dili yapılandırın. Komutlar, URL'ler, payload'lar ve ham kanıtlar aynen korunur.",
+  "Process & interaction language": "Süreç ve etkileşim dili",
+  "Controls planner intents, worker observations/findings, goal decomposition, graph summaries, side Q&A, and chat replies.": "Planlayıcı niyetlerini, yürütücü gözlemlerini/bulgularını, hedef ayrıştırmayı, grafik özetlerini, yan soru-cevapları ve sohbet yanıtlarını kontrol eder.",
+  "Report & briefing language": "Rapor ve özet dili",
+  "Controls detailed weakness reports, retest verdicts, task assessment reports, exports, and briefings.": "Ayrıntılı zafiyet raporlarını, yeniden test kararlarını, görev değerlendirme raporlarını, dışa aktarımları ve özetleri kontrol eder.",
+  "Follow process language": "Süreç dilini takip et",
+  "Follow report setting": "Rapor ayarını takip et",
+  "Match current UI language": "Mevcut arayüz diliyle eşleştir",
+  "Saved process language": "Süreç dili kaydedildi",
+  "Saved report language": "Rapor dili kaydedildi",
+  "Matched output language to current UI language": "Çıktı dili mevcut arayüz diliyle eşleştirildi",
+  "Process output language": "Süreç çıktı dili",
+  "Report output language": "Rapor çıktı dili",
+  "Report language": "Rapor dili"
 }

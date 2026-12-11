@@ -554,7 +554,7 @@ func isThinkingBetweenToolsError(err error) bool {
 // thinking setting avoids sending an unsupported parameter, #550).
 func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
 	req := llm.CompletionRequest{
-		System:    []string{compressionSystem},
+		System:    []string{compressionSystem + outputLanguageBlock("compactor")},
 		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
 		MaxTokens: 1500,
 	}

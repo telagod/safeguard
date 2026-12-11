@@ -26,9 +26,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { t } from "@/i18n";
+import { locale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
+import { OUTPUT_LANGUAGE_OPTIONS, type OutputLanguageCode, type ReportLanguageSetting } from "@/lib/output-languages";
 import type { Settings } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -74,6 +75,8 @@ export default function SystemSettingsPage() {
     proxyIsolationStatus,
     proxyIsolationError,
     runtime,
+    outputLanguage,
+    reportLanguage,
     requests,
   } = state;
   const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
@@ -104,6 +107,7 @@ export default function SystemSettingsPage() {
   const savingGlobalProxy = requests.globalProxy.pending;
   const savingRotation = requests.proxyRotation.pending;
   const savingWorkers = requests.workers.pending;
+  const savingLanguage = requests.language.pending;
   const testing = requests.test.pending;
   const testingGlobalProxy = requests.globalProxyTest.pending;
   // Pure frontend preference: bypasses /api/settings, reads and writes localStorage directly.
@@ -273,6 +277,59 @@ export default function SystemSettingsPage() {
         setSwitch("noaCompaction", !v); // revert on failure
         toast.error(t("Save failed: {error}", { error: (e as Error).message }));
       });
+  };
+
+  const saveOutputLanguage = (next: OutputLanguageCode) => {
+    const prev = outputLanguage;
+    dispatch({ type: "languageChanged", patch: { outputLanguage: next } });
+    dispatch({ type: "request/started", key: "language" });
+    api
+      .setSettings({ output_language: next })
+      .then((s) => {
+        apply(s);
+        toast.success(t("Saved process language"));
+      })
+      .catch((e) => {
+        dispatch({ type: "languageChanged", patch: { outputLanguage: prev } });
+        toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+      })
+      .finally(() => dispatch({ type: "request/finished", key: "language" }));
+  };
+
+  const saveReportLanguage = (next: ReportLanguageSetting) => {
+    const prev = reportLanguage;
+    dispatch({ type: "languageChanged", patch: { reportLanguage: next } });
+    dispatch({ type: "request/started", key: "language" });
+    api
+      .setSettings({ report_language: next })
+      .then((s) => {
+        apply(s);
+        toast.success(t("Saved report language"));
+      })
+      .catch((e) => {
+        dispatch({ type: "languageChanged", patch: { reportLanguage: prev } });
+        toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+      })
+      .finally(() => dispatch({ type: "request/finished", key: "language" }));
+  };
+
+  const matchUiLanguage = () => {
+    const target = locale as OutputLanguageCode;
+    const prevOut = outputLanguage;
+    const prevRep = reportLanguage;
+    dispatch({ type: "languageChanged", patch: { outputLanguage: target, reportLanguage: "follow" } });
+    dispatch({ type: "request/started", key: "language" });
+    api
+      .setSettings({ output_language: target, report_language: "follow" })
+      .then((s) => {
+        apply(s);
+        toast.success(t("Matched output language to current UI language"));
+      })
+      .catch((e) => {
+        dispatch({ type: "languageChanged", patch: { outputLanguage: prevOut, reportLanguage: prevRep } });
+        toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+      })
+      .finally(() => dispatch({ type: "request/finished", key: "language" }));
   };
 
   // Persist a web-search patch (enable and/or backend). Optimistic with refetch.
@@ -1259,6 +1316,92 @@ export default function SystemSettingsPage() {
 
           {activeCategory === "agent" && (
             <div className="space-y-4">
+              <Card>
+                <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="space-y-1">
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <GlobeIcon className="size-4" />
+                      {t("Output language (reports & processes)")}
+                    </CardTitle>
+                    <CardDescription>
+                      {t(
+                        "Configure the natural language used for autonomous processes (planner, worker, goals, compaction, side Q&A, chat) and generated deliverables (reports, briefings, exports). Commands, URLs, payloads, and raw evidence remain verbatim.",
+                      )}
+                    </CardDescription>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0"
+                    disabled={!loaded || savingLanguage || (outputLanguage === locale && reportLanguage === "follow")}
+                    onClick={matchUiLanguage}
+                  >
+                    {t("Match current UI language")}
+                  </Button>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="output-language-select" className="text-sm font-medium">
+                        {t("Process & interaction language")}
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        {t(
+                          "Controls planner intents, worker observations/findings, goal decomposition, graph summaries, side Q&A, and chat replies.",
+                        )}
+                      </p>
+                    </div>
+                    <Select
+                      value={outputLanguage}
+                      disabled={!loaded || savingLanguage}
+                      onValueChange={(v) => saveOutputLanguage(v as OutputLanguageCode)}
+                    >
+                      <SelectTrigger id="output-language-select" className="w-full sm:w-64">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {OUTPUT_LANGUAGE_OPTIONS.map((opt) => (
+                          <SelectItem key={opt.code} value={opt.code}>
+                            {opt.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="report-language-select" className="text-sm font-medium">
+                        {t("Report & briefing language")}
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        {t(
+                          "Controls detailed weakness reports, retest verdicts, task assessment reports, exports, and briefings.",
+                        )}
+                      </p>
+                    </div>
+                    <Select
+                      value={reportLanguage}
+                      disabled={!loaded || savingLanguage}
+                      onValueChange={(v) => saveReportLanguage(v as ReportLanguageSetting)}
+                    >
+                      <SelectTrigger id="report-language-select" className="w-full sm:w-64">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="follow">{t("Follow process language")}</SelectItem>
+                        {OUTPUT_LANGUAGE_OPTIONS.map((opt) => (
+                          <SelectItem key={opt.code} value={opt.code}>
+                            {opt.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </CardContent>
+              </Card>
+
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2 text-base">

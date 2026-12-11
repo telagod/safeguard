@@ -103,9 +103,9 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
 	body += untrustedContentTail(body)
 	if isOrchestrationChatAgent(agentKey) {
-		return body
+		return body + outputLanguageBlock(agentKey)
 	}
-	return body + chatWorkDirSpec(workDir) + noiseProfileBlock()
+	return body + chatWorkDirSpec(workDir) + noiseProfileBlock() + outputLanguageBlock(agentKey)
 }
 
 // chatBaseTools returns the built-in base tool set for a chat agent before

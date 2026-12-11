@@ -3328,5 +3328,20 @@
   "You can control injection into the <b>planner</b> and the <b>worker</b> separately; both are on by default. Switching takes effect immediately (read on the next turn) without rebuilding agents. When off, the agent no longer sees the constraints.": "Bạn có thể điều khiển việc chèn vào <b>planner</b> và <b>worker</b> riêng biệt; cả hai bật theo mặc định. Chuyển đổi có hiệu lực ngay (đọc ở lượt tiếp theo) mà không cần dựng lại agent. Khi tắt, agent không còn thấy các ràng buộc.",
   "You have control": "Bạn đang kiểm soát",
   "You have read all the terms": "Bạn đã đọc mọi điều khoản",
-  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and assessment testers in your jurisdiction).": "Bạn phải tự tuân thủ mọi luật và quy định của quốc gia hay khu vực của bạn về an ninh mạng, bảo mật dữ liệu và bảo vệ thông tin cá nhân, tội phạm máy tính, và tương tự (ví dụ, luật về truy cập trái phép hệ thống máy tính, về bảo vệ dữ liệu cá nhân, và về trách nhiệm của nhà nghiên cứu bảo mật và kiểm thử viên xâm nhập trong khu vực pháp lý của bạn)."
+  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and assessment testers in your jurisdiction).": "Bạn phải tự tuân thủ mọi luật và quy định của quốc gia hay khu vực của bạn về an ninh mạng, bảo mật dữ liệu và bảo vệ thông tin cá nhân, tội phạm máy tính, và tương tự (ví dụ, luật về truy cập trái phép hệ thống máy tính, về bảo vệ dữ liệu cá nhân, và về trách nhiệm của nhà nghiên cứu bảo mật và kiểm thử viên xâm nhập trong khu vực pháp lý của bạn).",
+  "Output language (reports & processes)": "Ngôn ngữ đầu ra (báo cáo & quy trình)",
+  "Configure the natural language used for autonomous processes (planner, worker, goals, compaction, side Q&A, chat) and generated deliverables (reports, briefings, exports). Commands, URLs, payloads, and raw evidence remain verbatim.": "Cấu hình ngôn ngữ tự nhiên cho các quy trình tự động (bộ lập kế hoạch, bộ thực thi, mục tiêu, nén ngữ cảnh, hỏi đáp phụ, trò chuyện) và các tài liệu đầu ra (báo cáo, bản tin, tệp xuất). Lệnh, URL, payload và bằng chứng thô luôn được giữ nguyên văn.",
+  "Process & interaction language": "Ngôn ngữ quy trình & tương tác",
+  "Controls planner intents, worker observations/findings, goal decomposition, graph summaries, side Q&A, and chat replies.": "Kiểm soát ý định của bộ lập kế hoạch, quan sát/phát hiện của bộ thực thi, phân rã mục tiêu, tóm tắt đồ thị, hỏi đáp phụ và phản hồi trò chuyện.",
+  "Report & briefing language": "Ngôn ngữ báo cáo & bản tin",
+  "Controls detailed weakness reports, retest verdicts, task assessment reports, exports, and briefings.": "Kiểm soát báo cáo chi tiết lỗ hổng, kết luận kiểm thử lại, báo cáo đánh giá tác vụ, tệp xuất và bản tin.",
+  "Follow process language": "Theo ngôn ngữ quy trình",
+  "Follow report setting": "Theo cấu hình báo cáo",
+  "Match current UI language": "Khớp với ngôn ngữ giao diện hiện tại",
+  "Saved process language": "Đã lưu ngôn ngữ quy trình",
+  "Saved report language": "Đã lưu ngôn ngữ báo cáo",
+  "Matched output language to current UI language": "Đã khớp ngôn ngữ đầu ra với ngôn ngữ giao diện hiện tại",
+  "Process output language": "Ngôn ngữ đầu ra quy trình",
+  "Report output language": "Ngôn ngữ đầu ra báo cáo",
+  "Report language": "Ngôn ngữ báo cáo"
 }

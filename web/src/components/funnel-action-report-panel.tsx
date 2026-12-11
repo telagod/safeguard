@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { OUTPUT_LANGUAGE_OPTIONS, type ReportLanguageSetting } from "@/lib/output-languages";
 import type { ActionReport, Finding } from "@/lib/types";
 
 export function FunnelActionReportPanel({
@@ -25,6 +26,7 @@ export function FunnelActionReportPanel({
   const [verifying, setVerifying] = React.useState(false);
   const [generating, setGenerating] = React.useState(false);
   const [audience, setAudience] = React.useState<"bug_bounty" | "blue_team" | "executive">("bug_bounty");
+  const [reportLang, setReportLang] = React.useState<ReportLanguageSetting>("follow");
   const [reports, setReports] = React.useState<ActionReport[]>([]);
 
   const loadReports = React.useCallback(() => {
@@ -61,7 +63,7 @@ export function FunnelActionReportPanel({
     if (!fid) return;
     setGenerating(true);
     try {
-      await api.generateActionReport(fid, audience);
+      await api.generateActionReport(fid, audience, reportLang);
       toast.success(t("Action report generated"));
       loadReports();
     } catch (e) {
@@ -138,7 +140,7 @@ export function FunnelActionReportPanel({
                 {t("Build remediation and impact deliverables tailored to your audience.")}
               </CardDescription>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Select value={audience} onValueChange={(v) => setAudience(v as typeof audience)}>
                 <SelectTrigger className="h-8 w-36 text-xs">
                   <SelectValue />
@@ -147,6 +149,19 @@ export function FunnelActionReportPanel({
                   <SelectItem value="bug_bounty">{t("Bug Bounty")}</SelectItem>
                   <SelectItem value="blue_team">{t("Blue Team")}</SelectItem>
                   <SelectItem value="executive">{t("Executive")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={reportLang} onValueChange={(v) => setReportLang(v as ReportLanguageSetting)}>
+                <SelectTrigger className="h-8 w-40 text-xs" aria-label={t("Report language")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="follow">{t("Follow report setting")}</SelectItem>
+                  {OUTPUT_LANGUAGE_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.code} value={opt.code}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
               <Button size="sm" onClick={generateReport} disabled={generating}>

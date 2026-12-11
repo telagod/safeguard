@@ -1,4 +1,10 @@
 import {
+  normalizeOutputLanguage,
+  normalizeReportLanguage,
+  type OutputLanguageCode,
+  type ReportLanguageSetting,
+} from "@/lib/output-languages";
+import {
   createRequests,
   isRequestAction,
   type RequestAction,
@@ -72,6 +78,7 @@ export type SettingsRequest =
   | "globalProxyTest"
   | "proxyRotation"
   | "workers"
+  | "language"
   | "test";
 
 export type SystemSettingsPageState = {
@@ -88,6 +95,8 @@ export type SystemSettingsPageState = {
   proxyIsolationStatus: ProxyIsolationStatus;
   proxyIsolationError: string;
   runtime: RuntimeSettings;
+  outputLanguage: OutputLanguageCode;
+  reportLanguage: ReportLanguageSetting;
   requests: Requests<SettingsRequest>;
 };
 
@@ -102,7 +111,8 @@ export type SystemSettingsPageAction =
   | { type: "apiKeySaved"; provider: ApiKeyProvider; settings: Settings }
   | { type: "globalProxyChanged"; value: string }
   | { type: "proxyRotationChanged"; patch: Partial<ProxyRotationSettings> }
-  | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> };
+  | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> }
+  | { type: "languageChanged"; patch: { outputLanguage?: OutputLanguageCode; reportLanguage?: ReportLanguageSetting } };
 
 export const initialSystemSettingsPageState: SystemSettingsPageState = {
   loaded: false,
@@ -140,6 +150,8 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     workerAutoCpuHigh: "80",
     workerAutoMemHigh: "85",
   },
+  outputLanguage: "en",
+  reportLanguage: "follow",
   requests: createRequests<SettingsRequest>([
     "save",
     "braveKey",
@@ -154,6 +166,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     "globalProxyTest",
     "proxyRotation",
     "workers",
+    "language",
     "test",
   ]),
 };
@@ -234,6 +247,8 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
       : "direct";
   next = setSlice(next, "proxyIsolationStatus", isoStatus);
   next = setSlice(next, "proxyIsolationError", s.proxy_isolation_error ?? "");
+  next = setSlice(next, "outputLanguage", normalizeOutputLanguage(s.output_language));
+  next = setSlice(next, "reportLanguage", normalizeReportLanguage(s.report_language));
   return setSlice(
     next,
     "runtime",
@@ -277,5 +292,15 @@ export function systemSettingsPageReducer(
       return setSlice(state, "proxyRotation", mergePatch(state.proxyRotation, action.patch));
     case "runtimeChanged":
       return setSlice(state, "runtime", mergePatch(state.runtime, action.patch));
+    case "languageChanged": {
+      let next = state;
+      if (action.patch.outputLanguage !== undefined) {
+        next = setSlice(next, "outputLanguage", action.patch.outputLanguage);
+      }
+      if (action.patch.reportLanguage !== undefined) {
+        next = setSlice(next, "reportLanguage", action.patch.reportLanguage);
+      }
+      return next;
+    }
   }
 }

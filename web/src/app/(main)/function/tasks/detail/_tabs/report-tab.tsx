@@ -9,12 +9,15 @@ import { Markdown } from "@/components/markdown";
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { OUTPUT_LANGUAGE_OPTIONS, type ReportLanguageSetting } from "@/lib/output-languages";
 import { copyText } from "@/lib/utils";
 
 export function ReportTab({ taskId }: { taskId: string }) {
   const [report, setReport] = React.useState<string>("");
+  const [reportLang, setReportLang] = React.useState<ReportLanguageSetting>("follow");
   const [loading, setLoading] = React.useState(true);
   const [copied, setCopied] = React.useState(false);
 
@@ -22,7 +25,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
     let active = true;
     setLoading(true);
     api
-      .report(taskId)
+      .report(taskId, reportLang)
       .then((text) => {
         if (active) setReport(text);
       })
@@ -35,7 +38,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
     return () => {
       active = false;
     };
-  }, [taskId]);
+  }, [taskId, reportLang]);
 
   async function copy() {
     if (!report) return;
@@ -78,7 +81,20 @@ export function ReportTab({ taskId }: { taskId: string }) {
         <CardTitle className="flex items-center gap-2 text-sm">
           <FileTextIcon className="size-4" /> {t("Assessment report (Markdown)")}
         </CardTitle>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={reportLang} onValueChange={(v) => setReportLang(v as ReportLanguageSetting)}>
+            <SelectTrigger className="h-8 w-44 text-xs" aria-label={t("Report language")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="follow">{t("Follow report setting")}</SelectItem>
+              {OUTPUT_LANGUAGE_OPTIONS.map((opt) => (
+                <SelectItem key={opt.code} value={opt.code}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           {report && (
             <Button size="sm" variant="outline" onClick={copy}>
               {copied ? <CheckIcon /> : <CopyIcon />} {t("Copy")}

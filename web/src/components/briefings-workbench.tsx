@@ -27,6 +27,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { OUTPUT_LANGUAGE_OPTIONS, type ReportLanguageSetting } from "@/lib/output-languages";
 import type { ActionReport, Task } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -55,6 +56,7 @@ export function BriefingsWorkbench() {
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
   const [taskIdFilter, setTaskIdFilter] = React.useState<string>("all");
   const [audience, setAudience] = React.useState<"bug_bounty" | "blue_team" | "executive">("bug_bounty");
+  const [reportLang, setReportLang] = React.useState<ReportLanguageSetting>("follow");
   const [useLLM, setUseLLM] = React.useState(true);
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -97,6 +99,7 @@ export function BriefingsWorkbench() {
       const created = await api.generateLivingBriefing({
         task_id: tid,
         audience,
+        language: reportLang !== "follow" ? reportLang : undefined,
         use_llm: useLLM,
       });
       toast.success(t("Living briefing v{rev} synced", { rev: created.revision ?? 1 }));
@@ -164,6 +167,20 @@ export function BriefingsWorkbench() {
               <SelectItem value="bug_bounty">{t("Bug Bounty")}</SelectItem>
               <SelectItem value="blue_team">{t("Blue Team")}</SelectItem>
               <SelectItem value="executive">{t("Executive")}</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={reportLang} onValueChange={(v) => setReportLang(v as ReportLanguageSetting)}>
+            <SelectTrigger className="h-8 w-44 text-xs" aria-label={t("Report language")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="follow">{t("Follow report setting")}</SelectItem>
+              {OUTPUT_LANGUAGE_OPTIONS.map((opt) => (
+                <SelectItem key={opt.code} value={opt.code}>
+                  {opt.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
 
