@@ -1,5 +1,7 @@
 "use client";
 
+import { memo } from "react";
+
 import { ImageOff } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -44,12 +46,17 @@ const components: Components = {
   h2: ({ node, ...p }) => <div className="mt-2 text-sm font-semibold" {...p} />,
   h3: ({ node, ...p }) => <div className="mt-1.5 text-sm font-medium text-foreground/90" {...p} />,
   h4: ({ node, ...p }) => <div className="mt-1.5 text-sm font-medium text-foreground/90" {...p} />,
-  p: ({ node, ...p }) => <p className="leading-relaxed" {...p} />,
+  p: ({ node, ...p }) => <p className="leading-relaxed [overflow-wrap:anywhere]" {...p} />,
   ul: ({ node, ...p }) => <ul className="my-1 list-disc space-y-0.5 pl-5" {...p} />,
   ol: ({ node, ...p }) => <ol className="my-1 list-decimal space-y-0.5 pl-5" {...p} />,
   strong: ({ node, ...p }) => <strong className="font-semibold" {...p} />,
   a: ({ node, ...p }) => (
-    <a className="text-primary underline underline-offset-2" target="_blank" rel="noreferrer" {...p} />
+    <a
+      className="text-primary underline underline-offset-2 [overflow-wrap:anywhere]"
+      target="_blank"
+      rel="noreferrer"
+      {...p}
+    />
   ),
   img: ({ node, src, alt, ...p }) => {
     const raw = typeof src === "string" ? src : undefined;
@@ -81,7 +88,7 @@ const components: Components = {
     <blockquote className="my-1 border-l-2 border-border pl-2.5 text-muted-foreground" {...p} />
   ),
   pre: ({ node, ...p }) => (
-    <pre className="my-1.5 overflow-auto rounded-md bg-muted/70 p-2.5 text-xs leading-relaxed" {...p} />
+    <pre className="my-1.5 max-w-full overflow-x-auto rounded-md bg-muted/70 p-2.5 text-xs leading-relaxed" {...p} />
   ),
   code: ({ node, className, children, ...rest }) => {
     const block = /language-/.test(className || "");
@@ -96,7 +103,7 @@ const components: Components = {
     );
   },
   table: ({ node, ...p }) => (
-    <div className="my-1.5 overflow-x-auto">
+    <div className="my-1.5 max-w-full overflow-x-auto">
       <table className="w-full border-collapse text-xs" {...p} />
     </div>
   ),
@@ -104,7 +111,7 @@ const components: Components = {
   td: ({ node, ...p }) => <td className="border border-border px-2 py-1 align-top" {...p} />,
 };
 
-export function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
@@ -112,4 +119,4 @@ export function Markdown({ text }: { text: string }) {
       </ReactMarkdown>
     </div>
   );
-}
+});

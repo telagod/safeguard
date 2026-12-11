@@ -3076,5 +3076,9 @@
   "Goals": "Objectifs",
   "Main agent": "Agent principal",
   "Min workers must be an integer between 1 and 128": "Le minimum de workers doit être un entier entre 1 et 128",
-  "Max workers must be an integer between min workers and 128": "Le maximum de workers doit être un entier entre le minimum et 128"
+  "Max workers must be an integer between min workers and 128": "Le maximum de workers doit être un entier entre le minimum et 128",
+  "Conversations": "Conversations",
+  "Open conversations": "Ouvrir les conversations",
+  "Show conversations": "Afficher les conversations",
+  "Hide conversations": "Masquer les conversations"
 }

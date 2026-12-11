@@ -56,13 +56,13 @@ export function TodoPopover({
           type="button"
           disabled={disabled}
           title={disabled ? t("No todos in this session") : t("View latest todos")}
-          className="text-muted-foreground/70 hover:text-primary flex items-center gap-0.5 text-xs disabled:pointer-events-none disabled:opacity-40"
+          className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors disabled:pointer-events-none disabled:opacity-40"
         >
           <ListTodo className="size-3" />
           {t("Todo")}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="max-h-80 w-80 overflow-auto p-2">
+      <PopoverContent align="end" className="max-h-80 w-[min(20rem,calc(100vw-2rem))] overflow-auto p-2">
         <p className="text-muted-foreground px-1 pb-1 text-[11px] font-medium">
           {t("Latest todos")}
           {loading ? ` · ${t("Loading…")}` : ""}

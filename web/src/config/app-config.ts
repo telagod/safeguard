@@ -1,12 +1,12 @@
 import { t } from "@/i18n";
 
-import packageJson from "../../package.json";
+import { version } from "../../package.json";
 
 const currentYear = new Date().getFullYear();
 
 export const APP_CONFIG = {
   name: "SAFEGUARD",
-  version: packageJson.version,
+  version,
   copyright: `© ${currentYear}, SAFEGUARD.`,
   meta: {
     title: t("SAFEGUARD — Autonomous Assessment Console"),

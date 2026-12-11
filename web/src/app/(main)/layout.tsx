@@ -62,6 +62,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
   return (
     <SidebarProvider
       defaultOpen={defaultOpen}
+      className="has-data-[viewport-lock=true]:h-dvh has-data-[viewport-lock=true]:min-h-0 has-data-[viewport-lock=true]:overflow-hidden"
       style={
         {
           "--sidebar-width": "calc(var(--spacing) * 68)",
@@ -77,6 +78,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
           "peer-data-[variant=inset]:border",
           "[--dashboard-header-height:--spacing(12)]",
           "min-w-0 overflow-x-hidden",
+          "has-data-[viewport-lock=true]:h-full has-data-[viewport-lock=true]:min-h-0 has-data-[viewport-lock=true]:overflow-hidden md:peer-data-[variant=inset]:has-data-[viewport-lock=true]:h-[calc(100%-1rem)]",
         )}
       >
         <MainContent>{children}</MainContent>

@@ -2,8 +2,6 @@
 // Restore registry.ts.bak after build.
 import localFont from "next/font/local";
 
-import { GeistPixelSquare } from "geist/font/pixel";
-
 const geist = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-geist",
@@ -11,66 +9,86 @@ const geist = localFont({
 const inter = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-inter",
+  preload: false,
 });
 const notoSans = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-noto-sans",
+  preload: false,
 });
 const roboto = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-roboto",
+  preload: false,
 });
 const outfit = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-outfit",
+  preload: false,
 });
 const dmSans = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-dm-sans",
+  preload: false,
 });
 const nunitoSans = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-nunito-sans",
+  preload: false,
 });
 const figtree = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-figtree",
+  preload: false,
 });
 const raleway = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-raleway",
+  preload: false,
 });
 const publicSans = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-public-sans",
+  preload: false,
 });
 const notoSerif = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-noto-serif",
+  preload: false,
 });
 const robotoSlab = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-roboto-slab",
+  preload: false,
 });
 const merriweather = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-merriweather",
+  preload: false,
 });
 const lora = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-lora",
+  preload: false,
 });
 const playfairDisplay = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   variable: "--font-playfair-display",
+  preload: false,
 });
 const geistMono = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2",
   variable: "--font-geist-mono",
 });
+const geistPixelSquare = localFont({
+  src: "../../../node_modules/geist/dist/fonts/geist-pixel/GeistPixel-Square.woff2",
+  variable: "--font-geist-pixel-square",
+  preload: false,
+});
 const jetBrainsMono = localFont({
   src: "../../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2",
   variable: "--font-jetbrains-mono",
+  preload: false,
 });
 
 export const fontRegistry = {
@@ -85,7 +103,7 @@ export const fontRegistry = {
   publicSans: { label: "Public Sans", font: publicSans },
   outfit: { label: "Outfit", font: outfit },
   geistMono: { label: "Geist Mono", font: geistMono },
-  geistPixelSquare: { label: "Geist Pixel Square", font: GeistPixelSquare },
+  geistPixelSquare: { label: "Geist Pixel Square", font: geistPixelSquare },
   jetBrainsMono: { label: "JetBrains Mono", font: jetBrainsMono },
   notoSerif: { label: "Noto Serif", font: notoSerif },
   robotoSlab: { label: "Roboto Slab", font: robotoSlab },

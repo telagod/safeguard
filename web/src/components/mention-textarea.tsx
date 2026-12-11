@@ -233,7 +233,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
           }}
           aria-label={t("Choose a reference record")}
         >
-          <div className="flex items-center justify-between px-2 py-1 text-muted-foreground text-xs">
+          <div className="flex items-center justify-between gap-2 px-2 py-1 text-muted-foreground text-xs">
             <span>
               {categories.length
                 ? t("Choose a reference type")
@@ -241,7 +241,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
                     kind: mentionKinds.find((kind) => kind.kind === search.kind)?.label ?? t("all records"),
                   })}
             </span>
-            <span>{t("↑↓ Select · Enter Confirm · Esc Close")}</span>
+            <span className="hidden shrink-0 sm:inline">{t("↑↓ Select · Enter Confirm · Esc Close")}</span>
           </div>
           <div
             id={listId}
@@ -336,10 +336,10 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
         </PopoverContent>
       </Popover>
       {selected.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1 px-1 pt-1">
+        <div className="flex flex-wrap items-center gap-1 px-2.5 pt-1 pb-1">
           {selected.map((item) => (
             <Badge key={item.start} variant="secondary" className="max-w-full gap-1">
-              <span className="max-w-64 truncate" title={item.label}>
+              <span className="max-w-[min(16rem,calc(100vw-6rem))] truncate" title={item.label}>
                 {item.label}
               </span>
               <button

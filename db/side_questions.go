@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/telagod/safeguard/sidequestion"
 	"github.com/google/uuid"
@@ -75,6 +76,29 @@ func (d *DB) SideSnapshot(ctx context.Context, key string) (*sidequestion.Snapsh
 	var s sidequestion.Snapshot
 	err = json.Unmarshal(b, &s)
 	return &s, err
+}
+
+// SideSnapshotMeta holds only the header metadata needed by GET /side-questions,
+// avoiding reading and unmarshaling the full snapshot request transcript blob.
+type SideSnapshotMeta struct {
+	CapturedAt time.Time          `json:"captured_at"`
+	Model      sidequestion.Model `json:"model"`
+}
+
+func (d *DB) SideSnapshotMeta(ctx context.Context, key string) (*SideSnapshotMeta, error) {
+	var b []byte
+	err := d.QueryRowContext(ctx, `SELECT jsonb_build_object('captured_at', snapshot->'captured_at', 'model', snapshot->'model') FROM side_question_sessions WHERE session_key=$1`, key).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m SideSnapshotMeta
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	return &m, nil
 }
 
 const sideCols = `id,ordinal,session_key,generation,client_id,question,answer,status,error,model,snapshot_at,created_at,sequence,usage,context_info`

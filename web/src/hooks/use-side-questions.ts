@@ -42,6 +42,7 @@ export function useSideQuestions(parent: string | null) {
   const submitting = useRef(false);
   const retry = useRef<{ question: string; id: string } | null>(null);
   const accepted = useRef<{ id: string; question: string } | null>(null);
+  const loadedParent = useRef<string | null>(null);
   const running = current ? items.find((item) => item.status === "running") : undefined;
   const runningID = running?.id;
 
@@ -92,28 +93,12 @@ export function useSideQuestions(parent: string | null) {
     retry.current = null;
     accepted.current = null;
     cursor.current = 0;
+    loadedParent.current = null;
+    setLoading(false);
     if (!parent) {
       setOpen(false);
-      setLoading(false);
       return;
     }
-    const version = epoch.current;
-    setLoading(true);
-    void sideAPI
-      .history(parent)
-      .then((data) => {
-        if (version !== epoch.current) return;
-        setItems((old) => merge(old, data.items));
-        setSnapshot(data.snapshot);
-        setNextCursor(data.next_cursor);
-        cursor.current = data.next_cursor;
-      })
-      .catch((err: Error) => {
-        if (version === epoch.current) setError(err.message);
-      })
-      .finally(() => {
-        if (version === epoch.current) setLoading(false);
-      });
     return () => {
       epoch.current++;
     };
@@ -121,7 +106,18 @@ export function useSideQuestions(parent: string | null) {
 
   useEffect(() => {
     if (!open || !parent) return;
-    void load();
+    const version = epoch.current;
+    if (loadedParent.current !== parent) {
+      setLoading(true);
+      void load().finally(() => {
+        if (version === epoch.current) {
+          loadedParent.current = parent;
+          setLoading(false);
+        }
+      });
+    } else {
+      void load();
+    }
     const stopPolling = setVisibleInterval(() => void load(), 2000);
     return stopPolling;
   }, [open, parent, load]);
@@ -236,7 +232,7 @@ export function useSideQuestions(parent: string | null) {
     draft: current ? draft : "",
     setDraft,
     busy: current && busy,
-    loading: !current || loading,
+    loading: current ? loading : false,
     error: current ? error || loadError : "",
     running,
     nextCursor: current ? nextCursor : 0,

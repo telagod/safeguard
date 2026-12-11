@@ -111,10 +111,32 @@ function changeAgentFilter(state: ChatPageState, agentFilter: string | null): Ch
   };
 }
 
+function conversationsEqual(a: Conversation[], b: Conversation[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.agent_key !== y.agent_key ||
+      x.title !== y.title ||
+      x.llm_profile_id !== y.llm_profile_id ||
+      Boolean(x.pinned) !== Boolean(y.pinned) ||
+      (x.pinned_at ?? null) !== (y.pinned_at ?? null) ||
+      x.created_at !== y.created_at ||
+      x.updated_at !== y.updated_at ||
+      Boolean(x.running) !== Boolean(y.running)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function chatPageReducer(state: ChatPageState, action: ChatPageAction): ChatPageState {
   if (isListAction<Conversation>(action)) {
-    if (action.type === "list/loaded" && JSON.stringify(action.items) === JSON.stringify(state.list.items))
-      return state;
+    if (action.type === "list/loaded" && conversationsEqual(action.items, state.list.items)) return state;
     return setSlice(state, "list", listReducer(state.list, action));
   }
   if (isSelectionAction<number>(action)) return setSlice(state, "selection", selectionReducer(state.selection, action));

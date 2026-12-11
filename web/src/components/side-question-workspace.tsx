@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ArrowUpIcon, MessageCircleQuestionIcon, SquareIcon, Trash2Icon, XIcon } from "lucide-react";
 
@@ -29,6 +29,8 @@ import type { SideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
+const SIDE_SPLIT_MIN_WIDTH = 760;
+
 type ComposerLayout = "inline" | "stacked";
 
 const preparationLabels = {
@@ -42,9 +44,16 @@ const preparationLabels = {
 export function SideQuestionButton({ side }: { side: SideQuestions }) {
   if (!side.enabled) return null;
   return (
-    <Button variant="outline" size="sm" onClick={() => side.setOpen(true)} title={t("/btw side question")}>
+    <Button
+      variant="outline"
+      size="sm"
+      className="h-7 gap-1.5 px-2 sm:h-8 sm:px-2.5"
+      onClick={() => side.setOpen(true)}
+      aria-label={t("Side question")}
+      title={t("/btw side question")}
+    >
       <MessageCircleQuestionIcon data-icon="inline-start" />
-      {t("Side question")}
+      <span className="hidden sm:inline">{t("Side question")}</span>
     </Button>
   );
 }
@@ -266,13 +275,32 @@ export function SideQuestionWorkspace({
   composerLayout?: ComposerLayout;
 }) {
   const mobile = useIsMobile();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [narrowContainer, setNarrowContainer] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = (width: number) => {
+      if (width > 0) setNarrowContainer(width < SIDE_SPLIT_MIN_WIDTH);
+    };
+    update(el.getBoundingClientRect().width);
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) update(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const useDrawer = narrowContainer ?? mobile;
   return (
-    <>
+    <div ref={containerRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="main-conversation" minSize="35%" className="flex min-h-0 min-w-0 flex-col">
           {children}
         </ResizablePanel>
-        {side.open && side.enabled && !mobile && (
+        {side.open && side.enabled && !useDrawer && (
           <>
             <ResizableHandle withHandle />
             <ResizablePanel id="side-question" defaultSize="38%" minSize="280px" maxSize="65%">
@@ -281,8 +309,8 @@ export function SideQuestionWorkspace({
           </>
         )}
       </ResizablePanelGroup>
-      <Drawer open={mobile && side.open && side.enabled} onOpenChange={side.setOpen}>
-        <DrawerContent className="h-[85svh]">
+      <Drawer open={useDrawer && side.open && side.enabled} onOpenChange={side.setOpen}>
+        <DrawerContent className="h-[85dvh]">
           <DrawerHeader className="sr-only">
             <DrawerTitle>{t("Side question")}</DrawerTitle>
             <DrawerDescription>{t("Standalone Q&A for {label}", { label })}</DrawerDescription>
@@ -290,6 +318,6 @@ export function SideQuestionWorkspace({
           <SidePanel side={side} label={label} composerLayout={composerLayout} />
         </DrawerContent>
       </Drawer>
-    </>
+    </div>
   );
 }

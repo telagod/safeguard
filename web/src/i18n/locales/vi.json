@@ -3076,5 +3076,9 @@
   "Goals": "Mục tiêu",
   "Main agent": "Tác tử chính",
   "Min workers must be an integer between 1 and 128": "Số worker tối thiểu phải là số nguyên từ 1 đến 128",
-  "Max workers must be an integer between min workers and 128": "Số worker tối đa phải là số nguyên từ mức tối thiểu đến 128"
+  "Max workers must be an integer between min workers and 128": "Số worker tối đa phải là số nguyên từ mức tối thiểu đến 128",
+  "Conversations": "Cuộc trò chuyện",
+  "Open conversations": "Mở danh sách cuộc trò chuyện",
+  "Show conversations": "Hiện danh sách cuộc trò chuyện",
+  "Hide conversations": "Ẩn danh sách cuộc trò chuyện"
 }

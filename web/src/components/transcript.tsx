@@ -53,11 +53,11 @@ const chip = (worker: string) =>
 // seen — so opening a long thread doesn't fire a detail request for every off-
 // screen step. Observes the ScrollArea viewport (falls back to eager load when
 // IntersectionObserver is unavailable, e.g. SSR).
-function useInView(rootMargin = "400px"): [React.RefObject<HTMLDivElement | null>, boolean] {
+function useInView(rootMargin = "400px", enabled = true): [React.RefObject<HTMLDivElement | null>, boolean] {
   const ref = React.useRef<HTMLDivElement | null>(null);
   const [inView, setInView] = React.useState(false);
   React.useEffect(() => {
-    if (inView) return; // latch: once seen, stop observing
+    if (!enabled || inView) return; // latch: once seen (or inlined), skip observing
     const el = ref.current;
     if (!el) return;
     if (typeof IntersectionObserver === "undefined") {
@@ -73,7 +73,7 @@ function useInView(rootMargin = "400px"): [React.RefObject<HTMLDivElement | null
     );
     ob.observe(el);
     return () => ob.disconnect();
-  }, [inView, rootMargin]);
+  }, [enabled, inView, rootMargin]);
   return [ref, inView];
 }
 
@@ -187,7 +187,13 @@ function toolInputText(tool: string, raw: string): string {
 // InterceptCard renders an inline intercept_request approval card. The pending_id
 // is extracted from the summary (format: "tool X requests approval (#N)") so buttons are
 // available immediately without waiting for the detail load.
-function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: number) => Promise<string> }) {
+const InterceptCard = React.memo(function InterceptCard({
+  step,
+  getDetail,
+}: {
+  step: Activity;
+  getDetail: (seq: number) => Promise<string>;
+}) {
   // extract pending_id from summary: "tool Bash requests approval (#42)"
   const pendingId = React.useMemo(() => {
     const m = /\(#(\d+)\)/.exec(step.summary);
@@ -269,9 +275,9 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     : null;
 
   return (
-    <div className="my-2 rounded-lg border border-amber-400/50 bg-amber-50/40 dark:bg-amber-950/15 p-3 text-xs">
+    <div className="my-2 min-w-0 rounded-lg border border-amber-400/50 bg-amber-50/40 p-3 text-xs dark:bg-amber-950/15">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-2 min-w-0">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
           <ShieldAlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-1.5 font-medium">
@@ -366,12 +372,12 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
       ) : null}
     </div>
   );
-}
+});
 
 // ToolBlock renders ONE tool call: the command and its result bound into a single
 // row (collapsed shows the command + a status/result preview; expand shows the
 // full input AND output together). Lazy-loads both details on expand.
-function ToolBlock({
+const ToolBlock = React.memo(function ToolBlock({
   group,
   getDetail,
   showWorker,
@@ -487,7 +493,11 @@ function ToolBlock({
       aria-label={focused ? t("Focused tool call #{seq}", { seq: use?.seq ?? "" }) : undefined}
       className={focused ? "rounded-lg border-2 border-primary bg-primary/5 p-3 text-xs" : "text-xs"}
     >
-      <button type="button" onClick={toggle} className="flex w-full items-start gap-2 py-1 text-left hover:bg-muted/40">
+      <button
+        type="button"
+        onClick={toggle}
+        className="flex w-full min-w-0 items-start gap-2 rounded-md px-1 py-1 text-left hover:bg-muted/40"
+      >
         <span className="mt-0.5 text-muted-foreground">
           {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         </span>
@@ -498,22 +508,22 @@ function ToolBlock({
         <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
       </button>
       {open && detail?.bashExit127 && (
-        <p className="ml-7 mb-1 text-muted-foreground" role="status">
+        <p className="mb-1 ml-3 text-muted-foreground sm:ml-7" role="status">
           {t("Bash reported exit code 127. Check whether the command or its interpreter is available in this runtime.")}
         </p>
       )}
       {open && (
-        <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
+        <pre className="mb-1 ml-3 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/50 p-2 font-mono text-[11px] leading-relaxed sm:ml-7">
           {detail?.text ?? t("Loading…")}
         </pre>
       )}
     </section>
   );
-}
+});
 
 // MessageBlock renders a coalesced agent message (merged streaming text/thinking/
 // result fragments into one block) so the conversation reads as messages, not rows.
-function MessageBlock({
+const MessageBlock = React.memo(function MessageBlock({
   group,
   getDetail,
   showWorker,
@@ -560,7 +570,11 @@ function MessageBlock({
 
   return (
     <div className="text-xs">
-      <button type="button" onClick={toggle} className="flex w-full items-start gap-2 py-1 text-left hover:bg-muted/40">
+      <button
+        type="button"
+        onClick={toggle}
+        className="flex w-full min-w-0 items-start gap-2 rounded-md px-1 py-1 text-left hover:bg-muted/40"
+      >
         <span className="mt-0.5 text-muted-foreground">
           {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         </span>
@@ -572,13 +586,13 @@ function MessageBlock({
         </span>
       </button>
       {open && (
-        <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
+        <pre className="mb-1 ml-3 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/50 p-2 font-mono text-[11px] leading-relaxed sm:ml-7">
           {detail ?? t("Loading…")}
         </pre>
       )}
     </div>
   );
-}
+});
 
 type MsgAttachment = { name: string; path: string; size: number };
 
@@ -610,7 +624,7 @@ function parseUserBody(body: string): { text: string; attachments: MsgAttachment
 // it (intent=true) — same bubble, but a destination icon instead of the human avatar.
 // summary is a truncated first line, so the full message is pulled from the detail
 // and shown in full (bubble is whitespace-pre-wrap, so long/multi-line text wraps).
-function UserRow({
+const UserRow = React.memo(function UserRow({
   step,
   intent,
   getDetail,
@@ -620,12 +634,15 @@ function UserRow({
   getDetail: (seq: number) => Promise<string>;
 }) {
   const Icon = intent ? CrosshairIcon : UserIcon;
-  const [ref, inView] = useInView();
-  // Optimistic echoes carry their detail inline; persisted rows lazy-load it on scroll.
+  // Optimistic echoes and display-always history rows carry their detail inline.
   const inline = step.detail && step.detail.length > 0 ? step.detail : null;
+  const [ref, inView] = useInView("400px", !inline);
   const [full, setFull] = React.useState<string | null>(inline);
   React.useEffect(() => {
-    if (inline) return; // already have the body (optimistic echo)
+    if (inline) {
+      setFull(inline);
+      return;
+    }
     if (!inView) return; // fetch the full message only when the bubble nears view
     let live = true;
     getDetail(step.seq)
@@ -642,7 +659,7 @@ function UserRow({
   const { text, attachments, targetDerivedHosts } = parseUserBody(full ?? step.summary);
   return (
     <div ref={ref} className="mt-3 mb-2 flex min-w-0 justify-end gap-2">
-      <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1.5">
+      <div className="flex min-w-0 max-w-[90%] flex-col items-end gap-1.5 sm:max-w-[82%]">
         {targetDerivedHosts && targetDerivedHosts.length > 0 && (
           <span
             className="rounded-md border border-amber-500/50 bg-amber-500/10 px-2 py-0.5 text-amber-700 text-xs [overflow-wrap:anywhere] dark:text-amber-400"
@@ -660,14 +677,14 @@ function UserRow({
                 title={a.path}
               >
                 <PaperclipIcon className="size-3 shrink-0 text-primary" />
-                <span className="max-w-[180px] truncate font-medium">{a.name}</span>
+                <span className="max-w-[min(11.25rem,55vw)] truncate font-medium">{a.name}</span>
                 <span className="shrink-0 text-muted-foreground">{formatBytes(a.size)}</span>
               </div>
             ))}
           </div>
         )}
         {text && (
-          <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-lg rounded-tr-sm bg-primary px-3 py-1.5 text-sm text-primary-foreground [overflow-wrap:anywhere]">
+          <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-sm text-primary-foreground [overflow-wrap:anywhere]">
             {text}
           </div>
         )}
@@ -678,15 +695,26 @@ function UserRow({
       </div>
     </div>
   );
-}
+});
 
 // AnswerBlock renders the agent's FINAL answer (kind="result") in full — never
-// collapsed. The summary is a truncated first line, so the full text is pulled
-// from the detail and shown inline.
-function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: number) => Promise<string> }) {
-  const [ref, inView] = useInView();
-  const [full, setFull] = React.useState<string | null>(null);
+// collapsed. The backend inlines up to 64 KiB on history/live fetches so answers
+// render right away; larger bodies fall back to lazy detail fetching.
+const AnswerBlock = React.memo(function AnswerBlock({
+  step,
+  getDetail,
+}: {
+  step: Activity;
+  getDetail: (seq: number) => Promise<string>;
+}) {
+  const inline = step.detail && step.detail.length > 0 ? step.detail : null;
+  const [ref, inView] = useInView("400px", !inline);
+  const [full, setFull] = React.useState<string | null>(inline);
   React.useEffect(() => {
+    if (inline) {
+      setFull(inline);
+      return;
+    }
     if (!inView) return; // fetch the full answer only when it nears view
     let live = true;
     getDetail(step.seq)
@@ -699,12 +727,12 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
     return () => {
       live = false;
     };
-  }, [inView, step.seq, getDetail, step.summary]);
+  }, [inView, step.seq, getDetail, step.summary, inline]);
   return (
     <div ref={ref} className="mb-2 mt-1 flex min-w-0 flex-col gap-1">
       <div
         className={
-          "min-w-0 flex-1 break-words rounded-lg bg-muted px-3 py-2 " +
+          "min-w-0 flex-1 break-words [overflow-wrap:anywhere] rounded-xl bg-muted/80 px-3.5 py-2.5 " +
           (step.is_error ? "text-sm text-red-600 dark:text-red-400" : "")
         }
       >
@@ -717,7 +745,7 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
       <ActivityTime ts={step.ts} />
     </div>
   );
-}
+});
 
 // ExecView renders an agent execution replay (planner / worker / main agent) in
 // the compact, grouped, expand-to-detail format — thinking, tool calls/results,
@@ -736,7 +764,8 @@ function ExecView({
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
 }) {
-  const showWorker = new Set(activity.map((a) => a.worker)).size > 1;
+  const showWorker = React.useMemo(() => new Set(activity.map((a) => a.worker)).size > 1, [activity]);
+  const grouped = React.useMemo(() => groupSteps(activity, !!chat), [activity, chat]);
   // default detail fetcher: the task-scoped activity endpoint. The chat page passes
   // its own (conversation-scoped) fetcher instead.
   const getDetail = React.useCallback(
@@ -745,7 +774,7 @@ function ExecView({
   );
   return (
     <div className="flex flex-col">
-      {groupSteps(activity, !!chat).map((g) =>
+      {grouped.map((g) =>
         g.type === "round" ? (
           <div key={"r" + g.key} className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
             <span className="h-px flex-1 bg-border" />
@@ -777,7 +806,7 @@ function ExecView({
 // Transcript renders a session's activity as a compact grouped execution replay:
 // human turns, thinking, tool calls (command+result paired), and messages — for
 // the main agent (interactive) and worker/planner (read-only) alike.
-export function Transcript({
+export const Transcript = React.memo(function Transcript({
   activity,
   live,
   taskId,
@@ -826,4 +855,4 @@ export function Transcript({
       )}
     </div>
   );
-}
+});

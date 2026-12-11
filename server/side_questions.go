@@ -130,6 +130,16 @@ func (s *Server) sideSnapshot(ctx context.Context, p sidequestion.Parent) (*side
 	return s.m.pg.SideSnapshot(ctx, p.Key())
 }
 
+func (s *Server) sideSnapshotMeta(ctx context.Context, p sidequestion.Parent) (*db.SideSnapshotMeta, error) {
+	s.side.mu.Lock()
+	snap, ok := s.side.latest[p.Key()]
+	s.side.mu.Unlock()
+	if ok {
+		return &db.SideSnapshotMeta{CapturedAt: snap.CapturedAt, Model: snap.Model}, nil
+	}
+	return s.m.pg.SideSnapshotMeta(ctx, p.Key())
+}
+
 func (s *Server) cancelSideWhere(match func(sidequestion.Parent) bool) []<-chan struct{} {
 	if s.side == nil {
 		return nil
@@ -305,11 +315,6 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		writeJSON(w, 200, map[string]bool{"cleared": true})
 		return
 	}
-	snap, err := s.sideSnapshot(r.Context(), p)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
 	if r.Method == "GET" {
 		before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 		items, err := s.m.pg.SideHistory(r.Context(), key, before, 21)
@@ -327,16 +332,26 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 			writeErr(w, 500, err.Error())
 			return
 		}
+		snapMeta, err := s.sideSnapshotMeta(r.Context(), p)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 		var meta any
-		if snap != nil {
-			_, modelErr := s.sideProvider(snap.Model)
+		if snapMeta != nil {
+			_, modelErr := s.sideProvider(snapMeta.Model)
 			reason := ""
 			if modelErr != nil {
 				reason = modelErr.Error()
 			}
-			meta = map[string]any{"captured_at": snap.CapturedAt, "model": snap.Model, "available": modelErr == nil, "reason": reason}
+			meta = map[string]any{"captured_at": snapMeta.CapturedAt, "model": snapMeta.Model, "available": modelErr == nil, "reason": reason}
 		}
 		writeJSON(w, 200, map[string]any{"items": items, "current": current, "next_cursor": next, "snapshot": meta})
+		return
+	}
+	snap, err := s.sideSnapshot(r.Context(), p)
+	if err != nil {
+		writeErr(w, 500, err.Error())
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)

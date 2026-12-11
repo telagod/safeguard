@@ -9,7 +9,6 @@ import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
-import { mockHandle } from "@/lib/mock/handler";
 import { SSEStream } from "@/lib/sse";
 import type {
   ActiveFindingRetest,
@@ -161,6 +160,7 @@ function changesTargetGatePosture(method: string | undefined, path: string): boo
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   if (MOCK) {
+    const { mockHandle } = await import("@/lib/mock/handler");
     const result = await mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
     if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
       window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
