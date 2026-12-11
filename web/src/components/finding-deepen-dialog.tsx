@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useRouter } from "next/navigation";
 
@@ -47,8 +47,7 @@ export interface FindingDeepenDialogProps {
   onSuccess?: (res: FindingDeepenResponse) => void;
 }
 
-function defaultPlaybookForFinding(target: FindingDeepenTarget | null): DeepenPlaybook {
-  const cat = target?.finding_category ?? "";
+function defaultPlaybookForCategory(cat?: string): DeepenPlaybook {
   if (cat === "ai_llm_keys" || cat === "cloud_iam_vcs" || cat === "secrets_config_leak") {
     return "boundary";
   }
@@ -75,14 +74,25 @@ export function FindingDeepenDialog({ open, finding, onOpenChange, onSuccess }: 
   const [description, setDescription] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const hasOriginTask = Boolean(finding?.task_id);
+  const initializedForIdRef = useRef<string | null>(null);
+  const findingId = finding?.finding_id ?? "";
+  const findingCategory = finding?.finding_category ?? "";
+  const findingTaskId = finding?.task_id ?? "";
+  const hasOriginTask = Boolean(findingTaskId);
 
   useEffect(() => {
-    if (!open || !finding) return;
-    setPlaybook(defaultPlaybookForFinding(finding));
-    setLaunchMode(finding.task_id ? "auto" : "standalone_task");
+    if (!open || !findingId) {
+      initializedForIdRef.current = null;
+      return;
+    }
+    if (initializedForIdRef.current === findingId) {
+      return;
+    }
+    initializedForIdRef.current = findingId;
+    setPlaybook(defaultPlaybookForCategory(findingCategory));
+    setLaunchMode(findingTaskId ? "auto" : "standalone_task");
     setDescription("");
-  }, [open, finding]);
+  }, [open, findingId, findingCategory, findingTaskId]);
 
   async function handleSubmit() {
     if (!finding?.finding_id || submitting) return;
