@@ -37,6 +37,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
+import { findingCategoryMeta, vulnClassLabel } from "@/lib/finding-taxonomy-meta";
 import { formatShortDateTime } from "@/lib/format";
 import { statusMeta, type Tone, toneClasses } from "@/lib/status";
 import type {
@@ -274,13 +275,26 @@ export function FindingsTable({
                         className="truncate font-medium hover:text-primary hover:underline"
                         title={t("View finding details")}
                       >
-                        {f.name || f.vulnclass || t("Uncategorized")}
+                        {f.name || vulnClassLabel(f.vulnclass)}
                       </Link>
                     ) : (
-                      <span className="truncate font-medium">{f.name || f.vulnclass || t("Uncategorized")}</span>
+                      <span className="truncate font-medium">{f.name || vulnClassLabel(f.vulnclass)}</span>
                     )}
                     <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
                     <div className="flex flex-wrap items-center gap-1">
+                      {f.finding_category && (
+                        <Badge
+                          variant="outline"
+                          className={cn("text-[10px]", findingCategoryMeta(f.finding_category).badgeClass)}
+                        >
+                          {findingCategoryMeta(f.finding_category).label}
+                        </Badge>
+                      )}
+                      {f.vulnclass && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          {vulnClassLabel(f.vulnclass)}
+                        </Badge>
+                      )}
                       <Badge variant="outline">{t("Traffic evidence: {count}", { count: f.traffic_count ?? 0 })}</Badge>
                       <VerificationBadge finding={f} />
                       {f.value_tier && (
@@ -394,7 +408,7 @@ export function FindingsTable({
                         {t("Retest")}
                       </Button>
                     ) : null}
-                    {f.finding_id && f.task_id && (
+                    {f.finding_id && (
                       <Button size="sm" variant="ghost" onClick={() => onDeepen(f)}>
                         <FlaskConicalIcon data-icon="inline-start" />
                         {t("Deepen")}

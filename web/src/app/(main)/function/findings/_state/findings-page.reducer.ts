@@ -80,6 +80,7 @@ export const EMPTY_STATS: FindingStats = {
   high: 0,
   medium: 0,
   low: 0,
+  by_category: {},
   vulnclasses: [],
   tasks: [],
 };
@@ -94,6 +95,7 @@ export type FindingsFilters = {
   status: "all" | FindingStatus;
   reportState: "all" | FindingReportState;
   verificationStatus: "all" | VerificationStatus;
+  findingCategory: string;
   vulnclass: string;
   task: string;
   sort: FindingSort;
@@ -242,6 +244,7 @@ export function createInitialFindingsPageState(): FindingsPageState {
       status: "all",
       reportState: "all",
       verificationStatus: "all",
+      findingCategory: "all",
       vulnclass: "all",
       task: "all",
       sort: "severity",
@@ -276,6 +279,7 @@ const RESULT_FILTERS: (keyof FindingsFilters)[] = [
   "status",
   "reportState",
   "verificationStatus",
+  "findingCategory",
   "vulnclass",
   "task",
   "sort",

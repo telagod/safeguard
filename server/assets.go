@@ -614,5 +614,16 @@ func (s *Server) insertAssets(w http.ResponseWriter, r *http.Request) {
 		}
 		results = append(results, result{Index: i, ID: id, Type: a.Type})
 	}
+	if len(results) > 0 {
+		createdIDs := make([]int64, 0, len(results))
+		for _, res := range results {
+			if res.ID > 0 {
+				createdIDs = append(createdIDs, res.ID)
+			}
+		}
+		if len(createdIDs) > 0 {
+			go s.onHighValueAssetsDiscovered(req.TaskID, 0, createdIDs)
+		}
+	}
 	writeJSON(w, 200, map[string]any{"results": results, "errors": errs})
 }

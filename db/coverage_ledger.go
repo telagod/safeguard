@@ -220,11 +220,20 @@ FROM coverage_ledger WHERE task_id=$1 ORDER BY risk_area, surface`, taskID)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	var classes []string
-	if err := s.scanStrings(&classes, `SELECT DISTINCT lower(btrim(n.payload->>'vulnclass')) FROM exploration_nodes n
+	var rawClasses []string
+	if err := s.scanStrings(&rawClasses, `SELECT DISTINCT lower(btrim(n.payload->>'vulnclass')) FROM exploration_nodes n
 JOIN tasks t ON t.exploration_id=n.exploration_id
 WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'')<>'' ORDER BY 1`, taskID); err != nil {
 		return nil, err
+	}
+	seenClasses := map[string]bool{}
+	var classes []string
+	for _, rc := range rawClasses {
+		c := CanonicalVulnClassOrLower(rc)
+		if c != "" && !seenClasses[c] {
+			seenClasses[c] = true
+			classes = append(classes, c)
+		}
 	}
 	byClass := map[string]int{}
 	frows, err := s.db.Query(`SELECT lower(btrim(vulnclass)), COUNT(*) FROM findings WHERE task_id=$1 AND btrim(vulnclass)<>'' GROUP BY 1`, taskID)

@@ -67,6 +67,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
+import { priorityTierClass, priorityTierForScore, surfaceCategoryMeta } from "@/lib/finding-taxonomy-meta";
 import { httpHref } from "@/lib/http-href";
 import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
@@ -625,8 +626,19 @@ export default function AssetsPage() {
                         {svc || "—"}
                       </Badge>
                       {a.triage_category && (
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          {a.triage_category}
+                        <Badge variant="outline" className="text-[10px]">
+                          {surfaceCategoryMeta(a.triage_category).label}
+                        </Badge>
+                      )}
+                      {(a.priority_tier || typeof a.triage_score === "number") && (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "font-mono text-[10px]",
+                            priorityTierClass(priorityTierForScore(a.priority_tier, a.triage_score)),
+                          )}
+                        >
+                          {priorityTierForScore(a.priority_tier, a.triage_score)}
                         </Badge>
                       )}
                     </div>

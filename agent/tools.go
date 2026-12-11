@@ -133,6 +133,9 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		if ys := yieldsOf[n.ID]; len(ys) > 0 {
 			m["yields"] = ys // downstream: which facts/findings this intent produced
 		}
+		if ho, ok := p["handoff"]; ok && ho != nil {
+			m["handoff"] = ho
+		}
 		out = append(out, m)
 	}
 	return out
@@ -214,6 +217,8 @@ type ToolSet struct {
 	// Wired for the main agent + cross-task orchestration; nil elsewhere → falls back
 	// to the bare notify.
 	notifyHint func(origin string, texts []string)
+	// onFindingIntelUpdated fires after update_finding_intel persists deep-dive intelligence.
+	onFindingIntelUpdated func(taskID, findingID int64)
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -813,6 +818,9 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		out["task_credentials"] = creds
 		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
 	}
+	if planning {
+		t.populatePlannerV3Overview(out)
+	}
 	return out
 }
 
@@ -1365,17 +1373,22 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 
 // intentItem is one exploration direction of an add_intent batch/single call.
 type intentItem struct {
-	NotBefore    string            `json:"not_before"`
-	Summary      string            `json:"summary"`
-	AssetIDs     []json.RawMessage `json:"asset_ids"`
-	ParentIDs    []json.RawMessage `json:"parent_ids"`
-	Priority     int               `json:"priority"`
-	HypothesisID json.RawMessage   `json:"hypothesis_id"`
-	NewEvidence  string            `json:"new_evidence"`
-	ReopenReason string            `json:"reopen_reason"`
-	Gains        []json.RawMessage `json:"gains"`
-	Consumes     []json.RawMessage `json:"consumes"`
-	WaitForLease bool              `json:"wait_for_lease,omitempty"`
+	NotBefore     string            `json:"not_before"`
+	Summary       string            `json:"summary"`
+	AssetIDs      []json.RawMessage `json:"asset_ids"`
+	ParentIDs     []json.RawMessage `json:"parent_ids"`
+	Priority      int               `json:"priority"`
+	HypothesisID  json.RawMessage   `json:"hypothesis_id"`
+	NewEvidence   string            `json:"new_evidence"`
+	ReopenReason  string            `json:"reopen_reason"`
+	Gains         []json.RawMessage `json:"gains"`
+	Consumes      []json.RawMessage `json:"consumes"`
+	WaitForLease  bool              `json:"wait_for_lease,omitempty"`
+	VulnClass     string            `json:"vulnclass,omitempty"`
+	Hypothesis    string            `json:"hypothesis,omitempty"`
+	StopCondition string            `json:"stop_condition,omitempty"`
+	HandleIDs     []json.RawMessage `json:"handle_ids,omitempty"`
+	LeadID        json.RawMessage   `json:"lead_id,omitempty"`
 }
 
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
@@ -1418,6 +1431,35 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		priority = 5
 	}
 	anchors := pidList(it.AssetIDs)
+	handleIDs := pidList(it.HandleIDs)
+	leadID := pid(it.LeadID)
+
+	// Surface circuit breaker: prevent redundant grinding on cooled-off (surface, vulnclass)
+	// vectors unless an explicit capability handle or reopen evidence unlocks it.
+	if d := t.pgDB(); d != nil && t.taskID > 0 {
+		var surfCands []string
+		if t.as != nil && len(anchors) > 0 {
+			if anchoredAssets, aerr := t.as.GetByIDs(anchors); aerr == nil {
+				for _, as := range anchoredAssets {
+					if as.URL != "" {
+						surfCands = append(surfCands, as.URL)
+					}
+					if as.Domain != "" {
+						surfCands = append(surfCands, as.Domain)
+					}
+					if as.IP != "" {
+						surfCands = append(surfCands, as.IP)
+					}
+				}
+			}
+		}
+		surfCands = append(surfCands, extractCandidateURLs(it.Summary)...)
+		hasUnlock := len(handleIDs) > 0 || (strings.TrimSpace(it.ReopenReason) != "" && strings.TrimSpace(it.NewEvidence) != "")
+		if de, blocked := d.CheckSurfaceCircuitBreaker(t.taskID, surfCands, it.VulnClass, hasUnlock); blocked && de != nil {
+			return 0, fmt.Errorf("surface circuit breaker tripped for %s (vulnclass=%s, blocker=%s, strikes=%d): do NOT re-dispatch on this cooled-off surface unless you pass handle_ids with a newly unlocked capability handle or reopen_reason + new_evidence", de.SurfaceKey, de.VulnClass, de.BlockerKind, de.StrikeCount)
+		}
+	}
+
 	// Asset interception: if the assets bound to an intent hit the system's asset
 	// interception rules, the intent is forbidden from being dispatched.
 	if t.as != nil && len(anchors) > 0 {
@@ -1456,9 +1498,29 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if gateWarn != "" {
 		payload["gate_constant_shadow_warning"] = gateWarn
 	}
+	if vc := strings.TrimSpace(it.VulnClass); vc != "" {
+		payload["vulnclass"] = db.CanonicalVulnClassOrLower(vc)
+	}
+	if hyp := strings.TrimSpace(it.Hypothesis); hyp != "" {
+		payload["hypothesis"] = hyp
+	}
+	if sc := strings.TrimSpace(it.StopCondition); sc != "" {
+		payload["stop_condition"] = sc
+	}
+	if len(handleIDs) > 0 {
+		payload["handle_ids"] = handleIDs
+	}
+	if leadID > 0 {
+		payload["lead_id"] = leadID
+	}
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
 		return 0, err
+	}
+	if leadID > 0 {
+		if d := t.pgDB(); d != nil {
+			_ = d.MarkLeadDispatched(leadID, id)
+		}
 	}
 	// upstream lineage: link each (validated) fact/finding parent → this intent, so
 	// "multiple facts combine into one new intent" is expressible.
@@ -1493,6 +1555,11 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"gains":          map[string]any{"type": "array", "description": "capabilities this intent aims to acquire (capability ids or {verb,object} objects)", "items": map[string]any{}},
 			"consumes":       map[string]any{"type": "array", "description": "capabilities this intent depends on (capability ids or {verb,object} objects)", "items": map[string]any{}},
 			"wait_for_lease": map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
+			"vulnclass":      str("optional canonical weakness class targeted (e.g. ai_key_leak, auth_bypass, rce, sqli, ssrf, unauth_access)"),
+			"hypothesis":     str("optional 1-sentence testable hypothesis for this intent"),
+			"stop_condition": str("optional explicit abort/stop condition so the worker exits cleanly on no signal"),
+			"handle_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional capability_handle IDs to mount into the worker mission packet (also unlocks cooled-off surfaces)"},
+			"lead_id":        idp("optional open exploration_lead ID dispatched by this intent"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -1795,7 +1862,7 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). A finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message).", obj(map[string]any{
-		"vulnclass": str("weakness class"), "name": str("weakness name"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
+		"vulnclass": str("canonical weakness class (MUST be one of the 23 built-in keys: ai_key_leak, ai_endpoint_exposure, cloud_iam_leak, credential_exposure, secrets_config_leak, unauth_access, auth_bypass, broken_access_control, idor, rce, sqli, ssrf, xss, csrf, cors, path_traversal, file_upload, xxe, open_redirect, storage_misconfig, info_disclosure, rate_limit_dos, misconfiguration). Never pass negative checks or process notes here."), "name": str("weakness name"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
 		"intent_id": idp("the current task's intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "affected asset ids"},
 		"evidence":         str("evidence/PoC text"),
 		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
@@ -1820,6 +1887,18 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
+		}
+		var canonVC, findingCat string
+		if strings.TrimSpace(a.VulnClass) == "" && strings.TrimSpace(a.Name+a.Summary) != "" &&
+			!db.IsNegativeConclusionFinding(&db.DBFinding{Name: a.Name, Summary: a.Summary, Evidence: a.Evidence}) {
+			canonVC = db.DeriveCanonicalVulnClass("", a.Name, a.Summary)
+			findingCat = db.DeriveFindingCategory(canonVC, a.Name, a.Summary)
+		} else {
+			var taxErr error
+			canonVC, findingCat, taxErr = db.NormalizeToolVulnClass(a.VulnClass, a.Name, a.Summary, a.Evidence)
+			if taxErr != nil {
+				return actool.Errorf(taxErr.Error()), nil
+			}
 		}
 		// Auto-binding off: ignore the evidence params instead of rejecting the call.
 		// stripTrafficParameters already removes them from the advertised schema, but
@@ -1852,7 +1931,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: canonVC, FindingCategory: findingCat, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -2322,6 +2401,9 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	}
 	payload := map[string]any{"text": text}
 	if vc := strings.TrimSpace(it.VulnClass); vc != "" {
+		if err := db.RejectGarbageGoalVulnClass(vc); err != nil {
+			return 0, err
+		}
 		payload["vulnclass"] = vc
 	}
 	origin := t.worker

@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -466,9 +467,16 @@ WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
 
 // CoverageAsset is one in-scope asset (used for the untested backlog sample).
 type CoverageAsset struct {
-	ID    int64  `json:"id"`
-	Type  string `json:"type"`
-	Label string `json:"label"`
+	ID             int64    `json:"id"`
+	Type           string   `json:"type"`
+	Label          string   `json:"label"`
+	TriageCategory string   `json:"triage_category,omitempty"`
+	TriageScore    int      `json:"triage_score,omitempty"`
+	PriorityTier   string   `json:"priority_tier,omitempty"`
+	StatusCode     *int     `json:"status_code,omitempty"`
+	PageTitle      string   `json:"page_title,omitempty"`
+	Technologies   []string `json:"technologies,omitempty"`
+	HasDrift       bool     `json:"has_drift,omitempty"`
 }
 
 // CoverageByType is per-asset-type coverage: total in scope vs tested.
@@ -900,20 +908,86 @@ SELECT count(*) FROM destination t WHERE t.id NOT IN (SELECT asset_id FROM teste
 	limPos := strconv.Itoa(len(args) + 1)
 	offPos := strconv.Itoa(len(args) + 2)
 	rows, err := s.db.Query(`WITH `+covTargetCTE+`
-SELECT t.id, t.type, t.label FROM destination t
+SELECT t.id, t.type, t.label,
+       COALESCE(a.triage_category,''), COALESCE(a.triage_score,0), a.status_code,
+       COALESCE(a.page_title,''), COALESCE(array_to_json(a.technologies)::text,'[]'),
+       COALESCE(a.url,''), COALESCE(a.domain,''), COALESCE(a.root_domain,''), COALESCE(a.ip,''),
+       COALESCE(a.service_name,''), COALESCE(a.service_type,''), COALESCE(a.app_name,''), a.port,
+       EXISTS(SELECT 1 FROM asset_drift_events de WHERE de.asset_id=a.id AND de.acknowledged=false) AS has_drift
+FROM destination t
+JOIN assets a ON a.id = t.id
 WHERE t.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
-ORDER BY t.id LIMIT $`+limPos+` OFFSET $`+offPos, pageArgs...)
+ORDER BY COALESCE(NULLIF(a.triage_score,0), CASE WHEN a.type='endpoint' THEN 72 WHEN a.type='app' THEN 62 WHEN a.type IN ('root_domain','subdomain','ip') THEN 38 ELSE 48 END) DESC,
+         (CASE WHEN a.status_code BETWEEN 200 AND 399 THEN 1 ELSE 0 END) DESC,
+         t.id DESC
+LIMIT $`+limPos+` OFFSET $`+offPos, pageArgs...)
 	if err != nil {
 		return nil, total, err
 	}
 	defer rows.Close()
 	out := []CoverageAsset{}
 	for rows.Next() {
-		var a CoverageAsset
-		if err := rows.Scan(&a.ID, &a.Type, &a.Label); err != nil {
+		a, err := scanCoverageAsset(rows)
+		if err != nil {
 			return nil, total, err
 		}
 		out = append(out, a)
 	}
 	return out, total, rows.Err()
+}
+
+func scanCoverageAsset(row interface{ Scan(...any) error }) (CoverageAsset, error) {
+	var asset CoverageAsset
+	var scNull, portNull sql.NullInt64
+	var techsRaw, rawURL, domain, rootDomain, ip, svcName, svcType, appName string
+	if err := row.Scan(
+		&asset.ID, &asset.Type, &asset.Label,
+		&asset.TriageCategory, &asset.TriageScore, &scNull,
+		&asset.PageTitle, &techsRaw,
+		&rawURL, &domain, &rootDomain, &ip,
+		&svcName, &svcType, &appName, &portNull,
+		&asset.HasDrift,
+	); err != nil {
+		return CoverageAsset{}, err
+	}
+	if scNull.Valid {
+		v := int(scNull.Int64)
+		asset.StatusCode = &v
+	}
+	if techsRaw != "" {
+		_ = json.Unmarshal([]byte(techsRaw), &asset.Technologies)
+	}
+	finalizeCoverageAsset(&asset, rawURL, domain, rootDomain, ip, svcName, svcType, appName, portNull)
+	return asset, nil
+}
+
+func finalizeCoverageAsset(asset *CoverageAsset, rawURL, domain, rootDomain, ip, svcName, svcType, appName string, portNull sql.NullInt64) {
+	if asset.TriageCategory == "" || asset.TriageScore == 0 {
+		var pPtr *int
+		if portNull.Valid {
+			p := int(portNull.Int64)
+			pPtr = &p
+		}
+		cat, score, _ := ClassifyAssetSurface(&Asset{
+			Type:         asset.Type,
+			URL:          rawURL,
+			Domain:       domain,
+			RootDomain:   rootDomain,
+			IP:           ip,
+			PageTitle:    asset.PageTitle,
+			ServiceName:  svcName,
+			ServiceType:  svcType,
+			AppName:      appName,
+			Port:         pPtr,
+			StatusCode:   asset.StatusCode,
+			Technologies: asset.Technologies,
+		})
+		if asset.TriageCategory == "" {
+			asset.TriageCategory = cat
+		}
+		if asset.TriageScore == 0 {
+			asset.TriageScore = score
+		}
+	}
+	asset.PriorityTier = PriorityTierForScore(asset.TriageScore)
 }

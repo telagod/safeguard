@@ -31,9 +31,15 @@ type MainAgent struct {
 	webSearch       WebSearchOpts                          // web_search tool backend selection (off by default)
 	workDir         string                                 // shared work dir (surfaced in prompt as artifact-output target)
 	steerWork       func(intentID int64, msg string) error // engine callback: steer a running work (nil = off)
-	nonStreamingFn  func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn    func() bool                            // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn     func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	nonStreamingFn        func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
+	noaEnabledFn          func() bool                            // resolver: use experimental noa compaction? (nil = off)
+	maxTokensFn           func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	onFindingIntelUpdated func(taskID, findingID int64)
+}
+
+// SetOnFindingIntelUpdated registers a server callback fired after update_finding_intel persists.
+func (m *MainAgent) SetOnFindingIntelUpdated(fn func(taskID, findingID int64)) {
+	m.onFindingIntelUpdated = fn
 }
 
 // SetNoaEnabled wires a resolver deciding whether runs use the experimental noa
@@ -116,6 +122,7 @@ func mainAgentSystem(goal, dataDir, _ string) string {
 func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.AssetStore, ts *db.ExplorationStore, goal, message string, hooks harness.HookRunner, emit func(db.Activity), notify, resume func(), notifyGoal func([]string), notifyHint func(string, []string)) (string, error) {
 	tsx := NewToolSet(ts, "human")
 	tsx.SetFindingRecorder(m.findingRecorder)
+	tsx.SetOnFindingIntelUpdated(m.onFindingIntelUpdated)
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
 	}

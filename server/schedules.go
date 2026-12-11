@@ -37,6 +37,7 @@ func (s *Server) executeScheduledJob(job *db.ScheduledJob) (*db.ScheduledJobRun,
 	}
 	tid, _ := strconv.ParseInt(task.ID, 10, 64)
 	s.launchTask(task, desc+" "+job.GoalTemplate, true)
+	go s.onHighValueAssetsDiscovered(tid, 0, nil)
 
 	diff, _ := s.m.pg.ComputeFindingDiff(prevTaskID, tid)
 	driftCount := 0
@@ -74,6 +75,9 @@ func (s *Server) batchTriageAssetsHandler(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if n > 0 {
+		go s.onHighValueAssetsDiscovered(0, req.CompanyID, nil)
 	}
 	writeJSON(w, 200, map[string]any{"triaged": n})
 }

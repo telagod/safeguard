@@ -5,10 +5,11 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowUpRightIcon, FlaskConicalIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
+import { FindingDeepenDialog } from "@/components/finding-deepen-dialog";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { FunnelActionReportPanel } from "@/components/funnel-action-report-panel";
@@ -26,9 +27,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { findingCategoryMeta, vulnClassLabel } from "@/lib/finding-taxonomy-meta";
 import { findingReturnHref } from "@/lib/navigation";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingReportState, FindingStatus, Severity } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 import {
   FINDING_REPORT_STATES,
@@ -72,6 +75,7 @@ function FindingDetailInner() {
   const contextTaskId = searchParams.get("context_task") ?? "";
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
+  const [deepenOpen, setDeepenOpen] = React.useState(false);
   const [tab, setTab] = useQueryState("tab", "overview", ["overview", "lineage"]);
 
   const load = React.useCallback(() => {
@@ -178,8 +182,27 @@ function FindingDetailInner() {
           <StatusBadge domain="finding" value={finding.status} dot />
           <ReportStateBadge state={finding.report_state} />
           <VerificationBadge finding={finding} />
+          {finding.finding_category && (
+            <Badge
+              variant="outline"
+              className={cn("text-xs", findingCategoryMeta(finding.finding_category).badgeClass)}
+            >
+              {findingCategoryMeta(finding.finding_category).label}
+            </Badge>
+          )}
           {finding.inherited && finding.source_task_id && (
             <Badge variant="outline">{t("Source task #{id} · read-only", { id: finding.source_task_id })}</Badge>
+          )}
+          {!finding.inherited && (
+            <Button
+              size="sm"
+              variant="default"
+              className="ml-auto h-7 gap-1.5 text-xs"
+              onClick={() => setDeepenOpen(true)}
+            >
+              <FlaskConicalIcon className="size-3.5" />
+              {t("Deepen")}
+            </Button>
           )}
         </div>
         <TabsList>
@@ -205,6 +228,63 @@ function FindingDetailInner() {
               </Card>
               <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
               <FunnelActionReportPanel finding={finding} onUpdated={setFinding} />
+              {finding.intel_meta && Object.keys(finding.intel_meta).length > 0 && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-sm">{t("Deep-Dive Intelligence & Verification")}</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-2 text-xs">
+                    {typeof finding.intel_meta.liveness === "string" && finding.intel_meta.liveness && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">{t("Liveness")}</span>
+                        <Badge variant="secondary" className="font-mono text-[11px]">
+                          {finding.intel_meta.liveness}
+                        </Badge>
+                      </div>
+                    )}
+                    {typeof finding.intel_meta.quota_or_permissions === "string" &&
+                      finding.intel_meta.quota_or_permissions && (
+                        <div className="space-y-1">
+                          <span className="text-muted-foreground">{t("Permission & Quota Scope")}</span>
+                          <p className="rounded bg-muted/50 p-2 whitespace-pre-wrap">
+                            {finding.intel_meta.quota_or_permissions}
+                          </p>
+                        </div>
+                      )}
+                    {typeof finding.intel_meta.verify_cmd === "string" && finding.intel_meta.verify_cmd && (
+                      <div className="space-y-1">
+                        <span className="text-muted-foreground">{t("Reproduction Command")}</span>
+                        <div className="flex items-center justify-between gap-2 rounded border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px]">
+                          <span className="min-w-0 break-all">{finding.intel_meta.verify_cmd}</span>
+                          <CopyButton text={finding.intel_meta.verify_cmd} successMessage={t("Command copied")} />
+                        </div>
+                      </div>
+                    )}
+                    {Array.isArray(finding.intel_meta.related_resources) &&
+                      finding.intel_meta.related_resources.length > 0 && (
+                        <div className="space-y-1">
+                          <span className="text-muted-foreground">{t("Related Resources / Lateral Targets")}</span>
+                          <div className="flex flex-wrap gap-1">
+                            {finding.intel_meta.related_resources.map((res) => (
+                              <code key={String(res)} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
+                                {String(res)}
+                              </code>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    {typeof finding.intel_meta.supplementary_evidence === "string" &&
+                      finding.intel_meta.supplementary_evidence && (
+                        <div className="space-y-1">
+                          <span className="text-muted-foreground">{t("Supplementary Proof")}</span>
+                          <pre className="max-h-40 overflow-auto rounded bg-muted/50 p-2 font-mono text-[11px] whitespace-pre-wrap">
+                            {finding.intel_meta.supplementary_evidence}
+                          </pre>
+                        </div>
+                      )}
+                  </CardContent>
+                </Card>
+              )}
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">{t("Evidence / PoC")}</CardTitle>
@@ -370,10 +450,25 @@ function FindingDetailInner() {
                   </FieldRow>
                 )}
 
-                {/* Weakness type */}
+                {/* Category & Weakness type */}
+                {finding.finding_category && (
+                  <FieldRow label={t("Category")}>
+                    <Badge
+                      variant="outline"
+                      className={cn("text-xs", findingCategoryMeta(finding.finding_category).badgeClass)}
+                    >
+                      {findingCategoryMeta(finding.finding_category).label}
+                    </Badge>
+                  </FieldRow>
+                )}
                 <FieldRow label={t("Weakness type")}>
                   {finding.vulnclass ? (
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{finding.vulnclass}</code>
+                    <div className="flex flex-col items-end gap-0.5">
+                      <span className="text-xs font-medium">{vulnClassLabel(finding.vulnclass)}</span>
+                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                        {finding.vulnclass}
+                      </code>
+                    </div>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
@@ -428,6 +523,21 @@ function FindingDetailInner() {
           <FindingLineageView findingId={finding.id} />
         </TabsContent>
       </div>
+
+      <FindingDeepenDialog
+        open={deepenOpen}
+        finding={{
+          finding_id: finding.finding_id ?? finding.id,
+          task_id: finding.task_id,
+          name: finding.name,
+          vulnclass: finding.vulnclass,
+          finding_category: finding.finding_category,
+          severity: finding.severity,
+          summary: finding.summary,
+        }}
+        onOpenChange={setDeepenOpen}
+        onSuccess={() => void load()}
+      />
     </Tabs>
   );
 }

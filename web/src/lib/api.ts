@@ -35,9 +35,11 @@ import type {
   CoverageAssetRefs,
   CoverageGraphData,
   DailyTokenBucket,
+  DeepenFindingInput,
   DeleteTaskOptions,
   DeleteTaskResult,
   Edge,
+  EngagementMode,
   EvidenceBodyPreview,
   ExplorationNodePage,
   ExplorationNodeQuery,
@@ -105,6 +107,7 @@ import type {
   TaskArchivePage,
   TaskAssetMutation,
   TaskAssetScopeMutation,
+  TaskBlackboardResponse,
   TaskCategory,
   TaskConstraint,
   TaskCredential,
@@ -152,7 +155,7 @@ function changesTargetGatePosture(method: string | undefined, path: string): boo
     return (
       /^\/tasks\/[^/]+\/(?:control|goals)$/.test(path) ||
       /^\/tasks\/[^/]+\/intents\/(?:[^/]+\/rerun|rerun-blocked)$/.test(path) ||
-      /^\/exploration\/findings\/[^/]+\/deepen$/.test(path)
+      /^\/(?:exploration\/)?findings\/[^/]+\/deepen$/.test(path)
     );
   }
   return false;
@@ -264,6 +267,7 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   if (q.status && q.status !== "all") p.set("status", q.status);
   if (q.reportState && q.reportState !== "all") p.set("report_state", q.reportState);
   if (q.verificationStatus && q.verificationStatus !== "all") p.set("verification_status", q.verificationStatus);
+  if (q.findingCategory && q.findingCategory !== "all") p.set("finding_category", q.findingCategory);
   if (q.vulnclass && q.vulnclass !== "all") p.set("vulnclass", q.vulnclass);
   if (q.task && q.task !== "all") p.set("task_id", q.task);
   if (q.query?.trim()) p.set("q", q.query.trim());
@@ -387,6 +391,8 @@ export const api = {
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
+    engagementMode?: EngagementMode;
+    seedFindingIds?: number[];
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -405,8 +411,13 @@ export const api = {
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
+      ...(input.engagementMode ? { engagement_mode: input.engagementMode } : {}),
+      ...(input.seedFindingIds && input.seedFindingIds.length > 0 ? { seed_finding_ids: input.seedFindingIds } : {}),
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
+  ensureTaskCategoryPresets: () =>
+    post<{ items: TaskCategory[] }>("/task-categories/ensure-presets", {}).then((r) => arr(r.items)),
+  taskBlackboard: (taskId: string) => get<TaskBlackboardResponse>(`/tasks/${encodeURIComponent(taskId)}/blackboard`),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
@@ -893,8 +904,11 @@ export const api = {
     post<{ retest: FindingRetest; created: boolean }>(`/exploration/findings/${encodeURIComponent(id)}/retests`, {
       notes,
     }),
-  deepenFinding: (id: string, description: string) =>
-    post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
+  deepenFinding: (id: string, input: string | DeepenFindingInput) =>
+    post<FindingDeepenResponse>(
+      `/exploration/findings/${encodeURIComponent(id)}/deepen`,
+      typeof input === "string" ? { description: input } : input,
+    ),
   intents: (task?: string) => get<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),
   tokenStats: (task?: string) =>
     get<{ workers: TokenUsage[]; sessions: SessionTokenUsage[]; total: TokenTotal }>(

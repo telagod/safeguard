@@ -6,7 +6,14 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { setSlice } from "@/lib/reducers/slice";
-import type { AssetCollection, AssetInterceptRuleInput, Company, LLMProfile, TaskCredentialInput } from "@/lib/types";
+import type {
+  AssetCollection,
+  AssetInterceptRuleInput,
+  Company,
+  EngagementMode,
+  LLMProfile,
+  TaskCredentialInput,
+} from "@/lib/types";
 
 // UPLOAD_MARKER labels the auto-appended block of uploaded-file paths inside the task
 // description, so re-uploads append under the same block instead of adding a new header.
@@ -28,6 +35,7 @@ export function appendUploads(desc: string, lines: string[]): string {
 export type CreateTaskForm = {
   name: string;
   categoryID: number | undefined;
+  engagementMode: EngagementMode;
   description: string;
   goal: string;
   selectedTemplateID: number | null;
@@ -95,6 +103,7 @@ export type CreateTaskSheetAction =
 export const initialCreateTaskForm: CreateTaskForm = {
   name: "",
   categoryID: undefined,
+  engagementMode: "hunt",
   description: "",
   goal: "",
   selectedTemplateID: null,

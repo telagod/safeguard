@@ -36,6 +36,7 @@ func findingFilterFromQuery(q url.Values) db.FindingFilter {
 		FunnelVerdict:      normFilter(q.Get("funnel_verdict")),
 		ValueTier:          strings.ToUpper(normFilter(q.Get("value_tier"))),
 		VulnClass:          normFilter(q.Get("vulnclass")),
+		FindingCategory:    normFilter(q.Get("finding_category")),
 		// task_id (independent of the task param, which switches to the per-task-node branch): filters the global table by task.
 		TaskID:     normFilter(q.Get("task_id")),
 		Query:      q.Get("q"),
@@ -104,6 +105,8 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 	var req struct {
 		Description string `json:"description"`
+		Playbook    string `json:"playbook"`
+		LaunchMode  string `json:"launch_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -114,12 +117,28 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	rawPlaybook := strings.TrimSpace(req.Playbook)
+	playbook := normalizeDeepenPlaybook(rawPlaybook)
+	if rawPlaybook != "" && playbook == "" {
+		writeErr(w, 400, "invalid playbook: must be boundary, escalate, lateral, or crystallize")
+		return
+	}
+	launchMode := strings.ToLower(strings.TrimSpace(req.LaunchMode))
+	if launchMode == "" {
+		launchMode = "intent"
+	}
+	switch launchMode {
+	case "intent", "auto", "standalone_task":
+	default:
+		writeErr(w, 400, "invalid launch_mode: must be intent, auto, or standalone_task")
+		return
+	}
 	description := strings.TrimSpace(req.Description)
-	switch {
-	case description == "":
+	if description == "" && playbook == "" {
 		writeErr(w, 400, "description is required")
 		return
-	case utf8.RuneCountInString(description) > maxFindingFollowUpRunes:
+	}
+	if utf8.RuneCountInString(description) > maxFindingFollowUpRunes {
 		writeErr(w, 400, fmt.Sprintf("description must be at most %d characters", maxFindingFollowUpRunes))
 		return
 	}
@@ -133,20 +152,82 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
+	if description == "" {
+		description = DeepenPlaybookDescription(playbook, finding)
+	}
+
+	capsule, _, capErr := s.BuildFindingContextCapsule(r.Context(), id, playbook, description)
+	if capErr != nil {
+		writeErr(w, 500, capErr.Error())
+		return
+	}
+
+	launchStandalone := func() {
+		newTask, intentID, state, queued, lerr := s.launchStandaloneDeepenTask(r.Context(), finding, playbook, description, capsule)
+		if lerr != nil {
+			writeErr(w, 500, lerr.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"task_id":    newTask.ID,
+			"intent_id":  i64s(intentID),
+			"state":      state,
+			"queued":     queued,
+			"standalone": true,
+			"playbook":   playbook,
+		})
+	}
+
+	if launchMode == "standalone_task" {
+		launchStandalone()
+		return
+	}
+
 	if finding.TaskID == nil || finding.NodeID == nil {
+		if launchMode == "auto" {
+			launchStandalone()
+			return
+		}
 		writeErr(w, 409, "finding origin task or node is no longer available")
 		return
 	}
 	t, ok := s.m.Task(i64s(*finding.TaskID))
 	if !ok || t == nil {
+		if launchMode == "auto" {
+			launchStandalone()
+			return
+		}
 		writeErr(w, 409, "finding origin task is no longer available")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
+		if launchMode == "auto" {
+			launchStandalone()
+			return
+		}
 		writeErr(w, 409, "task is being deleted")
 		return
 	}
-	defer s.engine.decInflight(t.ID)
+
+	var handleIDs []int64
+	if handles, herr := s.m.pg.ListCapabilityHandlesByFinding(id); herr == nil {
+		for _, h := range handles {
+			handleIDs = append(handleIDs, h.ID)
+		}
+	}
+	extraPayload := map[string]any{
+		"vulnclass":       db.CanonicalVulnClassOrLower(finding.VulnClass),
+		"finding_capsule": capsule,
+	}
+	if playbook != "" {
+		extraPayload["playbook"] = playbook
+		if spec, ok := deepenPlaybooks[playbook]; ok {
+			extraPayload["stop_condition"] = spec.StopCondition
+		}
+	}
+	if len(handleIDs) > 0 {
+		extraPayload["handle_ids"] = handleIDs
+	}
 
 	audit := db.Activity{
 		Worker:  "system",
@@ -154,11 +235,17 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 		Summary: "manually submitted weakness deep-probing intent",
 		Detail:  description,
 	}
-	intentID, audit, err := t.Store.AddFindingFollowUpIntent(id, *finding.NodeID, description, audit)
+	intentID, audit, err := t.Store.AddFindingFollowUpIntentWithPayload(id, *finding.NodeID, description, extraPayload, audit)
 	if errors.Is(err, db.ErrFindingOriginUnavailable) {
+		s.engine.decInflight(t.ID)
+		if launchMode == "auto" {
+			launchStandalone()
+			return
+		}
 		writeErr(w, 409, "finding origin task or node is no longer available")
 		return
 	}
+	defer s.engine.decInflight(t.ID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -184,9 +271,11 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 		state = current.State
 	}
 	writeJSON(w, 200, map[string]any{
-		"task_id":   t.ID,
-		"intent_id": i64s(intentID),
-		"state":     state,
-		"queued":    queued,
+		"task_id":    t.ID,
+		"intent_id":  i64s(intentID),
+		"state":      state,
+		"queued":     queued,
+		"standalone": false,
+		"playbook":   playbook,
 	})
 }

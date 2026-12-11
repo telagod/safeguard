@@ -20,9 +20,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { FindingDeepenDialog } from "@/components/finding-deepen-dialog";
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -33,17 +35,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { FINDING_CATEGORIES, vulnClassLabel } from "@/lib/finding-taxonomy-meta";
 import { formatShortDateTime } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
@@ -109,7 +110,8 @@ export default function FindingsPage() {
   }, [urlView]);
   const view = urlView as FindingView;
   const { filters, flat, asset, grouped, exportDialog, deepen, retest, expandedRow, reports, requests } = state;
-  const { severity, status, reportState, verificationStatus, vulnclass, task, sort, search, query } = filters;
+  const { severity, status, reportState, verificationStatus, findingCategory, vulnclass, task, sort, search, query } =
+    filters;
   const { page: flatPage, size: flatPageSize } = state.pagination;
   const { tree: assetTree, scope: assetScope } = asset;
   const { groups, groupTotal, expanded: expandedGroups, findings: groupFindings } = grouped;
@@ -122,7 +124,6 @@ export default function FindingsPage() {
   const saving = requests.save.pending;
   const exporting = requests.export.pending;
   const deepenFinding = deepen.finding;
-  const deepening = requests.deepen.pending;
   const retestFinding = retest.finding;
   const activeRetests = retest.active;
   const activeRetestFingerprint = Object.values(activeRetests)
@@ -134,6 +135,7 @@ export default function FindingsPage() {
     status,
     reportState,
     verificationStatus,
+    findingCategory,
     vulnclass,
     task,
     sort,
@@ -185,6 +187,7 @@ export default function FindingsPage() {
           status?: unknown;
           reportState?: unknown;
           verificationStatus?: unknown;
+          findingCategory?: unknown;
           vulnclass?: unknown;
           task?: unknown;
           sort?: unknown;
@@ -204,6 +207,13 @@ export default function FindingsPage() {
           VERIFICATION_STATUSES.includes(parsed.verificationStatus as VerificationStatus)
         ) {
           restored.verificationStatus = parsed.verificationStatus as "all" | VerificationStatus;
+        }
+        if (
+          parsed.findingCategory === "all" ||
+          (typeof parsed.findingCategory === "string" &&
+            FINDING_CATEGORIES.some((cat) => cat.key === parsed.findingCategory))
+        ) {
+          restored.findingCategory = parsed.findingCategory as string;
         }
         if (typeof parsed.vulnclass === "string" && parsed.vulnclass) restored.vulnclass = parsed.vulnclass;
         if (typeof parsed.task === "string" && parsed.task) restored.task = parsed.task;
@@ -226,9 +236,30 @@ export default function FindingsPage() {
     if (!preferencesHydrated) return;
     setLocalStorageValue(
       FINDING_LIST_PREFERENCE_KEY,
-      JSON.stringify({ view, severity, status, reportState, verificationStatus, vulnclass, task, sort }),
+      JSON.stringify({
+        view,
+        severity,
+        status,
+        reportState,
+        verificationStatus,
+        findingCategory,
+        vulnclass,
+        task,
+        sort,
+      }),
     );
-  }, [preferencesHydrated, reportState, severity, sort, status, task, verificationStatus, view, vulnclass]);
+  }, [
+    preferencesHydrated,
+    reportState,
+    severity,
+    sort,
+    status,
+    task,
+    verificationStatus,
+    findingCategory,
+    view,
+    vulnclass,
+  ]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the reducer reads the latest search; re-arm on every keystroke.
   React.useEffect(() => {
@@ -262,6 +293,7 @@ export default function FindingsPage() {
           status,
           reportState,
           verificationStatus,
+          findingCategory,
           vulnclass,
           task,
           query,
@@ -311,6 +343,7 @@ export default function FindingsPage() {
         status,
         reportState,
         verificationStatus,
+        findingCategory,
         vulnclass,
         task,
         query,
@@ -330,6 +363,7 @@ export default function FindingsPage() {
     activeAssetScope,
     company,
     filterFingerprint,
+    findingCategory,
     flatPage,
     flatPageSize,
     severity,
@@ -355,6 +389,7 @@ export default function FindingsPage() {
         status,
         reportState,
         verificationStatus,
+        findingCategory,
         vulnclass,
         task,
         query,
@@ -374,7 +409,19 @@ export default function FindingsPage() {
       dispatch({ type: "assetTreeLoadFailed" });
       toast.error(t("Failed to load the asset tree: {error}", { error: (e as Error).message }));
     }
-  }, [company, filterFingerprint, reportState, severity, status, verificationStatus, vulnclass, task, query, sort]);
+  }, [
+    company,
+    filterFingerprint,
+    findingCategory,
+    reportState,
+    severity,
+    status,
+    verificationStatus,
+    vulnclass,
+    task,
+    query,
+    sort,
+  ]);
 
   const refreshGroups = React.useCallback(async () => {
     const requestFilter = filterFingerprint;
@@ -388,6 +435,7 @@ export default function FindingsPage() {
         status,
         reportState,
         verificationStatus,
+        findingCategory,
         vulnclass,
         task,
         query,
@@ -407,6 +455,7 @@ export default function FindingsPage() {
   }, [
     company,
     filterFingerprint,
+    findingCategory,
     page,
     pageSize,
     reportState,
@@ -434,6 +483,7 @@ export default function FindingsPage() {
           status,
           reportState,
           verificationStatus,
+          findingCategory,
           vulnclass,
           task: key,
           query,
@@ -454,7 +504,18 @@ export default function FindingsPage() {
         dispatch({ type: "groupLoadFailed", key, page: groupPage, pageSize: groupPageSize });
       }
     },
-    [company, filterFingerprint, reportState, severity, status, verificationStatus, vulnclass, query, sort],
+    [
+      company,
+      filterFingerprint,
+      findingCategory,
+      reportState,
+      severity,
+      status,
+      verificationStatus,
+      vulnclass,
+      query,
+      sort,
+    ],
   );
 
   React.useEffect(() => {
@@ -739,7 +800,13 @@ export default function FindingsPage() {
         setFindings((cur) =>
           cur.map((x) =>
             isSameFinding(x, f)
-              ? { ...x, name: updated.name, vulnclass: updated.vulnclass, severity: updated.severity }
+              ? {
+                  ...x,
+                  name: updated.name,
+                  vulnclass: updated.vulnclass,
+                  finding_category: updated.finding_category,
+                  severity: updated.severity,
+                }
               : x,
           ),
         );
@@ -795,25 +862,6 @@ export default function FindingsPage() {
   const setAssetScope = React.useCallback((scope: string | null) => {
     dispatch({ type: "assetScopeSelected", scope });
   }, []);
-
-  async function submitDeepen() {
-    if (!deepenFinding?.finding_id || !deepen.description.trim() || deepening) return;
-    dispatch({ type: "request/started", key: "deepen" });
-    try {
-      const result = await api.deepenFinding(deepenFinding.finding_id, deepen.description.trim());
-      toast.success(
-        result.queued
-          ? t("Deepen intent #{id} has entered the task queue", { id: result.intent_id })
-          : t("Created high-priority worker intent #{id}", { id: result.intent_id }),
-      );
-      refreshAfterMutation(deepenFinding);
-      dispatch({ type: "deepenClosed" });
-    } catch (error) {
-      toast.error(t("Submit failed: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "deepen" });
-    }
-  }
 
   const statCards = [
     { label: t("Total findings"), value: stats.total, icon: BugIcon },
@@ -887,6 +935,46 @@ export default function FindingsPage() {
           <h1 className="text-xl font-semibold tracking-tight">{t("Findings")}</h1>
           <p className="text-muted-foreground text-sm">{t("Cross-task weakness overview")}</p>
         </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant={findingCategory === "all" ? "default" : "outline"}
+            className="h-7 gap-1.5 rounded-full px-3 text-xs"
+            onClick={() => dispatch({ type: "filterChanged", patch: { findingCategory: "all" } })}
+          >
+            <span>{t("All categories")}</span>
+            <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
+              {stats.total}
+            </Badge>
+          </Button>
+          {FINDING_CATEGORIES.map((cat) => {
+            const active = findingCategory === cat.key;
+            const count = stats.by_category?.[cat.key] ?? 0;
+            return (
+              <Button
+                key={cat.key}
+                type="button"
+                size="sm"
+                variant={active ? "default" : "outline"}
+                className="h-7 gap-1.5 rounded-full px-3 text-xs"
+                title={cat.description}
+                onClick={() =>
+                  dispatch({
+                    type: "filterChanged",
+                    patch: { findingCategory: active ? "all" : cat.key },
+                  })
+                }
+              >
+                <span>{cat.label}</span>
+                <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
+                  {count}
+                </Badge>
+              </Button>
+            );
+          })}
+        </div>
+
         <div className="flex flex-wrap items-center gap-2">
           <Button asChild size="sm" variant="outline">
             <Link href="/function/briefings">
@@ -924,6 +1012,46 @@ export default function FindingsPage() {
                   </CardTitle>
                 </CardHeader>
               </Card>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant={findingCategory === "all" ? "default" : "outline"}
+            className="h-7 gap-1.5 rounded-full px-3 text-xs"
+            onClick={() => dispatch({ type: "filterChanged", patch: { findingCategory: "all" } })}
+          >
+            <span>{t("All categories")}</span>
+            <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
+              {stats.total}
+            </Badge>
+          </Button>
+          {FINDING_CATEGORIES.map((cat) => {
+            const active = findingCategory === cat.key;
+            const count = stats.by_category?.[cat.key] ?? 0;
+            return (
+              <Button
+                key={cat.key}
+                type="button"
+                size="sm"
+                variant={active ? "default" : "outline"}
+                className="h-7 gap-1.5 rounded-full px-3 text-xs"
+                title={cat.description}
+                onClick={() =>
+                  dispatch({
+                    type: "filterChanged",
+                    patch: { findingCategory: active ? "all" : cat.key },
+                  })
+                }
+              >
+                <span>{cat.label}</span>
+                <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
+                  {count}
+                </Badge>
+              </Button>
             );
           })}
         </div>
@@ -1030,7 +1158,7 @@ export default function FindingsPage() {
               <SelectItem value="all">{t("All types")}</SelectItem>
               {stats.vulnclasses.map((vc) => (
                 <SelectItem key={vc} value={vc}>
-                  {vc}
+                  {vulnClassLabel(vc)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -1230,6 +1358,46 @@ export default function FindingsPage() {
                           </CardDescription>
                         </div>
                       </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={findingCategory === "all" ? "default" : "outline"}
+                          className="h-7 gap-1.5 rounded-full px-3 text-xs"
+                          onClick={() => dispatch({ type: "filterChanged", patch: { findingCategory: "all" } })}
+                        >
+                          <span>{t("All categories")}</span>
+                          <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
+                            {stats.total}
+                          </Badge>
+                        </Button>
+                        {FINDING_CATEGORIES.map((cat) => {
+                          const active = findingCategory === cat.key;
+                          const count = stats.by_category?.[cat.key] ?? 0;
+                          return (
+                            <Button
+                              key={cat.key}
+                              type="button"
+                              size="sm"
+                              variant={active ? "default" : "outline"}
+                              className="h-7 gap-1.5 rounded-full px-3 text-xs"
+                              title={cat.description}
+                              onClick={() =>
+                                dispatch({
+                                  type: "filterChanged",
+                                  patch: { findingCategory: active ? "all" : cat.key },
+                                })
+                              }
+                            >
+                              <span>{cat.label}</span>
+                              <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
+                                {count}
+                              </Badge>
+                            </Button>
+                          );
+                        })}
+                      </div>
+
                       <div className="flex flex-wrap items-center gap-2">
                         {group.task_status && <StatusBadge domain="task" value={group.task_status} dot />}
                         {SEVERITIES.map((level) => {
@@ -1329,60 +1497,28 @@ export default function FindingsPage() {
         />
       ) : null}
 
-      <Dialog
-        open={deepenFinding !== null}
+      <FindingDeepenDialog
+        open={deepenFinding !== null && Boolean(deepenFinding.finding_id)}
+        finding={
+          deepenFinding?.finding_id
+            ? {
+                finding_id: deepenFinding.finding_id,
+                task_id: deepenFinding.task_id,
+                name: deepenFinding.name,
+                vulnclass: deepenFinding.vulnclass,
+                finding_category: deepenFinding.finding_category,
+                severity: deepenFinding.severity,
+                summary: deepenFinding.summary,
+              }
+            : null
+        }
         onOpenChange={(open) => {
-          if (open || deepening) return;
-          dispatch({ type: "deepenClosed" });
+          if (!open) dispatch({ type: "deepenClosed" });
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("Deepen probing")}</DialogTitle>
-            <DialogDescription className="break-words">
-              {t(
-                "A priority-10 worker intent will be created in the original task #{id} to run secondary verification based on this weakness:",
-                { id: deepenFinding?.task_id ?? "" },
-              )}{" "}
-              {deepenFinding?.name || deepenFinding?.vulnclass || deepenFinding?.summary}
-            </DialogDescription>
-          </DialogHeader>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="finding-deepen-description">{t("Probing description")}</FieldLabel>
-              <Textarea
-                id="finding-deepen-description"
-                value={deepen.description}
-                onChange={(event) => dispatch({ type: "deepenDescriptionChanged", description: event.target.value })}
-                maxLength={4000}
-                placeholder={t(
-                  "Describe the probing path to verify, boundary conditions, endpoints, or expected evidence",
-                )}
-                disabled={deepening}
-              />
-              <FieldDescription className="flex justify-between gap-3">
-                <span>{t("The new intent inherits this weakness's asset anchors.")}</span>
-                <span className="shrink-0 tabular-nums">{deepen.description.length} / 4000</span>
-              </FieldDescription>
-            </Field>
-          </FieldGroup>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                dispatch({ type: "deepenClosed" });
-              }}
-              disabled={deepening}
-            >
-              {t("Cancel")}
-            </Button>
-            <Button onClick={submitDeepen} disabled={deepening || !deepen.description.trim()}>
-              {deepening && <Spinner data-icon="inline-start" />}
-              {t("Create deepen intent")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onSuccess={() => {
+          if (deepenFinding) refreshAfterMutation(deepenFinding);
+        }}
+      />
 
       <Dialog
         open={exportDialog.open}

@@ -185,7 +185,115 @@ func (s *Server) persistVerificationOutcome(findingID, taskID int64, out verifie
 			snapID = id
 		}
 	}
-	return s.m.pg.RecordVerificationOutcome(findingID, taskID, out, snapID)
+	run, err := s.m.pg.RecordVerificationOutcome(findingID, taskID, out, snapID)
+	if err == nil && run != nil {
+		s.onFunnelOutcomePersisted(findingID, taskID, out)
+	}
+	return run, err
+}
+
+func (s *Server) onFunnelOutcomePersisted(findingID, taskID int64, out verifier.Outcome) {
+	if s == nil || s.m == nil || s.m.pg == nil || findingID <= 0 {
+		return
+	}
+	f, err := s.m.pg.GetFinding(findingID)
+	if err != nil || f == nil {
+		return
+	}
+	effTaskID := taskID
+	if effTaskID <= 0 && f.TaskID != nil {
+		effTaskID = *f.TaskID
+	}
+	targetURL := s.resolveFindingTargetURL(f)
+	var firstAssetID int64
+	if len(f.AssetIDs) > 0 {
+		firstAssetID = f.AssetIDs[0]
+	}
+
+	switch {
+	case out.Verdict == verifier.VerdictConfirmed:
+		dec := verifier.EvaluateGate1(f.ID, effTaskID, firstAssetID, f.VulnClass, f.Name, f.Summary, f.Evidence, targetURL)
+		var handleIDPtr *int64
+		if strings.TrimSpace(dec.Context.Secret) != "" || (out.VerifierKey != "" && (strings.TrimSpace(targetURL) != "" || strings.TrimSpace(dec.Context.BaseURL) != "")) {
+			var tidPtr *int64
+			if effTaskID > 0 {
+				tid := effTaskID
+				tidPtr = &tid
+			}
+			liveness := "verified_live"
+			if out.Liveness == verifier.LivenessLimited {
+				liveness = "quota_limited"
+			}
+			kind := "api_key"
+			if dec.Context.SecretKind != "" {
+				kind = mapGate1SecretKind(dec.Context.SecretKind)
+			} else if f.VulnClass == db.VulnSSRF {
+				kind = "ssrf_primitive"
+			} else if f.VulnClass == db.VulnAuthBypass || f.VulnClass == db.VulnUnauthAccess {
+				kind = "session"
+			}
+			caps := map[string]any{
+				"verifier_key": out.VerifierKey,
+				"value_tier":   out.ValueTier,
+			}
+			if out.Summary != "" {
+				caps["summary"] = out.Summary
+			}
+			if len(out.Metadata) > 0 {
+				caps["metadata"] = out.Metadata
+			}
+			if h, herr := s.m.pg.UpsertCapabilityHandle(db.CapabilityHandleInput{
+				TaskID:          tidPtr,
+				SourceFindingID: &f.ID,
+				Kind:            kind,
+				Label:           firstNonEmptyStr(f.Name, f.VulnClass, out.VerifierKey),
+				TargetScope:     firstNonEmptyStr(targetURL, dec.Context.BaseURL, dec.Context.TargetHost),
+				SecretPlain:     dec.Context.Secret,
+				Capabilities:    caps,
+				Liveness:        liveness,
+			}); herr == nil && h != nil {
+				hid := h.ID
+				handleIDPtr = &hid
+			}
+		}
+		if effTaskID > 0 {
+			if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
+				mode := db.NormalizeEngagementMode(t.EngagementMode)
+				if mode == db.ModeHunt || mode == db.ModeDeepen {
+					var assetPtr *int64
+					if firstAssetID > 0 {
+						aid := firstAssetID
+						assetPtr = &aid
+					}
+					_, _ = s.m.pg.InsertExplorationLead(db.ExplorationLeadInput{
+						TaskID:         effTaskID,
+						AssetID:        assetPtr,
+						TargetURL:      firstNonEmptyStr(targetURL, dec.Context.BaseURL, f.Name),
+						VulnClass:      db.CanonicalVulnClassOrLower(f.VulnClass),
+						Hypothesis:     fmt.Sprintf("Funnel confirmed finding #%d (%s): enumerate permission boundaries, lateral sibling surfaces, and deterministic PoC via update_finding_intel", f.ID, out.VerifierKey),
+						EVScore:        92,
+						UnlockHandleID: handleIDPtr,
+					})
+				}
+				t.NotifyFinding(0, fmt.Sprintf("[Funnel Confirmed %s] finding #%d (%s): %s", out.ValueTier, f.ID, out.VerifierKey, out.Summary))
+			}
+			if strings.EqualFold(out.ValueTier, "P0") || strings.EqualFold(out.ValueTier, "P1") {
+				s.scheduleAutoBriefingSync(effTaskID)
+			}
+		}
+
+	case out.Verdict == verifier.VerdictRejected || out.Liveness == verifier.LivenessRevoked:
+		if effTaskID > 0 {
+			surface := firstNonEmptyStr(targetURL, f.Name, f.VulnClass)
+			if surface != "" {
+				_, _ = s.m.pg.RecordDeadEndStrike(effTaskID, surface, f.VulnClass, "funnel_rejected", out.Summary, "")
+				_ = s.m.pg.DismissLeadsForSurface(effTaskID, surface, f.VulnClass)
+			}
+			if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
+				t.Notify()
+			}
+		}
+	}
 }
 
 func (s *Server) enqueueFindingVerification(findingID int64) {

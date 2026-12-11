@@ -564,9 +564,9 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 func (t *ToolSet) listUntestedAssets() actool.CoreTool {
 	return readTool(
 		"list_untested_assets",
-		"Query the assets inside the scope of [this task and directly related tasks] that haven't been covered by fact anchors yet (related scopes are read-only; it informs your own judgment about supplementary testing — it doesn't decide for you).\n"+
+		"Query the assets inside the scope of [this task and directly related tasks] that haven't been covered by fact anchors yet, ranked by attack-surface triage_score DESC (P0/P1 first).\n"+
 			"Optional filter by asset type: root_domain/subdomain/service/app/endpoint/ip.\n"+
-			"Pagination: page starts at 1, page_size defaults to 10. Returns {assets:[{id,type,label}], total, page, page_size}. Only available in a task context.",
+			"Pagination: page starts at 1, page_size defaults to 10. Returns {assets:[{id,type,label,triage_category,triage_score,priority_tier,status_code,page_title,technologies,has_drift}], total, page, page_size}. Only available in a task context.",
 		obj(map[string]any{
 			"type":      str("asset type filter (optional): root_domain/subdomain/service/app/endpoint/ip"),
 			"page":      intp("page number, starting at 1 (default 1)"),
@@ -720,6 +720,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// avoid reporting the same finding twice.
 		t.listFindings(),
 		t.addFinding(), t.recordFact(),
+		t.emitLead(), t.submitIntentHandoff(), t.updateFindingIntel(),
 		// coverage ledger (coverage-only: dropped when coverage_enabled=false).
 		t.recordCoverage(),
 		// asset management (handlers guard nil store internally).
@@ -782,6 +783,7 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// asset management (handlers guard nil store internally)
 		t.insertAssets(), t.addCompanyScope(), t.listAssets(),
 		t.addFinding(), t.recordFact(),
+		t.emitLead(), t.updateFindingIntel(),
 		t.addTaskScope(),
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.

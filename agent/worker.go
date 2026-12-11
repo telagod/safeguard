@@ -101,7 +101,13 @@ type Worker struct {
 	// lessonsBlock is the raw RSI evidence block. Empty = off. Execute() frames
 	// it with a per-run data envelope (field=lessons) and appends it after the
 	// rendered system prompt. The server renders the text from outcome records.
-	lessonsBlock string
+	lessonsBlock          string
+	onFindingIntelUpdated func(taskID, findingID int64)
+}
+
+// SetOnFindingIntelUpdated registers a server callback fired after update_finding_intel persists.
+func (w *Worker) SetOnFindingIntelUpdated(fn func(taskID, findingID int64)) {
+	w.onFindingIntelUpdated = fn
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -181,7 +187,7 @@ func (w *Worker) RunTimeout() time.Duration {
 // settleWrapUpPrompt is injected by the SDK settlement phase when a worker hits its
 // turn/time budget: stop probing, write back what was found, then end with a
 // plain-text one-liner (which becomes this run's displayed result).
-const settleWrapUpPrompt = "You are about to be terminated because your budget is exhausted. Do not run any more commands/probes. Please, in order: (1) write back everything you have identified above but not yet written back, item by item — new assets with insert_assets, exploration conclusions/facts with record_fact, confirmed findings with report_finding; (2) **finally, in a single standalone sentence of plain text** summarize what you did and which key conclusions you reached (this sentence is shown as this run's result — be sure to output it)."
+const settleWrapUpPrompt = "You are about to be terminated because your budget is exhausted. Do not run any more commands/probes. Please, in order: (1) write back everything you have identified above but not yet written back, item by item — new assets with insert_assets, exploration conclusions/facts with record_fact, confirmed findings with report_finding, deep-dive findings with update_finding_intel, and a compact handoff card with submit_intent_handoff; (2) **finally, in a single standalone sentence of plain text** summarize what you did and which key conclusions you reached (this sentence is shown as this run's result — be sure to output it)."
 
 func NewWorker(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int, extra ...actool.CoreTool) *Worker {
 	return &Worker{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, extraTools: extra}
@@ -580,8 +586,7 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 		return "" // fall back silently: the worker just won't have the global context
 	}
 	return env.intro() + "\n\n[Global exploration overview (read-only, helps you place your assigned intent in the bigger picture)]:\n" +
-		"Below is the task's current exploration overview. Two purposes: first, know what others have already found — don't repeat; second, let you relate this intent to the global picture while exploring it.\n" +
-		"**Digressing is good**: while exploring this intent, think deep and associate freely. The only boundary is — don't actually go execute other intents (that's other workers' business, scheduled by the planner). But whenever you associate a valuable clue (cross-asset linkage, the suspected entry of another probe chain, a global-level suspicious point), **be sure to write it into a fact for the planner** — this is an important output of yours, not optional. Better to report one more for the planner to judge than to swallow it yourself." +
+		"Below is the task's current exploration overview. Two purposes: first, know what others have already found — don't repeat; second, stay strictly within your assigned intent — if you encounter an out-of-scope clue, emit a lead via emit_lead rather than digressing." +
 		sections
 }
 
@@ -636,6 +641,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetOwnerNode(intent.ID) // assets this worker discovers anchor to its intent → visible to the task
 	tsx.SetEnrich(enr)          // async DNS/HTTP auto-completion for assets this worker writes
 	tsx.SetNotifyFinding(notifyFinding)
+	tsx.SetOnFindingIntelUpdated(w.onFindingIntelUpdated)
 	if swn := seedWriteNotifyFrom(ctx); swn != nil {
 		tsx.SetNotify(swn)
 	} // when report_finding lands, wake the planner on the spot with "which intent + finding"
@@ -682,7 +688,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	workerEnv := newDataEnvelope()
-	overview := renderWorkerGraphOverview(tsx.graphOverviewDataFor(ctx, false), workerEnv)
+	overview := tsx.renderFocusedWorkerMissionPacket(ctx, intent, workerEnv)
 	overview += workerEnv.wrap("intent_references", tsx.renderIntentReferences(ctx, intent.ID))
 	if brief := renderWorkerTaskBrief(tsx.taskBriefData(ctx), workerEnv); brief != "" {
 		if strings.TrimSpace(overview) == "" {

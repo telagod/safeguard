@@ -288,6 +288,8 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"timeout_seconds":        map[string]any{"type": "integer", "description": "optional: task-level timeout (seconds). When it fires, a graceful wrap-up runs and the task enters the timeout terminal state; empty or 0 = no time limit"},
 			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "optional: planner heartbeat interval (seconds). When this much time has passed since the last planning round ended/the task started with no trigger in between → run one planning round (deadlock backstop + wakes the planner to supervise in-flight workers). Empty or 0 = default 600 (10min);"},
 			"seed_first_intent":      map[string]any{"type": "boolean", "description": "optional: pass true to issue one seed intent at creation (content = description + goal) so a worker starts immediately without waiting for the first planner round (Auto should pass true when dispatching a user destination/objective); default false (the standard plan-then-execute flow)."},
+			"engagement_mode":        map[string]any{"type": "string", "enum": []string{"hunt", "deepen", "audit"}, "description": "optional: task engagement mode (hunt=EV-driven rapid capture, deepen=single-finding exploitation, audit=comprehensive surface coverage). Inherits parent task when omitted."},
+			"category_id":            map[string]any{"type": "integer", "description": "optional: task category id. Inherits parent task category when omitted."},
 		}, "description", "goal"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -301,6 +303,8 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				TimeoutSeconds       int             `json:"timeout_seconds"`
 				PlanHeartbeatSeconds int             `json:"plan_heartbeat_seconds"`
 				SeedFirstIntent      bool            `json:"seed_first_intent"`
+				EngagementMode       string          `json:"engagement_mode"`
+				CategoryID           *int64          `json:"category_id"`
 			}
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.Description) == "" {
@@ -382,7 +386,32 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					}
 				}
 			}
+			var parentTask *Task
+			if a.ParentRef != "" {
+				if pt, ok := s.m.Task(a.ParentRef); ok {
+					parentTask = pt
+				}
+			}
+			if parentTask == nil && callerID > 0 {
+				if pt, ok := s.m.Task(strconv.FormatInt(callerID, 10)); ok {
+					parentTask = pt
+				}
+			}
+			mode := strings.TrimSpace(a.EngagementMode)
+			if mode != "" && !db.ValidEngagementMode(mode) {
+				return actool.Errorf("engagement_mode must be hunt, deepen, or audit"), nil
+			}
+			if mode == "" && parentTask != nil {
+				mode = db.NormalizeEngagementMode(parentTask.EngagementMode)
+			}
+			catID := a.CategoryID
+			if catID == nil && parentTask != nil {
+				lc := parentTask.lifecycleSnapshot()
+				catID = cloneInt64Ptr(lc.CategoryID)
+			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
+				CategoryID:              catID,
+				EngagementMode:          mode,
 				SourceTaskIDs:           sourceIDs,
 				CompanyIDs:              companyIDs,
 				CompanyScopeByAgent:     true,
@@ -391,10 +420,10 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				CollectionScopeByAgent:  true,
 				CollectionScopeCallerID: callerID,
 				LLMProfileIDs:           llmIDs,
-				TimeoutSeconds:       a.TimeoutSeconds,
-				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
-				InterceptRules:       blockRules,
-				TargetGate:           gate,
+				TimeoutSeconds:          a.TimeoutSeconds,
+				PlanHeartbeatSeconds:    a.PlanHeartbeatSeconds,
+				InterceptRules:          blockRules,
+				TargetGate:              gate,
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -782,7 +811,7 @@ WHERE key='add_task_scope' AND system AND description IN ($2,$3)`, seed.Desc, ol
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v8_spawn_task_company_ids"
+	const flag = "tool_schema_refresh_v9_v3_taxonomy_blackboard"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -800,7 +829,19 @@ func (s *Server) refreshBuiltinToolSchemas() {
 	//     SeedTool is first-insert-only, so schemas already seeded in old DBs would otherwise miss this new param.
 	//   - list_facts: now paginated with new limit/before/q params; the empty schema already seeded in old DBs would otherwise
 	//     show "no parameters" on the tools page, and the model would never see those param descriptions.
-	refreshBuiltin := map[string]bool{"goal_met": true, "insert_assets": true, "list_facts": true}
+	refreshBuiltin := map[string]bool{
+		"goal_met":              true,
+		"insert_assets":         true,
+		"list_facts":            true,
+		"report_finding":        true,
+		"record_coverage":       true,
+		"set_goals":             true,
+		"add_intent":            true,
+		"list_untested_assets":  true,
+		"emit_lead":             true,
+		"submit_intent_handoff": true,
+		"update_finding_intel":  true,
+	}
 	for _, sd := range agent.BuiltinToolSeeds() {
 		if !refreshBuiltin[sd.Key] {
 			continue

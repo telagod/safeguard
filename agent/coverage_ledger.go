@@ -20,7 +20,7 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 		"Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target.",
 		obj(map[string]any{
 			"surface":            str("what was examined: a URL, endpoint, parameter, host or feature"),
-			"risk_area":          str("risk class, e.g. sqli, xss, idor"),
+			"risk_area":          str("canonical risk class (24 allowed keys: ai_key_leak, ai_endpoint_exposure, cloud_iam_leak, credential_exposure, secrets_config_leak, unauth_access, auth_bypass, broken_access_control, idor, rce, sqli, ssrf, xss, csrf, cors, path_traversal, file_upload, xxe, open_redirect, storage_misconfig, info_disclosure, rate_limit_dos, misconfiguration, or route_discovery). Never pass process/wrapup/handoff."),
 			"outcome":            map[string]any{"type": "string", "enum": []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp}, "description": "result for this surface and risk class"},
 			"evidence":           str("required for no_issue_found: a fact id, intent id or traffic id that shows the test"),
 			"reason":             str("required for ruled_out and not_applicable: why"),
@@ -42,6 +42,11 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			}
 			e := raw.CoverageEntry
 			e.Outcome = strings.ToLower(strings.TrimSpace(e.Outcome))
+			canonRA, raErr := db.NormalizeToolRiskArea(e.RiskArea)
+			if raErr != nil {
+				return actool.Errorf(raErr.Error()), nil
+			}
+			e.RiskArea = canonRA
 			e.Worker, e.IntentID = t.worker, t.ownerNode
 			exhaustClaim := isRouteDiscoveryRiskArea(e.RiskArea) && (e.Outcome == db.OutcomeNoIssueFound || e.Outcome == db.OutcomeRuledOut)
 			if raw.DiscoveryArtifact != nil || exhaustClaim {
@@ -60,6 +65,11 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			}
 			if err := t.as.RecordCoverage(t.taskID, e); err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if e.Outcome == db.OutcomeRuledOut {
+				if d := t.pgDB(); d != nil {
+					_, _ = d.RecordDeadEndStrike(t.taskID, e.Surface, e.RiskArea, "clean_verified", e.Evidence, e.Reason)
+				}
 			}
 			gaps := db.BuildCoverageLedger([]db.CoverageEntry{e}, nil, db.CoverageCompleteness{}).Gaps
 			if len(gaps) > 0 {

@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
   ActivityIcon,
   AlertTriangleIcon,
@@ -9,9 +11,12 @@ import {
   CheckIcon,
   ClockIcon,
   CoinsIcon,
+  KeyRoundIcon,
   ListChecksIcon,
+  OctagonAlertIcon,
   PencilIcon,
   PlusIcon,
+  RadarIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
@@ -30,6 +35,7 @@ import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { intlLocale, t } from "@/i18n";
 import { api, type TaskEgressView } from "@/lib/api";
+import { engagementModeMeta, vulnClassLabel } from "@/lib/finding-taxonomy-meta";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
@@ -43,10 +49,12 @@ import type {
   AssetInterceptKind,
   AssetInterceptRule,
   NewAssetType,
+  TaskBlackboardResponse,
   TaskConstraint,
   TaskGoal,
   TaskScopeRow,
 } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 import { initialOverviewTabState, overviewTabReducer } from "../_state/overview-tab.reducer";
 import {
@@ -128,12 +136,23 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const { text: conText, kind: conKind } = state.constraints.form;
   const { id: editingConId, text: editConText, kind: editConKind } = state.constraints.editor;
 
+  const [blackboard, setBlackboard] = React.useState<TaskBlackboardResponse | null>(null);
+
   const loadTokens = React.useCallback(async () => {
     try {
       const resp = await api.tokensByModel(taskId);
       dispatch({ type: "tokensLoaded", models: resp.models });
     } catch {
       // Ignore: without PG the endpoint errors and the card stays empty
+    }
+  }, [taskId]);
+
+  const loadBlackboard = React.useCallback(async () => {
+    try {
+      const resp = await api.taskBlackboard(taskId);
+      setBlackboard(resp);
+    } catch {
+      // Gracefully ignore when unavailable
     }
   }, [taskId]);
 
@@ -354,17 +373,19 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     void loadTokens();
     void loadGoals();
     void loadConstraints();
+    void loadBlackboard();
     const stopPolling = setVisibleInterval(() => {
       void load();
       void loadTokens();
       void loadGoals();
       void loadConstraints();
+      void loadBlackboard();
     }, 3000);
     return () => {
       cancelled = true;
       stopPolling();
     };
-  }, [taskId, loadScope, loadTokens, loadGoals, loadConstraints]);
+  }, [taskId, loadScope, loadTokens, loadGoals, loadConstraints, loadBlackboard]);
 
   const running = intents.filter((i) => i.state === "running");
   const open = intents.filter((i) => i.state === "open");
@@ -389,8 +410,17 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* Original task description and goal (as filled in at creation), pinned at the top for reference. */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <TargetIcon className="size-4 text-primary" /> {t("Task description & goal")}
+            <Badge
+              variant="outline"
+              className={cn(
+                "text-xs font-normal",
+                engagementModeMeta(blackboard?.engagement_mode ?? task?.engagement_mode).badgeClass,
+              )}
+            >
+              {engagementModeMeta(blackboard?.engagement_mode ?? task?.engagement_mode).label}
+            </Badge>
           </CardTitle>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -404,6 +434,143 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </div>
         </CardContent>
       </Card>
+      {/* V3 Intelligence Blackboard: capability handles, EV leads, and surface circuit breakers. */}
+      {blackboard && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+              <RadarIcon className="size-4 text-primary" />
+              {t("Intelligence Blackboard")}
+              <span className="text-muted-foreground text-xs font-normal tabular-nums">
+                {t("{handles} handles · {leads} leads · {deadEnds} circuit breakers", {
+                  handles: blackboard.capability_handles.length,
+                  leads: blackboard.leads.length,
+                  deadEnds: blackboard.dead_ends.length,
+                })}
+              </span>
+            </CardTitle>
+            {blackboard.seed_finding_ids && blackboard.seed_finding_ids.length > 0 && (
+              <CardDescription className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span>{t("Locked seed findings:")}</span>
+                {blackboard.seed_finding_ids.map((fid) => (
+                  <Link
+                    key={fid}
+                    href={`/function/findings/detail?id=${fid}`}
+                    className="rounded border bg-muted/50 px-1.5 py-0.5 font-mono text-primary hover:underline"
+                  >
+                    #{fid}
+                  </Link>
+                ))}
+              </CardDescription>
+            )}
+          </CardHeader>
+          <CardContent className="grid gap-4 md:grid-cols-3">
+            {/* Capability Handles */}
+            <div className="flex flex-col gap-2 rounded-md border p-3">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <KeyRoundIcon className="size-3.5 text-amber-500" />
+                  {t("Capability Handles")}
+                </span>
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {blackboard.capability_handles.length}
+                </Badge>
+              </div>
+              {blackboard.capability_handles.length === 0 ? (
+                <p className="text-xs text-muted-foreground">{t("No verified capability handles yet.")}</p>
+              ) : (
+                <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1 text-xs">
+                  {blackboard.capability_handles.map((h) => (
+                    <div key={h.id} className="rounded border bg-muted/20 p-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="font-medium">{h.label}</span>
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {h.liveness}
+                        </Badge>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <code>{h.kind}</code>
+                        {h.target_scope && <span>· {h.target_scope}</span>}
+                        {h.secret_masked && <code className="rounded bg-muted px-1">{h.secret_masked}</code>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Exploration Leads */}
+            <div className="flex flex-col gap-2 rounded-md border p-3">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <RadarIcon className="size-3.5 text-sky-500" />
+                  {t("EV Exploration Leads")}
+                </span>
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {blackboard.leads.length}
+                </Badge>
+              </div>
+              {blackboard.leads.length === 0 ? (
+                <p className="text-xs text-muted-foreground">{t("No exploration leads recorded.")}</p>
+              ) : (
+                <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1 text-xs">
+                  {blackboard.leads.slice(0, 20).map((lead) => (
+                    <div key={lead.id} className="rounded border bg-muted/20 p-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <Badge variant="default" className="h-4 px-1.5 font-mono text-[10px]">
+                          EV {lead.ev_score}
+                        </Badge>
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {lead.state}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 line-clamp-2 font-medium">{lead.hypothesis}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        {lead.vulnclass && <span>{vulnClassLabel(lead.vulnclass)}</span>}
+                        {lead.target_url && <code className="truncate">{lead.target_url}</code>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Dead Ends & Circuit Breakers */}
+            <div className="flex flex-col gap-2 rounded-md border p-3">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <OctagonAlertIcon className="size-3.5 text-rose-500" />
+                  {t("Surface Circuit Breakers")}
+                </span>
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {blackboard.dead_ends.length}
+                </Badge>
+              </div>
+              {blackboard.dead_ends.length === 0 ? (
+                <p className="text-xs text-muted-foreground">{t("No cooled-off dead ends triggered.")}</p>
+              ) : (
+                <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1 text-xs">
+                  {blackboard.dead_ends.map((de) => (
+                    <div key={de.id} className="rounded border bg-muted/20 p-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <code className="truncate font-mono text-[11px]">{de.surface_key}</code>
+                        <Badge variant={de.cooled_off ? "destructive" : "outline"} className="font-mono text-[10px]">
+                          {de.cooled_off ? t("Cooled off") : `${de.strike_count}x`}
+                        </Badge>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <span>{de.blocker_kind}</span>
+                        {de.vulnclass && <span>· {vulnClassLabel(de.vulnclass)}</span>}
+                      </div>
+                      {de.unlock_hint && <p className="mt-0.5 text-[11px] text-muted-foreground">{de.unlock_hint}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
       {/* Goal management: view/add/edit/delete this task's exploration goals. Adds and edits notify the planner and revive the task;
           deletes only notify the planner (no revival). A goal = a final deliverable/verifiable outcome, not an assessment step or enumeration action. */}
       <Card>

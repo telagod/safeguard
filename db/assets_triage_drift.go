@@ -745,3 +745,35 @@ FROM asset_drift_events WHERE id > $1 ORDER BY id ASC LIMIT $2`, lastID, limit)
 	}
 	return out, rows.Err()
 }
+
+// MarkAssetsTriageProcessing transitions unprocessed assets into processing when an intent claims them.
+func (s *AssetStore) MarkAssetsTriageProcessing(assetIDs []int64) {
+	if s == nil || s.db == nil || len(assetIDs) == 0 {
+		return
+	}
+	_, _ = s.db.Exec(`
+UPDATE assets
+   SET triage_status='processing'
+ WHERE id = ANY($1::bigint[])
+   AND COALESCE(triage_status,'unprocessed') = 'unprocessed'`, assetIDs)
+}
+
+// MarkAssetsTriageDoneIfQuiescent advances assets to done once no open or running intent still targets them.
+func (s *AssetStore) MarkAssetsTriageDoneIfQuiescent(assetIDs []int64) {
+	if s == nil || s.db == nil || len(assetIDs) == 0 {
+		return
+	}
+	_, _ = s.db.Exec(`
+UPDATE assets a
+   SET triage_status='done'
+ WHERE a.id = ANY($1::bigint[])
+   AND COALESCE(a.triage_status,'unprocessed') IN ('unprocessed','processing')
+   AND NOT EXISTS (
+     SELECT 1
+     FROM exploration_anchors ea
+     JOIN exploration_nodes en ON en.id=ea.node_id
+     WHERE ea.asset_id=a.id
+       AND en.kind='intent'
+       AND en.state IN ('open','running')
+   )`, assetIDs)
+}

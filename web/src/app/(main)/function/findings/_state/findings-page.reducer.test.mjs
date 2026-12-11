@@ -154,3 +154,11 @@ test("picking another asset node returns to page 1", () => {
   assert.equal(s.asset.scope, "host:b");
   assert.equal(s.pagination.page, 1);
 });
+
+test("findingCategory filter resets pagination and restores from preferences", () => {
+  const restored = reduce([{ type: "preferencesRestored", filters: { findingCategory: "ai_llm_keys" } }]);
+  assert.equal(restored.filters.findingCategory, "ai_llm_keys");
+  const changed = reduce([...browsed({}), { type: "filterChanged", patch: { findingCategory: "cloud_iam_vcs" } }]);
+  assert.equal(changed.filters.findingCategory, "cloud_iam_vcs");
+  assert.equal(changed.pagination.page, 1);
+});

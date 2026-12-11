@@ -9,6 +9,7 @@ import {
   ArrowUpRightIcon,
   CheckIcon,
   FileTextIcon,
+  FlaskConicalIcon,
   HistoryIcon,
   KeyRoundIcon,
   Loader2Icon,
@@ -19,6 +20,7 @@ import {
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
+import { FindingDeepenDialog, type FindingDeepenTarget } from "@/components/finding-deepen-dialog";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -89,6 +91,7 @@ export function BriefingsWorkbench() {
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [generating, setGenerating] = React.useState(false);
+  const [deepenTarget, setDeepenTarget] = React.useState<FindingDeepenTarget | null>(null);
 
   const load = React.useCallback(() => {
     setLoading(true);
@@ -411,12 +414,33 @@ export function BriefingsWorkbench() {
                             <span>{item.title}</span>
                           </div>
                           {item.finding_id && (
-                            <Button asChild size="sm" variant="ghost" className="h-6 px-2 text-xs">
-                              <Link href={`/function/findings/detail?id=${item.finding_id}`}>
-                                #{item.finding_id}
-                                <ArrowUpRightIcon className="ml-1 size-3" />
-                              </Link>
-                            </Button>
+                            <div className="flex items-center gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-6 px-2 text-xs"
+                                onClick={() =>
+                                  setDeepenTarget({
+                                    finding_id: String(item.finding_id),
+                                    task_id: selected?.task_id ? String(selected.task_id) : undefined,
+                                    name: item.title,
+                                    vulnclass: item.kind,
+                                    severity: selected?.severity,
+                                    summary: item.capability,
+                                  })
+                                }
+                              >
+                                <FlaskConicalIcon className="mr-1 size-3" />
+                                {t("Deepen")}
+                              </Button>
+                              <Button asChild size="sm" variant="ghost" className="h-6 px-2 text-xs">
+                                <Link href={`/function/findings/detail?id=${item.finding_id}`}>
+                                  #{item.finding_id}
+                                  <ArrowUpRightIcon className="ml-1 size-3" />
+                                </Link>
+                              </Button>
+                            </div>
                           )}
                         </div>
                         {item.target && <div className="text-muted-foreground mb-1 font-mono">{item.target}</div>}
@@ -512,6 +536,14 @@ export function BriefingsWorkbench() {
           )}
         </div>
       </div>
+
+      <FindingDeepenDialog
+        open={deepenTarget !== null}
+        finding={deepenTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeepenTarget(null);
+        }}
+      />
     </div>
   );
 }

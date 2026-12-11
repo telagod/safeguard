@@ -359,9 +359,13 @@ func (sc *Scheduler) fireAssetDrifts(triggers []*db.AgentTrigger) {
 		return
 	}
 	maxID := last
+	var driftedAssetIDs []int64
 	for _, e := range events {
 		if e.ID > maxID {
 			maxID = e.ID
+		}
+		if e.AssetID > 0 {
+			driftedAssetIDs = append(driftedAssetIDs, e.AssetID)
 		}
 		if len(want) == 0 {
 			continue
@@ -371,6 +375,9 @@ func (sc *Scheduler) fireAssetDrifts(triggers []*db.AgentTrigger) {
 		for _, tr := range want {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Asset drift · %s · asset#%d", e.DriftKind, e.AssetID), tr.AssetDriftMessage+msgCtx, 0, false, "", "")
 		}
+	}
+	if len(driftedAssetIDs) > 0 {
+		sc.s.onHighValueAssetsDiscovered(0, 0, driftedAssetIDs)
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastAssetDrift, strconv.FormatInt(maxID, 10))
 }

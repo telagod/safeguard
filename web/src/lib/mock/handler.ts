@@ -498,12 +498,17 @@ function mockFilterFindings(q: URLSearchParams): (typeof mockFindings)[number][]
   let list = mockFindings.filter((finding) => mockFindingMatchesQuery(finding, q.get("q")));
   const severity = q.get("severity");
   const status = q.get("status");
+  const findingCategory = q.get("finding_category");
   const vulnclass = q.get("vulnclass");
   const taskID = q.get("task_id");
   if (severity) list = list.filter((finding) => finding.severity === severity);
   if (status) list = list.filter((finding) => finding.status === status);
   const reportState = q.get("report_state");
   if (reportState) list = list.filter((finding) => (finding.report_state ?? "none") === reportState);
+  if (findingCategory)
+    list = list.filter(
+      (finding) => ((finding as { finding_category?: string }).finding_category ?? "web_api_vulns") === findingCategory,
+    );
   if (vulnclass) list = list.filter((finding) => finding.vulnclass === vulnclass);
   if (taskID === "__unassigned__") list = list.filter((finding) => !finding.task_id);
   else if (taskID) list = list.filter((finding) => finding.task_id === taskID);
@@ -1232,6 +1237,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       target_gate_opt_out: requestedTargetGate === false,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
+      engagement_mode:
+        b.engagement_mode === "deepen" || b.engagement_mode === "audit" || b.engagement_mode === "hunt"
+          ? b.engagement_mode
+          : "hunt",
+      seed_finding_ids: Array.isArray(b.seed_finding_ids) ? (b.seed_finding_ids as number[]) : undefined,
       paused: false,
       active: true,
       in_flight: 0,
@@ -1268,6 +1278,41 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return created;
   }
   if (path === "/task-categories" && m === "GET") return { categories: mockTaskCategorySnapshot() };
+  if (path === "/task-categories/ensure-presets" && m === "POST") {
+    const presets = [
+      "AI / LLM 凭据与推理面狩猎",
+      "云凭据 / 代码供应链泄密",
+      "高危越权 / RCE 突破",
+      "单漏洞专项纵深利用",
+      "外部攻击面全量巡检",
+      "数据库与基建未授权暴露",
+    ];
+    const now = new Date().toISOString();
+    for (const preset of presets) {
+      if (!mockTaskCategories.some((c) => c.name === preset)) {
+        mockTaskCategories.push({
+          id: mockTaskCategories.reduce((max, item) => Math.max(max, item.id), 0) + 1,
+          name: preset,
+          task_count: 0,
+          created_at: now,
+          updated_at: now,
+        });
+      }
+    }
+    return { items: mockTaskCategorySnapshot() };
+  }
+  if (seg[0] === "tasks" && seg.length === 3 && seg[2] === "blackboard" && m === "GET") {
+    const task = mockTasks.find((t) => t.id === seg[1]);
+    return {
+      task_id: seg[1],
+      engagement_mode: task?.engagement_mode ?? "hunt",
+      seed_finding_ids: task?.seed_finding_ids ?? [],
+      capability_handles: [],
+      leads: [],
+      dead_ends: [],
+      attack_surface: {},
+    };
+  }
   if (path === "/task-categories" && m === "POST") {
     const name = normalizedTemplateName(b.name);
     if (!name) throw new Error("category name cannot be empty");
@@ -2079,6 +2124,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       taskMap.set(f.task_id, cur);
     }
     const tasks = Array.from(taskMap, ([id, v]) => ({ id, name: v.name, description: v.description, count: v.count }));
+    const by_category: Record<string, number> = {};
+    for (const f of mockFindings) {
+      const cat = (f as { finding_category?: string }).finding_category ?? "web_api_vulns";
+      by_category[cat] = (by_category[cat] ?? 0) + 1;
+    }
     return {
       total: mockFindings.length,
       pending: mockFindings.filter((f) => f.status === "pending").length,
@@ -2088,6 +2138,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       high: mockFindings.filter((f) => f.severity === "high").length,
       medium: mockFindings.filter((f) => f.severity === "medium").length,
       low: mockFindings.filter((f) => f.severity === "low").length,
+      by_category,
       vulnclasses,
       tasks,
     };
@@ -2228,20 +2279,69 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       return { retest: structuredClone(retest), created: true };
     }
   }
-  if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "deepen" && m === "POST") {
-    const finding = mockFindings.find((candidate) => candidate.id === seg[2]);
-    const description = String(b.description ?? "").trim();
-    if (!description) throw new Error("description is required");
+  if (
+    ((seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "deepen") ||
+      (seg[0] === "findings" && seg[2] === "deepen")) &&
+    m === "POST"
+  ) {
+    const fid = seg[0] === "findings" ? seg[1] : seg[2];
+    const finding = mockFindings.find((candidate) => candidate.id === fid);
+    const playbook = String(b.playbook ?? "").trim();
+    const launchMode = String(b.launch_mode ?? "intent").trim();
+    const rawDesc = String(b.description ?? "").trim();
+    const description = rawDesc || (playbook ? `[Deep-Dive: ${playbook}]` : "");
+    if (!description) throw new Error("description or playbook is required");
     if ([...description].length > 4000) throw new Error("description must be at most 4000 characters");
     if (!finding) throw new Error("finding not found");
-    if (!finding.task_id || !mockTasks.some((candidate) => candidate.id === finding.task_id)) {
+    const hasOrigin = !!finding.task_id && mockTasks.some((candidate) => candidate.id === finding.task_id);
+    if (launchMode === "intent" && !hasOrigin) {
       throw new Error("finding origin task or node is no longer available");
     }
+    if (launchMode === "standalone_task" || (launchMode === "auto" && !hasOrigin)) {
+      let suffix = 1;
+      while (mockTasks.some((item) => item.id === `t-deepen-${suffix}`)) suffix++;
+      const tid = `t-deepen-${suffix}`;
+      const now = new Date();
+      mockTasks.unshift({
+        id: tid,
+        name: `[深挖 #${finding.id}] ${finding.name ?? finding.vulnclass}`,
+        description,
+        goal: description,
+        status: "created",
+        engagement_mode: "deepen",
+        seed_finding_ids: [Number(finding.id) || 1],
+        target_gate: false,
+        created_at: now.toISOString(),
+        created_unix: Math.floor(now.getTime() / 1000),
+        paused: false,
+        active: true,
+        in_flight: 1,
+        findings: { critical: 0, high: 0, medium: 0, low: 0 },
+        stalled: false,
+        goals_total: 1,
+        goals_met: 0,
+        engine_mode: "exploring",
+        tokens: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+        llm_profile_ids: [],
+        source_task_ids: finding.task_id ? [finding.task_id] : [],
+        company_ids: [],
+      });
+      return {
+        task_id: tid,
+        intent_id: `mock-deepen-${Date.now()}`,
+        state: "open",
+        queued: false,
+        standalone: true,
+        playbook: playbook || "escalate",
+      };
+    }
     return {
-      task_id: finding.task_id,
+      task_id: finding.task_id!,
       intent_id: `mock-deepen-${Date.now()}`,
       state: "open",
       queued: false,
+      standalone: false,
+      playbook,
     };
   }
   // Related traffic evidence: list / bind / edit / unbind / reorder / single message detail (in-memory in the demo).

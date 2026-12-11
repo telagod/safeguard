@@ -1,6 +1,8 @@
 package db
 
 import (
+	"database/sql"
+	"encoding/json"
 	"net/url"
 	"sort"
 	"strconv"
@@ -187,22 +189,130 @@ SELECT count(*) FROM target WHERE target.id NOT IN (SELECT asset_id FROM tested)
 	limitPosition := strconv.Itoa(len(args) + 1)
 	offsetPosition := strconv.Itoa(len(args) + 2)
 	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
-SELECT target.id, target.type, target.label FROM target
+SELECT target.id, target.type, target.label,
+       COALESCE(a.triage_category,''), COALESCE(a.triage_score,0), a.status_code,
+       COALESCE(a.page_title,''), COALESCE(array_to_json(a.technologies)::text,'[]'),
+       COALESCE(a.url,''), COALESCE(a.domain,''), COALESCE(a.root_domain,''), COALESCE(a.ip,''),
+       COALESCE(a.service_name,''), COALESCE(a.service_type,''), COALESCE(a.app_name,''), a.port,
+       EXISTS(SELECT 1 FROM asset_drift_events de WHERE de.asset_id=a.id AND de.acknowledged=false) AS has_drift
+FROM target
+JOIN assets a ON a.id = target.id
 WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
-ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs...)
+ORDER BY COALESCE(NULLIF(a.triage_score,0), CASE WHEN a.type='endpoint' THEN 72 WHEN a.type='app' THEN 62 WHEN a.type IN ('root_domain','subdomain','ip') THEN 38 ELSE 48 END) DESC,
+         (CASE WHEN a.status_code BETWEEN 200 AND 399 THEN 1 ELSE 0 END) DESC,
+         target.id DESC
+LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs...)
 	if err != nil {
 		return nil, total, err
 	}
 	defer rows.Close()
 	out := []CoverageAsset{}
 	for rows.Next() {
-		var asset CoverageAsset
-		if err := rows.Scan(&asset.ID, &asset.Type, &asset.Label); err != nil {
+		asset, err := scanCoverageAsset(rows)
+		if err != nil {
 			return nil, total, err
 		}
 		out = append(out, asset)
 	}
 	return out, total, rows.Err()
+}
+
+// TaskAttackSurfaceSummary computes the 9-category attack surface breakdown and
+// returns the top untested high-priority entry points for planner decision-making.
+func (s *AssetStore) TaskAttackSurfaceSummary(taskID int64, topLimit int) (map[string]any, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return nil, nil
+	}
+	if topLimit <= 0 {
+		topLimit = 10
+	}
+	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
+SELECT target.id, target.type, target.label,
+       COALESCE(a.triage_category,''), COALESCE(a.triage_score,0), a.status_code,
+       COALESCE(a.page_title,''), COALESCE(array_to_json(a.technologies)::text,'[]'),
+       COALESCE(a.url,''), COALESCE(a.domain,''), COALESCE(a.root_domain,''), COALESCE(a.ip,''),
+       COALESCE(a.service_name,''), COALESCE(a.service_type,''), COALESCE(a.app_name,''), a.port,
+       EXISTS(SELECT 1 FROM asset_drift_events de WHERE de.asset_id=a.id AND de.acknowledged=false) AS has_drift,
+       (target.id IN (SELECT asset_id FROM tested)) AS is_tested
+FROM target
+JOIN assets a ON a.id = target.id
+ORDER BY COALESCE(NULLIF(a.triage_score,0), CASE WHEN a.type='endpoint' THEN 72 WHEN a.type='app' THEN 62 WHEN a.type IN ('root_domain','subdomain','ip') THEN 38 ELSE 48 END) DESC,
+         target.id DESC
+LIMIT 500`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type catAgg struct {
+		Total    int `json:"total"`
+		Untested int `json:"untested"`
+		P0P1     int `json:"p0_p1"`
+	}
+	byCat := make(map[string]*catAgg, len(OrderedTriageCategories))
+	for _, c := range OrderedTriageCategories {
+		byCat[c] = &catAgg{}
+	}
+	var topUntested []CoverageAsset
+	for rows.Next() {
+		var asset CoverageAsset
+		var scNull, portNull sql.NullInt64
+		var techsRaw, rawURL, domain, rootDomain, ip, svcName, svcType, appName string
+		var isTested bool
+		if err := rows.Scan(
+			&asset.ID, &asset.Type, &asset.Label,
+			&asset.TriageCategory, &asset.TriageScore, &scNull,
+			&asset.PageTitle, &techsRaw,
+			&rawURL, &domain, &rootDomain, &ip,
+			&svcName, &svcType, &appName, &portNull,
+			&asset.HasDrift, &isTested,
+		); err != nil {
+			return nil, err
+		}
+		if scNull.Valid {
+			v := int(scNull.Int64)
+			asset.StatusCode = &v
+		}
+		if techsRaw != "" {
+			_ = json.Unmarshal([]byte(techsRaw), &asset.Technologies)
+		}
+		finalizeCoverageAsset(&asset, rawURL, domain, rootDomain, ip, svcName, svcType, appName, portNull)
+		agg := byCat[asset.TriageCategory]
+		if agg == nil {
+			agg = &catAgg{}
+			byCat[asset.TriageCategory] = agg
+		}
+		agg.Total++
+		if !isTested {
+			agg.Untested++
+			if len(topUntested) < topLimit {
+				topUntested = append(topUntested, asset)
+			}
+		}
+		if asset.TriageScore >= 70 {
+			agg.P0P1++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	catRows := make([]map[string]any, 0, len(OrderedTriageCategories))
+	for _, c := range OrderedTriageCategories {
+		agg := byCat[c]
+		if agg.Total == 0 {
+			continue
+		}
+		catRows = append(catRows, map[string]any{
+			"category": c,
+			"total":    agg.Total,
+			"untested": agg.Untested,
+			"p0_p1":    agg.P0P1,
+		})
+	}
+	return map[string]any{
+		"categories":           catRows,
+		"top_entry_candidates": topUntested,
+	}, nil
 }
 
 // HostsByTaskWithSources resolves exact HTTP host candidates from assets that

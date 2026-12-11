@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -1519,6 +1520,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		budget: meter,
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	intentAssets := intentAssetIDsFromNode(intent)
+	if len(intentAssets) > 0 && e.m != nil && e.m.assets != nil {
+		e.m.assets.MarkAssetsTriageProcessing(intentAssets)
+	}
 	e.BeginLLMCall(t.ID)
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts
@@ -1720,10 +1725,96 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if (state == "done" || state == "exhausted" || state == "stopped") && e.m != nil && e.m.dir != "" {
 		cleanupIntentLargeArtifacts(e.m.dir, t.ID, intent.ID)
 	}
+	if state == "done" || state == "exhausted" {
+		if e.m != nil && e.m.pg != nil {
+			_ = e.m.pg.SettleLeadsForIntent(intent.ID, "done")
+		}
+		if len(intentAssets) > 0 && e.m != nil && e.m.assets != nil {
+			e.m.assets.MarkAssetsTriageDoneIfQuiescent(intentAssets)
+		}
+		curNode, _ := t.Store.GetNode(intent.ID)
+		curPayload := intentPayloadMap(curNode)
+		if len(curPayload) == 0 {
+			curPayload = intentPayloadMap(intent)
+		}
+		if _, hasHandoff := curPayload["handoff"]; !hasHandoff {
+			outcome := "dead_end"
+			if wrote.Findings > 0 {
+				outcome = "breakthrough"
+			}
+			_ = t.Store.MergeNodePayload(intent.ID, map[string]any{
+				"handoff": map[string]any{
+					"outcome":       outcome,
+					"summary_1line": fmt.Sprintf("Worker %s finished (%s): facts=%d findings=%d assets=%d", name, state, wrote.Facts, wrote.Findings, wrote.Assets),
+					"auto_generated": true,
+				},
+			})
+		}
+		if wrote.Findings == 0 && wTaskID > 0 && e.m != nil && e.m.pg != nil {
+			var leadCnt int
+			_ = e.m.pg.QueryRow(`SELECT count(*) FROM exploration_leads WHERE source_intent_id=$1`, intent.ID).Scan(&leadCnt)
+			if leadCnt == 0 {
+				var surface string
+				if s, ok := curPayload["target_url"].(string); ok && strings.TrimSpace(s) != "" {
+					surface = strings.TrimSpace(s)
+				} else if len(intentAssets) > 0 && e.m.assets != nil {
+					if assets, aerr := e.m.assets.GetByIDs(intentAssets); aerr == nil {
+						for _, a := range assets {
+							if s := firstNonEmptyStr(a.URL, a.Domain, a.IP); s != "" {
+								surface = s
+								break
+							}
+						}
+					}
+				}
+				vc, _ := curPayload["vulnclass"].(string)
+				if surface != "" {
+					_, _ = e.m.pg.RecordDeadEndStrike(wTaskID, surface, vc, "zero_signal", fmt.Sprintf("intent #%d (%s)", intent.ID, state), "")
+				}
+			}
+		}
+	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
 	return true
+}
+
+func intentPayloadMap(intent *db.Node) map[string]any {
+	if intent == nil || len(intent.Payload) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(intent.Payload, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+func intentAssetIDsFromNode(intent *db.Node) []int64 {
+	if intent == nil {
+		return nil
+	}
+	seen := map[int64]bool{}
+	var out []int64
+	add := func(id int64) {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, id := range intent.Anchors {
+		add(id)
+	}
+	var p struct {
+		AssetIDs []int64 `json:"asset_ids"`
+	}
+	if json.Unmarshal(intent.Payload, &p) == nil {
+		for _, id := range p.AssetIDs {
+			add(id)
+		}
+	}
+	return out
 }
 
 // runDetachedIntent runs one paused intent OUTSIDE the worker pool in its own

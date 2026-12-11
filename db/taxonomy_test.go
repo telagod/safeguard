@@ -1,0 +1,126 @@
+package db
+
+import (
+	"testing"
+)
+
+func TestTaxonomyCanonicalNormalizationAndRejection(t *testing.T) {
+	if len(OrderedFindingCategories) != 8 {
+		t.Fatalf("want 8 finding categories, got %d", len(OrderedFindingCategories))
+	}
+	if len(OrderedCanonicalVulnClasses) != 23 {
+		t.Fatalf("want 23 canonical vulnclasses, got %d", len(OrderedCanonicalVulnClasses))
+	}
+	if len(OrderedCanonicalRiskAreas) != 24 {
+		t.Fatalf("want 24 canonical risk areas, got %d", len(OrderedCanonicalRiskAreas))
+	}
+
+	for _, bad := range []string{
+		"process",
+		"wrapup",
+		"tooling/environment",
+		"credential-exposure (negative result — surface proven clean)",
+		"coverage-verdict",
+	} {
+		if _, _, err := NormalizeToolVulnClass(bad, "note", "nothing found", ""); err == nil {
+			t.Errorf("NormalizeToolVulnClass(%q) unexpectedly succeeded", bad)
+		}
+		if _, err := NormalizeToolRiskArea(bad); err == nil {
+			t.Errorf("NormalizeToolRiskArea(%q) unexpectedly succeeded", bad)
+		}
+	}
+
+	cases := []struct {
+		raw, name, summary string
+		wantVC, wantCat    string
+	}{
+		{"api-key-leak", "Live Google Gemini Key", "AIzaSyExampleKey", VulnAIKeyLeak, FindingCatAILLMKeys},
+		{"SQLi", "Search SQLi", "UNION SELECT", VulnSQLi, FindingCatWebAPIVulns},
+		{"AuthBypass", "Admin JWT none", "bypassed auth", VulnAuthBypass, FindingCatAuthRCETakeover},
+		{"unauth_access", "Unauth Redis 6379", "redis info command", VulnUnauthAccess, FindingCatDataInfraUnauth},
+		{"TEST", "Planner handoff fixture", "short test token", VulnMisconfiguration, FindingCatNetworkOther},
+	}
+	for _, tc := range cases {
+		vc, cat, err := NormalizeToolVulnClass(tc.raw, tc.name, tc.summary, "")
+		if err != nil {
+			t.Fatalf("NormalizeToolVulnClass(%q): %v", tc.raw, err)
+		}
+		if vc != tc.wantVC || cat != tc.wantCat {
+			t.Errorf("NormalizeToolVulnClass(%q) = (%s, %s), want (%s, %s)", tc.raw, vc, cat, tc.wantVC, tc.wantCat)
+		}
+	}
+
+	if ra, err := NormalizeToolRiskArea("api_routes"); err != nil || ra != RiskAreaRouteDiscovery {
+		t.Fatalf("NormalizeToolRiskArea(api_routes) = (%q, %v), want route_discovery", ra, err)
+	}
+	if _, err := NormalizeToolRiskArea("invented_weird_prose_category"); err == nil {
+		t.Fatalf("expected unknown risk_area rejected")
+	}
+}
+
+func TestSanitizeLegacyTaxonomyAndPresets(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	tk, err := d.CreateTaskWithOptions("taxonomy sanitize", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.DeleteTask(tk.ID) }()
+
+	f1, err := d.AddFinding(tk.ID, 0, "api-key-leak", "Gemini Key", "high", "AIzaSyDemo", "proof", "w", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2, err := d.AddFinding(tk.ID, 0, "process", "Sweep checkpoint", "low", "all live-verified dead", "none", "w", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Clear finding_category to simulate legacy pre-0036 rows.
+	if _, err := d.Exec(`UPDATE findings SET finding_category='' WHERE id IN ($1,$2)`, f1, f2); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.Assets().RecordCoverage(tk.ID, CoverageEntry{Surface: "https://a.test/login", RiskArea: "SQLi", Outcome: OutcomeNoIssueFound, Evidence: "f1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Assets().RecordCoverage(tk.ID, CoverageEntry{Surface: "https://a.test/", RiskArea: "process", Outcome: OutcomeNoIssueFound, Evidence: "f2"}); err != nil {
+		t.Fatal(err)
+	}
+
+	fUpd, cClean, err := SanitizeLegacyTaxonomy(d)
+	if err != nil {
+		t.Fatalf("SanitizeLegacyTaxonomy: %v", err)
+	}
+	if fUpd < 2 || cClean < 1 {
+		t.Fatalf("SanitizeLegacyTaxonomy counts = (%d, %d), want >= (2, 1)", fUpd, cClean)
+	}
+
+	got1, err := d.GetFinding(f1)
+	if err != nil || got1 == nil || got1.VulnClass != VulnAIKeyLeak || got1.FindingCategory != FindingCatAILLMKeys {
+		t.Fatalf("sanitized f1 = %+v err=%v", got1, err)
+	}
+	got2, err := d.GetFinding(f2)
+	if err != nil || got2 == nil || got2.Status != FindingIgnored {
+		t.Fatalf("sanitized f2 = %+v err=%v", got2, err)
+	}
+
+	var procCount int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM coverage_ledger WHERE task_id=$1 AND risk_area='process'`, tk.ID).Scan(&procCount); err != nil {
+		t.Fatal(err)
+	}
+	if procCount != 0 {
+		t.Fatalf("garbage coverage row not cleaned: count=%d", procCount)
+	}
+
+	cats, err := d.EnsureBuiltinTaskCategories()
+	if err != nil {
+		t.Fatalf("EnsureBuiltinTaskCategories: %v", err)
+	}
+	if len(cats) < len(BuiltinTaskCategoryPresets) {
+		t.Fatalf("want >= %d task categories, got %d", len(BuiltinTaskCategoryPresets), len(cats))
+	}
+}

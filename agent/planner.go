@@ -627,6 +627,11 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// One envelope (one fresh nonce) per user message (#124, F3).
 	env := newDataEnvelope()
 	situational := plannerSituational(triggers, storeTriggerLookup(ts), tsx.graphOverviewDataFor(ctx, true), env)
+	if d := tsx.pgDB(); d != nil && taskID > 0 {
+		if tk, err := d.GetTask(taskID); err == nil && tk != nil {
+			situational += plannerModeDirective(tk.EngagementMode, tk.SeedFindingIDs)
+		}
+	}
 	// Task-level deadline / endgame mode (injected via ctx, see taskclock.go). On the
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
 	// round's user input (along with situational) as [this round's operating

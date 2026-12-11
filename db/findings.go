@@ -24,6 +24,8 @@ type DBFinding struct {
 	TaskID             *int64
 	NodeID             *int64
 	VulnClass          string
+	FindingCategory    string
+	IntelMeta          map[string]any
 	Name               string // weakness name (readable title); when empty the frontend falls back to VulnClass
 	Severity           string
 	Summary            string
@@ -125,18 +127,19 @@ func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary
 	if nodeID > 0 {
 		nid = &nodeID
 	}
+	fcat := DeriveFindingCategory(vulnclass, name, summary)
 	var id int64
 	err := d.QueryRow(
-		`INSERT INTO findings (task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-		tid, nid, vulnclass, name, severity, summary, evidence, worker, string(aidsJSON),
+		`INSERT INTO findings (task_id, node_id, vulnclass, finding_category, name, severity, summary, evidence, worker, asset_ids)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+		tid, nid, vulnclass, fcat, name, severity, summary, evidence, worker, string(aidsJSON),
 	).Scan(&id)
 	return id, err
 }
 
 // findingSelectCols is the column list (with task_description join) every finding
 // list query selects, so scanFinding stays in sync across callers.
-const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.name, ''), f.severity, f.summary,
+const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.finding_category,''), COALESCE(f.intel_meta,'{}'::jsonb), COALESCE(f.name, ''), f.severity, f.summary,
 	       f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), COALESCE(f.report_state, 'none'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
@@ -154,9 +157,9 @@ func scanFindings(rows interface {
 	var out []*DBFinding
 	for rows.Next() {
 		f := &DBFinding{}
-		var aidsJSON string
+		var aidsJSON, intelJSON string
 		var verifiedAt sql.NullTime
-		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
+		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.FindingCategory, &intelJSON, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale,
 			&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount); err != nil {
 			return nil, err
@@ -164,6 +167,12 @@ func scanFindings(rows interface {
 		if verifiedAt.Valid {
 			t := verifiedAt.Time
 			f.VerifiedAt = &t
+		}
+		if f.FindingCategory == "" {
+			f.FindingCategory = DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)
+		}
+		if intelJSON != "" {
+			_ = json.Unmarshal([]byte(intelJSON), &f.IntelMeta)
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 		out = append(out, f)
@@ -201,6 +210,7 @@ type FindingFilter struct {
 	FunnelVerdict      string // unverified | confirmed | rejected | inconclusive | error
 	ValueTier          string // P0 | P1 | P2 | P3
 	VulnClass          string
+	FindingCategory    string
 	TaskID             string // task id (in string form; empty/invalid = do not filter by task)
 	Query              string // fuzzy search keyword over name/class/summary/evidence/report body
 	Sort               string // "severity" | "time"
@@ -254,6 +264,7 @@ func (f FindingFilter) where() (string, []any) {
 	add("funnel_verdict", f.FunnelVerdict)
 	add("value_tier", f.ValueTier)
 	add("vulnclass", f.VulnClass)
+	add("finding_category", f.FindingCategory)
 	// task_id is a bigint column, compared as an integer (it cannot go through
 	// the text add above); empty/invalid values are ignored.
 	if f.TaskID == FindingUnassignedTask {
@@ -494,9 +505,13 @@ var ErrFindingOriginUnavailable = errors.New("finding origin is no longer availa
 // AddFindingFollowUpIntent atomically creates a priority-10 human intent from a
 // live finding node, copies that finding's asset anchors, records the
 // finding --derived_from--> intent lineage edge, and persists its audit activity.
-// The returned activity is the committed row and can be broadcast as-is without
-// calling AppendActivity again.
 func (s *ExplorationStore) AddFindingFollowUpIntent(findingID, findingNodeID int64, description string, audit Activity) (int64, Activity, error) {
+	return s.AddFindingFollowUpIntentWithPayload(findingID, findingNodeID, description, nil, audit)
+}
+
+// AddFindingFollowUpIntentWithPayload extends AddFindingFollowUpIntent with optional
+// structured payload fields (e.g. playbook and finding_capsule).
+func (s *ExplorationStore) AddFindingFollowUpIntentWithPayload(findingID, findingNodeID int64, description string, extraPayload map[string]any, audit Activity) (int64, Activity, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, Activity{}, err
@@ -542,6 +557,11 @@ func (s *ExplorationStore) AddFindingFollowUpIntent(findingID, findingNodeID int
 		"summary":                description,
 		"source_finding_id":      findingID,
 		"source_finding_node_id": liveNodeID,
+	}
+	for k, v := range extraPayload {
+		if k != "summary" && k != "source_finding_id" && k != "source_finding_node_id" && k != "asset_ids" {
+			payload[k] = v
+		}
 	}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
@@ -635,9 +655,9 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 	var out []*DBFinding
 	for rows.Next() {
 		f := &DBFinding{}
-		var aidsJSON string
+		var aidsJSON, intelJSON string
 		var verifiedAt sql.NullTime
-		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
+		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.FindingCategory, &intelJSON, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
 			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale,
 			&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount, &f.Report); err != nil {
@@ -646,6 +666,12 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		if verifiedAt.Valid {
 			t := verifiedAt.Time
 			f.VerifiedAt = &t
+		}
+		if f.FindingCategory == "" {
+			f.FindingCategory = DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)
+		}
+		if intelJSON != "" {
+			_ = json.Unmarshal([]byte(intelJSON), &f.IntelMeta)
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 		out = append(out, f)
@@ -666,6 +692,7 @@ type FindingStats struct {
 	Medium      int                 `json:"medium"`
 	Low         int                 `json:"low"`
 	VulnClasses []string            `json:"vulnclasses"`
+	ByCategory  map[string]int      `json:"by_category"`
 	Tasks       []FindingTaskOption `json:"tasks"` // tasks that have findings (for the "by task" dropdown)
 }
 
@@ -691,7 +718,10 @@ func (d *DB) FindingStats() (*FindingStats, error) {
 // company = whole table. A company view leaves out archived (cold) tasks: their
 // aggregates carry no asset or company attribution.
 func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
-	st := &FindingStats{VulnClasses: []string{}, Tasks: []FindingTaskOption{}}
+	st := &FindingStats{VulnClasses: []string{}, ByCategory: map[string]int{}, Tasks: []FindingTaskOption{}}
+	for _, c := range OrderedFindingCategories {
+		st.ByCategory[c] = 0
+	}
 	f, err := d.resolveCompany(FindingFilter{Company: company})
 	if err != nil {
 		return nil, err
@@ -727,6 +757,26 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 		st.VulnClasses = append(st.VulnClasses, vc)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	crows, err := d.Query(`SELECT COALESCE(NULLIF(f.finding_category,''), 'network_other'), COUNT(*)`+from+and+`COALESCE(f.status,'pending') NOT IN ('false_positive','duplicate','ignored') GROUP BY 1`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer crows.Close()
+	for crows.Next() {
+		var cat string
+		var cnt int
+		if err := crows.Scan(&cat, &cnt); err != nil {
+			return nil, err
+		}
+		if !ValidFindingCategory(cat) {
+			cat = FindingCatNetworkOther
+		}
+		st.ByCategory[cat] += cnt
+	}
+	if err := crows.Err(); err != nil {
 		return nil, err
 	}
 
@@ -790,13 +840,13 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 // it also selects `report` — that column is only needed on the detail page.
 func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	f := &DBFinding{}
-	var aidsJSON string
+	var aidsJSON, intelJSON string
 	var verifiedAt sql.NullTime
 	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
 		WHERE f.id = $1`, id).Scan(
-		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
+		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.FindingCategory, &intelJSON, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
 		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale,
 		&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount, &f.Report)
@@ -809,6 +859,12 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	if verifiedAt.Valid {
 		t := verifiedAt.Time
 		f.VerifiedAt = &t
+	}
+	if f.FindingCategory == "" {
+		f.FindingCategory = DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)
+	}
+	if intelJSON != "" {
+		_ = json.Unmarshal([]byte(intelJSON), &f.IntelMeta)
 	}
 	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 	return f, nil
@@ -1004,9 +1060,122 @@ func (d *DB) SetFindingName(id int64, name string) (int64, error) {
 	return d.setFindingCol(id, "name", "name", name)
 }
 
-// SetFindingVulnClass updates one finding's weakness class (+ node payload sync).
+// SetFindingVulnClass updates one finding's weakness class, updates finding_category,
+// and mirrors onto the exploration node payload.
 func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
-	return d.setFindingCol(id, "vulnclass", "vulnclass", vulnclass)
+	n, err := d.setFindingCol(id, "vulnclass", "vulnclass", vulnclass)
+	if err != nil || n == 0 {
+		return n, err
+	}
+	if f, ferr := d.GetFinding(id); ferr == nil && f != nil {
+		cat := DeriveFindingCategory(vulnclass, f.Name, f.Summary)
+		_, _ = d.Exec(`UPDATE findings SET finding_category=$2 WHERE id=$1`, id, cat)
+	}
+	return n, nil
+}
+
+// FindingIntelPatch describes structured deep-dive intelligence to merge onto a finding.
+type FindingIntelPatch struct {
+	Liveness             string   `json:"liveness,omitempty"`
+	ValueTier            string   `json:"value_tier,omitempty"`
+	Severity             string   `json:"severity,omitempty"`
+	QuotaOrPermissions   string   `json:"quota_or_permissions,omitempty"`
+	RelatedResources     []string `json:"related_resources,omitempty"`
+	VerifyCmd            string   `json:"verify_cmd,omitempty"`
+	SupplementaryEvidence string  `json:"supplementary_evidence,omitempty"`
+}
+
+// UpdateFindingIntel merges deep-dive exploitation intelligence onto an existing finding.
+func (d *DB) UpdateFindingIntel(findingID int64, patch FindingIntelPatch) (*DBFinding, error) {
+	if d == nil || d.DB == nil || findingID <= 0 {
+		return nil, ErrFindingNotFound
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var curMetaRaw, curEvidence, curSev, curTier, curVerStatus, curFunnelVerdict string
+	var nodeID sql.NullInt64
+	if err := tx.QueryRow(`
+SELECT COALESCE(intel_meta,'{}'::jsonb)::text, COALESCE(evidence,''), COALESCE(severity,'medium'),
+       COALESCE(value_tier,''), COALESCE(verification_status,'unverified'), COALESCE(funnel_verdict,'unverified'), node_id
+FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(&curMetaRaw, &curEvidence, &curSev, &curTier, &curVerStatus, &curFunnelVerdict, &nodeID); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrFindingNotFound
+		}
+		return nil, err
+	}
+
+	meta := map[string]any{}
+	if curMetaRaw != "" {
+		_ = json.Unmarshal([]byte(curMetaRaw), &meta)
+	}
+	if l := strings.TrimSpace(patch.Liveness); l != "" {
+		meta["liveness"] = ValidCapabilityLiveness(l)
+	}
+	if q := strings.TrimSpace(patch.QuotaOrPermissions); q != "" {
+		meta["quota_or_permissions"] = q
+	}
+	if len(patch.RelatedResources) > 0 {
+		meta["related_resources"] = patch.RelatedResources
+	}
+	if cmd := strings.TrimSpace(patch.VerifyCmd); cmd != "" {
+		meta["verify_cmd"] = cmd
+	}
+	meta["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+	metaBytes, _ := json.Marshal(meta)
+
+	nextSev := curSev
+	if s := strings.ToLower(strings.TrimSpace(patch.Severity)); ValidSeverity(s) {
+		nextSev = s
+	}
+	nextTier := curTier
+	if t := strings.ToUpper(strings.TrimSpace(patch.ValueTier)); t == "P0" || t == "P1" || t == "P2" || t == "P3" {
+		nextTier = t
+	}
+	nextVerStatus := curVerStatus
+	nextFunnelVerdict := curFunnelVerdict
+	switch strings.ToLower(strings.TrimSpace(patch.Liveness)) {
+	case "verified_live", "quota_limited":
+		nextVerStatus = "verified"
+		nextFunnelVerdict = "confirmed"
+	case "revoked":
+		nextVerStatus = "false_positive"
+		nextFunnelVerdict = "rejected"
+	}
+
+	nextEvidence := curEvidence
+	bumpVersion := false
+	if supp := strings.TrimSpace(patch.SupplementaryEvidence); supp != "" {
+		if nextEvidence != "" {
+			nextEvidence += "\n\n[Deep-Dive Intelligence]\n" + supp
+		} else {
+			nextEvidence = "[Deep-Dive Intelligence]\n" + supp
+		}
+		bumpVersion = true
+	}
+
+	if _, err := tx.Exec(`
+UPDATE findings
+   SET intel_meta=$2,
+       severity=$3,
+       value_tier=$4,
+       verification_status=$5,
+       funnel_verdict=$6,
+       evidence=$7,
+       evidence_version=CASE WHEN $8 THEN evidence_version + 1 ELSE evidence_version END
+ WHERE id=$1`, findingID, string(metaBytes), nextSev, nextTier, nextVerStatus, nextFunnelVerdict, nextEvidence, bumpVersion); err != nil {
+		return nil, err
+	}
+	if nodeID.Valid {
+		_, _ = tx.Exec(`UPDATE exploration_nodes SET payload = jsonb_set(payload, '{severity}', to_jsonb($2::text)) WHERE id=$1`, nodeID.Int64, nextSev)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return d.GetFinding(findingID)
 }
 
 // FindingMeta is the standalone-row data (id, triage state, anchored assets) the

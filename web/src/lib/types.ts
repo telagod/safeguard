@@ -42,6 +42,8 @@ export interface Task {
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // destination approval gate (opt-in; defaults on for scoped tasks); off = no network-destination approval and no destination rule enforcement
+  engagement_mode?: EngagementMode;
+  seed_finding_ids?: number[];
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -533,8 +535,10 @@ export interface Finding {
   verified_at?: string;
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
+  finding_category?: string; // 8-bucket normalized finding category
   vulnclass: string;
   name?: string; // weakness name; display falls back to vulnclass when empty
+  intel_meta?: Record<string, unknown>;
   severity: Severity;
   status: FindingStatus;
   report_state?: FindingReportState; // workflow stage after triage; default none
@@ -585,6 +589,8 @@ export interface FindingDeepenResponse {
   intent_id: string;
   state: IntentState;
   queued: boolean;
+  standalone?: boolean;
+  playbook?: string;
 }
 
 // FindingStats is the whole-table findings aggregate (stat cards + weakness type dropdown), computed server-side, unaffected by pagination.
@@ -597,6 +603,7 @@ export interface FindingStats {
   high: number;
   medium: number;
   low: number;
+  by_category?: Record<string, number>;
   vulnclasses: string[];
   tasks: FindingTaskOption[];
 }
@@ -618,6 +625,7 @@ export interface FindingQuery {
   status?: "all" | FindingStatus;
   reportState?: "all" | FindingReportState;
   verificationStatus?: "all" | VerificationStatus;
+  findingCategory?: string;
   vulnclass?: string;
   task?: string; // task id; "all"/empty = no task filter
   query?: string;
@@ -2643,4 +2651,70 @@ export interface SystemUpdateStatus {
   release_notes?: string;
   pending_restart?: boolean;
   last_error?: string;
+}
+
+// ---- V3 Engagement Modes, Deep-Dive & Intelligence Blackboard ----
+export type EngagementMode = "hunt" | "deepen" | "audit";
+export type DeepenPlaybook = "boundary" | "escalate" | "lateral" | "crystallize";
+
+export interface DeepenFindingInput {
+  description?: string;
+  playbook?: DeepenPlaybook;
+  launch_mode?: "intent" | "auto" | "standalone_task";
+}
+
+export interface CapabilityHandleItem {
+  id: number;
+  task_id?: number;
+  source_finding_id?: number;
+  kind: string;
+  label: string;
+  target_scope: string;
+  secret_masked?: string;
+  capabilities?: Record<string, unknown>;
+  liveness: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExplorationLeadItem {
+  id: number;
+  task_id: number;
+  asset_id?: number;
+  target_url: string;
+  surface_category: string;
+  finding_category: string;
+  vulnclass: string;
+  hypothesis: string;
+  ev_score: number;
+  unlock_handle_id?: number;
+  source_intent_id?: number;
+  dispatched_intent_id?: number;
+  state: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DeadEndItem {
+  id: number;
+  task_id: number;
+  surface_key: string;
+  vulnclass: string;
+  blocker_kind: string;
+  strike_count: number;
+  cooled_off: boolean;
+  proof_ref: string;
+  unlock_hint: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskBlackboardResponse {
+  task_id: string;
+  engagement_mode: EngagementMode;
+  seed_finding_ids?: number[];
+  capability_handles: CapabilityHandleItem[];
+  leads: ExplorationLeadItem[];
+  dead_ends: DeadEndItem[];
+  attack_surface?: Record<string, unknown>;
 }

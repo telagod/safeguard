@@ -123,6 +123,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { ENGAGEMENT_MODES, engagementModeMeta } from "@/lib/finding-taxonomy-meta";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
@@ -1236,7 +1237,16 @@ const TaskRow = React.memo(function TaskRow({
         {task.goal}
       </TableCell>
       <TableCell>
-        <StatusBadge domain="task" value={task.status} dot />
+        <div className="flex items-center gap-1.5">
+          <StatusBadge domain="task" value={task.status} dot />
+          <Badge
+            variant="outline"
+            className={cn("h-5 shrink-0 px-1.5 text-[10px]", engagementModeMeta(task.engagement_mode).badgeClass)}
+            title={engagementModeMeta(task.engagement_mode).description}
+          >
+            {engagementModeMeta(task.engagement_mode).shortLabel}
+          </Badge>
+        </div>
       </TableCell>
       <TableCell className="text-center text-muted-foreground text-xs tabular-nums">
         {typeof task.goals_total === "number" && task.goals_total > 0 ? (
@@ -2898,6 +2908,7 @@ function CategoryManagementSheet({
   const { pending: saving } = state.requests.save;
   const { pending: deleting } = state.requests.delete;
   const { movingTaskID, activeTaskID } = state.drag;
+  const [seedingPresets, setSeedingPresets] = React.useState(false);
   const selectView = (view: CategoryManagementView, name: string) =>
     dispatch({ type: "viewSelected", view, draftName: name });
   const wasOpen = React.useRef(false);
@@ -2947,6 +2958,20 @@ function CategoryManagementSheet({
   const startNew = () => {
     selectView("new", "");
   };
+
+  async function loadPresetCategories() {
+    if (seedingPresets) return;
+    setSeedingPresets(true);
+    try {
+      const items = await api.ensureTaskCategoryPresets();
+      toast.success(t("Loaded {count} task categories", { count: items.length }));
+      onChanged();
+    } catch (error) {
+      toast.error(t("Failed to load presets: {error}", { error: (error as Error).message }));
+    } finally {
+      setSeedingPresets(false);
+    }
+  }
 
   async function saveCategory() {
     const name = draftName.trim();
@@ -3063,10 +3088,23 @@ function CategoryManagementSheet({
           >
             <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
               <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
-                <Button type="button" variant="outline" className="w-full" onClick={startNew}>
-                  <PlusIcon data-icon="inline-start" />
-                  {t("New category")}
-                </Button>
+                <div className="flex flex-col gap-1.5">
+                  <Button type="button" variant="outline" className="w-full" onClick={startNew}>
+                    <PlusIcon data-icon="inline-start" />
+                    {t("New category")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="w-full text-xs"
+                    onClick={() => void loadPresetCategories()}
+                    disabled={seedingPresets}
+                  >
+                    {seedingPresets && <Loader2Icon className="mr-1 size-3 animate-spin" />}
+                    {t("Load preset categories")}
+                  </Button>
+                </div>
                 <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
                   <div className="flex flex-col gap-1 pr-2">
                     <CategoryDropTarget
@@ -3239,6 +3277,7 @@ function CreateTaskSheet({
   const {
     name,
     categoryID,
+    engagementMode,
     description,
     goal,
     selectedTemplateID,
@@ -3321,6 +3360,7 @@ function CreateTaskSheet({
       await api.createTask({
         name: name.trim(),
         categoryId: categoryID,
+        engagementMode,
         description: description.trim(),
         goal: goal.trim(),
         llmProfileIds: llmProfileIDs.map(Number),
@@ -3422,6 +3462,28 @@ function CreateTaskSheet({
                   "Optional, single category; used for task list filtering and archiving, never affecting agent execution.",
                 )}
               </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel>{t("Engagement mode")}</FieldLabel>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {ENGAGEMENT_MODES.map((mode) => {
+                  const selected = engagementMode === mode.key;
+                  return (
+                    <button
+                      key={mode.key}
+                      type="button"
+                      onClick={() => setField({ engagementMode: mode.key })}
+                      className={cn(
+                        "flex flex-col items-start gap-1 rounded-md border p-2.5 text-left transition-colors",
+                        selected ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/50",
+                      )}
+                    >
+                      <span className="text-xs font-semibold">{mode.label}</span>
+                      <span className="text-[11px] leading-snug text-muted-foreground">{mode.description}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </Field>
             <div className="grid gap-2">
               <Label htmlFor="description">{t("Description")}</Label>

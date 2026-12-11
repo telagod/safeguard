@@ -197,6 +197,9 @@ type Server struct {
 	perfMonitor     *perfMonitor
 	autoscaler      *workerAutoscaler
 	proxyRotator    *proxyPoolRotator
+
+	briefingSyncMu      sync.Mutex
+	briefingSyncPending map[int64]bool
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -382,6 +385,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.initCustomProxyRotation()
 	s.startCustomDBMaintenance()
 	if m.pg != nil {
+		if fc, cc, serr := db.SanitizeLegacyTaxonomy(m.pg); serr != nil {
+			log.Printf("[taxonomy] legacy sanitization warning: %v", serr)
+		} else if fc > 0 || cc > 0 {
+			log.Printf("[taxonomy] sanitized %d finding(s) and %d coverage row(s) into built-in V3 taxonomy", fc, cc)
+		}
 		s.initVerificationFunnel()
 	}
 	s.restoreTaskRuntimes()
@@ -860,6 +868,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
 	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
 	s.handle(mux, "POST /api/task-categories", perm.Authenticated, s.pgCreateTaskCategory)
+	s.handle(mux, "POST /api/task-categories/ensure-presets", perm.Authenticated, s.ensureTaskCategoryPresetsHandler)
 	s.handle(mux, "PATCH /api/task-categories/{id}", perm.Authenticated, s.pgRenameTaskCategory)
 	s.handle(mux, "DELETE /api/task-categories/{id}", perm.Authenticated, s.pgDeleteTaskCategory)
 	s.handle(mux, "POST /api/tasks/category/batch", perm.Authenticated, s.updateTasksCategoryBatch)
@@ -869,6 +878,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/task-templates/{id}", perm.Authenticated, s.pgDeleteTaskTemplate)
 	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
 	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
+	s.handle(mux, "GET /api/tasks/{id}/blackboard", perm.Authenticated, s.taskBlackboardHandler)
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
 	s.handle(mux, "POST /api/tasks/{id}/lessons/extract", perm.Authenticated, s.extractTaskLessons)
@@ -986,6 +996,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
 	s.handle(mux, "POST /api/exploration/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
+	s.handle(mux, "POST /api/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
 	s.handle(mux, "GET /api/exploration/findings/retests/active", perm.Authenticated, s.listActiveFindingRetests)
 	s.handle(mux, "POST /api/exploration/findings/{id}/retests", perm.Authenticated, s.startFindingRetest)
@@ -2000,6 +2011,8 @@ func truncateReply(s string) string {
 type createTaskReq struct {
 	Name                 string   `json:"name,omitempty"` // optional task name; omitted/empty = unnamed
 	CategoryID           *int64   `json:"category_id,omitempty"`
+	EngagementMode       string   `json:"engagement_mode,omitempty"`  // hunt | deepen | audit
+	SeedFindingIDs       []int64  `json:"seed_finding_ids,omitempty"`
 	Description          string   `json:"description"`
 	Goal                 string   `json:"goal"`
 	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`  // the LLM profile to run this task on; omitted/null = use the active profile
@@ -2095,8 +2108,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
+	if mode := strings.TrimSpace(req.EngagementMode); mode != "" && !db.ValidEngagementMode(mode) {
+		writeErr(w, 400, "engagement_mode must be one of hunt, deepen, audit")
+		return
+	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
+		EngagementMode: req.EngagementMode, SeedFindingIDs: req.SeedFindingIDs,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, CollectionIDs: req.CollectionIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled: req.CoverageEnabled,

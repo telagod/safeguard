@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/telagod/safeguard/db"
@@ -67,6 +68,8 @@ type TaskDTO struct {
 	CoverageEnabled    bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
 	PlanQuietMode      bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
 	TargetGate         bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
+	EngagementMode     string             `json:"engagement_mode"`  // hunt | deepen | audit
+	SeedFindingIDs     []int64            `json:"seed_finding_ids,omitempty"`
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -175,6 +178,8 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CoverageEnabled:    t.CoverageEnabled,
 		PlanQuietMode:      t.PlanQuietMode,
 		TargetGate:         t.targetGate.Load(),
+		EngagementMode:     db.NormalizeEngagementMode(t.EngagementMode),
+		SeedFindingIDs:     append([]int64(nil), t.SeedFindingIDs...),
 	}
 }
 
@@ -363,9 +368,11 @@ type FindingDTO struct {
 	ValueTier             string                     `json:"value_tier,omitempty"`
 	VerifiedAt            string                     `json:"verified_at,omitempty"`
 
-	ID          string `json:"id"`
-	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
-	VulnClass   string `json:"vulnclass"`
+	ID              string         `json:"id"`
+	FindingID       string         `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
+	VulnClass       string         `json:"vulnclass"`
+	FindingCategory string         `json:"finding_category,omitempty"`
+	IntelMeta       map[string]any `json:"intel_meta,omitempty"`
 	Name        string `json:"name,omitempty"` // weakness name; the frontend falls back to displaying vulnclass when empty
 	Severity    string `json:"severity"`       // critical | high | medium | low
 	Status      string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
@@ -425,20 +432,26 @@ func assetLabel(a *db.Asset) string {
 // findingPayload mirrors the JSON written by the worker's report_finding tool
 // (agent/tools.go addFinding): {vulnclass, severity, summary, evidence:{by,poc}}.
 type findingPayload struct {
-	VulnClass string          `json:"vulnclass"`
-	Name      string          `json:"name"`
-	Severity  string          `json:"severity"`
-	Summary   string          `json:"summary"`
-	Evidence  json.RawMessage `json:"evidence"`
+	VulnClass       string          `json:"vulnclass"`
+	FindingCategory string          `json:"finding_category,omitempty"`
+	Name            string          `json:"name"`
+	Severity        string          `json:"severity"`
+	Summary         string          `json:"summary"`
+	Evidence        json.RawMessage `json:"evidence"`
 }
 
 func findingDTO(n *db.Node) FindingDTO {
 	var p findingPayload
 	_ = json.Unmarshal(n.Payload, &p)
+	fCat := strings.TrimSpace(p.FindingCategory)
+	if fCat == "" {
+		fCat = db.DeriveFindingCategory(p.VulnClass, p.Name, p.Summary)
+	}
 	d := FindingDTO{
-		ID:        i64s(n.ID),
-		VulnClass: p.VulnClass,
-		Name:      p.Name,
+		ID:              i64s(n.ID),
+		VulnClass:       p.VulnClass,
+		FindingCategory: fCat,
+		Name:            p.Name,
 		Severity:  p.Severity,
 		Status:    db.FindingPending,
 		Summary:   p.Summary,
@@ -510,9 +523,11 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		FunnelStage: f.FunnelStage, FunnelVerdict: f.FunnelVerdict, FunnelReason: f.FunnelReason,
-		VerifierKey: f.VerifierKey, ValueTier: f.ValueTier,
-		VulnClass:   f.VulnClass,
-		Name:        f.Name,
+		VerifierKey:     f.VerifierKey, ValueTier: f.ValueTier,
+		VulnClass:       f.VulnClass,
+		FindingCategory: firstNonEmptyStr(f.FindingCategory, db.DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)),
+		IntelMeta:       f.IntelMeta,
+		Name:            f.Name,
 		Severity:    f.Severity,
 		Status:      status,
 		ReportState: reportState,
