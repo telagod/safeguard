@@ -149,12 +149,12 @@ export default function SystemSettingsPage() {
     const maxW = Number(workerAutoMax);
     const cpuH = Number(workerAutoCpuHigh);
     const memH = Number(workerAutoMemHigh);
-    if (!Number.isInteger(minW) || minW < 1 || minW > 32) {
-      toast.error(t("Min workers must be an integer between 1 and 32"));
+    if (!Number.isInteger(minW) || minW < 1 || minW > 128) {
+      toast.error(t("Min workers must be an integer between 1 and 128"));
       return;
     }
-    if (!Number.isInteger(maxW) || maxW < minW || maxW > 32) {
-      toast.error(t("Max workers must be an integer between min workers and 32"));
+    if (!Number.isInteger(maxW) || maxW < minW || maxW > 128) {
+      toast.error(t("Max workers must be an integer between min workers and 128"));
       return;
     }
     if (!Number.isInteger(cpuH) || cpuH < 40 || cpuH > 98) {
@@ -624,7 +624,7 @@ export default function SystemSettingsPage() {
                             id="worker-auto-min"
                             type="number"
                             min={1}
-                            max={32}
+                            max={128}
                             className="font-mono text-sm"
                             value={workerAutoMin}
                             disabled={!loaded || savingWorkers}
@@ -641,7 +641,7 @@ export default function SystemSettingsPage() {
                             id="worker-auto-max"
                             type="number"
                             min={1}
-                            max={32}
+                            max={128}
                             className="font-mono text-sm"
                             value={workerAutoMax}
                             disabled={!loaded || savingWorkers}

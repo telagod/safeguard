@@ -3074,5 +3074,7 @@
   "Judge": "研判器",
   "Compactor": "压缩器",
   "Goals": "目标拆解",
-  "Main agent": "主智能体"
+  "Main agent": "主智能体",
+  "Min workers must be an integer between 1 and 128": "最小 Worker 数必须是 1 到 128 之间的整数",
+  "Max workers must be an integer between min workers and 128": "最大 Worker 数必须是最小 Worker 数到 128 之间的整数"
 }

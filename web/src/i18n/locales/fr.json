@@ -3074,5 +3074,7 @@
   "Judge": "Juge",
   "Compactor": "Compacteur",
   "Goals": "Objectifs",
-  "Main agent": "Agent principal"
+  "Main agent": "Agent principal",
+  "Min workers must be an integer between 1 and 128": "Le minimum de workers doit être un entier entre 1 et 128",
+  "Max workers must be an integer between min workers and 128": "Le maximum de workers doit être un entier entre le minimum et 128"
 }

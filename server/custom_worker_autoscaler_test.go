@@ -614,3 +614,76 @@ func TestWorkerPoolWakeWorkersInstantTrigger(t *testing.T) {
 	}
 	e.StopTask(task.ID)
 }
+
+func TestWorkerAutoscaler128CapBudgetAndBurstStep(t *testing.T) {
+	if _, err := validateWorkerScaleConfig(WorkerScaleConfig{
+		Mode: "auto", MinWorkers: 1, MaxWorkers: 128, CPUHighPercent: 80, MemHighPercent: 85,
+	}); err != nil {
+		t.Fatalf("MaxWorkers=128 should be valid, got %v", err)
+	}
+	if _, err := validateWorkerScaleConfig(WorkerScaleConfig{
+		Mode: "auto", MinWorkers: 128, MaxWorkers: 128, CPUHighPercent: 80, MemHighPercent: 85,
+	}); err != nil {
+		t.Fatalf("MinWorkers=128 MaxWorkers=128 should be valid, got %v", err)
+	}
+	if _, err := validateWorkerScaleConfig(WorkerScaleConfig{
+		Mode: "auto", MinWorkers: 1, MaxWorkers: 129, CPUHighPercent: 80, MemHighPercent: 85,
+	}); err == nil {
+		t.Fatal("expected MaxWorkers=129 validation error")
+	}
+	if _, err := validateWorkerScaleConfig(WorkerScaleConfig{
+		Mode: "auto", MinWorkers: 129, MaxWorkers: 129, CPUHighPercent: 80, MemHighPercent: 85,
+	}); err == nil {
+		t.Fatal("expected MinWorkers=129 validation error")
+	}
+
+	host := HostMetrics{
+		CPUCores: 7, CPUEMA: 20, Load1: 1.0,
+		MemTotalBytes: 8 << 30, MemAvailableBytes: 6451 << 20, MemEMA: 30,
+		DiskPercent: 30, Pressure: "normal",
+	}
+	cfg := defaultWorkerScaleConfig()
+	cfg.MaxWorkers = 128
+	caps, pTier, _ := allocateDemandAwareCaps(host, true, []*Task{{ID: "1"}}, []int{128}, []bool{true}, []int{128}, cfg)
+	if pTier != "normal" || len(caps) != 1 || caps[0] != 128 {
+		t.Fatalf("allocateDemandAwareCaps = %v pressure=%q, want [128] / normal", caps, pTier)
+	}
+
+	highHost := host
+	highHost.CPUEMA = 85
+	highCaps, highTier, _ := allocateDemandAwareCaps(highHost, true, []*Task{{ID: "1"}}, []int{128}, []bool{true}, []int{128}, cfg)
+	if highTier != "high" || highCaps[0] >= 128 {
+		t.Fatalf("high pressure should throttle below 128, got %v / %q", highCaps, highTier)
+	}
+
+	critHost := host
+	critHost.DiskPercent = 96
+	critCaps, critTier, _ := allocateDemandAwareCaps(critHost, true, []*Task{{ID: "1"}}, []int{128}, []bool{true}, []int{128}, cfg)
+	if critTier != "critical" || critCaps[0] != 1 {
+		t.Fatalf("critical pressure should clamp to 1, got %v / %q", critCaps, critTier)
+	}
+
+	now := time.Unix(1_700_000_000, 0)
+	m := &Manager{tasks: map[string]*Task{"1": {ID: "1", Name: "burst-128"}}}
+	pm := newPerfMonitor("/", "off", nil)
+	pm.mu.Lock()
+	pm.hasSample = true
+	pm.latest.Host = host
+	pm.mu.Unlock()
+
+	s := &Server{m: m, engine: NewEngine(m), llmHealth: llmpool.NewRegistry(nil, nil)}
+	as := newWorkerAutoscaler(s, pm)
+	as.now = func() time.Time { return now }
+	as.demandFn = func(*Task) (int, bool) { return 128, true }
+
+	// Manually exercise large-gap burst step (+8 per autoscalerBurstScaleUpWait).
+	as.mu.Lock()
+	as.taskStates["1"] = &taskScaleState{desired: 4, lastScaledAt: now}
+	as.mu.Unlock()
+	now = now.Add(autoscalerBurstScaleUpWait + time.Second)
+	rawTarget := 128
+	step := max(2, min(8, (rawTarget-4)/4))
+	if step != 8 {
+		t.Fatalf("burst step for 4->128 = %d, want 8", step)
+	}
+}

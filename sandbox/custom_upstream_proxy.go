@@ -347,8 +347,8 @@ func (s *UpstreamProxyStore) transportFor(pu *url.URL) *http.Transport {
 		dialer := &net.Dialer{Timeout: upstreamDialTimeout, KeepAlive: 30 * time.Second}
 		return &http.Transport{
 			Proxy:                 http.ProxyURL(pu),
-			MaxIdleConns:          64,
-			MaxIdleConnsPerHost:   16,
+			MaxIdleConns:          128,
+			MaxIdleConnsPerHost:   32,
 			IdleConnTimeout:       60 * time.Second,
 			DialContext:           dialer.DialContext,
 			TLSHandshakeTimeout:   upstreamDialTimeout,
@@ -366,8 +366,8 @@ func (s *UpstreamProxyStore) transportFor(pu *url.URL) *http.Transport {
 	dialer := &net.Dialer{Timeout: upstreamDialTimeout, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		Proxy:                 http.ProxyURL(pu),
-		MaxIdleConns:          64,
-		MaxIdleConnsPerHost:   16,
+		MaxIdleConns:          128,
+		MaxIdleConnsPerHost:   32,
 		IdleConnTimeout:       60 * time.Second,
 		DialContext:           dialer.DialContext,
 		TLSHandshakeTimeout:   upstreamDialTimeout,

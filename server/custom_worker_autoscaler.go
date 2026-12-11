@@ -32,7 +32,7 @@ const (
 	defaultWorkerAutoCPUHigh = 80
 	defaultWorkerAutoMemHigh = 85
 
-	maxWorkerLimitCap          = 32
+	maxWorkerLimitCap          = 128
 	autoscalerScaleUpWait      = 15 * time.Second
 	autoscalerBurstScaleUpWait = 8 * time.Second
 	autoscalerBackoffDecay     = 60 * time.Second
@@ -459,7 +459,7 @@ func hostBudgetAndPressure(host HostMetrics, hasSample bool, activeTasks int, cf
 	if cores <= 0 {
 		cores = hostCPUCores()
 	}
-	cpuBudget := cores * 2
+	cpuBudget := cores * 20
 	memBudget := cfg.MaxWorkers * max(1, activeTasks)
 	if hasSample && host.MemTotalBytes > 0 {
 		availMB := host.MemAvailableBytes / (1 << 20)
@@ -469,7 +469,7 @@ func hostBudgetAndPressure(host HostMetrics, hasSample bool, activeTasks int, cf
 				availMB = cgAvailMB
 			}
 		}
-		memBudget = int(availMB / 256)
+		memBudget = int(availMB / 48)
 	}
 	rawBudget := min(cpuBudget, memBudget)
 	if !hasSample {
@@ -774,7 +774,7 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 					step := 1
 					if hasDemand[i] && demands[i] > st.desired {
 						wait = autoscalerBurstScaleUpWait
-						step = 2
+						step = max(2, min(8, (rawTarget-st.desired)/4))
 					}
 					if pressure == "normal" && now.Sub(st.lastScaledAt) >= wait {
 						desired = min(rawTarget, st.desired+step)
