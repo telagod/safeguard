@@ -30,22 +30,31 @@ const (
 	VerdictError        Verdict = "error"
 )
 
+// SecretCandidate holds a single extracted credential/secret from a finding.
+type SecretCandidate struct {
+	Secret     string `json:"-"`
+	SecretKind string `json:"secret_kind"`
+	Secondary  string `json:"-"`
+	BaseURL    string `json:"base_url,omitempty"`
+}
+
 // CandidateContext holds Gate 1 extracted attributes ready for Stage 2 probing.
 type CandidateContext struct {
-	FindingID  int64  `json:"finding_id"`
-	TaskID     int64  `json:"task_id,omitempty"`
-	AssetID    int64  `json:"asset_id,omitempty"`
-	Domain     string `json:"domain"`
-	VulnType   string `json:"vuln_type"`
-	Title      string `json:"title"`
-	Summary    string `json:"summary"`
-	Secret     string `json:"-"`
-	SecretKind string `json:"secret_kind,omitempty"`
-	Secondary  string `json:"-"` // e.g., AWS SecretAccessKey
-	BaseURL    string `json:"base_url,omitempty"`
-	TargetHost string `json:"target_host,omitempty"`
-	TargetPort int    `json:"target_port,omitempty"`
-	RawText    string `json:"-"`
+	FindingID    int64             `json:"finding_id"`
+	TaskID       int64             `json:"task_id,omitempty"`
+	AssetID      int64             `json:"asset_id,omitempty"`
+	Domain       string            `json:"domain"`
+	VulnType     string            `json:"vuln_type"`
+	Title        string            `json:"title"`
+	Summary      string            `json:"summary"`
+	Secret       string            `json:"-"`
+	SecretKind   string            `json:"secret_kind,omitempty"`
+	Secondary    string            `json:"-"` // e.g., AWS SecretAccessKey
+	BaseURL      string            `json:"base_url,omitempty"`
+	TargetHost   string            `json:"target_host,omitempty"`
+	TargetPort   int               `json:"target_port,omitempty"`
+	RawText      string            `json:"-"`
+	ExtraSecrets []SecretCandidate `json:"-"`
 }
 
 // Gate1Decision is the deterministic result of Gate 1 filtering and extraction.

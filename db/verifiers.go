@@ -386,7 +386,7 @@ func (d *DB) ListSweepCandidateFindingIDs(taskID int64, includeInconclusive bool
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	q := `SELECT id FROM findings WHERE (COALESCE(funnel_verdict,'unverified') = 'unverified'`
+	q := `SELECT id FROM findings WHERE COALESCE(status,'pending') NOT IN ('ignored','false_positive','duplicate','resolved','fixed') AND (COALESCE(funnel_verdict,'unverified') = 'unverified'`
 	if includeInconclusive {
 		q += ` OR COALESCE(funnel_verdict,'') IN ('inconclusive','error')`
 	}

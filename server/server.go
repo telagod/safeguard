@@ -1005,6 +1005,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
 	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
 	// V2 Gated Verification Funnel + custom YAML verifiers
+	s.handle(mux, "GET /api/loot/funnel", perm.Authenticated, s.lootFunnelHandler)
 	s.handle(mux, "GET /api/funnels/stats", perm.Authenticated, s.funnelStatsHandler)
 	s.handle(mux, "GET /api/funnels/runs", perm.Authenticated, s.funnelRunsHandler)
 	s.handle(mux, "POST /api/funnels/sweep", perm.Authenticated, s.funnelSweepHandler)

@@ -17,17 +17,34 @@ import (
 	"time"
 )
 
-// SignAWSSigV4STSHeaders signs an AWS STS GetCallerIdentity POST/GET request using
+// SignAWSSigV4STSHeaders signs an AWS STS GetCallerIdentity GET request using
 // AWS Signature Version 4 (HMAC-SHA256) with standard library crypto primitives only.
 func SignAWSSigV4STSHeaders(accessKeyID, secretAccessKey, sessionToken string, now time.Time) map[string]string {
+	return SignAWSSigV4Request(
+		"GET",
+		"sts",
+		"us-east-1",
+		"sts.amazonaws.com",
+		"/",
+		"Action=GetCallerIdentity&Version=2011-06-15",
+		accessKeyID,
+		secretAccessKey,
+		sessionToken,
+		now,
+	)
+}
+
+// SignAWSSigV4Request signs an arbitrary empty-body AWS request (GET/HEAD) using SigV4.
+func SignAWSSigV4Request(method, service, region, host, canonicalURI, canonicalQuery, accessKeyID, secretAccessKey, sessionToken string, now time.Time) map[string]string {
 	t := now.UTC()
 	amzDate := t.Format("20060102T150405Z")
 	dateStamp := t.Format("20060102")
-	region := "us-east-1"
-	service := "sts"
-	host := "sts.amazonaws.com"
-	canonicalURI := "/"
-	canonicalQuery := "Action=GetCallerIdentity&Version=2011-06-15"
+	if method == "" {
+		method = "GET"
+	}
+	if canonicalURI == "" {
+		canonicalURI = "/"
+	}
 
 	var hdrLines []string
 	var signedNames []string
@@ -45,7 +62,7 @@ func SignAWSSigV4STSHeaders(accessKeyID, secretAccessKey, sessionToken string, n
 	payloadHash := sha256Hex("")
 
 	canonicalRequest := strings.Join([]string{
-		"GET",
+		strings.ToUpper(method),
 		canonicalURI,
 		canonicalQuery,
 		canonicalHeaders,
@@ -166,4 +183,17 @@ func hmacSHA256(key, data []byte) []byte {
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+// SecretSHA16 returns a stable 16-hex-char fingerprint of a secret without leaking plaintext.
+func SecretSHA16(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	h := sha256Hex(trimmed)
+	if len(h) > 16 {
+		return h[:16]
+	}
+	return h
 }

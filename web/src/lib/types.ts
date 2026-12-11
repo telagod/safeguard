@@ -2718,3 +2718,70 @@ export interface TaskBlackboardResponse {
   dead_ends: DeadEndItem[];
   attack_surface?: Record<string, unknown>;
 }
+
+// ---- Categorized Live Loot Funnel ----
+export interface LootFunnelSummary {
+  total_findings: number;
+  excluded_noise: number;
+  unique_items: number;
+  usable_total: number;
+  verified_live: number;
+  verified_limited: number;
+  observed: number;
+  unverified: number;
+  rejected_dead: number;
+  with_poe: number;
+}
+
+export interface LootProviderBucket {
+  provider: string;
+  total: number;
+  usable: number;
+  live: number;
+  limited: number;
+  observed: number;
+  unverified: number;
+  rejected: number;
+}
+
+export interface LootCategoryBucket {
+  category: string;
+  total: number;
+  usable: number;
+  live: number;
+  limited: number;
+  observed: number;
+  unverified: number;
+  rejected: number;
+  providers: LootProviderBucket[];
+}
+
+export interface LootFunnelItem {
+  dedup_key: string;
+  category: string;
+  provider: string;
+  vulnclass: string;
+  value_tier: string;
+  liveness: "live" | "limited" | "observed" | "unverified" | "revoked" | "exhausted" | "unreachable" | string;
+  stage: "usable" | "unverified" | "rejected" | string;
+  metric: string;
+  target: string;
+  secret_plain?: string;
+  secret_masked?: string;
+  secret_kind?: string;
+  verify_cmd?: string;
+  verifier_key?: string;
+  poe_count: number;
+  finding_id: number;
+  finding_ids: number[];
+  task_id?: number;
+  finding_name: string;
+  updated_at: string;
+}
+
+export interface LootFunnelResponse {
+  summary: LootFunnelSummary;
+  categories: LootCategoryBucket[];
+  items: LootFunnelItem[];
+  total_items: number;
+}

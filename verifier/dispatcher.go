@@ -119,6 +119,9 @@ func (d *Dispatcher) workerLoop(ch <-chan Job) {
 }
 
 // VerifyNow runs Gate 1 + matching Stage 2 probe synchronously.
+// When a finding contains multiple secrets and the primary candidate is rejected or
+// lacks a verifier match, up to 5 extra secrets are probed automatically so a live
+// sibling key is never shadowed by a dead key.
 func (d *Dispatcher) VerifyNow(ctx context.Context, cand CandidateContext, forceKey string, yamlSpecs []*YAMLVerifierSpec, enabledBuiltins map[string]bool) Outcome {
 	if cand.RawText == "" && (cand.Title != "" || cand.Summary != "" || cand.Secret != "" || cand.BaseURL != "") {
 		dec := EvaluateGate1(cand.FindingID, cand.TaskID, cand.AssetID, cand.VulnType, cand.Title, cand.Summary, cand.Secret+"\n"+cand.Secondary, cand.BaseURL)
@@ -140,6 +143,43 @@ func (d *Dispatcher) VerifyNow(ctx context.Context, cand CandidateContext, force
 		}
 	}
 
+	out := d.verifySingle(ctx, cand, forceKey, yamlSpecs, enabledBuiltins)
+	if out.Verdict == VerdictConfirmed || strings.TrimSpace(forceKey) != "" || len(cand.ExtraSecrets) == 0 {
+		return out
+	}
+	if out.Verdict == VerdictRejected || !out.Matched {
+		limit := min(5, len(cand.ExtraSecrets))
+		for _, extra := range cand.ExtraSecrets[:limit] {
+			if ctx.Err() != nil {
+				break
+			}
+			sub := cand
+			sub.Secret = extra.Secret
+			sub.SecretKind = extra.SecretKind
+			sub.Secondary = extra.Secondary
+			if extra.BaseURL != "" {
+				sub.BaseURL = extra.BaseURL
+			}
+			sub.ExtraSecrets = nil
+			subOut := d.verifySingle(ctx, sub, "", yamlSpecs, enabledBuiltins)
+			if subOut.Verdict == VerdictConfirmed {
+				meta := make(map[string]any, len(subOut.Metadata)+2)
+				for k, v := range subOut.Metadata {
+					meta[k] = v
+				}
+				meta["multi_secret_matched"] = true
+				if sha := SecretSHA16(sub.Secret); sha != "" {
+					meta["verified_secret_sha16"] = sha
+				}
+				subOut.Metadata = meta
+				return subOut
+			}
+		}
+	}
+	return out
+}
+
+func (d *Dispatcher) verifySingle(ctx context.Context, cand CandidateContext, forceKey string, yamlSpecs []*YAMLVerifierSpec, enabledBuiltins map[string]bool) Outcome {
 	// Determine target verifier: forced key -> builtin -> YAML pack.
 	var selectedYAML *YAMLVerifierSpec
 	builtinKey := ""
@@ -211,6 +251,16 @@ func (d *Dispatcher) VerifyNow(ctx context.Context, cand CandidateContext, force
 		out = RunBuiltinVerifier(ctx, builtinKey, cand, d.clientFn, d.allowLoopback, iso)
 	} else {
 		out = selectedYAML.Execute(ctx, cand, d.clientFn, d.allowLoopback)
+	}
+	if cand.Secret != "" && out.Verdict == VerdictConfirmed {
+		if sha := SecretSHA16(cand.Secret); sha != "" {
+			meta := make(map[string]any, len(out.Metadata)+1)
+			for k, v := range out.Metadata {
+				meta[k] = v
+			}
+			meta["verified_secret_sha16"] = sha
+			out.Metadata = meta
+		}
 	}
 	if out.Matched && (out.Verdict == VerdictConfirmed || out.Verdict == VerdictRejected) {
 		d.putCache(cacheKey, out)

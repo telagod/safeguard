@@ -17,6 +17,8 @@ import (
 type VerifiedLootItem struct {
 	FindingID        *int64         `json:"finding_id,omitempty"`
 	SourceFindingIDs []int64        `json:"source_finding_ids,omitempty"`
+	Category         string         `json:"category,omitempty"`
+	Provider         string         `json:"provider,omitempty"`
 	Kind             string         `json:"kind"`
 	Title            string         `json:"title"`
 	Target           string         `json:"target"`
@@ -246,7 +248,8 @@ func localizeVerifyProof(proof string, d actionReportDict, langCode string) stri
 	return trimmed
 }
 
-// IsNegativeConclusionFinding filters out informational/unconfirmed negative hypotheses and dead-key registers.
+// IsNegativeConclusionFinding filters out informational/unconfirmed negative hypotheses,
+// dead-key registers, and exploration checkpoints.
 func IsNegativeConclusionFinding(f *DBFinding) bool {
 	if f == nil {
 		return false
@@ -256,30 +259,42 @@ func IsNegativeConclusionFinding(f *DBFinding) bool {
 		strings.EqualFold(strings.TrimSpace(f.VerificationStatus), "verified") {
 		return false
 	}
-	sev := strings.ToLower(strings.TrimSpace(f.Severity))
-	if sev == "critical" || sev == "high" {
-		return false
+	titleLower := strings.ToLower(strings.TrimSpace(f.Name))
+	strongDeadMarkers := []string{
+		"gemini-dead", "all dead", "maps-only", "firebase-only",
+		"drain checkpoint", "sweep checkpoint", "checkpoint:",
+		"no candidate", "enumeration complete", "all revoked",
+		"dead key", "key dead", "confirmed dead", "0 live",
+		"negative result", "surface proven clean",
+		"credential-negative", "closed credential-negative", "fact-only verdict",
+		"auto-blocked as leaked", "all live-verified dead", "all live-verified unusable",
+		"one dead, one service-denied",
 	}
 	hay := strings.ToLower(f.Name + " " + f.Summary)
-	neg := []string{
-		"全部失效", "攻击面不存在", "均需鉴权", "无泄露", "无明文", "仍空白", "无可用",
-		"占位符模板", "非漏洞", "0 硬编码", "未发现明文", "台账闭合", "零付费层级", "均已失效", "无有效",
-		"no leak", "placeholder", "not vulnerable",
-		"credential-negative", "closed credential-negative", "fact-only verdict",
-		"sweep checkpoint", "checkpoint:", "auto-blocked as leaked",
-		"all live-verified dead", "all live-verified unusable", "one dead, one service-denied",
-	}
-	for _, m := range neg {
+	for _, m := range strongDeadMarkers {
 		if strings.Contains(hay, m) {
 			return true
 		}
 	}
-	titleLower := strings.ToLower(strings.TrimSpace(f.Name))
 	if deadWordRe.MatchString(titleLower) &&
 		!strings.Contains(titleLower, "live ") &&
 		!strings.Contains(titleLower, "working ") &&
 		!strings.Contains(titleLower, "unauthenticated") {
 		return true
+	}
+	sev := strings.ToLower(strings.TrimSpace(f.Severity))
+	if sev == "critical" || sev == "high" {
+		return false
+	}
+	neg := []string{
+		"全部失效", "攻击面不存在", "均需鉴权", "无泄露", "无明文", "仍空白", "无可用",
+		"占位符模板", "非漏洞", "0 硬编码", "未发现明文", "台账闭合", "零付费层级", "均已失效", "无有效",
+		"no leak", "placeholder", "not vulnerable",
+	}
+	for _, m := range neg {
+		if strings.Contains(hay, m) {
+			return true
+		}
 	}
 	return false
 }
@@ -625,9 +640,12 @@ func ExtractDeterministicLootLang(findings []*DBFinding, runs map[int64]*Verific
 			title = fmt.Sprintf(d.FindingFallbackTitle, f.ID)
 		}
 		fid := f.ID
+		lootCat, lootProv := ClassifyLootProviderAndCategory(f, run, nil, target)
 		items = append(items, VerifiedLootItem{
 			FindingID:        &fid,
 			SourceFindingIDs: []int64{fid},
+			Category:         lootCat,
+			Provider:         lootProv,
 			Kind:             kind,
 			Title:            title,
 			Target:           target,

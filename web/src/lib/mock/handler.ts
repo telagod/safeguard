@@ -3193,6 +3193,24 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "schedules" && seg[2] === "runs") return { runs: [] };
   if (path === "/action-reports" && m === "GET")
     return { reports: [], count: 0, counts: { total: 0, unread: 0, read: 0, archived: 0 } };
+  if (path === "/loot/funnel" && m === "GET")
+    return {
+      summary: {
+        total_findings: 0,
+        excluded_noise: 0,
+        unique_items: 0,
+        usable_total: 0,
+        verified_live: 0,
+        verified_limited: 0,
+        observed: 0,
+        unverified: 0,
+        rejected_dead: 0,
+        with_poe: 0,
+      },
+      categories: [],
+      items: [],
+      total_items: 0,
+    };
   if (path === "/evolution/radar") return { capability_gaps: [], skill_gaps: [], funnel_rejections: [] };
   if (path === "/system/update/status" || path === "/system/update/check")
     return {

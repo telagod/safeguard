@@ -25,9 +25,13 @@ type secretPattern struct {
 var secretPatterns = []secretPattern{
 	{kind: "anthropic", category: "ai-llm", re: regexp.MustCompile(`sk-ant-[A-Za-z0-9_\-]{20,}`)},
 	{kind: "openrouter", category: "ai-llm", re: regexp.MustCompile(`sk-or-v1-[A-Za-z0-9]{20,}`)},
+	{kind: "deepseek", category: "ai-llm", re: regexp.MustCompile(`(?i)deepseek[^\n]{0,80}?(sk-[A-Za-z0-9_\-]{20,})`)},
+	{kind: "dashscope", category: "ai-llm", re: regexp.MustCompile(`(?i)(?:dashscope|aliyun|qwen|tongyi|bailian)[^\n]{0,80}?(sk-[A-Za-z0-9_\-]{20,})`)},
 	{kind: "openai", category: "ai-llm", re: regexp.MustCompile(`sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}`)},
-	{kind: "deepseek", category: "ai-llm", re: regexp.MustCompile(`(?i)deepseek[^\n]{0,40}?(sk-[A-Za-z0-9]{20,})`)},
 	{kind: "groq", category: "ai-llm", re: regexp.MustCompile(`gsk_[A-Za-z0-9]{24,}`)},
+	{kind: "xai", category: "ai-llm", re: regexp.MustCompile(`xai-[A-Za-z0-9_\-]{24,}`)},
+	{kind: "huggingface", category: "ai-llm", re: regexp.MustCompile(`hf_[A-Za-z0-9]{24,}`)},
+	{kind: "vertex_express", category: "ai-llm", re: regexp.MustCompile(`\b(AQ\.[A-Za-z0-9_\-]{24,})`)},
 	{kind: "gemini", category: "ai-llm", re: regexp.MustCompile(`AIzaSy[A-Za-z0-9_\-]{25,}`)},
 	{kind: "github_pat", category: "cloud-iam", re: regexp.MustCompile(`(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|gho_[A-Za-z0-9]{30,})`)},
 	{kind: "gitlab_pat", category: "cloud-iam", re: regexp.MustCompile(`glpat-[A-Za-z0-9_\-]{18,}`)},
@@ -37,12 +41,16 @@ var secretPatterns = []secretPattern{
 }
 
 var (
-	reURL          = regexp.MustCompile(`https?://[A-Za-z0-9.\-:_@]+(?::\d+)?(?:/[^\s'"\)\],}<>]*)?`)
-	reHostPort     = regexp.MustCompile(`\b((?:[a-zA-Z0-9\-]+\.)+[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})\b`)
-	reAWSSecretKey = regexp.MustCompile(`(?i)(?:aws_secret_access_key|secret_access_key|secretkey|secret_key)\s*[:=]\s*['"]?([A-Za-z0-9/+=]{40})['"]?`)
-	reGCPPrivate   = regexp.MustCompile(`"type"\s*:\s*"service_account"`)
-	rePlaceholderD = regexp.MustCompile(`(?i)\b(?:example\.(?:com|org|net)|localhost\.invalid)\b`)
-	reMaskedToken  = regexp.MustCompile("(?:sk-[A-Za-z0-9_\\-]{0,16}|ghp_|github_pat_|glpat-|xox[baprs]-|AKIA|ASIA|AIzaSy)[^\\s'\"]*(?:\\*\\*\\*|\\.\\.\\.|••)")
+	reURL           = regexp.MustCompile(`https?://[A-Za-z0-9.\-:_@]+(?::\d+)?(?:/[^\s'"\)\],}<>]*)?`)
+	reHostPort      = regexp.MustCompile(`\b((?:[a-zA-Z0-9\-]+\.)+[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})\b`)
+	reAWSSecretKey  = regexp.MustCompile(`(?i)(?:aws_secret_access_key|secret_access_key|secretkey|secret_key)\s*[:=]\s*['"]?([A-Za-z0-9/+=]{40})['"]?`)
+	reGCPPrivate    = regexp.MustCompile(`"type"\s*:\s*"service_account"`)
+	reGoogleOAuth   = regexp.MustCompile(`"type"\s*:\s*"authorized_user"`)
+	reAzureEndpoint = regexp.MustCompile(`(?i)https?://[A-Za-z0-9\-]+\.(?:openai\.azure\.com|cognitiveservices\.azure\.com)(?::\d+)?`)
+	reAzureInline   = regexp.MustCompile(`(?i)(?:openai\.azure\.com|cognitiveservices\.azure\.com|azure[_-]?openai)[^\n]{0,200}?(?:api[-_]?key|subscription[-_]?key|key|token)\s*[:=]\s*['"]?([0-9a-f]{32})['"]?`)
+	reAzureHexKey   = regexp.MustCompile(`(?i)(?:api[-_]?key|azure[_-]?openai[_-]?(?:api[_-]?)?key|subscription[-_]?key|x-api-key|key)\s*[:=]\s*['"]?([0-9a-f]{32})['"]?`)
+	rePlaceholderD  = regexp.MustCompile(`(?i)\b(?:example\.(?:com|org|net)|localhost\.invalid)\b`)
+	reMaskedToken   = regexp.MustCompile("(?:sk-[A-Za-z0-9_\\-]{0,16}|ghp_|github_pat_|glpat-|xox[baprs]-|AKIA|ASIA|AIzaSy|xai-|hf_)[^\\s'\"]*(?:\\*\\*\\*|\\.\\.\\.|••)")
 )
 
 // ShannonEntropy returns Shannon entropy in bits per byte.
@@ -92,18 +100,18 @@ func IsPlaceholderSecret(secret string) bool {
 // InferCategory maps finding metadata and secret kind into one of the verifier categories.
 func InferCategory(title, vulnType, summary, secretKind string) string {
 	switch secretKind {
-	case "gcp_service_account", "github_pat", "gitlab_pat", "slack_token", "stripe_key", "aws_access_key":
+	case "gcp_service_account", "google_oauth", "github_pat", "gitlab_pat", "slack_token", "stripe_key", "aws_access_key":
 		return "cloud-iam"
-	case "anthropic", "openrouter", "openai", "deepseek", "groq", "gemini":
+	case "anthropic", "openrouter", "openai", "azure_openai", "deepseek", "groq", "xai", "huggingface", "dashscope", "vertex_express", "gemini":
 		return "ai-llm"
 	}
 	hay := strings.ToLower(title + " " + vulnType + " " + summary)
-	for _, k := range []string{"openai", "anthropic", "claude", "gemini", "deepseek", "groq", "openrouter", "litellm", "ollama", "vllm", "dify", "one-api", "new-api", "llm", "ai_key"} {
+	for _, k := range []string{"openai", "azure openai", "anthropic", "claude", "gemini", "vertex", "aiplatform", "bedrock", "deepseek", "groq", "xai", "grok", "huggingface", "dashscope", "qwen", "openrouter", "litellm", "ollama", "vllm", "dify", "one-api", "new-api", "llm", "ai_key"} {
 		if strings.Contains(hay, k) {
 			return "ai-llm"
 		}
 	}
-	for _, k := range []string{"github", "gitlab", "aws", "s3", "harbor", "registry", "slack", "stripe", "iam", "cloud"} {
+	for _, k := range []string{"github", "gitlab", "aws", "s3", "harbor", "registry", "slack", "stripe", "iam", "cloud", "oauth"} {
 		if strings.Contains(hay, k) {
 			return "cloud-iam"
 		}
@@ -119,6 +127,122 @@ func InferCategory(title, vulnType, summary, secretKind string) string {
 		}
 	}
 	return "general"
+}
+
+// ExtractAllSecrets extracts up to 32 unique, non-placeholder credentials/secrets from rawText.
+func ExtractAllSecrets(rawText string) []SecretCandidate {
+	secrets, _ := extractSecretsDetailed(rawText)
+	return secrets
+}
+
+func extractSecretsDetailed(rawText string) ([]SecretCandidate, bool) {
+	const maxSecrets = 32
+	out := make([]SecretCandidate, 0, 4)
+	seen := make(map[string]bool)
+	sawPlaceholder := false
+
+	addCand := func(cand SecretCandidate) bool {
+		sec := strings.TrimSpace(cand.Secret)
+		if sec == "" || seen[sec] || len(out) >= maxSecrets {
+			return false
+		}
+		seen[sec] = true
+		cand.Secret = sec
+		out = append(out, cand)
+		return true
+	}
+
+	if reGCPPrivate.MatchString(rawText) && strings.Contains(rawText, "PRIVATE KEY") {
+		for _, obj := range extractAllJSONObjectsContaining(rawText, `"service_account"`) {
+			if strings.Contains(obj, "PRIVATE KEY") {
+				addCand(SecretCandidate{Secret: obj, SecretKind: "gcp_service_account"})
+			}
+		}
+	}
+	if reGoogleOAuth.MatchString(rawText) && strings.Contains(rawText, "refresh_token") && strings.Contains(rawText, "client_id") {
+		for _, obj := range extractAllJSONObjectsContaining(rawText, `"authorized_user"`) {
+			if strings.Contains(obj, "refresh_token") && strings.Contains(obj, "client_id") {
+				addCand(SecretCandidate{Secret: obj, SecretKind: "google_oauth"})
+			}
+		}
+	}
+
+	low := strings.ToLower(rawText)
+	for _, p := range secretPatterns {
+		matches := p.re.FindAllStringSubmatch(rawText, -1)
+		for _, m := range matches {
+			if len(m) == 0 {
+				continue
+			}
+			cand := m[0]
+			if len(m) > 1 && m[1] != "" {
+				cand = m[1]
+			}
+			if IsPlaceholderSecret(cand) {
+				sawPlaceholder = true
+				continue
+			}
+			kind := p.kind
+			if kind == "openai" && !strings.HasPrefix(cand, "sk-proj-") && !strings.HasPrefix(cand, "sk-svcacct-") {
+				if strings.Contains(low, "deepseek") && !strings.Contains(low, "openai") {
+					kind = "deepseek"
+				} else if (strings.Contains(low, "dashscope") || strings.Contains(low, "aliyuncs") || strings.Contains(low, "bailian")) && !strings.Contains(low, "openai") {
+					kind = "dashscope"
+				}
+			}
+			addCand(SecretCandidate{Secret: cand, SecretKind: kind})
+		}
+	}
+
+	azureBase := strings.TrimRight(reAzureEndpoint.FindString(rawText), "/")
+	for _, m := range reAzureInline.FindAllStringSubmatch(rawText, -1) {
+		if len(m) > 1 {
+			if IsPlaceholderSecret(m[1]) {
+				sawPlaceholder = true
+				continue
+			}
+			addCand(SecretCandidate{Secret: m[1], SecretKind: "azure_openai", BaseURL: azureBase})
+		}
+	}
+	if azureBase != "" || strings.Contains(low, "azure_openai") || strings.Contains(low, "azure openai") {
+		for _, m := range reAzureHexKey.FindAllStringSubmatch(rawText, -1) {
+			if len(m) > 1 {
+				if IsPlaceholderSecret(m[1]) {
+					sawPlaceholder = true
+					continue
+				}
+				addCand(SecretCandidate{Secret: m[1], SecretKind: "azure_openai", BaseURL: azureBase})
+			}
+		}
+	}
+
+	// Pair AWS AccessKeyId candidates with companion SecretAccessKey.
+	awsSecretMatches := reAWSSecretKey.FindAllStringSubmatchIndex(rawText, -1)
+	if len(awsSecretMatches) > 0 {
+		fallbackSec := strings.TrimSpace(rawText[awsSecretMatches[0][2]:awsSecretMatches[0][3]])
+		for i := range out {
+			if out[i].SecretKind != "aws_access_key" {
+				continue
+			}
+			sec := fallbackSec
+			if idx := strings.Index(rawText, out[i].Secret); idx >= 0 {
+				bestDist := 1 << 30
+				for _, span := range awsSecretMatches {
+					dist := span[0] - idx
+					if dist < 0 {
+						dist = -dist
+					}
+					if dist < 600 && dist < bestDist {
+						bestDist = dist
+						sec = strings.TrimSpace(rawText[span[2]:span[3]])
+					}
+				}
+			}
+			out[i].Secondary = sec
+		}
+	}
+
+	return out, sawPlaceholder
 }
 
 // EvaluateGate1 extracts secrets/targets from finding content and rejects obvious
@@ -139,40 +263,27 @@ func EvaluateGate1(findingID, taskID, assetID int64, vulnType, title, summary, e
 		return Gate1Decision{Pass: false, Code: "insufficient_context", Reason: "Gate 1 rejected: finding has insufficient text context", Context: ctx}
 	}
 
-	// GCP Service Account JSON detection takes precedence over flat regex patterns.
-	if reGCPPrivate.MatchString(rawText) && strings.Contains(rawText, "PRIVATE KEY") {
-		ctx.Secret = extractJSONObjectContaining(rawText, `"service_account"`)
-		ctx.SecretKind = "gcp_service_account"
-	} else {
-		if m := reMaskedToken.FindString(rawText); m != "" {
-			return Gate1Decision{Pass: false, Code: "placeholder_secret", Reason: "Gate 1 rejected: matched candidate appears to be a placeholder or masked token", Context: ctx}
-		}
-		for _, p := range secretPatterns {
-			m := p.re.FindStringSubmatch(rawText)
-			if len(m) == 0 {
-				continue
-			}
-			cand := m[0]
-			if len(m) > 1 && m[1] != "" {
-				cand = m[1]
-			}
-			if IsPlaceholderSecret(cand) {
-				return Gate1Decision{Pass: false, Code: "placeholder_secret", Reason: "Gate 1 rejected: matched candidate appears to be a placeholder or low-entropy token", Context: ctx}
-			}
-			ctx.Secret = cand
-			ctx.SecretKind = p.kind
-			break
-		}
+	secrets, sawPlaceholder := extractSecretsDetailed(rawText)
+	if len(secrets) == 0 && (sawPlaceholder || reMaskedToken.MatchString(rawText)) {
+		return Gate1Decision{Pass: false, Code: "placeholder_secret", Reason: "Gate 1 rejected: matched candidate appears to be a placeholder or masked token", Context: ctx}
 	}
-
-	if ctx.SecretKind == "aws_access_key" {
-		if sm := reAWSSecretKey.FindStringSubmatch(rawText); len(sm) > 1 {
-			ctx.Secondary = strings.TrimSpace(sm[1])
+	if len(secrets) > 0 {
+		ctx.Secret = secrets[0].Secret
+		ctx.SecretKind = secrets[0].SecretKind
+		ctx.Secondary = secrets[0].Secondary
+		if secrets[0].BaseURL != "" && ctx.BaseURL == "" {
+			ctx.BaseURL = secrets[0].BaseURL
+		}
+		if len(secrets) > 1 {
+			ctx.ExtraSecrets = append(ctx.ExtraSecrets, secrets[1:]...)
 		}
 	}
 
 	// Resolve base URL and target host/port.
 	uStr := strings.TrimSpace(targetURL)
+	if uStr == "" && len(secrets) > 0 && secrets[0].BaseURL != "" {
+		uStr = secrets[0].BaseURL
+	}
 	if uStr == "" {
 		if m := reURL.FindString(rawText); m != "" {
 			uStr = m
@@ -214,9 +325,31 @@ func EvaluateGate1(findingID, taskID, assetID int64, vulnType, title, summary, e
 	return Gate1Decision{Pass: true, Code: "pass", Reason: "Gate 1 passed", Context: ctx}
 }
 
-func extractJSONObjectContaining(text, marker string) string {
-	idx := strings.Index(text, marker)
-	if idx < 0 {
+func extractAllJSONObjectsContaining(text, marker string) []string {
+	var objs []string
+	offset := 0
+	for offset < len(text) && len(objs) < 16 {
+		rel := strings.Index(text[offset:], marker)
+		if rel < 0 {
+			break
+		}
+		abs := offset + rel
+		obj := extractJSONObjectAt(text, abs)
+		if obj != "" {
+			objs = append(objs, obj)
+			start := strings.Index(text[offset:], obj)
+			if start >= 0 {
+				offset = offset + start + len(obj)
+				continue
+			}
+		}
+		offset = abs + len(marker)
+	}
+	return objs
+}
+
+func extractJSONObjectAt(text string, idx int) string {
+	if idx < 0 || idx >= len(text) {
 		return ""
 	}
 	start := strings.LastIndexByte(text[:idx], '{')
