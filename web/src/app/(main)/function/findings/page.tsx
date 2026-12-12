@@ -951,45 +951,6 @@ export default function FindingsPage() {
           <h1 className="text-xl font-semibold tracking-tight">{t("Findings")}</h1>
           <p className="text-muted-foreground text-sm">{t("Cross-task weakness overview")}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            size="sm"
-            variant={findingCategory === "all" ? "default" : "outline"}
-            className="h-7 gap-1.5 rounded-full px-3 text-xs"
-            onClick={() => dispatch({ type: "filterChanged", patch: { findingCategory: "all" } })}
-          >
-            <span>{t("All categories")}</span>
-            <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
-              {stats.total}
-            </Badge>
-          </Button>
-          {FINDING_CATEGORIES.map((cat) => {
-            const active = findingCategory === cat.key;
-            const count = stats.by_category?.[cat.key] ?? 0;
-            return (
-              <Button
-                key={cat.key}
-                type="button"
-                size="sm"
-                variant={active ? "default" : "outline"}
-                className="h-7 gap-1.5 rounded-full px-3 text-xs"
-                title={cat.description}
-                onClick={() =>
-                  dispatch({
-                    type: "filterChanged",
-                    patch: { findingCategory: active ? "all" : cat.key },
-                  })
-                }
-              >
-                <span>{cat.label}</span>
-                <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
-                  {count}
-                </Badge>
-              </Button>
-            );
-          })}
-        </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button asChild size="sm" variant="outline">
@@ -1374,45 +1335,6 @@ export default function FindingsPage() {
                           </CardDescription>
                         </div>
                       </button>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={findingCategory === "all" ? "default" : "outline"}
-                          className="h-7 gap-1.5 rounded-full px-3 text-xs"
-                          onClick={() => dispatch({ type: "filterChanged", patch: { findingCategory: "all" } })}
-                        >
-                          <span>{t("All categories")}</span>
-                          <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
-                            {stats.total}
-                          </Badge>
-                        </Button>
-                        {FINDING_CATEGORIES.map((cat) => {
-                          const active = findingCategory === cat.key;
-                          const count = stats.by_category?.[cat.key] ?? 0;
-                          return (
-                            <Button
-                              key={cat.key}
-                              type="button"
-                              size="sm"
-                              variant={active ? "default" : "outline"}
-                              className="h-7 gap-1.5 rounded-full px-3 text-xs"
-                              title={cat.description}
-                              onClick={() =>
-                                dispatch({
-                                  type: "filterChanged",
-                                  patch: { findingCategory: active ? "all" : cat.key },
-                                })
-                              }
-                            >
-                              <span>{cat.label}</span>
-                              <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
-                                {count}
-                              </Badge>
-                            </Button>
-                          );
-                        })}
-                      </div>
 
                       <div className="flex flex-wrap items-center gap-2">
                         {group.task_status && <StatusBadge domain="task" value={group.task_status} dot />}
