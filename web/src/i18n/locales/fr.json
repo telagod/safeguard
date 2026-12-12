@@ -3500,5 +3500,18 @@
   "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.": "Identifiez les hôtes, sous-domaines, API ou services connexes où cette faille ou ce secret pourrait s'appliquer latéralement.",
   "Draft remediation & summary": "Rédiger remédiation et résumé",
   "Provide a concise remediation plan and technical summary suitable for engineering handoff.": "Rédigez un plan de remédiation concis et un résumé technique adapté à l'équipe d'ingénierie.",
-  "Linked to finding #{id}": "Lié à la vulnérabilité #{id}"
+  "Linked to finding #{id}": "Lié à la vulnérabilité #{id}",
+  "+{count} keys": "+{count} clés",
+  "View loot": "Voir le butin",
+  "Verify loot tier & save to funnel": "Vérifier le niveau et enregistrer dans l'entonnoir",
+  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Inspectez les clés montées avec list_finding_loot, vérifiez l'état actif, le niveau tarifaire et la concurrence sûre, puis enregistrez le résultat via record_loot_verification.",
+  "Finding #{id}": "Vulnérabilité #{id}",
+  "Clear finding filter": "Effacer le filtre de vulnérabilité",
+  "Loot & Credential Verification": "Vérification du butin et des identifiants",
+  "Per-key liveness, billing tier, concurrency, and verification sessions linked to this finding.": "État actif par clé, niveau tarifaire, concurrence et sessions de vérification liées à cette vulnérabilité.",
+  "View in briefings": "Voir dans les briefings",
+  "No loot items extracted for this finding.": "Aucun élément de butin extrait pour cette vulnérabilité.",
+  "Linked Conversations": "Conversations liées",
+  "Interactive discussions and automated loot/retest verification threads for this finding.": "Discussions interactives et fils automatisés de vérification du butin ou de retest pour cette vulnérabilité.",
+  "No linked conversations yet.": "Aucune conversation liée pour le moment."
 }

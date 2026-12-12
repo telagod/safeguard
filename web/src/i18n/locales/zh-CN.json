@@ -3500,5 +3500,18 @@
   "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.": "分析该漏洞或凭据可横向复用的同源主机、子域名、API 或关联服务目标。",
   "Draft remediation & summary": "整理修复建议与技术摘要",
   "Provide a concise remediation plan and technical summary suitable for engineering handoff.": "面向研发交付整理一份简明扼要的技术成因摘要与可落地修复方案。",
-  "Linked to finding #{id}": "已关联漏洞 #{id}"
+  "Linked to finding #{id}": "已关联漏洞 #{id}",
+  "+{count} keys": "+{count} 个密钥",
+  "View loot": "查看战果",
+  "Verify loot tier & save to funnel": "核验战果层级并回写漏斗",
+  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "使用 list_finding_loot 检查当前挂载的战果密钥，核验存活状态、付费层级与安全并发能力，并通过 record_loot_verification 将核验结果写回战果漏斗。",
+  "Finding #{id}": "漏洞 #{id}",
+  "Clear finding filter": "清除漏洞筛选",
+  "Loot & Credential Verification": "战果与凭据核验",
+  "Per-key liveness, billing tier, concurrency, and verification sessions linked to this finding.": "关联到当前漏洞的逐条密钥存活性、付费层级、实际并发能力及自动化核验会话。",
+  "View in briefings": "在战果漏斗查看",
+  "No loot items extracted for this finding.": "该漏洞暂未提取到战果条目。",
+  "Linked Conversations": "关联对话记录",
+  "Interactive discussions and automated loot/retest verification threads for this finding.": "围绕该漏洞的交互式排查对话与自动化战果核验、复测会话记录。",
+  "No linked conversations yet.": "暂无关联对话记录。"
 }

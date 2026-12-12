@@ -812,7 +812,7 @@ WHERE key='add_task_scope' AND system AND description IN ($2,$3)`, seed.Desc, ol
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v10_loot_verifier"
+	const flag = "tool_schema_refresh_v11_loot_linkage"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -937,7 +937,7 @@ func (s *Server) reseedMainAgentPrompt() {
 // reseedAutoPrompt refreshes the Auto agent prompt to the hardened orchestration
 // default on existing DBs (once per flag; old versions remain in prompt history).
 func (s *Server) reseedAutoPrompt() {
-	const flag = "auto_prompt_orchestrator_v1"
+	const flag = "auto_prompt_orchestrator_v2"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}

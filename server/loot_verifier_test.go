@@ -48,7 +48,7 @@ func TestLootVerifierSeedToolsAndHandlers(t *testing.T) {
 	if err := s.m.pg.QueryRow(`SELECT p.template_text FROM agent_prompts p JOIN agents a ON a.current_prompt_id=p.id WHERE a.key=$1`, ag.Key).Scan(&seededPrompt); err != nil || strings.TrimSpace(seededPrompt) == "" {
 		t.Fatalf("expected current prompt for %s: err=%v prompt=%q", ag.Key, err, seededPrompt)
 	}
-	for _, toolKey := range []string{"probe_loot_http", "record_loot_verification"} {
+	for _, toolKey := range []string{"list_finding_loot", "probe_loot_http", "record_loot_verification"} {
 		tl, terr := s.m.pg.GetTool(toolKey)
 		if terr != nil || tl == nil || !tl.Enabled || !slices.Contains(tl.Agents, db.LootVerifierAgentKey) {
 			t.Fatalf("expected seeded tool %s bound to %s, got %+v err=%v", toolKey, db.LootVerifierAgentKey, tl, terr)
@@ -292,5 +292,33 @@ func TestLootVerifierSeedToolsAndHandlers(t *testing.T) {
 	})
 	if wSweepReverify.Code != 503 {
 		t.Fatalf("expected 503 for POST /api/loot/sweep include_reverify without LLM, got %d body=%s", wSweepReverify.Code, wSweepReverify.Body.String())
+	}
+
+	// 5. Verify ActiveConvID and overlayLootQueueState report live conversation IDs for queued/running keys.
+	q := newLootVerifyQueue(s)
+	q.running["sec:run1"] = 411
+	q.queued["sec:queue1"] = &lootVerifyJob{Conv: &db.Conversation{ID: 412}}
+	if got := q.ActiveConvID("sec:run1"); got != 411 {
+		t.Fatalf("expected ActiveConvID(sec:run1)=411, got %d", got)
+	}
+	if got := q.ActiveConvID("sec:queue1"); got != 412 {
+		t.Fatalf("expected ActiveConvID(sec:queue1)=412, got %d", got)
+	}
+	if got := q.ActiveConvID("sec:missing"); got != 0 {
+		t.Fatalf("expected ActiveConvID(sec:missing)=0, got %d", got)
+	}
+	origQueue := s.lootVerify
+	s.lootVerify = q
+	t.Cleanup(func() { s.lootVerify = origQueue })
+	items := []db.LootFunnelItem{
+		{DedupKey: "sec:run1"},
+		{DedupKey: "sec:queue1", AgentConvID: 99},
+	}
+	s.overlayLootQueueState(items)
+	if !items[0].Verifying || items[0].AgentConvID != 411 {
+		t.Fatalf("expected overlay on running item, got %+v", items[0])
+	}
+	if !items[1].Verifying || items[1].AgentConvID != 99 {
+		t.Fatalf("expected overlay to preserve existing AgentConvID, got %+v", items[1])
 	}
 }

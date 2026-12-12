@@ -315,6 +315,19 @@ func (s *Server) BuildFindingContextCapsule(ctx context.Context, findingID int64
 	if len(handleSummaries) > 0 {
 		capsule["capability_handles"] = handleSummaries
 	}
+	// Loot/briefing keys aggregated under this finding — gives any linked chat
+	// or deep dive the full key picture (stage, liveness, tier, proof), not
+	// just the focused key the operator happened to click.
+	if resp, lerr := s.m.pg.BuildLootFunnel(db.LootFunnelFilter{FindingID: finding.ID, Stage: "all"}); lerr == nil && resp != nil {
+		s.overlayLootQueueState(resp.Items)
+		lootKeys := make([]map[string]any, 0, len(resp.Items))
+		for i := range resp.Items {
+			lootKeys = append(lootKeys, lootFunnelItemSummary(&resp.Items[i], true))
+		}
+		if len(lootKeys) > 0 {
+			capsule["loot_keys"] = lootKeys
+		}
+	}
 	if pbKey := normalizeDeepenPlaybook(playbook); pbKey != "" {
 		spec := deepenPlaybooks[pbKey]
 		capsule["playbook"] = spec.Key

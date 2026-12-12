@@ -75,12 +75,14 @@ import { api } from "@/lib/api";
 import { getToken } from "@/lib/api-fetch";
 import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "@/lib/chat-agent-filter";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
-import { findingCategoryMeta } from "@/lib/finding-taxonomy-meta";
+import { findingCategoryMeta, priorityTierClass } from "@/lib/finding-taxonomy-meta";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
+import { lootLivenessBadge, normalizeLootTier } from "@/lib/loot-meta";
+import { lootProviderMeta } from "@/lib/loot-providers";
 import { updateQuery } from "@/lib/navigation";
 import { isBtwCommand } from "@/lib/side-questions";
-import type { Activity, Agent, ChatAttachment, Conversation, Finding, LLMProfile } from "@/lib/types";
+import type { Activity, Agent, ChatAttachment, Conversation, Finding, LLMProfile, LootFunnelItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { chatPageReducer, conversationIsPinned, initChatPageState } from "./_state/chat-page.reducer";
@@ -801,29 +803,59 @@ function ChatView({
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
   const [linkedFinding, setLinkedFinding] = React.useState<Finding | null>(null);
   const [linkedFindingFailed, setLinkedFindingFailed] = React.useState(false);
+  const [linkedLootItems, setLinkedLootItems] = React.useState<LootFunnelItem[]>([]);
   const [creatingNewThread, setCreatingNewThread] = React.useState(false);
 
-  React.useEffect(() => {
-    if (!conv.finding_id) {
-      setLinkedFinding(null);
-      setLinkedFindingFailed(false);
-      return;
+  const loadLinkedFindingContext = React.useCallback(
+    (resetOnStart: boolean): (() => void) | undefined => {
+      if (!conv.finding_id) {
+        setLinkedFinding(null);
+        setLinkedFindingFailed(false);
+        setLinkedLootItems([]);
+        return undefined;
+      }
+      let active = true;
+      if (resetOnStart) {
+        setLinkedFinding(null);
+        setLinkedFindingFailed(false);
+        setLinkedLootItems([]);
+      }
+      api
+        .getFinding(String(conv.finding_id))
+        .then((f) => {
+          if (active) setLinkedFinding(f);
+        })
+        .catch(() => {
+          if (active) setLinkedFindingFailed(true);
+        });
+      api
+        .lootFunnel({ finding_id: conv.finding_id, stage: "all" })
+        .then((res) => {
+          if (active) setLinkedLootItems(res.items ?? []);
+        })
+        .catch(() => {
+          if (active) setLinkedLootItems([]);
+        });
+      return () => {
+        active = false;
+      };
+    },
+    [conv.finding_id],
+  );
+
+  React.useEffect(() => loadLinkedFindingContext(true), [loadLinkedFindingContext]);
+
+  const focusedLootItem = React.useMemo(() => {
+    if (!linkedLootItems.length) return null;
+    const key = conv.finding_context_key?.trim();
+    if (key) {
+      const match = linkedLootItems.find(
+        (it) => it.secret_sha16?.toLowerCase() === key.toLowerCase() || it.dedup_key === `sec:${key}`,
+      );
+      if (match) return match;
     }
-    let active = true;
-    setLinkedFinding(null);
-    setLinkedFindingFailed(false);
-    api
-      .getFinding(String(conv.finding_id))
-      .then((f) => {
-        if (active) setLinkedFinding(f);
-      })
-      .catch(() => {
-        if (active) setLinkedFindingFailed(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, [conv.finding_id]);
+    return linkedLootItems[0];
+  }, [linkedLootItems, conv.finding_context_key]);
 
   async function changeProfile(id: number | null) {
     try {
@@ -895,6 +927,15 @@ function ChatView({
       running,
     });
   }, [conv.id, messages, hasMore, running, historyLoaded]);
+
+  const wasRunningRef = React.useRef(running);
+  React.useEffect(() => {
+    const prev = wasRunningRef.current;
+    wasRunningRef.current = running;
+    if (prev && !running && conv.finding_id) {
+      return loadLinkedFindingContext(false);
+    }
+  }, [running, conv.finding_id, loadLinkedFindingContext]);
 
   // A trigger or another tab may start a turn while this conversation is open.
   // A false list snapshot must not stop the tail before its final messages load.
@@ -1243,8 +1284,61 @@ function ChatView({
                   {conv.finding_context_key}
                 </Badge>
               )}
+              {focusedLootItem && (
+                <>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "text-[10px]",
+                      lootProviderMeta(focusedLootItem.provider, focusedLootItem.category).badgeClass,
+                    )}
+                  >
+                    {lootProviderMeta(focusedLootItem.provider, focusedLootItem.category).label}
+                  </Badge>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "font-mono text-[10px]",
+                      priorityTierClass(normalizeLootTier(focusedLootItem.value_tier)),
+                    )}
+                  >
+                    {normalizeLootTier(focusedLootItem.value_tier)}
+                  </Badge>
+                  <Badge
+                    variant="outline"
+                    className={cn("text-[10px]", lootLivenessBadge(focusedLootItem.liveness).badgeClass)}
+                  >
+                    {lootLivenessBadge(focusedLootItem.liveness).label()}
+                  </Badge>
+                  {(focusedLootItem.billing_tier || focusedLootItem.actual_concurrency) && (
+                    <span
+                      className="max-w-xs truncate rounded bg-background/70 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                      title={[focusedLootItem.billing_tier, focusedLootItem.actual_concurrency]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    >
+                      {[focusedLootItem.billing_tier, focusedLootItem.actual_concurrency].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
+                  {!conv.finding_context_key && linkedLootItems.length > 1 && (
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      {t("+{count} keys", { count: linkedLootItems.length - 1 })}
+                    </Badge>
+                  )}
+                </>
+              )}
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              <Button asChild size="sm" variant="ghost" className="h-6 gap-1 px-2 text-[11px]">
+                <Link
+                  href={`/function/briefings?finding_id=${conv.finding_id}&stage=all${
+                    conv.finding_context_key ? `&q=${encodeURIComponent(conv.finding_context_key)}` : ""
+                  }`}
+                >
+                  {t("View loot")}
+                  <ArrowUpRightIcon className="size-3" />
+                </Link>
+              </Button>
               <Button asChild size="sm" variant="ghost" className="h-6 gap-1 px-2 text-[11px]">
                 <Link href={`/function/findings/detail?id=${conv.finding_id}`}>
                   {t("View finding")}
@@ -1315,6 +1409,16 @@ function ChatView({
                             "Provide a concise remediation plan and technical summary suitable for engineering handoff.",
                           ),
                         },
+                        ...(linkedLootItems.length > 0
+                          ? [
+                              {
+                                label: t("Verify loot tier & save to funnel"),
+                                prompt: t(
+                                  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.",
+                                ),
+                              },
+                            ]
+                          : []),
                       ].map((chip) => (
                         <Button
                           key={chip.label}

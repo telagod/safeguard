@@ -85,3 +85,55 @@ func TestFindingConversationCRUDAndDeletionSetNull(t *testing.T) {
 		t.Fatalf("expected ON DELETE SET NULL to keep conversation with nil FindingID, got %+v err=%v", reloaded, err)
 	}
 }
+
+func TestLinkConversationFinding(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	tk, err := d.CreateTaskWithOptions("link conv test task", "link loot conv to finding", TaskCreateOptions{
+		EngagementMode: ModeHunt,
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions: %v", err)
+	}
+	fid, err := d.AddFinding(tk.ID, 0, "ai_key_leak", "Link target", "high", "key leak", "sk-link-test-1234567890", "w-1", nil)
+	if err != nil {
+		t.Fatalf("AddFinding: %v", err)
+	}
+	conv, err := d.CreateConversationGated(LootVerifierAgentKey, "Verify · #", nil, false)
+	if err != nil {
+		t.Fatalf("CreateConversationGated: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.DeleteConversations([]int64{conv.ID})
+		_, _ = d.DeleteFindingsByTask(tk.ID)
+		_ = d.DeleteTask(tk.ID)
+		d.Close()
+	})
+
+	if conv.FindingID != nil {
+		t.Fatalf("expected unlinked conv initially, got %+v", conv)
+	}
+	if err := d.LinkConversationFinding(conv.ID, fid, "sha16link"); err != nil {
+		t.Fatalf("LinkConversationFinding: %v", err)
+	}
+	reloaded, err := d.GetConversation(conv.ID)
+	if err != nil || reloaded == nil || reloaded.FindingID == nil || *reloaded.FindingID != fid || reloaded.FindingContextKey != "sha16link" {
+		t.Fatalf("expected linked conv, got %+v err=%v", reloaded, err)
+	}
+	// Empty context key clears the discriminator; invalid ids are rejected.
+	if err := d.LinkConversationFinding(conv.ID, fid, "  "); err != nil {
+		t.Fatalf("relink with empty key: %v", err)
+	}
+	reloaded2, err := d.GetConversation(conv.ID)
+	if err != nil || reloaded2 == nil || reloaded2.FindingContextKey != "" {
+		t.Fatalf("expected cleared context key, got %+v err=%v", reloaded2, err)
+	}
+	if err := d.LinkConversationFinding(0, fid, ""); err == nil {
+		t.Fatal("expected error for zero conversation id")
+	}
+	if err := d.LinkConversationFinding(conv.ID, 0, ""); err == nil {
+		t.Fatal("expected error for zero finding id")
+	}
+}

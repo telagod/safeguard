@@ -17,6 +17,7 @@ import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { FindingDeepenDialog } from "@/components/finding-deepen-dialog";
+import { FindingLootChatsPanel } from "@/components/finding-loot-chats-panel";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { FunnelActionReportPanel } from "@/components/funnel-action-report-panel";
@@ -262,6 +263,7 @@ function FindingDetailInner() {
               </Card>
               <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
               <FunnelActionReportPanel finding={finding} onUpdated={setFinding} />
+              <FindingLootChatsPanel key={`loot-${id}`} findingId={id} readOnly={finding.inherited} onUpdated={load} />
               {finding.intel_meta && Object.keys(finding.intel_meta).length > 0 && (
                 <Card>
                   <CardHeader>

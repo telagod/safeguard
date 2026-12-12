@@ -1,6 +1,8 @@
 package db
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/telagod/safeguard/verifier"
@@ -195,6 +197,29 @@ func TestBuildLootFunnelClassificationDedupAndFiltering(t *testing.T) {
 	}
 	if len(vOnly.Items) != 1 || vOnly.Items[0].Provider != "vertex_ai" || vOnly.Items[0].Category != FindingCatAILLMKeys {
 		t.Fatalf("expected 1 vertex_ai item, got %+v", vOnly.Items)
+	}
+
+	// Test FindingID filter on a duplicate sibling finding: retains merged live state from fGemLive.
+	byDupFinding, err := d.BuildLootFunnel(LootFunnelFilter{
+		FindingID: fGemDup,
+		Stage:     "all",
+	})
+	if err != nil {
+		t.Fatalf("BuildLootFunnel(FindingID=%d): %v", fGemDup, err)
+	}
+	if len(byDupFinding.Items) != 1 || byDupFinding.Items[0].SecretPlain != gemKey || byDupFinding.Items[0].Liveness != "live" || !slices.Contains(byDupFinding.Items[0].FindingIDs, fGemDup) {
+		t.Fatalf("expected merged live item for sibling finding %d, got %+v", fGemDup, byDupFinding.Items)
+	}
+
+	// Test Query matching secret_sha16 and secondary finding ID (#fGemDup).
+	gemSHA16 := verifier.SecretSHA16(gemKey)
+	bySHA, err := d.BuildLootFunnel(LootFunnelFilter{TaskID: tk.ID, Stage: "all", Query: gemSHA16})
+	if err != nil || len(bySHA.Items) != 1 || bySHA.Items[0].SecretSHA16 != gemSHA16 {
+		t.Fatalf("expected Query=%q to match gem item, got %+v err=%v", gemSHA16, bySHA, err)
+	}
+	bySecID, err := d.BuildLootFunnel(LootFunnelFilter{TaskID: tk.ID, Stage: "all", Query: fmt.Sprintf("#%d", fGemDup)})
+	if err != nil || len(bySecID.Items) != 1 || bySecID.Items[0].SecretSHA16 != gemSHA16 {
+		t.Fatalf("expected Query=#%d to match merged gem item, got %+v err=%v", fGemDup, bySecID, err)
 	}
 }
 

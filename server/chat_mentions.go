@@ -147,7 +147,15 @@ func loadChatMention(pg *db.DB, ref chatMentionRef) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"finding": f, "assets": assets}, nil
+		out := map[string]any{"finding": f, "assets": assets}
+		if resp, lerr := pg.BuildLootFunnel(db.LootFunnelFilter{FindingID: f.ID, Stage: "all"}); lerr == nil && resp != nil && len(resp.Items) > 0 {
+			lootKeys := make([]map[string]any, 0, len(resp.Items))
+			for i := range resp.Items {
+				lootKeys = append(lootKeys, lootFunnelItemSummary(&resp.Items[i], false))
+			}
+			out["loot_keys"] = lootKeys
+		}
+		return out, nil
 	case "company":
 		c, err := pg.Companies().GetCompany(ref.ID)
 		if err != nil || c == nil {

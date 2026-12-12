@@ -1865,9 +1865,17 @@ export const api = {
     ),
 
   // ---- Action Reports, Categorized Loot Funnel, Evolution Radar & Delegations ----
-  lootFunnel: (params?: { task_id?: number; stage?: string; category?: string; provider?: string; q?: string }) => {
+  lootFunnel: (params?: {
+    task_id?: number;
+    finding_id?: number;
+    stage?: string;
+    category?: string;
+    provider?: string;
+    q?: string;
+  }) => {
     const sp = new URLSearchParams();
     if (params?.task_id) sp.set("task_id", String(params.task_id));
+    if (params?.finding_id) sp.set("finding_id", String(params.finding_id));
     if (params?.stage) sp.set("stage", params.stage);
     if (params?.category && params.category !== "all") sp.set("category", params.category);
     if (params?.provider && params.provider !== "all") sp.set("provider", params.provider);

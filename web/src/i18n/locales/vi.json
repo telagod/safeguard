@@ -3500,5 +3500,18 @@
   "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.": "Xác định các máy chủ, tên miền phụ, API hoặc dịch vụ liên quan mà phát hiện hoặc thông tin xác thực này có thể dùng ngang.",
   "Draft remediation & summary": "Soạn phương án khắc phục & tóm tắt",
   "Provide a concise remediation plan and technical summary suitable for engineering handoff.": "Cung cấp kế hoạch khắc phục ngắn gọn và tóm tắt kỹ thuật phù hợp để bàn giao cho đội kỹ thuật.",
-  "Linked to finding #{id}": "Liên kết tới phát hiện #{id}"
+  "Linked to finding #{id}": "Liên kết tới phát hiện #{id}",
+  "+{count} keys": "+{count} khóa",
+  "View loot": "Xem chiến lợi phẩm",
+  "Verify loot tier & save to funnel": "Xác minh bậc chiến lợi phẩm & lưu vào phễu",
+  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Kiểm tra các khóa đã gắn bằng list_finding_loot, xác minh trạng thái hoạt động, bậc thanh toán và mức đồng thời an toàn, rồi lưu kết quả qua record_loot_verification.",
+  "Finding #{id}": "Phát hiện #{id}",
+  "Clear finding filter": "Xóa bộ lọc phát hiện",
+  "Loot & Credential Verification": "Xác minh chiến lợi phẩm & thông tin xác thực",
+  "Per-key liveness, billing tier, concurrency, and verification sessions linked to this finding.": "Trạng thái từng khóa, bậc thanh toán, mức đồng thời và các phiên xác minh gắn với phát hiện này.",
+  "View in briefings": "Xem trong tóm tắt",
+  "No loot items extracted for this finding.": "Chưa trích xuất được mục chiến lợi phẩm nào cho phát hiện này.",
+  "Linked Conversations": "Cuộc trò chuyện liên kết",
+  "Interactive discussions and automated loot/retest verification threads for this finding.": "Các cuộc trao đổi tương tác và luồng xác minh chiến lợi phẩm/kiểm thử lại tự động cho phát hiện này.",
+  "No linked conversations yet.": "Chưa có cuộc trò chuyện liên kết nào."
 }

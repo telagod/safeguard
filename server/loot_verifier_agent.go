@@ -69,6 +69,38 @@ func (q *lootVerifyQueue) IsVerifying(dedupKey string) bool {
 	return ok
 }
 
+// ActiveConvID returns the conversation ID currently running or queued for dedupKey.
+func (q *lootVerifyQueue) ActiveConvID(dedupKey string) int64 {
+	if q == nil || dedupKey == "" {
+		return 0
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if cid := q.running[dedupKey]; cid > 0 {
+		return cid
+	}
+	if job := q.queued[dedupKey]; job != nil && job.Conv != nil && job.Conv.ID > 0 {
+		return job.Conv.ID
+	}
+	return 0
+}
+
+// overlayLootQueueState attaches live queue status and in-flight verification
+// conversation IDs onto funnel items so UI and agent tools stay synchronized.
+func (s *Server) overlayLootQueueState(items []db.LootFunnelItem) {
+	if s == nil || s.lootVerify == nil {
+		return
+	}
+	for i := range items {
+		items[i].Verifying = s.lootVerify.IsVerifying(items[i].DedupKey)
+		if items[i].AgentConvID == 0 {
+			if cid := s.lootVerify.ActiveConvID(items[i].DedupKey); cid > 0 {
+				items[i].AgentConvID = cid
+			}
+		}
+	}
+}
+
 func (q *lootVerifyQueue) Snapshot() db.LootAgentQueueStatus {
 	if q == nil {
 		return db.LootAgentQueueStatus{}
@@ -132,7 +164,12 @@ func (q *lootVerifyQueue) Enqueue(item db.LootFunnelItem, finding *db.DBFinding)
 	if len([]rune(title)) > 96 {
 		title = string([]rune(title)[:96])
 	}
-	conv, err := pg.CreateConversationGated(db.LootVerifierAgentKey, title, nil, false)
+	var conv *db.Conversation
+	if item.FindingID > 0 {
+		conv, err = pg.CreateFindingConversation(db.LootVerifierAgentKey, title, nil, false, item.FindingID, item.SecretSHA16)
+	} else {
+		conv, err = pg.CreateConversationGated(db.LootVerifierAgentKey, title, nil, false)
+	}
 	if err != nil {
 		return "", 0, err
 	}
@@ -289,13 +326,48 @@ func (s *Server) lootVerifySandboxContext(ctx context.Context, convID, sourceTas
 	return agent.WithSandboxRunInfo(ctx, info), cleanup, nil
 }
 
-// seedLootVerifierAgent idempotently seeds the probe_loot_http + record_loot_verification
-// tools and creates the editable loot_verifier agent on first startup.
+func lootToolDefaultAgents(toolKey string) []string {
+	switch toolKey {
+	case "list_loot_funnel", "list_finding_loot":
+		return []string{"auto", "pentest", "mainagent", "planner", db.LootVerifierAgentKey}
+	case "trigger_loot_verify":
+		return []string{"auto", "pentest", "mainagent", "planner"}
+	case "probe_loot_http", "record_loot_verification":
+		return []string{db.LootVerifierAgentKey, "pentest"}
+	default:
+		return []string{db.LootVerifierAgentKey}
+	}
+}
+
+// seedLootVerifierAgent idempotently seeds the loot toolset and creates the
+// editable loot_verifier agent on first startup.
 func (s *Server) seedLootVerifierAgent() error {
 	for _, t := range s.lootVerifierTools() {
 		schema, _ := json.Marshal(t.InputSchema())
-		bindings, _ := json.Marshal([]string{db.LootVerifierAgentKey})
+		bindings, _ := json.Marshal(lootToolDefaultAgents(t.Name()))
 		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, bindings); err != nil {
+			return err
+		}
+	}
+	// One-shot: existing DBs keep older bindings from earlier seeds (SeedTool is
+	// first-insert-only), so add each role's loot tools idempotently once.
+	if v, _, _ := s.m.pg.GetSetting("loot_tools_linkage_v2"); v != "true" {
+		roleTools := []struct {
+			agentKey string
+			tools    []string
+		}{
+			{"pentest", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify", "probe_loot_http", "record_loot_verification"}},
+			{"auto", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify"}},
+			{"mainagent", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify"}},
+			{"planner", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify"}},
+			{db.LootVerifierAgentKey, []string{"list_loot_funnel", "list_finding_loot", "probe_loot_http", "record_loot_verification"}},
+		}
+		for _, rt := range roleTools {
+			if err := s.m.pg.AddAgentToToolBinding(rt.agentKey, rt.tools); err != nil {
+				return err
+			}
+		}
+		if _, err := s.m.pg.Exec(`INSERT INTO settings(key,value) VALUES ($1,'true') ON CONFLICT(key) DO UPDATE SET value='true'`, "loot_tools_linkage_v2"); err != nil {
 			return err
 		}
 	}
@@ -339,8 +411,241 @@ VALUES ($1,1,$2,'built-in default','system') RETURNING id`, id, agent.LootVerifi
 	return tx.Commit()
 }
 
+// lootFunnelItemSummary flattens a funnel item into the compact agent-facing
+// map shared by list_loot_funnel, list_finding_loot, chat mentions, and capsules.
+func lootFunnelItemSummary(it *db.LootFunnelItem, includeSecretPlain bool) map[string]any {
+	entry := map[string]any{
+		"dedup_key":    it.DedupKey,
+		"secret_sha16": it.SecretSHA16,
+		"provider":     it.Provider,
+		"category":     it.Category,
+		"liveness":     it.Liveness,
+		"stage":        it.Stage,
+		"value_tier":   it.ValueTier,
+		"target":       it.Target,
+		"poe_count":    it.POECount,
+		"finding_id":   it.FindingID,
+	}
+	if len(it.FindingIDs) > 0 {
+		entry["finding_ids"] = it.FindingIDs
+	}
+	if it.TaskID != nil && *it.TaskID > 0 {
+		entry["task_id"] = *it.TaskID
+	}
+	if it.Verifying {
+		entry["verifying"] = true
+	}
+	if strings.TrimSpace(it.SecretMasked) != "" {
+		entry["secret_masked"] = it.SecretMasked
+	}
+	if strings.TrimSpace(it.FindingName) != "" {
+		entry["finding_name"] = it.FindingName
+	}
+	if strings.TrimSpace(it.UpdatedAt) != "" {
+		entry["updated_at"] = it.UpdatedAt
+	}
+	for k, v := range map[string]string{
+		"billing_tier":       it.BillingTier,
+		"actual_concurrency": it.ActualConcurrency,
+		"actual_request":     it.ActualRequest,
+		"actual_response":    it.ActualResponse,
+		"verified_by":        it.VerifiedBy,
+		"verify_cmd":         it.VerifyCmd,
+	} {
+		if strings.TrimSpace(v) != "" {
+			entry[k] = v
+		}
+	}
+	if includeSecretPlain && strings.TrimSpace(it.SecretPlain) != "" {
+		entry["secret_plain"] = it.SecretPlain
+	}
+	if it.AgentConvID > 0 {
+		entry["agent_conv_id"] = it.AgentConvID
+	}
+	return entry
+}
+
 func (s *Server) lootVerifierTools() []actool.CoreTool {
 	return []actool.CoreTool{
+		roTool("list_loot_funnel",
+			"List the classified Loot Funnel (verified API keys, cloud credentials, exposed endpoints, and exploitable weaknesses) across tasks or filtered by task_id, finding_id, stage, category, provider, or keyword q, including summary counts and live verification queue state.",
+			objSchema(map[string]any{
+				"task_id":         map[string]any{"type": "integer", "description": "Optional task ID filter"},
+				"finding_id":      map[string]any{"type": "integer", "description": "Optional finding ID filter"},
+				"stage":           map[string]any{"type": "string", "enum": []string{"usable", "live", "unverified", "rejected", "all"}, "description": "Funnel stage filter (default usable)"},
+				"category":        strParam("Optional category filter (e.g. ai_llm_keys, ai_llm_endpoints, cloud_iam_vcs, data_infra_unauth, web_app_vuln, network_other)"),
+				"provider":        strParam("Optional provider/vendor filter (e.g. openai, aistudio, claude, aws_bedrock, vertex_ai)"),
+				"q":               strParam("Optional substring filter across provider, target, secret_sha16, #finding_id, billing_tier, or name"),
+				"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50, max 200)"},
+				"include_secrets": map[string]any{"type": "boolean", "description": "Include plaintext secret_plain in returned items (default false)"},
+			}),
+			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+				var a struct {
+					TaskID         int64  `json:"task_id"`
+					FindingID      int64  `json:"finding_id"`
+					Stage          string `json:"stage"`
+					Category       string `json:"category"`
+					Provider       string `json:"provider"`
+					Query          string `json:"q"`
+					Limit          int    `json:"limit"`
+					IncludeSecrets bool   `json:"include_secrets"`
+				}
+				if len(strings.TrimSpace(string(in))) > 0 {
+					if err := json.Unmarshal(in, &a); err != nil {
+						return actool.Errorf("invalid input: " + err.Error()), nil
+					}
+				}
+				if s.m == nil || s.m.pg == nil {
+					return actool.Errorf("database unavailable"), nil
+				}
+				stage := strings.TrimSpace(a.Stage)
+				if stage == "" {
+					stage = "usable"
+				}
+				limit := a.Limit
+				if limit <= 0 {
+					limit = 50
+				} else if limit > 200 {
+					limit = 200
+				}
+				resp, err := s.m.pg.BuildLootFunnel(db.LootFunnelFilter{
+					TaskID:    a.TaskID,
+					FindingID: a.FindingID,
+					Stage:     stage,
+					Category:  strings.TrimSpace(a.Category),
+					Provider:  strings.TrimSpace(a.Provider),
+					Query:     strings.TrimSpace(a.Query),
+				})
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				s.overlayLootQueueState(resp.Items)
+				var snap *db.LootAgentQueueStatus
+				if s.lootVerify != nil {
+					q := s.lootVerify.Snapshot()
+					snap = &q
+				}
+				capN := min(limit, len(resp.Items))
+				items := make([]map[string]any, 0, capN)
+				for i := 0; i < capN; i++ {
+					items = append(items, lootFunnelItemSummary(&resp.Items[i], a.IncludeSecrets))
+				}
+				return jsonResult(map[string]any{
+					"summary":     resp.Summary,
+					"categories":  resp.Categories,
+					"agent_queue": snap,
+					"total_items": resp.TotalItems,
+					"returned":    len(items),
+					"items":       items,
+				})
+			}),
+
+		roTool("list_finding_loot",
+			"List the loot/briefing items (API keys, cloud credentials, exposed endpoints) aggregated for one finding, with funnel stage, liveness, value/billing tier, and verification proof. Optionally narrow to a single key with secret_sha16.",
+			objSchema(map[string]any{
+				"finding_id":   map[string]any{"type": "integer", "description": "Finding ID whose loot keys to list"},
+				"secret_sha16": strParam("Optional 16-char secret SHA256 prefix to narrow to one key"),
+			}, "finding_id"),
+			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+				var a struct {
+					FindingID   int64  `json:"finding_id"`
+					SecretSHA16 string `json:"secret_sha16"`
+				}
+				if err := json.Unmarshal(in, &a); err != nil {
+					return actool.Errorf("invalid input: " + err.Error()), nil
+				}
+				if a.FindingID <= 0 {
+					return actool.Errorf("finding_id must be positive"), nil
+				}
+				if s.m == nil || s.m.pg == nil {
+					return actool.Errorf("database unavailable"), nil
+				}
+				resp, err := s.m.pg.BuildLootFunnel(db.LootFunnelFilter{FindingID: a.FindingID, Stage: "all"})
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				s.overlayLootQueueState(resp.Items)
+				keyFilter := strings.TrimSpace(a.SecretSHA16)
+				items := make([]map[string]any, 0, len(resp.Items))
+				for i := range resp.Items {
+					it := &resp.Items[i]
+					if keyFilter != "" && !strings.EqualFold(it.SecretSHA16, keyFilter) && it.DedupKey != "sec:"+keyFilter {
+						continue
+					}
+					items = append(items, lootFunnelItemSummary(it, true))
+				}
+				return jsonResult(map[string]any{"finding_id": a.FindingID, "count": len(items), "items": items})
+			}),
+
+		wrTool("trigger_loot_verify",
+			"Dispatch automated loot verification on a single finding/key (mode=agent queues loot_verifier; mode=fast runs deterministic Gate-1/Stage-2 checks) or batch-sweep unverified funnel items (sweep=true).",
+			objSchema(map[string]any{
+				"finding_id":       map[string]any{"type": "integer", "description": "Finding ID to verify (required unless sweep=true)"},
+				"secret_sha16":     strParam("Optional 16-char secret SHA256 prefix for multi-key findings"),
+				"dedup_key":        strParam("Optional dedup_key (e.g. sec:<sha16>)"),
+				"mode":             map[string]any{"type": "string", "enum": []string{"agent", "fast"}, "description": "Verification mode for single finding_id (default agent)"},
+				"sweep":            map[string]any{"type": "boolean", "description": "When true and finding_id is omitted, queue a batch sweep across matching funnel items"},
+				"task_id":          map[string]any{"type": "integer", "description": "Optional task ID scope when sweep=true"},
+				"stage":            strParam("Funnel stage filter when sweep=true (default unverified)"),
+				"category":         strParam("Optional category filter when sweep=true"),
+				"provider":         strParam("Optional provider filter when sweep=true"),
+				"limit":            map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum candidates to enqueue when sweep=true (default 20, max 50)"},
+				"include_reverify": map[string]any{"type": "boolean", "description": "Include already agent-verified items when sweep=true"},
+			}),
+			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+				var a struct {
+					FindingID       int64  `json:"finding_id"`
+					SecretSHA16     string `json:"secret_sha16"`
+					DedupKey        string `json:"dedup_key"`
+					Mode            string `json:"mode"`
+					Sweep           bool   `json:"sweep"`
+					TaskID          int64  `json:"task_id"`
+					Stage           string `json:"stage"`
+					Category        string `json:"category"`
+					Provider        string `json:"provider"`
+					Limit           int    `json:"limit"`
+					IncludeReverify bool   `json:"include_reverify"`
+				}
+				if len(strings.TrimSpace(string(in))) > 0 {
+					if err := json.Unmarshal(in, &a); err != nil {
+						return actool.Errorf("invalid input: " + err.Error()), nil
+					}
+				}
+				if a.FindingID > 0 {
+					_, payload, err := s.triggerSingleLootVerify(ctx, singleLootVerifyRequest{
+						FindingID:   a.FindingID,
+						SecretSHA16: a.SecretSHA16,
+						DedupKey:    a.DedupKey,
+						Mode:        a.Mode,
+					})
+					if err != nil {
+						return actool.Errorf(err.Error()), nil
+					}
+					return jsonResult(payload)
+				}
+				if a.Sweep {
+					limit := a.Limit
+					if limit <= 0 {
+						limit = 20
+					} else if limit > 50 {
+						limit = 50
+					}
+					_, payload, err := s.triggerSweepLootVerify(sweepLootVerifyRequest{
+						TaskID:          a.TaskID,
+						Stage:           a.Stage,
+						Category:        a.Category,
+						Provider:        a.Provider,
+						Limit:           limit,
+						IncludeReverify: a.IncludeReverify,
+					})
+					if err != nil {
+						return actool.Errorf(err.Error()), nil
+					}
+					return jsonResult(payload)
+				}
+				return actool.Errorf("either positive finding_id or sweep=true is required"), nil
+			}),
+
 		roTool("probe_loot_http",
 			"Execute 1 to 5 bounded non-destructive HTTP requests concurrently against a target or API provider to verify liveness, inspect billing/rate-limit headers, and measure actual safe concurrency.",
 			objSchema(map[string]any{

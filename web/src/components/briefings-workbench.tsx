@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
 import {
   ActivityIcon,
@@ -24,6 +24,7 @@ import {
   ShieldCheckIcon,
   TerminalIcon,
   WalletIcon,
+  XIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -37,85 +38,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { findingCategoryMeta, priorityTierClass } from "@/lib/finding-taxonomy-meta";
+import { lootLivenessBadge, normalizeLootTier } from "@/lib/loot-meta";
 import { lootProviderMeta } from "@/lib/loot-providers";
 import type { LootCategoryBucket, LootFunnelItem, LootFunnelResponse, LootProviderBucket, Task } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type FunnelStage = "usable" | "live" | "unverified" | "rejected" | "all";
 
-const LIVENESS_META = new Map<string, { label: () => string; badgeClass: string }>([
-  [
-    "live",
-    {
-      label: () => t("Live"),
-      badgeClass: "border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-300",
-    },
-  ],
-  [
-    "limited",
-    {
-      label: () => t("Quota limited"),
-      badgeClass: "border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-300",
-    },
-  ],
-  [
-    "observed",
-    {
-      label: () => t("Observed usable"),
-      badgeClass: "border-sky-500/40 bg-sky-500/12 text-sky-600 dark:text-sky-300",
-    },
-  ],
-  [
-    "unverified",
-    {
-      label: () => t("Unverified"),
-      badgeClass: "border-border bg-muted text-muted-foreground",
-    },
-  ],
-  [
-    "unreachable",
-    {
-      label: () => t("Unreachable"),
-      badgeClass: "border-zinc-500/40 bg-zinc-500/10 text-zinc-600 dark:text-zinc-300",
-    },
-  ],
-  [
-    "exhausted",
-    {
-      label: () => t("Quota exhausted"),
-      badgeClass: "border-orange-500/40 bg-orange-500/10 text-orange-600 dark:text-orange-300",
-    },
-  ],
-  [
-    "revoked",
-    {
-      label: () => t("Revoked / Dead"),
-      badgeClass: "border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300",
-    },
-  ],
-]);
-
-function normalizeTier(tier?: string): "P0" | "P1" | "P2" | "P3" {
-  switch ((tier ?? "").toUpperCase()) {
-    case "P0":
-      return "P0";
-    case "P1":
-      return "P1";
-    case "P3":
-      return "P3";
-    default:
-      return "P2";
-  }
-}
-
-function livenessBadge(lv: string) {
-  return (
-    LIVENESS_META.get(lv.toLowerCase()) ?? {
-      label: () => lv || t("Unverified"),
-      badgeClass: "border-border bg-muted text-muted-foreground",
-    }
-  );
-}
+const VALID_FUNNEL_STAGES = new Set<FunnelStage>(["usable", "live", "unverified", "rejected", "all"]);
 
 function stageCount(
   b: { usable: number; live: number; limited: number; unverified: number; rejected: number; total: number },
@@ -149,14 +79,30 @@ function triggerFileDownload(filename: string, content: string, mime: string) {
 
 export function BriefingsWorkbench() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawFindingParam = searchParams.get("finding_id") ?? "";
+  const rawTaskParam = searchParams.get("task_id") ?? "";
+  const rawStageParam = searchParams.get("stage") ?? "";
+  const rawCategoryParam = searchParams.get("category") ?? "";
+  const rawProviderParam = searchParams.get("provider") ?? "";
+  const rawQueryParam = searchParams.get("q") ?? "";
+  const initFindingId = /^\d+$/.test(rawFindingParam) && Number(rawFindingParam) > 0 ? rawFindingParam : "";
+  const initTaskId = /^\d+$/.test(rawTaskParam) ? rawTaskParam : "all";
+  const initStage: FunnelStage = VALID_FUNNEL_STAGES.has(rawStageParam as FunnelStage)
+    ? (rawStageParam as FunnelStage)
+    : initFindingId
+      ? "all"
+      : "usable";
+
   const [data, setData] = React.useState<LootFunnelResponse | null>(null);
   const [tasks, setTasks] = React.useState<Task[]>([]);
-  const [taskIdFilter, setTaskIdFilter] = React.useState<string>("all");
-  const [stage, setStage] = React.useState<FunnelStage>("usable");
-  const [selectedCategory, setSelectedCategory] = React.useState<string>("all");
-  const [selectedProvider, setSelectedProvider] = React.useState<string>("all");
-  const [searchInput, setSearchInput] = React.useState("");
-  const [debouncedQuery, setDebouncedQuery] = React.useState("");
+  const [findingIdFilter, setFindingIdFilter] = React.useState<string>(initFindingId);
+  const [taskIdFilter, setTaskIdFilter] = React.useState<string>(initTaskId);
+  const [stage, setStage] = React.useState<FunnelStage>(initStage);
+  const [selectedCategory, setSelectedCategory] = React.useState<string>(rawCategoryParam || "all");
+  const [selectedProvider, setSelectedProvider] = React.useState<string>(rawProviderParam || "all");
+  const [searchInput, setSearchInput] = React.useState(rawQueryParam);
+  const [debouncedQuery, setDebouncedQuery] = React.useState(rawQueryParam.trim());
   const [loading, setLoading] = React.useState(true);
   const [sweeping, setSweeping] = React.useState(false);
   const [chattingKey, setChattingKey] = React.useState<string | null>(null);
@@ -165,7 +111,35 @@ export function BriefingsWorkbench() {
   const [expandedProofs, setExpandedProofs] = React.useState<Set<string>>(() => new Set());
   const [deepenTarget, setDeepenTarget] = React.useState<FindingDeepenTarget | null>(null);
 
-  const stageTouchedRef = React.useRef(false);
+  const stageTouchedRef = React.useRef(Boolean(rawStageParam || initFindingId));
+  const searchKey = searchParams.toString();
+  const prevSearchKeyRef = React.useRef(searchKey);
+
+  React.useEffect(() => {
+    if (prevSearchKeyRef.current === searchKey) return;
+    prevSearchKeyRef.current = searchKey;
+    const fRaw = searchParams.get("finding_id") ?? "";
+    const fNext = /^\d+$/.test(fRaw) && Number(fRaw) > 0 ? fRaw : "";
+    const tRaw = searchParams.get("task_id") ?? "";
+    const tNext = /^\d+$/.test(tRaw) ? tRaw : "all";
+    const sRaw = searchParams.get("stage") ?? "";
+    const cRaw = searchParams.get("category") ?? "";
+    const pRaw = searchParams.get("provider") ?? "";
+    const qRaw = searchParams.get("q") ?? "";
+    setFindingIdFilter(fNext);
+    setTaskIdFilter(tNext);
+    if (VALID_FUNNEL_STAGES.has(sRaw as FunnelStage)) {
+      stageTouchedRef.current = true;
+      setStage(sRaw as FunnelStage);
+    } else if (fNext) {
+      stageTouchedRef.current = true;
+      setStage("all");
+    }
+    setSelectedCategory(cRaw || "all");
+    setSelectedProvider(pRaw || "all");
+    setSearchInput(qRaw);
+    setDebouncedQuery(qRaw.trim());
+  }, [searchKey, searchParams]);
 
   React.useEffect(() => {
     const id = setTimeout(() => setDebouncedQuery(searchInput.trim()), 250);
@@ -185,6 +159,7 @@ export function BriefingsWorkbench() {
       api
         .lootFunnel({
           task_id: taskIdFilter !== "all" ? Number(taskIdFilter) : undefined,
+          finding_id: findingIdFilter ? Number(findingIdFilter) : undefined,
           stage,
           category: selectedCategory !== "all" ? selectedCategory : undefined,
           provider: selectedProvider !== "all" ? selectedProvider : undefined,
@@ -207,7 +182,7 @@ export function BriefingsWorkbench() {
           if (!silent) setLoading(false);
         });
     },
-    [taskIdFilter, stage, selectedCategory, selectedProvider, debouncedQuery],
+    [taskIdFilter, findingIdFilter, stage, selectedCategory, selectedProvider, debouncedQuery],
   );
 
   React.useEffect(() => {
@@ -276,6 +251,14 @@ export function BriefingsWorkbench() {
         t("Agent verification {status}", {
           status: res.status || "queued",
         }),
+        res.conversation_id
+          ? {
+              action: {
+                label: t("View session"),
+                onClick: () => router.push(`/chat?c=${res.conversation_id}`),
+              },
+            }
+          : undefined,
       );
       load(true);
     } catch (e) {
@@ -508,6 +491,19 @@ export function BriefingsWorkbench() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {findingIdFilter && (
+            <Badge variant="secondary" className="h-8 gap-1.5 px-2.5 text-xs">
+              <span>{t("Finding #{id}", { id: findingIdFilter })}</span>
+              <button
+                type="button"
+                onClick={() => setFindingIdFilter("")}
+                className="rounded-sm opacity-70 hover:opacity-100"
+                aria-label={t("Clear finding filter")}
+              >
+                <XIcon className="size-3" />
+              </button>
+            </Badge>
+          )}
           <div className="relative w-52">
             <SearchIcon className="pointer-events-none absolute top-2.5 left-2.5 size-3.5 text-muted-foreground" />
             <Input
@@ -727,7 +723,7 @@ export function BriefingsWorkbench() {
 
                         <div className="divide-y">
                           {pg.items.map((it) => {
-                            const lv = livenessBadge(it.liveness);
+                            const lv = lootLivenessBadge(it.liveness);
                             const isSecret = Boolean(it.secret_plain);
                             const revealed = revealedKeys.has(it.dedup_key);
                             const displayValue = isSecret
@@ -747,33 +743,36 @@ export function BriefingsWorkbench() {
                                       variant="outline"
                                       className={cn(
                                         "shrink-0 font-mono text-[10px]",
-                                        priorityTierClass(normalizeTier(it.value_tier)),
+                                        priorityTierClass(normalizeLootTier(it.value_tier)),
                                       )}
                                     >
-                                      {normalizeTier(it.value_tier)}
+                                      {normalizeLootTier(it.value_tier)}
                                     </Badge>
                                     <Badge variant="outline" className={cn("shrink-0 text-[10px]", lv.badgeClass)}>
                                       {lv.label()}
                                     </Badge>
-                                    {it.verified_by === "agent" &&
-                                      (it.agent_conv_id && it.agent_conv_id > 0 ? (
-                                        <Link
-                                          href={`/chat?c=${it.agent_conv_id}`}
-                                          className="inline-flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 hover:underline dark:text-violet-300"
-                                          title={t("View verification session")}
-                                        >
+                                    {it.agent_conv_id && it.agent_conv_id > 0 ? (
+                                      <Link
+                                        href={`/chat?c=${it.agent_conv_id}`}
+                                        className="inline-flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 hover:underline dark:text-violet-300"
+                                        title={t("View verification session")}
+                                      >
+                                        {isVerifying ? (
+                                          <Loader2Icon className="size-2.5 animate-spin" />
+                                        ) : (
                                           <BotIcon className="size-2.5" />
-                                          Agent
-                                        </Link>
-                                      ) : (
-                                        <Badge
-                                          variant="outline"
-                                          className="gap-1 border-violet-500/35 bg-violet-500/10 text-[10px] text-violet-600 dark:text-violet-300"
-                                        >
-                                          <BotIcon className="size-2.5" />
-                                          Agent
-                                        </Badge>
-                                      ))}
+                                        )}
+                                        Agent
+                                      </Link>
+                                    ) : it.verified_by === "agent" ? (
+                                      <Badge
+                                        variant="outline"
+                                        className="gap-1 border-violet-500/35 bg-violet-500/10 text-[10px] text-violet-600 dark:text-violet-300"
+                                      >
+                                        <BotIcon className="size-2.5" />
+                                        Agent
+                                      </Badge>
+                                    ) : null}
 
                                     <div className="flex min-w-0 max-w-full items-center gap-1">
                                       <code className="max-w-md truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] select-all">

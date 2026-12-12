@@ -483,6 +483,19 @@ WHERE id=$1 RETURNING `+convCols, c.ID, llmProfileID))
 	return &c, nil
 }
 
+// LinkConversationFinding attaches an already-created conversation to a finding
+// (and an optional per-key context discriminator). Used by automated threads
+// (e.g. loot_verifier jobs) that are created before the finding link is known,
+// so they surface in the finding's chat list like retest conversations do.
+func (d *DB) LinkConversationFinding(id, findingID int64, contextKey string) error {
+	if id <= 0 || findingID <= 0 {
+		return errors.New("link requires conversation and finding ids")
+	}
+	_, err := d.Exec(`UPDATE conversations SET finding_id=$2, finding_context_key=$3 WHERE id=$1`,
+		id, findingID, strings.TrimSpace(contextKey))
+	return err
+}
+
 // FindLatestFindingConversation returns the most recently updated conversation
 // linked to findingID and contextKey. When agentKey is empty, automated
 // verification threads (retester, loot_verifier) are excluded.

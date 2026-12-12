@@ -3500,5 +3500,18 @@
   "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.": "Identifique hosts, subdomínios, APIs ou serviços relacionados onde esta falha ou credencial possa ser aplicada lateralmente.",
   "Draft remediation & summary": "Redigir remediação e resumo",
   "Provide a concise remediation plan and technical summary suitable for engineering handoff.": "Forneça um plano de remediação conciso e um resumo técnico adequado para entrega à engenharia.",
-  "Linked to finding #{id}": "Vinculado à descoberta #{id}"
+  "Linked to finding #{id}": "Vinculado à descoberta #{id}",
+  "+{count} keys": "+{count} chaves",
+  "View loot": "Ver espólio",
+  "Verify loot tier & save to funnel": "Verificar nível e salvar no funil",
+  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Inspecione as chaves montadas com list_finding_loot, verifique o status ativo, o nível de cobrança e a concorrência segura, e salve o resultado com record_loot_verification.",
+  "Finding #{id}": "Descoberta #{id}",
+  "Clear finding filter": "Limpar filtro de descoberta",
+  "Loot & Credential Verification": "Verificação de espólio e credenciais",
+  "Per-key liveness, billing tier, concurrency, and verification sessions linked to this finding.": "Status por chave, nível de cobrança, concorrência e sessões de verificação vinculadas a esta descoberta.",
+  "View in briefings": "Ver nos briefings",
+  "No loot items extracted for this finding.": "Nenhum item de espólio extraído para esta descoberta.",
+  "Linked Conversations": "Conversas vinculadas",
+  "Interactive discussions and automated loot/retest verification threads for this finding.": "Discussões interativas e threads automatizadas de verificação de espólio ou reteste desta descoberta.",
+  "No linked conversations yet.": "Nenhuma conversa vinculada ainda."
 }

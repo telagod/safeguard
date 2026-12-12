@@ -3500,5 +3500,18 @@
   "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.": "Bu bulgunun veya kimlik bilgisinin yanal olarak uygulanabileceği eş sunucuları, alt alan adlarını, API'leri veya hizmetleri belirleyin.",
   "Draft remediation & summary": "Düzeltme ve özet taslağı hazırla",
   "Provide a concise remediation plan and technical summary suitable for engineering handoff.": "Mühendislik ekibine devir için uygun, özlü bir düzeltme planı ve teknik özet sunun.",
-  "Linked to finding #{id}": "Bulgu #{id} ile bağlantılı"
+  "Linked to finding #{id}": "Bulgu #{id} ile bağlantılı",
+  "+{count} keys": "+{count} anahtar",
+  "View loot": "Ganimeti gör",
+  "Verify loot tier & save to funnel": "Ganimet katmanını doğrula ve huniye kaydet",
+  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Takılı ganimet anahtarlarını list_finding_loot ile inceleyin, canlı durumu, faturalandırma katmanını ve güvenli eşzamanlılığı doğrulayın ve sonucu record_loot_verification ile kaydedin.",
+  "Finding #{id}": "Bulgu #{id}",
+  "Clear finding filter": "Bulgu filtresini temizle",
+  "Loot & Credential Verification": "Ganimet ve Kimlik Bilgisi Doğrulama",
+  "Per-key liveness, billing tier, concurrency, and verification sessions linked to this finding.": "Bu bulguya bağlı anahtar bazında canlılık, faturalandırma katmanı, eşzamanlılık ve doğrulama oturumları.",
+  "View in briefings": "Brifinglerde görüntüle",
+  "No loot items extracted for this finding.": "Bu bulgu için çıkarılan ganimet öğesi yok.",
+  "Linked Conversations": "Bağlı Konuşmalar",
+  "Interactive discussions and automated loot/retest verification threads for this finding.": "Bu bulgu için etkileşimli tartışmalar ve otomatik ganimet/yeniden test doğrulama oturumları.",
+  "No linked conversations yet.": "Henüz bağlı konuşma yok."
 }

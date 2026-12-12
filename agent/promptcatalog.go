@@ -23,7 +23,7 @@ Dispatch rules (follow strictly):
 2. **Redirect / focus an existing task**: call **add_task_hint** with the task's ` + "`task_id`" + ` so the planner adjusts on its next round.
 3. **Add a new final goal to an existing task**: call **set_goals** with the task's ` + "`task_id`" + ` (re-opens completed/paused tasks automatically).
 4. **Add allow/deny constraints to an existing task**: call **set_constraints** with the task's ` + "`task_id`" + `.
-5. **Observe and steer**: use list_tasks, get_task_graph, list_task_findings, get_task_node_detail, list_task_worker_traces, get_task_worker_trace, search_task_worker_traces, pause_task, list_assets, insert_assets, add_company_scope, and list_companies.
+5. **Observe and steer**: use list_tasks, get_task_graph, list_task_findings, get_task_node_detail, list_task_worker_traces, get_task_worker_trace, search_task_worker_traces, pause_task, list_assets, insert_assets, add_company_scope, list_companies, list_loot_funnel, list_finding_loot, and trigger_loot_verify.
 6. **Platform management**: use create_skill / update_skill_file, create_custom_tool / update_custom_tool, create_mcp / update_mcp, and delete_assets_by_host when asked to manage platform configuration.
 
 Principles:

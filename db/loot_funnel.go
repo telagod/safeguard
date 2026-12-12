@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,11 +46,12 @@ type LootAgentQueueStatus struct {
 }
 
 type LootFunnelFilter struct {
-	TaskID   int64
-	Stage    string // usable | live | unverified | rejected | all
-	Category string
-	Provider string
-	Query    string
+	TaskID    int64
+	FindingID int64
+	Stage     string // usable | live | unverified | rejected | all
+	Category  string
+	Provider  string
+	Query     string
 }
 
 type LootFunnelSummary struct {
@@ -1003,17 +1005,25 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 	var filtered []*LootFunnelItem
 	for _, k := range dedupOrder {
 		it := dedupMap[k]
+		if filter.FindingID > 0 && it.FindingID != filter.FindingID && !slices.Contains(it.FindingIDs, filter.FindingID) {
+			continue
+		}
+		sort.Slice(it.FindingIDs, func(i, j int) bool { return it.FindingIDs[i] > it.FindingIDs[j] })
 		if queryLower != "" {
-			qHay := strings.ToLower(strings.Join([]string{
+			qParts := []string{
 				it.Category, it.Provider, it.VulnClass, it.Target, it.Metric,
 				it.BillingTier, it.ActualConcurrency, it.ActualRequest,
-				it.FindingName, it.SecretMasked, fmt.Sprintf("#%d", it.FindingID),
-			}, " "))
+				it.FindingName, it.SecretMasked, it.SecretSHA16, it.DedupKey,
+				fmt.Sprintf("#%d", it.FindingID),
+			}
+			for _, fid := range it.FindingIDs {
+				qParts = append(qParts, fmt.Sprintf("#%d", fid))
+			}
+			qHay := strings.ToLower(strings.Join(qParts, " "))
 			if !strings.Contains(qHay, queryLower) {
 				continue
 			}
 		}
-		sort.Slice(it.FindingIDs, func(i, j int) bool { return it.FindingIDs[i] > it.FindingIDs[j] })
 
 		summary.UniqueItems++
 		if it.POECount > 0 {
