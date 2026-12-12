@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/traffic"
 	"github.com/telagod/safeguard/verifier"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 func TestFindingChatEndpointsReuseIsolationAndContextAppendix(t *testing.T) {
@@ -389,11 +389,11 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 		t.Fatalf("list_loot_funnel masked failed: err=%v res=%s", err, funnelMaskedRes.Flatten())
 	}
 	var funnelOut struct {
-		Summary    db.LootFunnelSummary  `json:"summary"`
+		Summary    db.LootFunnelSummary    `json:"summary"`
 		Categories []db.LootCategoryBucket `json:"categories"`
-		TotalItems int                   `json:"total_items"`
-		Returned   int                   `json:"returned"`
-		Items      []map[string]any      `json:"items"`
+		TotalItems int                     `json:"total_items"`
+		Returned   int                     `json:"returned"`
+		Items      []map[string]any        `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(funnelMaskedRes.Flatten()), &funnelOut); err != nil {
 		t.Fatalf("decode list_loot_funnel output: %v", err)

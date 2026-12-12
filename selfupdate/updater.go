@@ -130,12 +130,12 @@ func (u *Updater) StatusSnapshot(currentVersion string) Status {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	st := Status{
-		CurrentVersion:   currentVersion,
-		ContainerManaged: u.IsContainerManaged(),
+		CurrentVersion:    currentVersion,
+		ContainerManaged:  u.IsContainerManaged(),
 		RollbackAvailable: u.hasRollbackBackup(),
-		CheckedAt:        u.lastCheck,
-		PendingRestart:   u.pendingRes,
-		LastError:        u.lastErr,
+		CheckedAt:         u.lastCheck,
+		PendingRestart:    u.pendingRes,
+		LastError:         u.lastErr,
 	}
 	if st.ContainerManaged {
 		st.DockerUpgradeCommand = DockerUpgradeCommand

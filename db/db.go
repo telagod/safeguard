@@ -25,10 +25,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/telagod/safeguard/config"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx database/sql driver ("pgx")
+	"github.com/telagod/safeguard/config"
 )
 
 //go:embed schema.sql

@@ -13,7 +13,7 @@ import (
 )
 
 type scriptedProv struct {
-	errs []error
+	errs  []error
 	calls int
 }
 

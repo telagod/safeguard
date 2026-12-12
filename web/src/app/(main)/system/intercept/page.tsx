@@ -252,7 +252,9 @@ function JudgeCard() {
       {/* Standalone outbound scope AI review switch — works even when general tool fallback is off */}
       <div
         className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 ${
-          (cfg.scope_review_enabled ?? true) ? "border-violet-400/50 bg-violet-50/40 dark:bg-violet-950/20" : "bg-muted/40"
+          (cfg.scope_review_enabled ?? true)
+            ? "border-violet-400/50 bg-violet-50/40 dark:bg-violet-950/20"
+            : "bg-muted/40"
         }`}
       >
         <div className="flex items-center gap-2.5">

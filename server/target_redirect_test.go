@@ -97,7 +97,7 @@ func TestCustomToolTestEndpointRedirectUngated(t *testing.T) {
 	start, _, _ := redirectingServer(t, final.URL+"/final")
 	count := func() int {
 		var n int
-		if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='destination' OR target_key IS NOT NULL`).Scan(&n); err != nil {
+		if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n

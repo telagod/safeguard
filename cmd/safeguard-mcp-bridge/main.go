@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/telagod/safeguard/sandbox"
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 const socket = "/tmp/safeguard-mcp.sock"

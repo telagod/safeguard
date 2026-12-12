@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/agent"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/telagod/safeguard/agent"
 )
 
 // time.Ticker keeps one tick for a slow receiver and delivers it at once, so

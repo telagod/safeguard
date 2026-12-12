@@ -40,7 +40,15 @@ func directDialModes() []directDialMode {
 			if err := g.m.SetGlobalProxy("http://127.0.0.1:3128"); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = g.m.SetGlobalProxy("") })
+			if g.s.proxyRotator != nil {
+				g.s.proxyRotator.RecordManualProxyCheck("http://127.0.0.1:3128", true, "")
+			}
+			t.Cleanup(func() {
+				_ = g.m.SetGlobalProxy("")
+				if g.s.proxyRotator != nil {
+					g.s.proxyRotator.ClearManualProxyCheckIfChanged("")
+				}
+			})
 		}},
 		{name: "capture off after a name-only approval", proxyOn: capture(true), proxyOffAfter: capture(false), withRecorder: true},
 	}

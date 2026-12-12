@@ -7,7 +7,7 @@ import (
 
 func TestGoalGateCheck(t *testing.T) {
 	good := map[string]string{
-		"url destination":         "Audit " + strings.Repeat("x ", 60) + " at https://example.com/app every module for injection issues and record one finding per issue with evidence.",
+		"url destination":    "Audit " + strings.Repeat("x ", 60) + " at https://example.com/app every module for injection issues and record one finding per issue with evidence.",
 		"bare domain":        strings.Repeat("probe ", 25) + "the api at target.example.org for unauthenticated data exposure, one record proof, then stop.",
 		"ipv4":               strings.Repeat("enumeration ", 25) + "10.0.0.5 and map every listening service before any test.",
 		"localhost port":     strings.Repeat("verify ", 25) + "localhost:3000 health endpoints respond identically before and after config reload.",
@@ -18,8 +18,8 @@ func TestGoalGateCheck(t *testing.T) {
 
 	bad := map[string]string{
 		"no destination long": strings.Repeat("do a thorough security review of everything and report anything interesting that comes up during the exploration phase of this audit, thanks. ", 2),
-		"too short":      "audit the site",
-		"short and bare": "find bugs",
+		"too short":           "audit the site",
+		"short and bare":      "find bugs",
 	}
 	for name, g := range good {
 		if name == "targetless short+:url" {

@@ -16,9 +16,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/telagod/safeguard/agent"
 	pgdb "github.com/telagod/safeguard/db"
-	"github.com/klauspost/compress/zstd"
 )
 
 const (
@@ -59,7 +59,7 @@ type taskArchiveFileStage struct {
 }
 
 type restoredArchivePath struct {
-	Source      string
+	Source string
 	Target string
 }
 

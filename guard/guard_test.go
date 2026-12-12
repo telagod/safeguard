@@ -9,9 +9,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/norma/hook"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
-	"github.com/Autumn-27/norma/hook"
 )
 
 // A guard with no interceptor no longer hard-blocks anything: destructive/exfil

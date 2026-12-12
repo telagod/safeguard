@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/telagod/safeguard/sidequestion"
 	"github.com/google/uuid"
+	"github.com/telagod/safeguard/sidequestion"
 )
 
 var ErrSideBusy = errors.New("the current session already has a side question being answered")

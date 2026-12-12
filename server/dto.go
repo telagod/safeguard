@@ -373,13 +373,13 @@ type FindingDTO struct {
 	VulnClass       string         `json:"vulnclass"`
 	FindingCategory string         `json:"finding_category,omitempty"`
 	IntelMeta       map[string]any `json:"intel_meta,omitempty"`
-	Name        string `json:"name,omitempty"` // weakness name; the frontend falls back to displaying vulnclass when empty
-	Severity    string `json:"severity"`       // critical | high | medium | low
-	Status      string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
-	ReportState string `json:"report_state"`   // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
-	Summary     string `json:"summary"`
-	Evidence    string `json:"evidence"`
-	Report      string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
+	Name            string         `json:"name,omitempty"` // weakness name; the frontend falls back to displaying vulnclass when empty
+	Severity        string         `json:"severity"`       // critical | high | medium | low
+	Status          string         `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	ReportState     string         `json:"report_state"`   // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
+	Summary         string         `json:"summary"`
+	Evidence        string         `json:"evidence"`
+	Report          string         `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
@@ -452,11 +452,11 @@ func findingDTO(n *db.Node) FindingDTO {
 		VulnClass:       p.VulnClass,
 		FindingCategory: fCat,
 		Name:            p.Name,
-		Severity:  p.Severity,
-		Status:    db.FindingPending,
-		Summary:   p.Summary,
-		Evidence:  rawString(p.Evidence),
-		TS:        rfc3339(n.CreatedAt),
+		Severity:        p.Severity,
+		Status:          db.FindingPending,
+		Summary:         p.Summary,
+		Evidence:        rawString(p.Evidence),
+		TS:              rfc3339(n.CreatedAt),
 	}
 	if n.SourceTaskID > 0 {
 		d.SourceTaskID = i64s(n.SourceTaskID)
@@ -523,18 +523,18 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		FunnelStage: f.FunnelStage, FunnelVerdict: f.FunnelVerdict, FunnelReason: f.FunnelReason,
-		VerifierKey:     f.VerifierKey, ValueTier: f.ValueTier,
+		VerifierKey: f.VerifierKey, ValueTier: f.ValueTier,
 		VulnClass:       f.VulnClass,
 		FindingCategory: firstNonEmptyStr(f.FindingCategory, db.DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)),
 		IntelMeta:       f.IntelMeta,
 		Name:            f.Name,
-		Severity:    f.Severity,
-		Status:      status,
-		ReportState: reportState,
-		Summary:     f.Summary,
-		Evidence:    f.Evidence,
-		Report:      f.Report,
-		TS:          rfc3339(f.CreatedAt),
+		Severity:        f.Severity,
+		Status:          status,
+		ReportState:     reportState,
+		Summary:         f.Summary,
+		Evidence:        f.Evidence,
+		Report:          f.Report,
+		TS:              rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {

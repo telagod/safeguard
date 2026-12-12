@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/telagod/safeguard/db"
-	"github.com/telagod/safeguard/guard"
-	"github.com/telagod/safeguard/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/guard"
+	"github.com/telagod/safeguard/intercept"
 )
 
 // Exercise the actual SDK event -> hook -> execution -> result path. No real

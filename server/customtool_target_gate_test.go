@@ -19,11 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // Step 1.8: the endpoints the custom tools render. The hook reads the parameters
@@ -93,7 +93,7 @@ WHERE task_id=$1 AND status='pending' AND target_key=$2`, taskID, key).Scan(&id,
 func targetRowCount(t *testing.T, pg *db.DB, taskID string) int {
 	t.Helper()
 	var n int
-	if err := pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND (decision_source='destination' OR target_key IS NOT NULL)`, taskID).Scan(&n); err != nil {
+	if err := pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND (decision_source='target' OR target_key IS NOT NULL)`, taskID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -264,7 +264,7 @@ func TestCustomToolTestEndpointUngated(t *testing.T) {
 	g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	_, hits, host, port := countingServer(t)
 	before := 0
-	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='destination' OR target_key IS NOT NULL`).Scan(&before); err != nil {
+	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	body := fmt.Sprintf(`{"kind":"http","exec":{"url":"http://%s:{port}/test"},"params":{"port":%q}}`, host, port)
@@ -277,7 +277,7 @@ func TestCustomToolTestEndpointUngated(t *testing.T) {
 		t.Fatalf("command: %d %v", code, out)
 	}
 	after := 0
-	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='destination' OR target_key IS NOT NULL`).Scan(&after); err != nil {
+	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
 	if after != before {

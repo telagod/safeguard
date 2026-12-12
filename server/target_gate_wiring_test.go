@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
 	"github.com/telagod/safeguard/traffic"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // The gate wired into the server: the exemption API, the exemptions derived
@@ -244,7 +244,7 @@ func TestTaskGuardsRunTargetGate(t *testing.T) {
 	targetRows := func() int {
 		t.Helper()
 		var n int
-		if err := pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND decision_source='destination'`, task.ID).Scan(&n); err != nil {
+		if err := pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND decision_source='target'`, task.ID).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -280,7 +280,7 @@ func TestTaskGuardsRunTargetGate(t *testing.T) {
 		}
 	}{{"planner", task.TargetGuard.Hooks()}, {"worker", task.Guard.Hooks()}} {
 		block, msg := hook(c.hooks, ctxOf(c.name, 0))
-		if !block || !strings.Contains(msg, "TARGET_APPROVAL_PENDING: destination 203.0.113.7:8080: ") {
+		if !block || !strings.Contains(msg, "TARGET_APPROVAL_PENDING: target 203.0.113.7:8080: ") {
 			t.Fatalf("gate on, %s: block=%v msg=%q", c.name, block, msg)
 		}
 	}

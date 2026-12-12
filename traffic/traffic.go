@@ -31,12 +31,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/telagod/safeguard/db"
-	"github.com/telagod/safeguard/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/lqqyt2423/go-mitmproxy/cert"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/traffic/rewrite"
 	_ "modernc.org/sqlite"
 )
 

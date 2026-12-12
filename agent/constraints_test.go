@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/telagod/safeguard/db"
 )
 
 func TestConstraintBlockEmpty(t *testing.T) {

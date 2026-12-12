@@ -45,13 +45,13 @@ func TestReportI18nAllSupportedLanguages(t *testing.T) {
 	}
 
 	expectations := []struct {
-		code            string
-		taskTitle       string
-		summaryHdr      string
-		singleHdr       string
-		csvFirstCol     string
-		staleNotice     string
-		verifLabel      string
+		code        string
+		taskTitle   string
+		summaryHdr  string
+		singleHdr   string
+		csvFirstCol string
+		staleNotice string
+		verifLabel  string
 	}{
 		{lang.EN, "# Assessment Report — ", "# Weakness Findings Summary Report", "## Detailed Report", "Name", enDict.StaleReportNotice, "Verified"},
 		{lang.ZhCN, "# 评估报告 — ", "# 漏洞发现汇总报告", "## 详细报告", "名称", reportDicts[lang.ZhCN].StaleReportNotice, "已验证"},

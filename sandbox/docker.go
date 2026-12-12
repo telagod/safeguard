@@ -652,7 +652,7 @@ func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
 			if resp.StatusCode == http.StatusOK {
 				var info struct {
 					Mounts []struct {
-						Source      string `json:"Source"`
+						Source string `json:"Source"`
 						Target string `json:"Destination"`
 					} `json:"Mounts"`
 				}
@@ -686,7 +686,7 @@ func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
 			if resp.StatusCode == http.StatusOK {
 				var info struct {
 					Mounts []struct {
-						Source      string `json:"Source"`
+						Source string `json:"Source"`
 						Target string `json:"Destination"`
 					} `json:"Mounts"`
 				}

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/telagod/safeguard/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/db"
 )
 
 func TestRecordFactSummaryContract(t *testing.T) {

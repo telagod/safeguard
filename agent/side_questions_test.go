@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/db"
-	"github.com/telagod/safeguard/sidequestion"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/sidequestion"
 )
 
 type sideAgentProvider struct {

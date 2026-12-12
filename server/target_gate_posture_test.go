@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/telagod/safeguard/db"
 )
 
 func postureGET(s *Server, token string) *httptest.ResponseRecorder {

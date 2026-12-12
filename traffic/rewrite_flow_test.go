@@ -26,9 +26,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/traffic/rewrite"
 	"github.com/gorilla/websocket"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"github.com/telagod/safeguard/traffic/rewrite"
 )
 
 // --- helpers ---------------------------------------------------------------

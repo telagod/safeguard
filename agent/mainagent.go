@@ -4,15 +4,15 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/telagod/safeguard/db"
-	"github.com/telagod/safeguard/intercept"
-	"github.com/telagod/safeguard/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/llmrec"
 )
 
 // MainAgent is the thin human-interface orchestrator (docs §4.2 / §7). The human
@@ -20,18 +20,18 @@ import (
 // (→planner) or direct high-priority intents (→frontier). It does NOT run the
 // autonomous intent-generation loop (that is the planner's job).
 type MainAgent struct {
-	findingRecorder FindingRecorder
-	prov            llm.Provider
-	model           string
-	tx              *transcript.Store                      // raw LLM conversation persistence (nil = off)
-	window          int                                    // context window in tokens (for compaction)
-	windowFn        func() int                             // optional dynamic task-chain minimum
-	maxTurns        int                                    // max agent turns per run (0 = unlimited)
-	proxyAddr       string                                 // recording proxy for WebFetch (empty = direct)
-	proxyCACert     string                                 // recording proxy's CA cert path (HTTPS verify)
-	webSearch       WebSearchOpts                          // web_search tool backend selection (off by default)
-	workDir         string                                 // shared work dir (surfaced in prompt as artifact-output target)
-	steerWork       func(intentID int64, msg string) error // engine callback: steer a running work (nil = off)
+	findingRecorder       FindingRecorder
+	prov                  llm.Provider
+	model                 string
+	tx                    *transcript.Store                      // raw LLM conversation persistence (nil = off)
+	window                int                                    // context window in tokens (for compaction)
+	windowFn              func() int                             // optional dynamic task-chain minimum
+	maxTurns              int                                    // max agent turns per run (0 = unlimited)
+	proxyAddr             string                                 // recording proxy for WebFetch (empty = direct)
+	proxyCACert           string                                 // recording proxy's CA cert path (HTTPS verify)
+	webSearch             WebSearchOpts                          // web_search tool backend selection (off by default)
+	workDir               string                                 // shared work dir (surfaced in prompt as artifact-output target)
+	steerWork             func(intentID int64, msg string) error // engine callback: steer a running work (nil = off)
 	nonStreamingFn        func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn          func() bool                            // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn           func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
@@ -186,9 +186,9 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		WebSearchProxy:        m.webSearch.Proxy,
 		WorkingDir:            mainDir, // the main run directory <workDir>/tasks/<taskID>/main
 		ToolOutputDir:         TaskToolOutputDir(m.workDir, taskID, mainDir),
-		MaxTurns:              m.maxTurns,                                            // 0 = unlimited (configurable in agent management)
+		MaxTurns:              m.maxTurns,                                                 // 0 = unlimited (configurable in agent management)
 		Compaction:            compactionConfigForRole("mainagent", m.compactionWindow()), // long chats stay within efficient soft window
-		Todos:                 actool.NewTodoStore(),                  // session-level temporary todos (TodoWrite), planning only, dropped on exit
+		Todos:                 actool.NewTodoStore(),                                      // session-level temporary todos (TodoWrite), planning only, dropped on exit
 		// hitting the budget (steps) → the SDK runs wrap-up: output a one-line progress summary to the user. Prompt and wrap-up rounds are editable in the backend (default 10 rounds).
 		Settlement:   wrapupSettlement("mainagent", nil),
 		NonStreaming: m.nonStreaming(), // when this profile selects non-streaming, use Provider.Complete

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/sandbox"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 func TestNetworkAccessOperatorApprovalAndRevocation(t *testing.T) {

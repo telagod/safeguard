@@ -12,7 +12,7 @@ import (
 
 func TestRenderIntentTaskStripsEmbeddedFindingCapsule(t *testing.T) {
 	payload, _ := json.Marshal(map[string]any{
-		"summary":         "Verify boundary",
+		"summary":           "Verify boundary",
 		"source_finding_id": 77,
 		"finding_capsule": map[string]any{
 			"finding_id": 77,

@@ -98,13 +98,13 @@ type YAMLClassifyRule struct {
 }
 
 type YAMLVerifierSpec struct {
-	ID          string               `yaml:"id"`
-	Name        string               `yaml:"name"`
-	Domain      string               `yaml:"domain"`
-	Description string               `yaml:"description"`
-	Match       YAMLMatcher          `yaml:"match"`
-	Steps       []YAMLProbeStep      `yaml:"steps"`
-	Classify    []YAMLClassifyRule   `yaml:"classify"`
+	ID          string             `yaml:"id"`
+	Name        string             `yaml:"name"`
+	Domain      string             `yaml:"domain"`
+	Description string             `yaml:"description"`
+	Match       YAMLMatcher        `yaml:"match"`
+	Steps       []YAMLProbeStep    `yaml:"steps"`
+	Classify    []YAMLClassifyRule `yaml:"classify"`
 }
 
 var reValidVerifierID = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,95}$`)
@@ -390,16 +390,16 @@ func (s *YAMLVerifierSpec) Execute(ctx context.Context, cand CandidateContext, c
 	}
 	if anyNetErr && lastStatus == 0 {
 		return Outcome{
-			Matched:         true,
-			VerifierKey:     s.ID,
-			Category:        s.Domain,
-			GateStage:       2,
-			Verdict:         VerdictError,
-			Liveness:        LivenessUnreachable,
-			ValueTier:       "P2",
-			Summary:         lastExcerpt,
-			RequestSummary:  lastReqSummary,
-			DurationMS:      time.Since(started).Milliseconds(),
+			Matched:        true,
+			VerifierKey:    s.ID,
+			Category:       s.Domain,
+			GateStage:      2,
+			Verdict:        VerdictError,
+			Liveness:       LivenessUnreachable,
+			ValueTier:      "P2",
+			Summary:        lastExcerpt,
+			RequestSummary: lastReqSummary,
+			DurationMS:     time.Since(started).Milliseconds(),
 		}
 	}
 	return Outcome{

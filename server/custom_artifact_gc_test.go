@@ -34,7 +34,7 @@ func TestCustomArtifactGCSelectivePruning(t *testing.T) {
 	hugeTxt := writeSized("raw_dump.txt", 32)
 	script := writeSized("probe.py", 1)
 	jsonEvidence := writeSized("hits.json", 12) // >=10MiB but .json and <30MiB -> kept
-	smallBin := writeSized("sample.bin", 2)   // <10MiB -> kept
+	smallBin := writeSized("sample.bin", 2)     // <10MiB -> kept
 
 	pruned, freed := cleanupIntentLargeArtifacts(dataDir, "6", 970)
 	wantFreed := int64(12+15+32) << 20

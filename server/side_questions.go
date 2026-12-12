@@ -15,13 +15,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/llmrec"
 	"github.com/telagod/safeguard/server/perm"
 	"github.com/telagod/safeguard/sidequestion"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
 )
 
 type sideRun struct {

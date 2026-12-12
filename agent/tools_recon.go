@@ -20,9 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/telagod/safeguard/verifier"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/verifier"
 )
 
 const (
@@ -97,13 +97,13 @@ func (t *ToolSet) readReconText(tc *actool.ToolContext, inlineText, relPath stri
 
 // RouteExtractResult is the structured output of route_extract and JS harvesting.
 type RouteExtractResult struct {
-	Source         string              `json:"source,omitempty"`
-	Routes         []string            `json:"routes"`
-	URLs           []string            `json:"urls"`
-	WebSockets     []string            `json:"websockets"`
-	CloudBuckets   []string            `json:"cloud_buckets"`
-	TokenMatches   []SecretProvenance  `json:"token_matches"`
-	TotalMatches   int                 `json:"total_matches"`
+	Source       string             `json:"source,omitempty"`
+	Routes       []string           `json:"routes"`
+	URLs         []string           `json:"urls"`
+	WebSockets   []string           `json:"websockets"`
+	CloudBuckets []string           `json:"cloud_buckets"`
+	TokenMatches []SecretProvenance `json:"token_matches"`
+	TotalMatches int                `json:"total_matches"`
 }
 
 // SecretProvenance identifies a detected credential prefix and context line.

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	pgdb "github.com/telagod/safeguard/db"
 	"github.com/klauspost/compress/zstd"
+	pgdb "github.com/telagod/safeguard/db"
 )
 
 const archiveOutsideSecret = "root-only secret outside the payload"

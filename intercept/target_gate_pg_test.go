@@ -41,7 +41,7 @@ func storedExemptions(t *testing.T, d *db.DB, list ...db.TargetExemption) {
 func decidedRows(t *testing.T, d *db.DB, scope TargetScope) []*db.InterceptDetail {
 	t.Helper()
 	rows, err := d.Query(`SELECT id FROM intercept_pending
-WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2 AND decision_source='destination' AND decided_by='system' AND target_key IS NULL ORDER BY id`,
+WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2 AND decision_source='target' AND decided_by='system' AND target_key IS NULL ORDER BY id`,
 		scope.TaskID, scope.ConversationID)
 	if err != nil {
 		t.Fatal(err)

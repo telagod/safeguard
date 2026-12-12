@@ -12,12 +12,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/guard"
 	"github.com/telagod/safeguard/intercept"
 	"github.com/telagod/safeguard/llmrec"
 	"github.com/telagod/safeguard/sandbox"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // judgeWorkerLane is the usage-ledger "worker" label for intercept fallback-judge
@@ -367,7 +367,7 @@ func interceptFilterParams(q url.Values) (db.InterceptApprovalFilter, error) {
 	switch filter.DecisionSource {
 	case "", "model", "rule", "target", "unknown":
 	default:
-		return filter, fmt.Errorf("decision_source must be model, rule, destination or unknown")
+		return filter, fmt.Errorf("decision_source must be model, rule, target or unknown")
 	}
 	switch filter.DecidedBy {
 	case "", "human", "rule", "model", "system":

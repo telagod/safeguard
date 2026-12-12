@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/intercept"
 	"github.com/Autumn-27/norma/hook"
+	"github.com/telagod/safeguard/intercept"
 )
 
 func TestGuardPrePostHooksRefreshStatefulLeaseHeartbeat(t *testing.T) {

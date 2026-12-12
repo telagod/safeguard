@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/evidence"
 	"github.com/telagod/safeguard/verifier"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 func (s *Server) initVerificationFunnel() {

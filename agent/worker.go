@@ -11,15 +11,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/telagod/safeguard/db"
-	"github.com/telagod/safeguard/egress"
-	"github.com/telagod/safeguard/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/egress"
+	"github.com/telagod/safeguard/intercept"
 )
 
 // Worker is an LLM work agent (docs §4.4): it claims ONE intent, completes it
@@ -800,9 +800,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// directory (spill.go). The truncation cap uses the SDK default (30000 chars).
 		ToolOutputDir: TaskToolOutputDir(w.workDir, taskID, runDir),
 		Compaction:    compactionConfigForRole("worker", w.compactionWindow()), // keep tool-heavy runs within efficient soft window
-		Todos:         actool.NewTodoStore(),                  // session-level scratch todos (TodoWrite), pure planning, discarded on exit
-		NonStreaming:  w.nonStreaming(),                       // when this profile selects non-streaming, use Provider.Complete
-		MaxTokens:     w.maxTokens(),                          // 0 = send no cap; the server default decides
+		Todos:         actool.NewTodoStore(),                                   // session-level scratch todos (TodoWrite), pure planning, discarded on exit
+		NonStreaming:  w.nonStreaming(),                                        // when this profile selects non-streaming, use Provider.Complete
+		MaxTokens:     w.maxTokens(),                                           // 0 = send no cap; the server default decides
 
 		// On by default; SAFEGUARD_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),

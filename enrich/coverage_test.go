@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/db"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/telagod/safeguard/db"
 )
 
 // ---------------------------------------------------------------------------

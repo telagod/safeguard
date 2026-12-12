@@ -181,7 +181,7 @@ class WafCheckTests(unittest.TestCase):
         report = reconcile(self.run_record, [self.events[0], dict(self.events[0], time=self.run_record["end_utc"])])
         self.assertEqual(report["counts"]["unresolved"], 2)
         self.assertEqual(report["unresolved_requests"][0]["reason"], "duplicate_id")
-        self.run_record["requests"].append(dict(self.run_record["requests"][0], destination="/other"))
+        self.run_record["requests"].append(dict(self.run_record["requests"][0], target="/other"))
         report = self.check_one()
         self.assertEqual(report["events"][0]["verdict"], "unresolved")
         self.assertEqual([r["row"] for r in report["unresolved_requests"] if r["reason"] == "duplicate_id"], [1, 4])
@@ -200,13 +200,13 @@ class WafCheckTests(unittest.TestCase):
 
     def test_method_and_target_are_exact_including_query_and_encoding(self):
         self.run_record["requests"][0]["target"] = "/%61?x=1&y=2"
-        for changes in (dict(method="get", destination="/%61?x=1&y=2"), dict(destination="/a?x=1&y=2"),
-                        dict(destination="/%61?y=2&x=1")):
+        for changes in (dict(method="get", target="/%61?x=1&y=2"), dict(target="/a?x=1&y=2"),
+                        dict(target="/%61?y=2&x=1")):
             with self.subTest(changes=changes):
                 report = self.check_one(**changes)
                 self.assertEqual(report["events"][0]["verdict"], "unresolved")
                 self.assertEqual(report["unresolved_requests"][0]["reason"], "conflicting_activity")
-        self.assertEqual(self.check_one(destination="/%61?x=1&y=2")["events"][0]["verdict"], "corroborated")
+        self.assertEqual(self.check_one(target="/%61?x=1&y=2")["events"][0]["verdict"], "corroborated")
 
     def test_redacted_incomplete_or_malformed_evidence(self):
         for key in ("source", "origin", "time", "request_id", "method", "target", "action"):

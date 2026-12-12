@@ -132,11 +132,11 @@ func TestRenderedTargetUsesTheGateDecision(t *testing.T) {
 	g.store.approve(TargetRequest{Host: "198.51.100.9", Port: 8080, ResolvedIPs: []string{"198.51.100.9"}})
 
 	for name, res := range map[string]TargetResult{
-		"url":                 GateRenderedURL(g.ctx(), "probe", appURL),
-		"url, ip and port":    GateRenderedURL(g.ctx(), "probe", "http://198.51.100.9:8080/x"),
-		"command":             GateRenderedCommand(g.ctx(), "probe", "curl -s '"+appURL+"'"),
-		"command, no destination":  GateRenderedCommand(g.ctx(), "probe", "nmap -sV app.example.com"),
-		"command, ip literal": GateRenderedCommand(g.ctx(), "probe", "nc 198.51.100.9:8080"),
+		"url":                     GateRenderedURL(g.ctx(), "probe", appURL),
+		"url, ip and port":        GateRenderedURL(g.ctx(), "probe", "http://198.51.100.9:8080/x"),
+		"command":                 GateRenderedCommand(g.ctx(), "probe", "curl -s '"+appURL+"'"),
+		"command, no destination": GateRenderedCommand(g.ctx(), "probe", "nmap -sV app.example.com"),
+		"command, ip literal":     GateRenderedCommand(g.ctx(), "probe", "nc 198.51.100.9:8080"),
 	} {
 		if res != (TargetResult{}) {
 			t.Errorf("%s: %+v, want the call to pass", name, res)

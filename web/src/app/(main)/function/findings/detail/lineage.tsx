@@ -36,9 +36,7 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
   if (loaded && nodes.length === 0) {
     return (
       <p className="text-muted-foreground p-6 text-sm">
-        {t(
-          "No lineage to display (this weakness is not linked to an exploration node, or its task has been deleted).",
-        )}
+        {t("No lineage to display (this weakness is not linked to an exploration node, or its task has been deleted).")}
       </p>
     );
   }

@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // hasSkillTool reports whether the packed tool set contains the Skill meta-tool.

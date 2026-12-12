@@ -119,15 +119,15 @@ func TestCustomArchivePackageFilterRoundTrip(t *testing.T) {
 	extractDir := filepath.Join(tmp, "extracted")
 
 	files := map[string][]byte{
-		filepath.Join(payloadDir, "files", "tasks", "7", "i1", "scan.py"):                         []byte("print('ok')\n"),
-		filepath.Join(payloadDir, "files", "tasks", "7", "i1", "report.json"):                     []byte(`{"hits":1}`),
-		filepath.Join(payloadDir, "files", "tasks", "7", "apks", "target.apk"):                   []byte("fake-apk-bytes"),
-		filepath.Join(payloadDir, "files", "tasks", "7", "ios", "target.ipa"):                    []byte("fake-ipa-bytes"),
-		filepath.Join(payloadDir, "files", "tasks", "7", "repos", "demo.git", "HEAD"):             []byte("ref: refs/heads/main\n"),
+		filepath.Join(payloadDir, "files", "tasks", "7", "i1", "scan.py"):                          []byte("print('ok')\n"),
+		filepath.Join(payloadDir, "files", "tasks", "7", "i1", "report.json"):                      []byte(`{"hits":1}`),
+		filepath.Join(payloadDir, "files", "tasks", "7", "apks", "target.apk"):                     []byte("fake-apk-bytes"),
+		filepath.Join(payloadDir, "files", "tasks", "7", "ios", "target.ipa"):                      []byte("fake-ipa-bytes"),
+		filepath.Join(payloadDir, "files", "tasks", "7", "repos", "demo.git", "HEAD"):              []byte("ref: refs/heads/main\n"),
 		filepath.Join(payloadDir, "files", "tasks", "7", "repos", "demo.git", "objects", "p.pack"): []byte("pack-data"),
-		filepath.Join(payloadDir, "files", "tasks", "7", "layer_blob_noext"):                      make([]byte, 2*1024*1024),
-		filepath.Join(payloadDir, "files", "transcripts", "exp1-run.jsonl"):                       []byte("{\"event\":\"ok\"}\n"),
-		filepath.Join(payloadDir, "files", "spill", "tasks", "7", "big.bin"):                     make([]byte, 2*1024*1024),
+		filepath.Join(payloadDir, "files", "tasks", "7", "layer_blob_noext"):                       make([]byte, 2*1024*1024),
+		filepath.Join(payloadDir, "files", "transcripts", "exp1-run.jsonl"):                        []byte("{\"event\":\"ok\"}\n"),
+		filepath.Join(payloadDir, "files", "spill", "tasks", "7", "big.bin"):                       make([]byte, 2*1024*1024),
 	}
 	for p, data := range files {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/guard"
 	"github.com/telagod/safeguard/intercept"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/tool"
 )
 
 // Real PostgreSQL + SDK hooks: Worker reviews receive the current call only.

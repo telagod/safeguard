@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/agent"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/agent"
 )
 
 func TestRecordFactInputSchemaUpgrade(t *testing.T) {

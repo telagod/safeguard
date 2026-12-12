@@ -31,9 +31,9 @@ func TestStreamMessagesByDirection(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		dir      string
+		dir    string
 		bodies []string
-		seqs     []int64
+		seqs   []int64
 	}{
 		{"c2s", []string{"q0", "q1", "q2"}, []int64{1, 3, 5}},
 		{"s2c", []string{"a0", "a1", "a2"}, []int64{2, 4, 6}},

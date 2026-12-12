@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/telagod/safeguard/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/db"
 )
 
 // recordCoverage writes one coverage-ledger entry (db/coverage_ledger.go). It is a

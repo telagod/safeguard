@@ -21,18 +21,18 @@ import (
 // update, an address that is absent or masked keeps the stored one.
 
 type proxyPoolDTO struct {
-	ID          int64      `json:"id"`
-	Label       string     `json:"label"`
-	Address     string     `json:"address"` // maskedSecret, never the address
-	AddressSet  bool       `json:"address_set"`
-	Enabled     bool       `json:"enabled"`
-	Active      bool       `json:"active"`
+	ID             int64      `json:"id"`
+	Label          string     `json:"label"`
+	Address        string     `json:"address"` // maskedSecret, never the address
+	AddressSet     bool       `json:"address_set"`
+	Enabled        bool       `json:"enabled"`
+	Active         bool       `json:"active"`
 	EgressIP       *string    `json:"egress_ip"`     // null: never checked
 	LastCheckAt    *time.Time `json:"last_check_at"` // null: never checked
 	LastCheckOK    *bool      `json:"last_check_ok"` // null: never checked
 	LastCheckError string     `json:"last_check_error,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 	// Applied reports how the global proxy was applied, when the call
 	// changed it (activation, or a new address on the active entry).
 	Applied *globalProxyApply `json:"applied,omitempty"`

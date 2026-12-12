@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // jsonResult marshals v to a JSON tool result.
@@ -823,7 +823,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedBlackboardToolBinding()
 	s.upgradeReporterPromptForLoot()
 	s.upgradeMainAgentPromptForLootBlackboard()
-	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
+	s.seedFindingTrafficTools() // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
 	s.seedFindingVerificationSchema() // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
 	s.seedFindingEvidenceSchema()     // optional counterevidence / confidence_rationale on report_finding, added once per DB

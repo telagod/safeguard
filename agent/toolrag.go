@@ -42,6 +42,9 @@ var toolRAGCore = map[string]bool{
 	"get_finding_traffic": true, "traffic_search": true, "traffic_get": true,
 	"network_access": true, "add_hint": true, "set_goals": true, "set_constraints": true,
 	"kill_work": true, "expand_digest": true,
+	// Auto orchestrator core surface:
+	"spawn_task": true, "list_tasks": true, "get_task_graph": true,
+	"list_task_findings": true, "add_task_hint": true, "pause_task": true,
 }
 
 type toolQueryKey struct{}

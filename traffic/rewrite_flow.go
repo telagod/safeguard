@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/telagod/safeguard/traffic/rewrite"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"github.com/telagod/safeguard/traffic/rewrite"
 )
 
 // Applying the rewrite rules to the proxied flows.

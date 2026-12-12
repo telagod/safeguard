@@ -25,6 +25,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/norma/llm"
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Autumn-27/norma/transcript"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/archivestore"
 	"github.com/telagod/safeguard/db"
@@ -39,9 +42,6 @@ import (
 	"github.com/telagod/safeguard/server/perm"
 	"github.com/telagod/safeguard/traffic"
 	"github.com/telagod/safeguard/verifier"
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
 )
 
 // BuildVersion is the backend application version, injected from cmd/safeguard at
@@ -2028,7 +2028,7 @@ func truncateReply(s string) string {
 type createTaskReq struct {
 	Name                 string   `json:"name,omitempty"` // optional task name; omitted/empty = unnamed
 	CategoryID           *int64   `json:"category_id,omitempty"`
-	EngagementMode       string   `json:"engagement_mode,omitempty"`  // hunt | deepen | audit
+	EngagementMode       string   `json:"engagement_mode,omitempty"` // hunt | deepen | audit
 	SeedFindingIDs       []int64  `json:"seed_finding_ids,omitempty"`
 	Description          string   `json:"description"`
 	Goal                 string   `json:"goal"`
@@ -4300,21 +4300,21 @@ func (s *Server) settingsPayload() map[string]any {
 		"fofa_proxy_set":                 strings.TrimSpace(fofaProxy) != "",
 		"global_proxy":                   maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
 		"global_proxy_set":               globalProxy != "",
-		"global_proxy_pool_entry":        poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"global_proxy_pool_entry":        poolEntry, // {id,label} of the active pool entry, null when set by hand or direct
 		"proxy_pool_rotate_mode":         rotCfg.Mode,
 		"proxy_pool_rotate_interval_sec": rotCfg.IntervalSec,
 		"proxy_pool_skip_unhealthy":      rotCfg.SkipUnhealthy,
 		"proxy_isolation_status":         isolation.Status,
 		"proxy_isolation_error":          isolation.Error,
-		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
-		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
-		"worker_scale_mode":        scaleCfg.Mode,
-		"worker_auto_min":          scaleCfg.MinWorkers,
-		"worker_auto_max":          scaleCfg.MaxWorkers,
-		"worker_auto_cpu_high":     scaleCfg.CPUHighPercent,
-		"worker_auto_mem_high":     scaleCfg.MemHighPercent,
-		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
-		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
+		"python_interpreter":             strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
+		"workers":                        s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"worker_scale_mode":              scaleCfg.Mode,
+		"worker_auto_min":                scaleCfg.MinWorkers,
+		"worker_auto_max":                scaleCfg.MaxWorkers,
+		"worker_auto_cpu_high":           scaleCfg.CPUHighPercent,
+		"worker_auto_mem_high":           scaleCfg.MemHighPercent,
+		"task_concurrency_enabled":       concOn,    // task concurrency cap switch (default off)
+		"task_concurrency_limit":         concLimit, // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
 		// switch to the next profile when the current one is unavailable. bind_fallback only matters when the pool is on (default off).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
@@ -4387,30 +4387,30 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
-		WebSearchEnabled *bool   `json:"web_search_enabled"`
-		WebSearchBackend *string `json:"web_search_backend"`
-		BraveKey         *string `json:"brave_search_api_key"`
-		TavilyKey        *string `json:"tavily_search_api_key"`
-		KeenableKey      *string `json:"keenable_search_api_key"`
-		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
-		ShodanEnabled    *bool   `json:"shodan_enabled"`
-		ShodanAPIKey     *string `json:"shodan_api_key"`
-		ShodanProxy      *string `json:"shodan_proxy"`
-		FofaEnabled      *bool   `json:"fofa_enabled"`
-		FofaEmail        *string `json:"fofa_email"`
-		FofaAPIKey       *string `json:"fofa_api_key"`
-		FofaProxy        *string `json:"fofa_proxy"`
+		WebSearchEnabled           *bool   `json:"web_search_enabled"`
+		WebSearchBackend           *string `json:"web_search_backend"`
+		BraveKey                   *string `json:"brave_search_api_key"`
+		TavilyKey                  *string `json:"tavily_search_api_key"`
+		KeenableKey                *string `json:"keenable_search_api_key"`
+		WebSearchProxy             *string `json:"web_search_proxy"` // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
+		ShodanEnabled              *bool   `json:"shodan_enabled"`
+		ShodanAPIKey               *string `json:"shodan_api_key"`
+		ShodanProxy                *string `json:"shodan_proxy"`
+		FofaEnabled                *bool   `json:"fofa_enabled"`
+		FofaEmail                  *string `json:"fofa_email"`
+		FofaAPIKey                 *string `json:"fofa_api_key"`
+		FofaProxy                  *string `json:"fofa_proxy"`
 		GlobalProxy                *string `json:"global_proxy"` // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
 		ProxyPoolRotateMode        *string `json:"proxy_pool_rotate_mode"`
 		ProxyPoolRotateIntervalSec *int    `json:"proxy_pool_rotate_interval_sec"`
 		ProxyPoolSkipUnhealthy     *bool   `json:"proxy_pool_skip_unhealthy"`
-		PythonInterp       *string `json:"python_interpreter"` // python interpreter path for the custom script tool
-		Workers            *int    `json:"workers"`            // number of concurrent worker agents (>0); applies in fixed mode
-		WorkerScaleMode    *string `json:"worker_scale_mode"`
-		WorkerAutoMin      *int    `json:"worker_auto_min"`
-		WorkerAutoMax      *int    `json:"worker_auto_max"`
-		WorkerAutoCPUHigh  *int    `json:"worker_auto_cpu_high"`
-		WorkerAutoMemHigh  *int    `json:"worker_auto_mem_high"`
+		PythonInterp               *string `json:"python_interpreter"` // python interpreter path for the custom script tool
+		Workers                    *int    `json:"workers"`            // number of concurrent worker agents (>0); applies in fixed mode
+		WorkerScaleMode            *string `json:"worker_scale_mode"`
+		WorkerAutoMin              *int    `json:"worker_auto_min"`
+		WorkerAutoMax              *int    `json:"worker_auto_max"`
+		WorkerAutoCPUHigh          *int    `json:"worker_auto_cpu_high"`
+		WorkerAutoMemHigh          *int    `json:"worker_auto_mem_high"`
 		// task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the cap queue and start automatically as slots free up.
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
 		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`

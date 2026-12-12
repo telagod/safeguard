@@ -14,10 +14,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/sandbox"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 type fakeScopeRow struct {
@@ -88,11 +88,12 @@ func (c *fakeScopeConn) QueryContext(_ context.Context, query string, args []dri
 					r.netStr,
 					r.value,
 					r.companyID,
+					int64(0),
 				})
 			}
 		}
 		return &fakeScopeRows{
-			cols: []string{"kind", "domain", "net", "value", "company_id"},
+			cols: []string{"kind", "domain", "net", "value", "company_id", "collection_id"},
 			data: out,
 		}, nil
 	}

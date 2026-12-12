@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/telagod/safeguard/db"
-	"github.com/telagod/safeguard/intercept"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/intercept"
 )
 
 // compactIntents distills intents to {id, summary, state, asset_ids, parents,
@@ -678,7 +678,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	if d := t.pgDB(); d != nil && t.taskID > 0 && len(findingList) > 0 {
 		if rows, qerr := d.Query(`SELECT id, node_id, COALESCE(funnel_verdict,''), COALESCE(value_tier,''), COALESCE(verification_status,'') FROM findings WHERE task_id=$1 AND node_id IS NOT NULL`, t.taskID); qerr == nil {
 			type fFunnelInfo struct {
-				fid                       int64
+				fid                      int64
 				verStatus, verdict, tier string
 			}
 			byNode := map[int64]fFunnelInfo{}

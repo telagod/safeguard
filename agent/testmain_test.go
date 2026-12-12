@@ -6,8 +6,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/telagod/safeguard/db"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/telagod/safeguard/db"
 )
 
 // TestMain acquires a PostgreSQL advisory lock (7337741002) for the entire

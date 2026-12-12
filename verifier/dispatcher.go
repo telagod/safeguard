@@ -40,13 +40,13 @@ type Dispatcher struct {
 	liveCh  chan Job
 	sweepCh chan Job
 
-	hostMu    sync.Mutex
-	hostSems  map[string]chan struct{}
-	cacheMu   sync.Mutex
-	cache     map[string]cacheEntry
-	stopOnce  sync.Once
-	stopCh    chan struct{}
-	wg        sync.WaitGroup
+	hostMu   sync.Mutex
+	hostSems map[string]chan struct{}
+	cacheMu  sync.Mutex
+	cache    map[string]cacheEntry
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
 }
 
 // NewDispatcher starts 16 live-probe workers and 16 historical-sweep workers.

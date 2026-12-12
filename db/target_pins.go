@@ -204,9 +204,9 @@ func systemDenyTargetRequest(tx *sql.Tx, id int64, reason string) error {
 			'effective_action', 'deny',
 			'decision_reason', $2::text,
 			'execution_status', 'not_executed',
-			'endpoints', COALESCE((
+			'targets', COALESCE((
 				SELECT jsonb_agg(value || '{"outcome":"denied"}'::jsonb)
-				FROM jsonb_array_elements(COALESCE(audit->'endpoints', '[]'::jsonb)) AS target(value)
+				FROM jsonb_array_elements(COALESCE(audit->'targets', '[]'::jsonb)) AS target(value)
 			), '[]'::jsonb)
 		) END
 WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id, reason)
@@ -300,7 +300,7 @@ func (d *DB) FindOrCreateTargetRequest(r TargetRequest) (id int64, created bool,
 	key := TargetKey(r.Host, r.Port)
 	err = d.QueryRow(`
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit, target_key)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'destination', $8, $9)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'target', $8, $9)
 ON CONFLICT (COALESCE(task_id,''), COALESCE(conversation_id,0), target_key)
     WHERE status = 'pending' AND target_key IS NOT NULL
 DO NOTHING RETURNING id`,
@@ -447,7 +447,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 	}
 	fields := map[string]any{
 		"effective_action": action, "decision_reason": reason, "execution_status": execution,
-		"endpoints": audit.Targets,
+		"targets": audit.Targets,
 	}
 	if approver != "" {
 		fields["approver"] = approver
@@ -563,7 +563,7 @@ func (d *DB) LogTargetDecision(r TargetDecision) (int64, error) {
 	var id int64
 	err := d.QueryRow(`
 INSERT INTO intercept_pending(conversation_id, task_id, agent_name, tool_name, tool_input, status, reason, decided_at, decision_source, audit, decided_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), 'destination', $8, 'system') RETURNING id`,
+VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), 'target', $8, 'system') RETURNING id`,
 		convID, taskID, r.AgentName, r.ToolName, raw, r.Status, r.Reason, firstAudit([]*InterceptAudit{r.Audit})).Scan(&id)
 	return id, err
 }

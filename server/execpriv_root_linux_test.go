@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/agent"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/agent"
 )
 
 // Root tests of the three executor paths: the Bash tool through the PATH shim, a

@@ -263,7 +263,7 @@ func TestMaskURLCredentials(t *testing.T) {
 		"plain line, no URL":                                  "plain line, no URL",
 		"proxy http://user:pass@proxy.test:3128 attached":     "proxy http://user:xxxxx@proxy.test:3128 attached",
 		`global proxy "socks5://u:p@h:1080" invalid`:          `global proxy "socks5://u:xxxxx@h:1080" invalid`,
-		"dsn postgres://safeguard:pw@/db?host=/tmp/sock":          "dsn postgres://safeguard:xxxxx@/db?host=/tmp/sock",
+		"dsn postgres://safeguard:pw@/db?host=/tmp/sock":      "dsn postgres://safeguard:xxxxx@/db?host=/tmp/sock",
 		"a password with @ and : http://user:p@ss:w0rd@h:1/x": "a password with @ and : http://user:xxxxx@h:1/x",
 		"two http://a:b@h1 and https://c:d@h2/p":              "two http://a:xxxxx@h1 and https://c:xxxxx@h2/p",
 		"an empty user http://:secret@h:1":                    "an empty user http://:xxxxx@h:1",

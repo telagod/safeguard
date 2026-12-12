@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/telagod/safeguard/db"
 )
 
 // These use the real Planner and tool handlers with a scripted provider, and

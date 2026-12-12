@@ -13,9 +13,9 @@ import (
 	"strings"
 	"sync/atomic"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/intercept"
 	"github.com/telagod/safeguard/sandbox"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // SandboxRunner is the minimal execution interface the agent package needs from

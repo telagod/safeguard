@@ -376,11 +376,11 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 }
 
 type RecordFindingInput struct {
-	TaskID, ExplorationID, IntentID                      int64
-	VulnClass, FindingCategory                           string
-	Name, Severity, Summary, Evidence, Worker            string
-	Counterevidence, ConfidenceRationale                 string // optional; "" = not given
-	AssetIDs                                             []int64
+	TaskID, ExplorationID, IntentID           int64
+	VulnClass, FindingCategory                string
+	Name, Severity, Summary, Evidence, Worker string
+	Counterevidence, ConfidenceRationale      string // optional; "" = not given
+	AssetIDs                                  []int64
 }
 
 type RecordedFinding struct {

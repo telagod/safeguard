@@ -12,9 +12,9 @@ const (
 	ModeRequired = "required"
 	ModeOff      = "off"
 
-	EnvSandboxMode   = "SAFEGUARD_SANDBOX"
-	EnvRunnerURL     = "SAFEGUARD_RUNNER_URL"
-	EnvRunnerToken   = "SAFEGUARD_RUNNER_TOKEN"
+	EnvSandboxMode    = "SAFEGUARD_SANDBOX"
+	EnvRunnerURL      = "SAFEGUARD_RUNNER_URL"
+	EnvRunnerToken    = "SAFEGUARD_RUNNER_TOKEN"
 	EnvWorkerImage    = "SAFEGUARD_WORKER_IMAGE"
 	EnvWorkerMemoryMB = "SAFEGUARD_WORKER_MEMORY_MB"
 	EnvWorkerCPUs     = "SAFEGUARD_WORKER_CPUS"
@@ -32,11 +32,11 @@ const (
 	MinProxyCPUs          = 0.25
 	MaxProxyCPUs          = 8.0
 	DefaultWorkerIdleSec  = 600
-	EnvWorkspaceRoot = "SAFEGUARD_WORKSPACE_ROOT"
-	EnvAuditRoot     = "SAFEGUARD_AUDIT_ROOT"
-	EnvTaskNetPrefix = "SAFEGUARD_TASK_NET_PREFIX"
-	EnvEgressNet     = "SAFEGUARD_EGRESS_NET"
-	EnvRunnerBackend = "SAFEGUARD_RUNNER_BACKEND"
+	EnvWorkspaceRoot      = "SAFEGUARD_WORKSPACE_ROOT"
+	EnvAuditRoot          = "SAFEGUARD_AUDIT_ROOT"
+	EnvTaskNetPrefix      = "SAFEGUARD_TASK_NET_PREFIX"
+	EnvEgressNet          = "SAFEGUARD_EGRESS_NET"
+	EnvRunnerBackend      = "SAFEGUARD_RUNNER_BACKEND"
 
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"

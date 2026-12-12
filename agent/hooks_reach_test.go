@@ -10,10 +10,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/guard"
 	"github.com/telagod/safeguard/intercept"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // Every agent kind hands its tool calls to the hooks it is given, on the context

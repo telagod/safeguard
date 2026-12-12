@@ -17,9 +17,9 @@ test("an external image renders as a link with its alt text and URL, not an <img
   const url = "https://external.example/leak?data=SECRET";
   const html = render(`see ![callback](${url})`);
   assert.doesNotMatch(html, /<img/);
-  assert.match(html, /<a [^>]*href="https:\/\/attacker\.example\/leak\?data=SECRET"/);
+  assert.match(html, /<a [^>]*href="https:\/\/external\.example\/leak\?data=SECRET"/);
   assert.match(html, /callback/);
-  assert.match(html, /attacker\.example\/leak\?data=SECRET<\/span>/);
+  assert.match(html, /external\.example\/leak\?data=SECRET<\/span>/);
 });
 
 test("same-origin images under /api/ and /uploads/ render", () => {

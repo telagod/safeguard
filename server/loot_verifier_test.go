@@ -286,8 +286,8 @@ func TestLootVerifierSeedToolsAndHandlers(t *testing.T) {
 
 	// Sweep with include_reverify=true attempts to enqueue and returns 503 cleanly when no LLM is configured.
 	wSweepReverify := doReq(http.MethodPost, "/api/loot/sweep", map[string]any{
-		"task_id":         tid,
-		"stage":           "usable",
+		"task_id":          tid,
+		"stage":            "usable",
 		"include_reverify": true,
 	})
 	if wSweepReverify.Code != 503 {

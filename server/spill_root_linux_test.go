@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/agent"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/agent"
 )
 
 // Root test of the command-output spill. The agent turned <run dir>/cmd-output into

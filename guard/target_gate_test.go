@@ -1044,7 +1044,7 @@ func TestTargetGateConversationScope(t *testing.T) {
 	if block, msg := pre(guard, chat(false), "Bash", `{"command":"curl https://app.example.com/ # `+m+`"}`); !block || msg != systemBlockMessage("deny by the guard test") {
 		t.Fatalf("gate off, deny: block=%v msg=%q", block, msg)
 	}
-	if rows("decision_source='destination'") != 0 || rows("status='denied' AND decided_by='rule'") != 1 {
+	if rows("decision_source='target'") != 0 || rows("status='denied' AND decided_by='rule'") != 1 {
 		t.Fatal("gate off: want the one denied rule row and no row of the gate")
 	}
 

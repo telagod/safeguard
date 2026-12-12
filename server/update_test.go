@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/telagod/safeguard/selfupdate"
@@ -101,7 +102,7 @@ func TestSystemUpdateEndpointsContainerAndBareMetal(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	restarted := false
+	var restarted atomic.Bool
 	bareUpdater := &selfupdate.Updater{
 		ExePath:    exe,
 		DataDir:    m.dir,
@@ -113,7 +114,7 @@ func TestSystemUpdateEndpointsContainerAndBareMetal(t *testing.T) {
 	}
 	sBare := New(t.Context(), m, t.TempDir(), t.TempDir(), t.TempDir(),
 		WithSelfUpdater(bareUpdater),
-		WithShutdownFunc(func(error) { restarted = true }),
+		WithShutdownFunc(func(error) { restarted.Store(true) }),
 	)
 	tokB, _ := signJWT(sBare.jwtKey)
 	if wChk := call(sBare, tokB, http.MethodPost, "/api/system/update/check"); wChk.Code != 200 || !strings.Contains(wChk.Body.String(), `"update_available":true`) {
@@ -122,5 +123,5 @@ func TestSystemUpdateEndpointsContainerAndBareMetal(t *testing.T) {
 	if wAp := call(sBare, tokB, http.MethodPost, "/api/system/update/apply"); wAp.Code != 202 || !sBare.UpdateRestartRequested() {
 		t.Fatalf("bare apply failed: %d %s restart=%v", wAp.Code, wAp.Body.String(), sBare.UpdateRestartRequested())
 	}
-	_ = restarted
+	_ = restarted.Load()
 }

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
-	"github.com/Autumn-27/norma/llm"
 )
 
 func TestLLMProfilePinRoundTrip(t *testing.T) {

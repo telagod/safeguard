@@ -6,9 +6,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/egress"
 	"github.com/telagod/safeguard/intercept"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // pinNoiseOff runs t with the off noise profile, whatever SAFEGUARD_NOISE_PROFILE says.

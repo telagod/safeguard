@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/config"
 	"github.com/telagod/safeguard/db"
@@ -31,8 +33,6 @@ import (
 	"github.com/telagod/safeguard/notify"
 	"github.com/telagod/safeguard/sandbox"
 	"github.com/telagod/safeguard/traffic"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // This file implements the custom tool executor (docs/custom-tool-design.md). tools rows
@@ -832,7 +832,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		httpToolTransportHook()
 	}
 	if sbPolicy != nil {
-		if toolProxy.url != "" && toolProxy.own == "" {
+		if s != nil && s.m != nil && s.m.IsProxyIsolationActive() && toolProxy.url != "" && toolProxy.own == "" {
 			if tr != nil {
 				tr.DisableKeepAlives = true
 			}

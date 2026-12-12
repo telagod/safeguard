@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strings"
 
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/google/uuid"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/sandbox"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/google/uuid"
 )
 
 // sharedBrowserToolNote is appended to the description of every browser MCP tool

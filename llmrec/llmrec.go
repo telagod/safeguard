@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/telagod/safeguard/db"
 )
 
 // errStreamAbandoned marks a stream whose consumer stopped reading before

@@ -341,6 +341,14 @@ func TestWorkerAutoscalerSettingsHTTPAndPG(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
+	if err := m.SetWorkerScaleConfig(defaultWorkerScaleConfig()); err != nil {
+		t.Fatalf("reset worker scale config: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1,$2,$3,$4,$5,$6)`,
+			settingWorkerScaleMode, settingWorkerAutoMin, settingWorkerAutoMax,
+			settingWorkerAutoCPUHigh, settingWorkerAutoMemHigh, settingWorkers)
+	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	td := t.TempDir()

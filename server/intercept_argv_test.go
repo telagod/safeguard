@@ -13,12 +13,12 @@ func TestValidateArgvRuleReq(t *testing.T) {
 	}
 	for name, mut := range map[string]func(*interceptRuleReq){
 		"tool_name destination": func(r *interceptRuleReq) { r.MatchTarget = "tool_name" },
-		"empty pattern":    func(r *interceptRuleReq) { r.Pattern = "" },
-		"empty token":      func(r *interceptRuleReq) { r.Pattern = `["git",""]` },
-		"flag token":       func(r *interceptRuleReq) { r.Pattern = `["whois","-C"]` },
-		"metacharacter":    func(r *interceptRuleReq) { r.Pattern = `["whois;id"]` },
-		"nine tokens":      func(r *interceptRuleReq) { r.Pattern = `["a","b","c","d","e","f","g","h","i"]` },
-		"not an array":     func(r *interceptRuleReq) { r.Pattern = `git push` },
+		"empty pattern":         func(r *interceptRuleReq) { r.Pattern = "" },
+		"empty token":           func(r *interceptRuleReq) { r.Pattern = `["git",""]` },
+		"flag token":            func(r *interceptRuleReq) { r.Pattern = `["whois","-C"]` },
+		"metacharacter":         func(r *interceptRuleReq) { r.Pattern = `["whois;id"]` },
+		"nine tokens":           func(r *interceptRuleReq) { r.Pattern = `["a","b","c","d","e","f","g","h","i"]` },
+		"not an array":          func(r *interceptRuleReq) { r.Pattern = `git push` },
 	} {
 		req := base
 		mut(&req)

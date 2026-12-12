@@ -517,8 +517,11 @@ func buildBriefingLLMPayload(in *db.BriefingInputs, det *db.ActionReport, langCo
 		compactLoot = append(compactLoot, cp)
 	}
 	var findingBriefs []map[string]any
-	for i, f := range in.Findings {
-		if i >= maxFindings {
+	for _, f := range in.Findings {
+		if db.IsNegativeConclusionFinding(f) {
+			continue
+		}
+		if len(findingBriefs) >= maxFindings {
 			break
 		}
 		findingBriefs = append(findingBriefs, map[string]any{
@@ -540,7 +543,7 @@ func buildBriefingLLMPayload(in *db.BriefingInputs, det *db.ActionReport, langCo
 		"output_language":     langCode,
 		"risk_level":          det.RiskLevel,
 		"asset_count":         len(in.Assets),
-		"finding_count":       len(in.Findings),
+		"finding_count":       len(findingBriefs),
 		"total_loot_count":    len(det.LootItems),
 		"total_finding_count": len(in.Findings),
 		"det_loot":            compactLoot,

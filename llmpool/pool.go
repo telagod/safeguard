@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/telagod/safeguard/llmerrors"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/telagod/safeguard/llmerrors"
 )
 
 // Member is one LLM profile in the chain, already built into a provider (wrapped

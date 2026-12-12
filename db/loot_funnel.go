@@ -22,7 +22,7 @@ const LootVerifierAgentKey = "loot_verifier"
 // KeyVerificationRecord stores per-key verification annotations inside
 // findings.intel_meta["key_verifications"][key_id] without requiring schema migrations.
 type KeyVerificationRecord struct {
-	KeyID             string `json:"key_id"`                       // secret_sha16 or "default"
+	KeyID             string `json:"key_id"` // secret_sha16 or "default"
 	Provider          string `json:"provider,omitempty"`
 	Category          string `json:"category,omitempty"`
 	Liveness          string `json:"liveness,omitempty"`           // live | limited | exhausted | revoked | unreachable | unverified
@@ -33,7 +33,7 @@ type KeyVerificationRecord struct {
 	ActualResponse    string `json:"actual_response,omitempty"`    // concise response status/headers/excerpt
 	VerifyCmd         string `json:"verify_cmd,omitempty"`
 	ModelsSummary     string `json:"models_summary,omitempty"`
-	VerifiedBy        string `json:"verified_by,omitempty"`        // agent | builtin
+	VerifiedBy        string `json:"verified_by,omitempty"` // agent | builtin
 	ConversationID    int64  `json:"conversation_id,omitempty"`
 	VerifiedAt        string `json:"verified_at,omitempty"`
 }
@@ -91,34 +91,34 @@ type LootCategoryBucket struct {
 }
 
 type LootFunnelItem struct {
-	DedupKey          string   `json:"dedup_key"`
-	SecretSHA16       string   `json:"secret_sha16,omitempty"`
-	Category          string   `json:"category"`
-	Provider          string   `json:"provider"`
-	VulnClass         string   `json:"vulnclass"`
-	ValueTier         string   `json:"value_tier"`
-	Liveness          string   `json:"liveness"`
-	Stage             string   `json:"stage"`
-	Metric            string   `json:"metric"`
-	BillingTier       string   `json:"billing_tier,omitempty"`
-	ActualConcurrency string   `json:"actual_concurrency,omitempty"`
-	ActualRequest     string   `json:"actual_request,omitempty"`
-	ActualResponse    string   `json:"actual_response,omitempty"`
-	VerifiedBy        string   `json:"verified_by,omitempty"`
-	AgentConvID       int64    `json:"agent_conv_id,omitempty"`
-	Verifying         bool     `json:"verifying,omitempty"`
-	Target            string   `json:"target"`
-	SecretPlain       string   `json:"secret_plain,omitempty"`
-	SecretMasked      string   `json:"secret_masked,omitempty"`
-	SecretKind        string   `json:"secret_kind,omitempty"`
-	VerifyCmd         string   `json:"verify_cmd,omitempty"`
-	VerifierKey       string   `json:"verifier_key,omitempty"`
-	POECount          int      `json:"poe_count"`
-	FindingID         int64    `json:"finding_id"`
-	FindingIDs        []int64  `json:"finding_ids"`
-	TaskID            *int64   `json:"task_id,omitempty"`
-	FindingName       string   `json:"finding_name"`
-	UpdatedAt         string   `json:"updated_at"`
+	DedupKey          string  `json:"dedup_key"`
+	SecretSHA16       string  `json:"secret_sha16,omitempty"`
+	Category          string  `json:"category"`
+	Provider          string  `json:"provider"`
+	VulnClass         string  `json:"vulnclass"`
+	ValueTier         string  `json:"value_tier"`
+	Liveness          string  `json:"liveness"`
+	Stage             string  `json:"stage"`
+	Metric            string  `json:"metric"`
+	BillingTier       string  `json:"billing_tier,omitempty"`
+	ActualConcurrency string  `json:"actual_concurrency,omitempty"`
+	ActualRequest     string  `json:"actual_request,omitempty"`
+	ActualResponse    string  `json:"actual_response,omitempty"`
+	VerifiedBy        string  `json:"verified_by,omitempty"`
+	AgentConvID       int64   `json:"agent_conv_id,omitempty"`
+	Verifying         bool    `json:"verifying,omitempty"`
+	Target            string  `json:"target"`
+	SecretPlain       string  `json:"secret_plain,omitempty"`
+	SecretMasked      string  `json:"secret_masked,omitempty"`
+	SecretKind        string  `json:"secret_kind,omitempty"`
+	VerifyCmd         string  `json:"verify_cmd,omitempty"`
+	VerifierKey       string  `json:"verifier_key,omitempty"`
+	POECount          int     `json:"poe_count"`
+	FindingID         int64   `json:"finding_id"`
+	FindingIDs        []int64 `json:"finding_ids"`
+	TaskID            *int64  `json:"task_id,omitempty"`
+	FindingName       string  `json:"finding_name"`
+	UpdatedAt         string  `json:"updated_at"`
 }
 
 type LootFunnelResponse struct {

@@ -31,10 +31,10 @@ type sarifDriver struct {
 }
 
 type sarifRule struct {
-	ID               string           `json:"id"`
-	Name             string           `json:"name"`
-	ShortDescription sarifMessage     `json:"shortDescription"`
-	Properties       map[string]any   `json:"properties,omitempty"`
+	ID               string         `json:"id"`
+	Name             string         `json:"name"`
+	ShortDescription sarifMessage   `json:"shortDescription"`
+	Properties       map[string]any `json:"properties,omitempty"`
 }
 
 type sarifMessage struct {
@@ -129,13 +129,13 @@ func FindingsSARIF(fs []*db.DBFinding, version string, generatedAt time.Time) ([
 			msg = fmt.Sprintf("%s: %s", msg, s)
 		}
 		props := map[string]any{
-			"finding_id":    f.ID,
-			"severity":      nz(f.Severity, "info"),
-			"status":        nz(f.Status, "pending"),
-			"poe_level":     f.PoELevel,
-			"funnel_stage":  f.FunnelStage,
+			"finding_id":     f.ID,
+			"severity":       nz(f.Severity, "info"),
+			"status":         nz(f.Status, "pending"),
+			"poe_level":      f.PoELevel,
+			"funnel_stage":   f.FunnelStage,
 			"funnel_verdict": nz(f.FunnelVerdict, "unverified"),
-			"generated_at":  generatedAt.UTC().Format(time.RFC3339),
+			"generated_at":   generatedAt.UTC().Format(time.RFC3339),
 		}
 		if f.ValueTier != "" {
 			props["value_tier"] = f.ValueTier

@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/sandbox"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser verifies that
@@ -256,7 +256,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	for _, badSuffixURL := range []string{
 		"http://evil" + approvedDom + "/",
 		"http://evil-" + approvedDom + "/",
-		"http://" + approvedDom + ".external actor.invalid/",
+		"http://" + approvedDom + ".attacker.invalid/",
 		"http://" + agentDom + "/",
 		"http://" + agentCompDom + "/",
 	} {

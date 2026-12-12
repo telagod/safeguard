@@ -5,9 +5,9 @@ import (
 	"iter"
 	"testing"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/google/uuid"
+	"github.com/telagod/safeguard/db"
 )
 
 // echoStreamProvider streams one message_start and one message_delta with the

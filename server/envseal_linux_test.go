@@ -53,8 +53,8 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		"SAFEGUARD_PG_DSN":      "postgres://safeguard:p@ss@db.internal/safeguard?sslmode=disable\nsecond line\twith tab",
 		"SAFEGUARD_PG_PASSWORD": "p/ss w@rd?#%",
 		"SAFEGUARD_SECRET_KEY":  "",
-		"ANTHROPIC_API_KEY": "sk-ant-test",
-		"OPENAI_API_KEY":    "=leading-equals",
+		"ANTHROPIC_API_KEY":     "sk-ant-test",
+		"OPENAI_API_KEY":        "=leading-equals",
 		// The Bedrock gateway reads a bearer token and supports multiline headers.
 		"SAFEGUARD_LLM_API_KEY":        "synthetic-gateway-token",
 		"SAFEGUARD_LLM_CUSTOM_HEADERS": "X-Example-Secret: synthetic-header-value\nX-Example-Route: demo",

@@ -156,7 +156,7 @@ npx --no-install playwright --version
 If there is no Playwright install, bootstrap one and let the user pick the defaults:
 
 ```bash
-npm init playwright@latest
+npm init playwright@1.65.1
 ```
 
 ### 1.2 Prerequisite: seed test

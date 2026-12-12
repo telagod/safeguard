@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/egress"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"github.com/telagod/safeguard/egress"
 )
 
 // startProxy runs a real recording proxy on a free loopback port and returns it

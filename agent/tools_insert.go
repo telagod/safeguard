@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/telagod/safeguard/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/db"
 )
 
 // assetInterceptCandidates extracts the domain/IP/URL candidate strings of an

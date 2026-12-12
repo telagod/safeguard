@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/telagod/safeguard/ghidra"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/ghidra"
 )
 
 // Ghidra tools. The sidecar (ghidra-headless-rest) is optional: SAFEGUARD_GHIDRA_URL

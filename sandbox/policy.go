@@ -446,7 +446,10 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 	}
 	out := make([]netip.Addr, 0, len(ips))
 	for _, ip := range ips {
-		out = append(out, ip.Unmap())
+		if ip.Zone() == "" {
+			ip = ip.Unmap()
+		}
+		out = append(out, ip)
 	}
 	return out, nil
 }

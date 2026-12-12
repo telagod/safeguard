@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/evidence"
 	"github.com/telagod/safeguard/traffic"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // scriptedStep returns the assistant message and stop reason for one Complete() turn.

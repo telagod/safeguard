@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/telagod/safeguard/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 // TestSandboxWebFetchBlocksNonScopeIP verifies that in SAFEGUARD_SANDBOX=required

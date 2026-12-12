@@ -6,10 +6,10 @@ import (
 	"os"
 	"testing"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 	"github.com/google/uuid"
+	"github.com/telagod/safeguard/db"
 )
 
 type completeProvider struct{}

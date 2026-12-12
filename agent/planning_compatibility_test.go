@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/db"
 )
 
 type impactProvider struct {

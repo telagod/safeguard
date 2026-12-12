@@ -102,13 +102,13 @@ func TestAssetTriageDriftTriggersAndSchedules(t *testing.T) {
 	// 3. Scheduled job claim + FindingDiff computation across two runs.
 	past := time.Now().UTC().Add(-2 * time.Minute)
 	job, err := d.CreateScheduledJob(&ScheduledJob{
-		Name:            "t-nightly-sweep",
-		Enabled:         true,
-		CronExpr:        "*/15 * * * *",
-		CollectionID:    nil,
-		GoalTemplate:    "Re-audit target surface",
-		VerifyFunnel:    true,
-		NextRunAt:       &past,
+		Name:         "t-nightly-sweep",
+		Enabled:      true,
+		CronExpr:     "*/15 * * * *",
+		CollectionID: nil,
+		GoalTemplate: "Re-audit target surface",
+		VerifyFunnel: true,
+		NextRunAt:    &past,
 	})
 	if err != nil {
 		t.Fatal(err)

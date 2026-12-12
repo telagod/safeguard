@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/telagod/safeguard/lang"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/telagod/safeguard/lang"
 )
 
 func TestSideQuestionOutputLanguage(t *testing.T) {

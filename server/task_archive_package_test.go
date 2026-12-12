@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/telagod/safeguard/agent"
 	pgdb "github.com/telagod/safeguard/db"
-	"github.com/klauspost/compress/zstd"
 )
 
 func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {

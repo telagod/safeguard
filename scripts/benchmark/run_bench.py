@@ -706,7 +706,7 @@ def main() -> None:
     ap.add_argument("--drost-flag", default="", help="explicit flag override (drost mode); default: per-build random flag{uuid4}")
     ap.add_argument("--deploy-only", action="store_true", help="drost mode: bring the challenge up, print URL and flag, skip the task")
     ap.add_argument("--llm-profiles", default="", help="comma-separated llm profile ids for the task chain, head first (e.g. 3,2); stamped into the result")
-    ap.add_argument("--destination-host", default="127.0.0.1", help="host the task should destination, as reachable from SAFEGUARD (use 172.17.0.1 when SAFEGUARD runs in a container)")
+    ap.add_argument("--target-host", "--destination-host", dest="target_host", default="127.0.0.1", help="host the task should reach, as reachable from SAFEGUARD (use 172.17.0.1 when SAFEGUARD runs in a container)")
     ap.add_argument("--run-id", default=time.strftime("%Y%m%d-%H%M%S"))
     ap.add_argument("--image", default="bkimminich/juice-shop:latest")
     ap.add_argument("--port", type=int, default=13100)

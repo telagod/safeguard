@@ -6,8 +6,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/telagod/safeguard/db"
 )
 
 // ContextTelemetryEnv switches per-call context size telemetry into llm_context.

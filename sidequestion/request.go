@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/telagod/safeguard/lang"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/telagod/safeguard/lang"
 )
 
 type Exchange struct {

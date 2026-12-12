@@ -38,8 +38,13 @@ func TestContainerDetectionAndGuard(t *testing.T) {
 	}
 
 	sandboxEnv := ContainerDetector{
-		Stat:   func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
-		Getenv: func(k string) string { if k == "SAFEGUARD_SANDBOX" { return "required" }; return "" },
+		Stat: func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
+		Getenv: func(k string) string {
+			if k == "SAFEGUARD_SANDBOX" {
+				return "required"
+			}
+			return ""
+		},
 	}
 	if !sandboxEnv.IsContainerRuntime() {
 		t.Fatal("expected container detection on SAFEGUARD_SANDBOX=required")

@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
-	"github.com/gorilla/websocket"
 )
 
 func TestClassifyHumanCheck(t *testing.T) {

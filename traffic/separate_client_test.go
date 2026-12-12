@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/telagod/safeguard/egress"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"github.com/telagod/safeguard/egress"
 )
 
 // go-mitmproxy dials one upstream connection per client connection, for the

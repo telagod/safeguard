@@ -6,11 +6,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/llmerrors"
 	"github.com/telagod/safeguard/llmpool"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // Server-side wiring for LLM pooling (failover). Design: docs/llm-polling-design.md:

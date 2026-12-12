@@ -232,7 +232,7 @@ func TestCustomToolTestEndpointDialUngated(t *testing.T) {
 	dialer := newRouteDialer(g)
 	_, hits, host, port := countingServer(t)
 	before := 0
-	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='destination' OR target_key IS NOT NULL`).Scan(&before); err != nil {
+	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"url":"http://%s:%s/test"}}`, host, port))
@@ -240,7 +240,7 @@ func TestCustomToolTestEndpointDialUngated(t *testing.T) {
 		t.Fatalf("test endpoint: %d %v hits=%d dialled %v", code, out, hits.Load(), dialer.calls())
 	}
 	after := 0
-	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='destination' OR target_key IS NOT NULL`).Scan(&after); err != nil || after != before {
+	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&after); err != nil || after != before {
 		t.Fatalf("the test endpoint wrote %d destination rows (%v)", after-before, err)
 	}
 }
@@ -301,10 +301,16 @@ func TestCustomHTTPOwnProxyGated(t *testing.T) {
 	g.m.mu.Lock()
 	g.m.globalProxy = global.URL
 	g.m.mu.Unlock()
+	if g.s.proxyRotator != nil {
+		g.s.proxyRotator.RecordManualProxyCheck(global.URL, true, "")
+	}
 	t.Cleanup(func() {
 		g.m.mu.Lock()
 		g.m.globalProxy = ""
 		g.m.mu.Unlock()
+		if g.s.proxyRotator != nil {
+			g.s.proxyRotator.ClearManualProxyCheckIfChanged("")
+		}
 	})
 	before, dialled := hits.Load(), len(dialer.calls())
 	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_bypass", Kind: "http", Exec: execJSON(t, map[string]any{"url": url, "use_recording_proxy": true})})

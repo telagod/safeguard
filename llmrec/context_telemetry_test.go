@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/telagod/safeguard/db"
 )
 
 type syntheticTelemetryProvider struct {

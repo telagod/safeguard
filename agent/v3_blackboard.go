@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/telagod/safeguard/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/db"
 )
 
 func (t *ToolSet) pgDB() *db.DB {
@@ -339,12 +339,12 @@ func (t *ToolSet) updateFindingIntel() actool.CoreTool {
 				t.notify()
 			}
 			return jsonResult(map[string]any{
-				"updated":            true,
-				"finding_id":         updated.ID,
-				"severity":           updated.Severity,
-				"value_tier":         updated.ValueTier,
+				"updated":             true,
+				"finding_id":          updated.ID,
+				"severity":            updated.Severity,
+				"value_tier":          updated.ValueTier,
 				"verification_status": updated.VerificationStatus,
-				"handle_id":          handleID,
+				"handle_id":           handleID,
 			})
 		},
 	)

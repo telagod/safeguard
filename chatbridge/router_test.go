@@ -45,10 +45,10 @@ func TestRouteCommandAddressedToThisOrOtherBot(t *testing.T) {
 func TestRouteCommandArgsAfterNewlineOrTab(t *testing.T) {
 	r := testRouter()
 	for text, want := range map[string]string{
-		"/echo\nhello":           "echo:hello:op",
-		"/echo\thello":           "echo:hello:op",
+		"/echo\nhello":               "echo:hello:op",
+		"/echo\thello":               "echo:hello:op",
 		"/echo@safeguard_bot\nhello": "echo:hello:op",
-		"/echo hello\nworld":     "echo:hello\nworld:op",
+		"/echo hello\nworld":         "echo:hello\nworld:op",
 	} {
 		if d, reply := r.Route(context.Background(), KindTelegram, Access{Chats: []string{"100"}}, msg("100", text)); d != DecisionHandled || reply != want {
 			t.Errorf("%q: got %v %q, want %q", text, d, reply, want)

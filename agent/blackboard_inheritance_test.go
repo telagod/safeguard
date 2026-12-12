@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/telagod/safeguard/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/db"
 )
 
 func callReadJSON(t *testing.T, tool actool.CoreTool, input string) any {

@@ -9,15 +9,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/telagod/safeguard/db"
-	"github.com/telagod/safeguard/guard"
-	"github.com/telagod/safeguard/intercept"
-	"github.com/telagod/safeguard/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/guard"
+	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/llmrec"
 )
 
 // ChatAgent is the generic, task-independent conversational runner behind the chat

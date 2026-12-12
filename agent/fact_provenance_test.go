@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/telagod/safeguard/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/db"
 )
 
 // normalizeFactSource: empty is inference, every enum value is kept, case and

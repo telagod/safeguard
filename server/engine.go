@@ -14,13 +14,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
 	"github.com/telagod/safeguard/sandbox"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // isFKViolation reports whether err is a Postgres foreign-key violation (SQLSTATE
@@ -97,15 +97,15 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 // (re)installed at runtime (LLM configured from the UI); the loops always run
 // but idle until an LLM is set.
 type Engine struct {
-	statefulGuardOnce sync.Once
-	statefulGuard     *intercept.StatefulTargetGuard
+	statefulGuardOnce       sync.Once
+	statefulGuard           *intercept.StatefulTargetGuard
 	sandboxClient           SandboxClient
 	sandboxMode             string
 	sandboxDataDir          string
 	networkAccessReviewerMu sync.RWMutex
 	networkAccessReviewer   agent.NetworkAccessReviewer
-	m                 *Manager
-	debounce          time.Duration
+	m                       *Manager
+	debounce                time.Duration
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
@@ -1744,8 +1744,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			}
 			_ = t.Store.MergeNodePayload(intent.ID, map[string]any{
 				"handoff": map[string]any{
-					"outcome":       outcome,
-					"summary_1line": fmt.Sprintf("Worker %s finished (%s): facts=%d findings=%d assets=%d", name, state, wrote.Facts, wrote.Findings, wrote.Assets),
+					"outcome":        outcome,
+					"summary_1line":  fmt.Sprintf("Worker %s finished (%s): facts=%d findings=%d assets=%d", name, state, wrote.Facts, wrote.Findings, wrote.Assets),
 					"auto_generated": true,
 				},
 			})

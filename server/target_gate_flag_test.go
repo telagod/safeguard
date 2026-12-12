@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // Destination-gate opt-in flag, pins and decisions over the real mux and the real
@@ -631,7 +631,7 @@ func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
 	}
 
 	// Destination rows are listed under their own decision source.
-	code, list := g.do(t, "GET", "/api/intercept/task/"+task.ID+"?decision_source=destination&page=1&size=50", "")
+	code, list := g.do(t, "GET", "/api/intercept/task/"+task.ID+"?decision_source=target&page=1&size=50", "")
 	if items, _ := list["items"].([]any); code != 200 || len(items) != 2 {
 		t.Fatalf("decision_source=target: %d %v, want the two destination rows", code, list)
 	}

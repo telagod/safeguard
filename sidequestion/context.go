@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/telagod/safeguard/lang"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/telagod/safeguard/lang"
 )
 
 // Memory is independent of the main snapshot. Through is a persisted ordinal,
