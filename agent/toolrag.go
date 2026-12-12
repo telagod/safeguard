@@ -20,17 +20,28 @@ import (
 // rewrites a description or schema, and never reads the database. Off by default.
 
 const (
-	toolRAGEnv        = "SAFEGUARD_TOOL_RAG"      // "1"/"true"/"on"/"yes" enables; anything else (incl. unset) = off
-	toolRAGTopKEnv    = "SAFEGUARD_TOOL_RAG_TOPK" // non-core tools kept; default toolRAGDefaultK
-	toolRAGDefaultK   = 12
-	toolRAGMinCatalog = 20 // smaller catalogs are passed through whole
+	toolRAGEnv            = "SAFEGUARD_TOOL_RAG"      // "1"/"true"/"on"/"yes" enables at 20+; "0"/"false"/"off"/"no" disables; unset/"auto" enables at 35+
+	toolRAGTopKEnv        = "SAFEGUARD_TOOL_RAG_TOPK" // non-core tools kept; default toolRAGDefaultK / toolRAGAutoDefaultK
+	toolRAGDefaultK       = 12
+	toolRAGAutoDefaultK   = 14
+	toolRAGMinCatalog     = 20 // smaller catalogs are passed through whole in explicit mode
+	toolRAGAutoMinCatalog = 35 // auto mode threshold for large tool catalogs (worker/planner/auto/mainagent)
 )
 
 // toolRAGCore is always kept when bound and never counts against k.
 var toolRAGCore = map[string]bool{
 	"record_fact": true, "insert_assets": true, "report_finding": true, "list_findings": true,
 	"graph_overview": true, "node_detail": true, "add_intent": true, "steer_work": true,
-	"ask_operator": true, "prove_goal": true, "goal_met": true, "list_assets": true, "lease_status": true, "wait_for_lease": true, "task_brief": true,
+	"ask_operator": true, "prove_goal": true, "goal_met": true, "list_assets": true,
+	"lease_status": true, "wait_for_lease": true, "task_brief": true,
+	// V3 blackboard, loot funnel, traffic, and core orchestration tools:
+	"emit_lead": true, "submit_intent_handoff": true, "update_finding_intel": true,
+	"get_intent_context": true, "get_task_blackboard": true, "save_task_credential": true,
+	"list_task_credentials": true, "list_loot_funnel": true, "list_finding_loot": true,
+	"probe_loot_http": true, "record_loot_verification": true, "trigger_loot_verify": true,
+	"get_finding_traffic": true, "traffic_search": true, "traffic_get": true,
+	"network_access": true, "add_hint": true, "set_goals": true, "set_constraints": true,
+	"kill_work": true, "expand_digest": true,
 }
 
 type toolQueryKey struct{}
@@ -169,16 +180,31 @@ func toolRAGKeep(deferred []string) map[string]bool {
 	return keep
 }
 
-// applyToolRAG is the AugmentTools hook. Off unless SAFEGUARD_TOOL_RAG is enabled.
+// applyToolRAG is the AugmentTools hook. Explicit on/off obeys SAFEGUARD_TOOL_RAG;
+// when unset or "auto", projection activates automatically only on large catalogs
+// (>= toolRAGAutoMinCatalog, 35+ tools) with a non-empty query.
 func applyToolRAG(ctx context.Context, agentKey string, tools []actool.CoreTool, deferred []string, score ToolScorer) []actool.CoreTool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(toolRAGEnv))) {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv(toolRAGEnv)))
+	autoMode := false
+	switch mode {
 	case "1", "true", "on", "yes":
+	case "0", "false", "off", "no":
+		return tools
+	case "", "auto":
+		autoMode = true
+		if len(tools) < toolRAGAutoMinCatalog {
+			return tools
+		}
 	default:
 		return tools
 	}
 	k, kerr := strconv.Atoi(strings.TrimSpace(os.Getenv(toolRAGTopKEnv)))
 	if kerr != nil || k <= 0 {
-		k = toolRAGDefaultK
+		if autoMode {
+			k = toolRAGAutoDefaultK
+		} else {
+			k = toolRAGDefaultK
+		}
 	}
 	query, _ := ctx.Value(toolQueryKey{}).(string)
 	out, projected, err := projectTools(query, tools, toolRAGKeep(deferred), k, score)
@@ -191,7 +217,7 @@ func applyToolRAG(ctx context.Context, agentKey string, tools []actool.CoreTool,
 		for i, t := range out {
 			names[i] = t.Name()
 		}
-		slog.Info("[tool-rag] selected tools", "agent", agentKey, "selected", len(out), "total", len(tools), "names", strings.Join(names, ", "))
+		slog.Info("[tool-rag] selected tools", "agent", agentKey, "auto", autoMode, "selected", len(out), "total", len(tools), "names", strings.Join(names, ", "))
 	}
 	return out
 }

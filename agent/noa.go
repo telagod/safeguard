@@ -33,17 +33,25 @@ func noaWarn(session string) func(string) {
 // it reports via onWarn and falls back to the built-in compaction. On success it clears
 // opts.Compaction, avoiding agentcore's "two context managers set at once" warning.
 func enableNoa(opts *agentcore.Options, enabled func() bool, archiveRoot, sessionID string, onWarn func(string)) {
+	enableNoaWithHardWindow(opts, enabled, archiveRoot, sessionID, 0, onWarn)
+}
+
+func enableNoaWithHardWindow(opts *agentcore.Options, enabled func() bool, archiveRoot, sessionID string, hardModelWindow int, onWarn func(string)) {
 	if enabled == nil || !enabled() {
 		return
 	}
 	if opts.OnWarn == nil {
 		opts.OnWarn = onWarn
 	}
-	// noa sizes its thresholds to the window this agent is configured for, read
-	// before Compaction is cleared below; without it noa assumes its own default.
+	// noa sizes its compression threshold to opts.Compaction.ContextWindow (soft target
+	// window), while noaBudgetProvider guards against the hard model context window.
 	window := defaultWindowK * 1000
 	if opts.Compaction != nil && opts.Compaction.ContextWindow > 0 {
 		window = opts.Compaction.ContextWindow
+	}
+	hardWindow := window
+	if hardModelWindow > hardWindow {
+		hardWindow = hardModelWindow
 	}
 	if err := noaEnable(opts, noaadapter.Options{
 		ArchiveBaseDir:    filepath.Join(archiveRoot, "noa"),
@@ -60,8 +68,8 @@ func enableNoa(opts *agentcore.Options, enabled func() bool, archiveRoot, sessio
 	// set; clear it explicitly.
 	opts.Compaction = nil
 	// noa can only trim what it may drop; a request whose protected part alone
-	// exceeds the window is refused here instead of by the provider.
-	opts.Provider = &noaBudgetProvider{Provider: opts.Provider, window: window}
+	// exceeds the hard model window is refused here instead of by the provider.
+	opts.Provider = &noaBudgetProvider{Provider: opts.Provider, window: hardWindow}
 }
 
 // noaEnable is noaadapter.Enable; tests replace it to observe the options.

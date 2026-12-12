@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +22,14 @@ const (
 	envScopeAIReview          = "SAFEGUARD_SCOPE_AI_REVIEW"
 	scopeJudgeMaxOutputTokens = 512
 	scopeJudgeDefaultTimeout  = 20
+	scopeJudgeCacheTTL        = 15 * time.Minute
+	scopeJudgeCacheMaxEntries = 512
 )
+
+type scopeJudgeCacheEntry struct {
+	decision  agent.NetworkAccessDecision
+	expiresAt time.Time
+}
 
 const customScopeJudgePrompt = `# Role
 You are the outbound network scope reviewer for an authorized security testing task running inside an isolated Docker sandbox.
@@ -95,19 +103,27 @@ func (s *Server) reviewNetworkAccessScope(ctx context.Context, taskID int64, kin
 		}
 	}
 
+	normHost := strings.ToLower(strings.TrimSpace(host))
+	outLang := s.m.OutputLanguage()
+	scopeDigest := computeScopeDigest(scopeDomains, scopeCIDRs, profileID, string(outLang))
+	cacheKey := fmt.Sprintf("%d|%s|%s|%s", taskID, strings.ToLower(strings.TrimSpace(kind)), normHost, scopeDigest)
+	if cached, hit := s.getCachedScopeAllow(cacheKey, time.Now()); hit {
+		return cached
+	}
+
 	input := scopeJudgeInput{
 		TaskID:               taskID,
-		ApprovedScopeDomains: capStringSlice(scopeDomains, 80),
-		ApprovedScopeCIDRs:   capStringSlice(scopeCIDRs, 80),
+		ApprovedScopeDomains: capStringSlice(scopeDomains, 40),
+		ApprovedScopeCIDRs:   capStringSlice(scopeCIDRs, 40),
 		RequestedKind:        kind,
 		RequestedHost:        host,
-		AgentReason:          truncateRunes(strings.TrimSpace(reason), 1000),
+		AgentReason:          truncateRunes(strings.TrimSpace(reason), 500),
 	}
 	if s.m.pg != nil && taskID > 0 {
 		if task, err := s.m.pg.GetTask(taskID); err == nil && task != nil {
-			input.TaskName = truncateRunes(strings.TrimSpace(task.Name), 200)
-			input.TaskGoal = truncateRunes(strings.TrimSpace(task.Goal), 2000)
-			input.TaskDescription = truncateRunes(strings.TrimSpace(task.Description), 1000)
+			input.TaskName = truncateRunes(strings.TrimSpace(task.Name), 160)
+			input.TaskGoal = truncateRunes(strings.TrimSpace(task.Goal), 800)
+			input.TaskDescription = truncateRunes(strings.TrimSpace(task.Description), 400)
 		}
 	}
 	modelInputBytes, err := json.Marshal(input)
@@ -171,8 +187,74 @@ func (s *Server) reviewNetworkAccessScope(ctx context.Context, taskID int64, kin
 		s.m.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, "network_access", toolInput, status)
 	}
 
+	decOut := agent.NetworkAccessDecision{Action: action, Reason: verdictReason}
+	if action == "allow" {
+		s.putCachedScopeAllow(cacheKey, decOut, time.Now())
+	}
 	log.Printf("[scope-judge] task=%d host=%s decision=%s profile=%d reason=%q", taskID, host, action, profileID, verdictReason)
-	return agent.NetworkAccessDecision{Action: action, Reason: verdictReason}
+	return decOut
+}
+
+func computeScopeDigest(domains, cidrs []string, profileID int64, langCode string) string {
+	dCopy := slices.Clone(domains)
+	cCopy := slices.Clone(cidrs)
+	slices.Sort(dCopy)
+	slices.Sort(cCopy)
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%d|%s|%s|%s", profileID, langCode, strings.Join(dCopy, ","), strings.Join(cCopy, ","))
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func (s *Server) getCachedScopeAllow(key string, now time.Time) (agent.NetworkAccessDecision, bool) {
+	if s == nil || key == "" {
+		return agent.NetworkAccessDecision{}, false
+	}
+	s.scopeJudgeCacheMu.Lock()
+	defer s.scopeJudgeCacheMu.Unlock()
+	ent, ok := s.scopeJudgeCache[key]
+	if !ok {
+		return agent.NetworkAccessDecision{}, false
+	}
+	if now.After(ent.expiresAt) {
+		delete(s.scopeJudgeCache, key)
+		return agent.NetworkAccessDecision{}, false
+	}
+	return ent.decision, true
+}
+
+func (s *Server) putCachedScopeAllow(key string, dec agent.NetworkAccessDecision, now time.Time) {
+	if s == nil || key == "" || dec.Action != "allow" {
+		return
+	}
+	s.scopeJudgeCacheMu.Lock()
+	defer s.scopeJudgeCacheMu.Unlock()
+	if s.scopeJudgeCache == nil {
+		s.scopeJudgeCache = map[string]scopeJudgeCacheEntry{}
+	}
+	for k, ent := range s.scopeJudgeCache {
+		if now.After(ent.expiresAt) {
+			delete(s.scopeJudgeCache, k)
+		}
+	}
+	if _, exists := s.scopeJudgeCache[key]; !exists && len(s.scopeJudgeCache) >= scopeJudgeCacheMaxEntries {
+		var oldestK string
+		var oldestExp time.Time
+		first := true
+		for k, ent := range s.scopeJudgeCache {
+			if first || ent.expiresAt.Before(oldestExp) {
+				oldestK = k
+				oldestExp = ent.expiresAt
+				first = false
+			}
+		}
+		if !first {
+			delete(s.scopeJudgeCache, oldestK)
+		}
+	}
+	s.scopeJudgeCache[key] = scopeJudgeCacheEntry{
+		decision:  dec,
+		expiresAt: now.Add(scopeJudgeCacheTTL),
+	}
 }
 
 func parseScopeJudgeVerdict(text string) (action, reason string, ok bool) {

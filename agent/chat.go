@@ -12,6 +12,7 @@ import (
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/guard"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
@@ -248,7 +249,8 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// Execution chat agents start with DefaultTools + WebFetch; orchestration
 	// agents (auto) receive only the orchestration/domain tools wired by
 	// AugmentTools / ToolResolve.
-	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
+	ctx = llmrec.WithDefaultWorker(ctx, agentKey)
+	ctx = WithRunInfo(WithToolQuery(ctx, message), RunInfo{SessionID: sessionID})
 	tools, def, cleanup := assembleChatTools(ctx, agentKey, c.workDir, c.proxyAddr, c.proxyCACert)
 	defer cleanup()
 
@@ -264,10 +266,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 			strings.HasPrefix(info.TaskID, "findingchat-")) {
 		systemPrompt += "\n**Sandbox paths**: Bash runs in /workspace, which is the same directory as the file-tool working directory above. Prefer relative paths when sharing files between Bash and file tools; their absolute path prefixes differ."
 	}
-	if appendix := ChatSystemAppendixFromContext(ctx); appendix != "" {
-		systemPrompt += "\n\n" + appendix
-	}
 	system, boundary := deferredSystem(systemPrompt, def)
+	// Place dynamic per-conversation capsules AFTER DynamicBoundary so the static
+	// prompt + tool schemas keep high prefix-cache hit rates across turns and siblings.
+	if appendix := ChatSystemAppendixFromContext(ctx); appendix != "" {
+		system = append(system, appendix)
+	}
 	opts := agentcore.Options{
 		Provider:        c.prov,
 		SystemPrompt:    system,
@@ -292,7 +296,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		WorkingDir:            sessionWorkDir,
 		MaxTurns:              maxTurns,
 		MaxDuration:           maxDuration,
-		Compaction:            compactionConfig(c.window),
+		Compaction:            compactionConfigForRole(agentKey, c.window),
 		Todos:                 actool.NewTodoStore(),
 		// large tool output spills to cmd-output/ under the session dir, or to the
 		// session's spill directory (spill.go).
@@ -320,7 +324,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		opts.Transcript = c.tx
 	}
 	// experimental feature: when enabled, noa takes over context compression (archive centralized under <workDir>/noa/<SessionID>, persistent).
-	enableNoa(&opts, c.noaEnabledFn, c.workDir, "chat-"+sessionID, noaWarn("chat-"+sessionID))
+	enableNoaWithHardWindow(&opts, c.noaEnabledFn, c.workDir, "chat-"+sessionID, c.window, noaWarn("chat-"+sessionID))
 	ctx = attachSideCapture(ctx, &opts)
 	s := newSession(opts)
 	defer s.Close()

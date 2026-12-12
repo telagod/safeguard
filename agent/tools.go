@@ -588,7 +588,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		hotAtRender = cg.hotSet()
 	}
 	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
-	const openIntentsCap = 30
+	const openIntentsCap = 20
 	fr, _ := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC — the top N by priority; the real total is in frontier_open
 	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
 	all, _ := t.ts.ListByKind(db.KindIntent, 300)
@@ -675,13 +675,45 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		}
 		findingList = append(findingList, m)
 	}
+	if d := t.pgDB(); d != nil && t.taskID > 0 && len(findingList) > 0 {
+		if rows, qerr := d.Query(`SELECT id, node_id, COALESCE(funnel_verdict,''), COALESCE(value_tier,''), COALESCE(verification_status,'') FROM findings WHERE task_id=$1 AND node_id IS NOT NULL`, t.taskID); qerr == nil {
+			type fFunnelInfo struct {
+				fid                       int64
+				verStatus, verdict, tier string
+			}
+			byNode := map[int64]fFunnelInfo{}
+			for rows.Next() {
+				var fid, nid int64
+				var verdict, tier, verStatus string
+				if rows.Scan(&fid, &nid, &verdict, &tier, &verStatus) == nil && nid > 0 {
+					byNode[nid] = fFunnelInfo{fid: fid, verdict: verdict, tier: tier, verStatus: verStatus}
+				}
+			}
+			rows.Close()
+			for _, m := range findingList {
+				nid, _ := m["id"].(int64)
+				if info, ok := byNode[nid]; ok {
+					m["finding_id"] = info.fid
+					if info.verdict != "" {
+						m["funnel_verdict"] = info.verdict
+					}
+					if info.tier != "" {
+						m["value_tier"] = info.tier
+					}
+					if info.verStatus != "" {
+						m["verification_status"] = info.verStatus
+					}
+				}
+			}
+		}
+	}
 	out["finding_list"] = findingList
 	// recent_facts: the latest window (≤N) of non-folded facts (factNodes is id-DESC,
 	// i.e. newest first). Ones folded into a digest and still cold (hidden) go through
 	// cold_digests and aren't repeated here. Each entry {id, summary, origin?, source?,
 	// from_intent?, confidence?}; details like evidence via node_detail(id). Older ones
 	// via list_facts.
-	const recentFactsCap = 20
+	const recentFactsCap = 15
 	recentFacts := make([]map[string]any, 0, recentFactsCap)
 	for _, n := range factNodes {
 		if len(recentFacts) >= recentFactsCap {
@@ -723,7 +755,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// cold-digest §6.1: the folded cold region's digest bodies, newest-member first,
 	// capped at N; truncated older digests are given as bare ids (still expandable via
 	// expand_digest) so the cold region's only exit doesn't grow without bound.
-	const coldDigestsCap = 15
+	const coldDigestsCap = 10
 	if cds, more := coldDigestsRecent(t.ts, coldDigestsCap); len(cds) > 0 {
 		out["cold_digests"] = cds // [{id, body, member_count}] — read body directly (§6.1)
 		if len(more) > 0 {
@@ -831,8 +863,8 @@ func inheritedMap(m map[string]any, sourceTaskID int64) map[string]any {
 }
 
 const (
-	relatedOverviewTotalTextRunes      = 48_000
-	relatedOverviewMaxTextPerSource    = 8_000
+	relatedOverviewTotalTextRunes      = 12_000
+	relatedOverviewMaxTextPerSource    = 3_000
 	relatedOverviewMaxGoalsPerSource   = 8
 	relatedOverviewMaxHintsPerSource   = 6
 	relatedOverviewMaxFactsPerSource   = 12
@@ -1539,26 +1571,24 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 }
 
 func (t *ToolSet) addIntent() actool.CoreTool {
-	return t.writeExpTool("add_intent", "Generate [exploration directions] into the frontier and link them into the exploration graph. An intent is an open exploration direction, not a fixed type — describe freely in one summary sentence what to explore/verify/probe.\n"+
-		"★Batch preferred: put multiple new directions filtered in one round into the intents array in a single submission (saves round trips vs. one call per item). Returns an ids array, same length and order as intents (failed items get id=0, details in errors). For a single intent, omit intents and pass the top-level summary.\n"+
-		"Stateful targets: check mutation_leases / lease_status before dispatching a competing mutating intent on an already-leased host (prefer read-only work, wait, or kill_work if stale).",
+	return t.writeExpTool("add_intent", "Dispatch exploration intents into the frontier (batch preferred via intents[]). Avoid competing mutating intents on an already-leased host (check mutation_leases / lease_status).",
 		obj(map[string]any{
-			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
-			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
-			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [destination asset ids] this direction tests/assessments (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction endpoints. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which endpoints this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global enumeration with truly no concrete destination assets."},
-			"not_before":     str("Optional RFC3339 time; do not execute this intent before it is due."),
-			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new enumeration direction (it is automatically attached to the task's origin fact)."},
+			"intents":        map[string]any{"type": "array", "description": "Batch intents array (same element fields as below); returns aligned ids[].", "items": map[string]any{"type": "object"}},
+			"summary":        str("Single-mode one-sentence exploration direction (what to probe + why)."),
+			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Destination asset ids from list_assets (0/1/many) anchored to this intent for coverage & lineage."},
+			"not_before":     str("Optional RFC3339 earliest execution time."),
+			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Upstream confirmed fact/finding node ids (never intents/goals/hints)."},
 			"priority":       intp("priority 0-10, default 5"),
 			"hypothesis_id":  idp("optional: hypothesis node id this intent tests"),
 			"new_evidence":   str("required when reopening a closed hypothesis"),
 			"reopen_reason":  str("required when reopening a closed hypothesis"),
-			"gains":          map[string]any{"type": "array", "description": "capabilities this intent aims to acquire (capability ids or {verb,object} objects)", "items": map[string]any{}},
-			"consumes":       map[string]any{"type": "array", "description": "capabilities this intent depends on (capability ids or {verb,object} objects)", "items": map[string]any{}},
-			"wait_for_lease": map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
-			"vulnclass":      str("optional canonical weakness class targeted (e.g. ai_key_leak, auth_bypass, rce, sqli, ssrf, unauth_access)"),
-			"hypothesis":     str("optional 1-sentence testable hypothesis for this intent"),
-			"stop_condition": str("optional explicit abort/stop condition so the worker exits cleanly on no signal"),
-			"handle_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional capability_handle IDs to mount into the worker mission packet (also unlocks cooled-off surfaces)"},
+			"gains":          map[string]any{"type": "array", "description": "Capabilities targeted ({verb,object} or capability ids)", "items": map[string]any{}},
+			"consumes":       map[string]any{"type": "array", "description": "Prerequisite capabilities required", "items": map[string]any{}},
+			"wait_for_lease": map[string]any{"type": "boolean", "description": "Queue behind an active host mutation lease (worker waits via wait_for_lease)"},
+			"vulnclass":      str("Optional canonical weakness class (e.g. ai_key_leak, auth_bypass, rce, sqli, ssrf, unauth_access)"),
+			"hypothesis":     str("Optional 1-sentence testable hypothesis"),
+			"stop_condition": str("Optional explicit stop condition on no signal"),
+			"handle_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Optional capability_handle IDs to mount (also unlocks cooled-off surfaces)"},
 			"lead_id":        idp("optional open exploration_lead ID dispatched by this intent"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
@@ -1861,16 +1891,16 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 // --- worker write tools ---
 
 func (t *ToolSet) addFinding() actool.CoreTool {
-	return writeTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). A finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message).", obj(map[string]any{
-		"vulnclass": str("canonical weakness class (MUST be one of the 23 built-in keys: ai_key_leak, ai_endpoint_exposure, cloud_iam_leak, credential_exposure, secrets_config_leak, unauth_access, auth_bypass, broken_access_control, idor, rce, sqli, ssrf, xss, csrf, cors, path_traversal, file_upload, xxe, open_redirect, storage_misconfig, info_disclosure, rate_limit_dos, misconfiguration). Never pass negative checks or process notes here."), "name": str("weakness name"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
-		"intent_id": idp("the current task's intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "affected asset ids"},
-		"evidence":         str("evidence/PoC text"),
-		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
-		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = weakness proof / verification = supplementary verification / supporting = auxiliary evidence.",
-			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
-		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
-		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
-		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
+	return writeTool("report_finding", "Record a confirmed finding with verifiable proof (command output/logs; pass current intent_id in a task). Returns finding_id (standalone ID) and finding_node_id (graph node ID). HTTP findings need matching bound traffic before prove_goal accepts them.", obj(map[string]any{
+		"vulnclass": str("canonical weakness class (MUST be one of the 23 built-in keys: ai_key_leak, ai_endpoint_exposure, cloud_iam_leak, credential_exposure, secrets_config_leak, unauth_access, auth_bypass, broken_access_control, idor, rce, sqli, ssrf, xss, csrf, cors, path_traversal, file_upload, xxe, open_redirect, storage_misconfig, info_disclosure, rate_limit_dos, misconfiguration). Never pass negative checks or process notes."), "name": str("weakness name"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
+		"intent_id": idp("current intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "affected asset ids"},
+		"evidence":         str("verifiable PoC/command output"),
+		"evidence_hint_id": idp("optional local hint node ID carrying structured traffic_refs"),
+		"traffic_refs": map[string]any{"type": "array", "description": "Optional verified traffic IDs in reproduction order (role: baseline|proof|verification|supporting). Omit or [] for non-HTTP / uncaptured findings.",
+			"items": obj(map[string]any{"traffic_id": str("traffic ID from traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how traffic proves the finding")}, "traffic_id")},
+		"counterevidence":      str("optional negative variants/controls tested."),
+		"confidence_rationale": str("optional rationale ruling out benign explanations."),
+		"force_register":       map[string]any{"type": "boolean", "description": "Optional override if duplicate check suppressed a genuinely distinct endpoint/parameter/root-cause defect."},
 	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
@@ -2286,15 +2316,10 @@ func (t *ToolSet) runningIntent() int64 {
 }
 
 func (t *ToolSet) recordFact() actool.CoreTool {
-	return t.writeExpToolRaw("record_fact", "Write an exploration [fact/conclusion] into the exploration graph, linked to the intent that produced it (intent_id). Used to record exploration results — both [positive conclusions] like fingerprinting/enumeration, and [negative conclusions] like 'port closed'/'parameter not injectable'/'no login entry found'.\n"+
-		"⚠️Multiple observations from one exploration must be [consolidated into ONE fact], not split into many; whenever they can be merged into one fact, use one: summary = a one-sentence summary of this conclusion, detail = the related details (may contain multiple concrete items). Example: a fingerprinting intent → one fact {summary:'identified the tech stack and response characteristics of site X', detail:'nginx 1.25 / Vue3 / 200 / title=.. / body_len=..'}, rather than one fact each for status code, fingerprint, and title. One intent usually produces exactly one fact; splitting too finely bloats the graph endlessly.\n"+
-		"★facts is the only parameter: facts:[{...}] with one item per [mutually distinct] conclusion, usually exactly one item. Returns an ids array, same length and order as facts. An item without intent_id is linked to the intent you are running.\n"+
-		"⚠️Write only conclusions you [actually saw] in tool output — don't extrapolate. evidence and confidence keep inaccurate conclusions from polluting the graph:\n"+
-		"  · evidence = [one line] of key evidence supporting this conclusion: the one or two most proving output lines, copied verbatim from one tool output, **keep it brief**; the command and other details belong in detail, and large output blocks do not belong here.\n"+
-		"  · confidence = observed (seen directly in output) | inferred (inferred from phenomena).\n"+
-		"  · source = where the content came from: target_response (content the destination itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
-		"  · **evidence is checked against this intent's recorded activity**: every evidence line must appear verbatim in the one tool output it quotes (a line under 12 characters must be a whole output line), and text you wrote into a tool's input does not count. Shell and other free-text tool output can relay a destination's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
-		"  · **Negative conclusions** (not injectable / port closed / no entry found, etc.) state only \"observation + tentative reading\" — state what you actually saw; whether to abandon the direction is for the planner to decide globally; always provide evidence, mark inferred when the means weren't exhausted or the evidence is weak (including probed only once, looks-like), and mark observed only when truly exhausted and directly seen."+
+	return t.writeExpToolRaw("record_fact", "Record exploration conclusions (positive or negative) into the graph linked to intent_id. Consolidate all observations from one exploration into ONE fact unless truly unrelated.\n"+
+		"- evidence: brief verbatim output line(s) from THIS intent's recorded tool_result (commands/long logs go in detail; echoed tool inputs do not count).\n"+
+		"- confidence: observed|inferred; source: target_response|tool_output|third_party_intel|operator_input|inference.\n"+
+		"- Negative findings: state observation + tentative reading cleanly; mark inferred unless options are truly exhausted."+
 		recordFactContractNote,
 		recordFactSchema(),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {

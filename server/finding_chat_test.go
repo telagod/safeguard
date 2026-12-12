@@ -515,4 +515,7 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 	if !strings.Contains(appendix, "\"loot_keys\"") || !strings.Contains(appendix, "Pay-as-you-go · Tier 1 ($5 credit)") {
 		t.Fatalf("appendix missing loot_keys section:\n%s", appendix)
 	}
+	if strings.Contains(appendix, "\n  \"finding_id\"") {
+		t.Fatalf("expected compact JSON without pretty-print indent in appendix:\n%s", appendix)
+	}
 }

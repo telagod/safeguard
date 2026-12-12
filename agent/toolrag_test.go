@@ -166,3 +166,40 @@ func TestToolRAGKeepsHarnessSkillAndDeferred(t *testing.T) {
 		t.Fatalf("k=1 exceeded: %v", n)
 	}
 }
+
+func TestToolRAGAutoModeActivatesOnlyOnLargeCatalog(t *testing.T) {
+	oldResolve, oldAugment, oldPolicy := ToolResolve(), ToolAugment(), FindingTrafficBindingEnabled()
+	t.Cleanup(func() {
+		SetToolResolve(oldResolve)
+		SetToolAugment(oldAugment)
+		SetFindingTrafficBindingEnabled(oldPolicy)
+	})
+	SetToolAugment(nil)
+	SetFindingTrafficBindingEnabled(nil)
+	SetToolResolve(nil)
+	t.Setenv(toolRAGEnv, "")
+	t.Setenv(toolRAGTopKEnv, "2")
+
+	// Under 35 tools: unset/auto leaves catalog whole.
+	small := ragCatalog(25)
+	gotSmall, _, cleanupSmall := AugmentTools(WithToolQuery(t.Context(), ragQuery), "worker", small)
+	defer cleanupSmall()
+	if len(gotSmall) != len(small) {
+		t.Fatalf("auto mode trimmed small catalog (%d -> %d)", len(small), len(gotSmall))
+	}
+
+	// >= 35 tools with non-empty query: auto mode activates and keeps core + top k.
+	large := ragCatalog(38)
+	gotLarge, _, cleanupLarge := AugmentTools(WithToolQuery(t.Context(), ragQuery), "worker", large)
+	defer cleanupLarge()
+	if len(gotLarge) != 4 {
+		t.Fatalf("auto mode expected 2 core + 2 topk = 4 tools, got %d (%v)", len(gotLarge), ragNames(gotLarge))
+	}
+	// Explicit "off" disables even large catalogs.
+	t.Setenv(toolRAGEnv, "off")
+	gotOff, _, cleanupOff := AugmentTools(WithToolQuery(t.Context(), ragQuery), "worker", large)
+	defer cleanupOff()
+	if len(gotOff) != len(large) {
+		t.Fatalf("explicit off trimmed catalog (%d -> %d)", len(large), len(gotOff))
+	}
+}

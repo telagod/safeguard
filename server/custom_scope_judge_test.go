@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/intercept"
 )
 
@@ -128,5 +130,33 @@ func TestCustomScopeJudgeDisabledEnvSkipsProvider(t *testing.T) {
 	dec = s.reviewNetworkAccessScope(context.Background(), 7, "subdomain", "github.com", "search public repos", nil, nil)
 	if dec.Action != "ask" || dec.Reason != "" {
 		t.Fatalf("nil manager/interceptor should return plain ask without provider, got %+v", dec)
+	}
+}
+
+func TestScopeJudgeAllowCacheAndScopeInvalidation(t *testing.T) {
+	s := &Server{}
+	now := time.Unix(1_700_000_000, 0)
+	d1 := computeScopeDigest([]string{"a.com", "b.com"}, []string{"1.1.1.0/24"}, 1, "en")
+	d1Reordered := computeScopeDigest([]string{"b.com", "a.com"}, []string{"1.1.1.0/24"}, 1, "en")
+	if d1 != d1Reordered {
+		t.Fatalf("scope digest should be order-insensitive: %s vs %s", d1, d1Reordered)
+	}
+	dChanged := computeScopeDigest([]string{"a.com", "b.com", "c.com"}, []string{"1.1.1.0/24"}, 1, "en")
+	if dChanged == d1 {
+		t.Fatal("adding scope domain must change digest")
+	}
+
+	key := "12|subdomain|api.github.com|" + d1
+	s.putCachedScopeAllow(key, agent.NetworkAccessDecision{Action: "allow", Reason: "public code host"}, now)
+	if got, ok := s.getCachedScopeAllow(key, now.Add(time.Minute)); !ok || got.Action != "allow" {
+		t.Fatalf("expected scope allow hit, got (%+v, %v)", got, ok)
+	}
+	if _, ok := s.getCachedScopeAllow(key, now.Add(scopeJudgeCacheTTL+time.Second)); ok {
+		t.Fatal("expected TTL expiry on scope allow cache")
+	}
+	// Non-allow verdicts must never be cached.
+	s.putCachedScopeAllow("12|subdomain|evil.site|"+d1, agent.NetworkAccessDecision{Action: "deny", Reason: "c2"}, now)
+	if _, ok := s.getCachedScopeAllow("12|subdomain|evil.site|"+d1, now.Add(time.Second)); ok {
+		t.Fatal("deny decision must never be cached in scope judge cache")
 	}
 }

@@ -134,6 +134,9 @@ func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
 		tid, nid, vulnclass, fcat, name, severity, summary, evidence, worker, string(aidsJSON),
 	).Scan(&id)
+	if err == nil {
+		d.InvalidateLootFunnelCache()
+	}
 	return id, err
 }
 
@@ -895,6 +898,9 @@ func (d *DB) DeleteFinding(id int64) (n int64, err error) {
 		n = 1
 		return nil
 	})
+	if err == nil && n > 0 {
+		d.InvalidateLootFunnelCache()
+	}
 	return
 }
 
@@ -906,7 +912,11 @@ func (d *DB) DeleteFindingsByTask(taskID int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err == nil && n > 0 {
+		d.InvalidateLootFunnelCache()
+	}
+	return n, err
 }
 
 // SetFindingStatus updates one finding's triage state and mirrors it onto the
@@ -949,6 +959,7 @@ func (d *DB) SetFindingStatus(id int64, status string) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	d.InvalidateLootFunnelCache()
 	return 1, nil
 }
 
@@ -1044,6 +1055,7 @@ func (d *DB) setFindingCol(id int64, col, jsonKey, val string) (int64, error) {
 			SET payload = jsonb_set(payload, '{`+jsonKey+`}', to_jsonb($1::text))
 			WHERE id = $2`, val, *nodeID)
 	}
+	d.InvalidateLootFunnelCache()
 	return 1, nil
 }
 
@@ -1070,6 +1082,7 @@ func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
 	if f, ferr := d.GetFinding(id); ferr == nil && f != nil {
 		cat := DeriveFindingCategory(vulnclass, f.Name, f.Summary)
 		_, _ = d.Exec(`UPDATE findings SET finding_category=$2 WHERE id=$1`, id, cat)
+		d.InvalidateLootFunnelCache()
 	}
 	return n, nil
 }
@@ -1187,6 +1200,7 @@ UPDATE findings
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	d.InvalidateLootFunnelCache()
 	return d.GetFinding(findingID)
 }
 

@@ -304,7 +304,11 @@ WHERE id = $1`, findingID, stage, verdict, out.Summary, out.VerifierKey, out.Val
 			return nil, err
 		}
 	}
-	return &run, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	d.InvalidateLootFunnelCache()
+	return &run, nil
 }
 
 func (d *DB) ListVerificationRuns(taskID, findingID int64, verdict string, limit int) ([]*VerificationRun, error) {

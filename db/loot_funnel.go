@@ -739,6 +739,9 @@ func normalizeDedupTarget(target string) string {
 // BuildLootFunnel aggregates findings, Stage-2 verification runs, traffic POE,
 // and extracted secrets into a 2-level categorized (Category -> Vendor/Type) funnel view.
 func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, error) {
+	if cached, ok := d.getCachedLootFunnel(filter, time.Now()); ok {
+		return cached, nil
+	}
 	q := `SELECT ` + findingSelectCols + ` FROM findings f LEFT JOIN tasks t ON f.task_id = t.id WHERE 1=1`
 	var args []any
 	if filter.TaskID > 0 {
@@ -1157,12 +1160,14 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 		items[i] = *it
 	}
 
-	return &LootFunnelResponse{
+	resp := &LootFunnelResponse{
 		Summary:    summary,
 		Categories: categories,
 		Items:      items,
 		TotalItems: totalFiltered,
-	}, nil
+	}
+	d.putCachedLootFunnel(filter, resp, time.Now())
+	return cloneLootFunnelResponse(resp), nil
 }
 
 func firstNonEmptyLootStr(vals ...string) string {
@@ -1550,5 +1555,6 @@ INSERT INTO verification_runs(
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	d.InvalidateLootFunnelCache()
 	return d.GetFinding(findingID)
 }

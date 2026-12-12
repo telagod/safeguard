@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/evidence"
 	"github.com/telagod/safeguard/verifier"
@@ -294,6 +295,196 @@ func (s *Server) onFunnelOutcomePersisted(findingID, taskID int64, out verifier.
 			}
 		}
 	}
+
+	// Funnel-gated reporter & Stage-2 -> Stage-3 loot_verifier auto-escalation:
+	// - Rejected findings NEVER wake loot_verifier or waste reporter tokens.
+	// - Confirmed/Inconclusive findings with multiple or unprofiled secret/endpoint keys
+	//   escalate to loot_verifier first; otherwise reporter writes immediately.
+	if out.Verdict == verifier.VerdictRejected {
+		return
+	}
+	escalated := s.maybeAutoEscalateLootVerifier(f, out)
+	if escalated == 0 && (out.Verdict == verifier.VerdictConfirmed || out.Verdict == verifier.VerdictInconclusive) {
+		reason := "funnel_confirmed"
+		if out.Verdict == verifier.VerdictInconclusive {
+			reason = "funnel_inconclusive"
+		}
+		s.triggerReporterForFinding(f.ID, effTaskID, reason)
+	}
+}
+
+const maxAutoEscalateKeysPerFinding = 5
+
+func (s *Server) maybeAutoEscalateLootVerifier(f *db.DBFinding, out verifier.Outcome) int {
+	if s == nil || s.m == nil || s.m.pg == nil || s.lootVerify == nil || f == nil || out.Verdict == verifier.VerdictRejected {
+		return 0
+	}
+	if v, ok, _ := s.m.pg.GetSetting("auto_loot_verify_enabled"); ok {
+		low := strings.ToLower(strings.TrimSpace(v))
+		if low == "false" || low == "0" || low == "off" {
+			return 0
+		}
+	}
+	a, err := s.m.pg.GetAgentByKey(db.LootVerifierAgentKey)
+	if err != nil || a == nil || !a.Enabled {
+		return 0
+	}
+	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
+		return 0
+	}
+	resp, err := s.m.pg.BuildLootFunnel(db.LootFunnelFilter{FindingID: f.ID, Stage: "all"})
+	if err != nil || resp == nil || len(resp.Items) == 0 {
+		return 0
+	}
+
+	isSecretOrEndpointCat := func(cat string) bool {
+		return cat == db.FindingCatAILLMKeys || cat == db.FindingCatAILLMEndpoints || cat == db.FindingCatCloudIAMVCS
+	}
+	escalated := 0
+	for i := range resp.Items {
+		if escalated >= maxAutoEscalateKeysPerFinding {
+			break
+		}
+		it := resp.Items[i]
+		if it.VerifiedBy == "agent" {
+			continue
+		}
+		shouldEscalate := false
+		switch out.Verdict {
+		case verifier.VerdictConfirmed:
+			if isSecretOrEndpointCat(it.Category) && (len(resp.Items) >= 2 || strings.TrimSpace(it.BillingTier) == "" || strings.TrimSpace(it.ActualConcurrency) == "") {
+				shouldEscalate = true
+			}
+		case verifier.VerdictInconclusive:
+			if strings.TrimSpace(it.SecretPlain) != "" || strings.TrimSpace(it.SecretSHA16) != "" {
+				shouldEscalate = true
+			}
+		}
+		if !shouldEscalate {
+			continue
+		}
+		if _, _, qerr := s.lootVerify.Enqueue(it, f); qerr == nil {
+			escalated++
+		}
+	}
+	return escalated
+}
+
+func extractReportFindingIDs(toolOutput string) (findingID, nodeID int64) {
+	raw := strings.TrimSpace(toolOutput)
+	if raw == "" {
+		return 0, 0
+	}
+	first := raw
+	if nl := strings.IndexAny(raw, "\r\n"); nl >= 0 {
+		first = raw[:nl]
+	}
+	if rest, ok := strings.CutPrefix(strings.TrimSpace(first), "finding recorded:"); ok {
+		if nid, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64); err == nil && nid > 0 {
+			nodeID = nid
+		}
+	}
+	if idx := strings.IndexByte(raw, '{'); idx >= 0 {
+		var parsed struct {
+			FindingID int64 `json:"finding_id"`
+			NodeID    int64 `json:"finding_node_id"`
+		}
+		if err := json.Unmarshal([]byte(raw[idx:]), &parsed); err == nil {
+			if parsed.FindingID > 0 {
+				findingID = parsed.FindingID
+			}
+			if parsed.NodeID > 0 {
+				nodeID = parsed.NodeID
+			}
+		}
+	}
+	return findingID, nodeID
+}
+
+func (s *Server) triggerReporterForFinding(findingID, taskID int64, triggerReason string) {
+	if s == nil || s.m == nil || s.m.pg == nil || s.chatAgentRef() == nil || findingID <= 0 {
+		return
+	}
+	a, err := s.m.pg.GetAgentByKey(db.ReporterAgentKey)
+	if err != nil || a == nil || !a.Enabled {
+		return
+	}
+	triggers, err := s.m.pg.ListTriggersFor(db.ReporterAgentKey)
+	if err != nil {
+		return
+	}
+	var activeTrigger *db.AgentTrigger
+	for _, tr := range triggers {
+		if tr.Enabled && tr.OnToolCall && containsFold(tr.ToolNames, "report_finding") {
+			activeTrigger = tr
+			break
+		}
+	}
+	if activeTrigger == nil {
+		return
+	}
+	f, err := s.m.pg.GetFinding(findingID)
+	if err != nil || f == nil {
+		return
+	}
+	if strings.TrimSpace(f.Report) != "" || f.FunnelVerdict == "rejected" {
+		return
+	}
+	if convs, err := s.m.pg.ListFindingConversations(findingID, 50); err == nil {
+		for _, c := range convs {
+			if c.AgentKey == db.ReporterAgentKey {
+				return
+			}
+		}
+	}
+
+	s.reporterTriggeredMu.Lock()
+	if s.reporterTriggered == nil {
+		s.reporterTriggered = map[int64]time.Time{}
+	}
+	if last, ok := s.reporterTriggered[findingID]; ok && time.Since(last) < 30*time.Minute {
+		s.reporterTriggeredMu.Unlock()
+		return
+	}
+	s.reporterTriggered[findingID] = time.Now()
+	s.reporterTriggeredMu.Unlock()
+
+	effTaskID := taskID
+	if effTaskID <= 0 && f.TaskID != nil && *f.TaskID > 0 {
+		effTaskID = *f.TaskID
+	}
+	var taskDesc, taskGoal string
+	if effTaskID > 0 {
+		if tk, terr := s.m.pg.GetTask(effTaskID); terr == nil && tk != nil {
+			taskDesc = tk.Description
+			taskGoal = tk.Goal
+		}
+	}
+	var nodeID int64
+	if f.NodeID != nil {
+		nodeID = *f.NodeID
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"finding_id":          f.ID,
+		"finding_node_id":     nodeID,
+		"vulnclass":           f.VulnClass,
+		"severity":            f.Severity,
+		"name":                f.Name,
+		"summary":             f.Summary,
+		"funnel_verdict":      f.FunnelVerdict,
+		"value_tier":          f.ValueTier,
+		"verification_status": f.VerificationStatus,
+		"trigger_reason":      triggerReason,
+	})
+	leadMsg := strings.TrimSpace(activeTrigger.ToolCallMessage)
+	if leadMsg == "" {
+		leadMsg = reporterToolCallMessage
+	}
+	msg := leadMsg + "\n\n[This run was triggered by verification funnel]" + agent.FrameTriggerData(
+		fmt.Sprintf("Tool: report_finding\nOutput: finding recorded: %d\n%s", nodeID, string(payload)),
+	)
+	title := fmt.Sprintf("Report · finding#%d", f.ID)
+	s.StartTriggeredFindingRun(db.ReporterAgentKey, title, msg, effTaskID, f.ID, "", false, taskDesc, taskGoal)
 }
 
 func (s *Server) enqueueFindingVerification(findingID int64) {

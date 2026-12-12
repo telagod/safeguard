@@ -95,3 +95,52 @@ func TestCustomAgentAndSettingCachePG(t *testing.T) {
 		t.Fatalf("GetSettingCached after SetSetting = (%q, %v, %v), want v2", v2, ok, err)
 	}
 }
+
+func TestLootFunnelCacheMemoryCloneAndInvalidation(t *testing.T) {
+	d := &DB{}
+	now := time.Unix(1_700_000_000, 0)
+	tid := int64(11)
+	filter := LootFunnelFilter{TaskID: 11, Stage: " USABLE ", Query: " OpenAI "}
+	src := &LootFunnelResponse{
+		Summary: LootFunnelSummary{UniqueItems: 1, VerifiedLive: 1},
+		Categories: []LootCategoryBucket{{
+			Category:  FindingCatAILLMKeys,
+			Total:     1,
+			Providers: []LootProviderBucket{{Provider: "openai", Total: 1, Live: 1}},
+		}},
+		Items: []LootFunnelItem{{
+			DedupKey:   "sec:abc",
+			FindingID:  77,
+			FindingIDs: []int64{77, 78},
+			TaskID:     &tid,
+		}},
+		TotalItems: 1,
+	}
+
+	d.putCachedLootFunnel(filter, src, now)
+	// Mutate caller's src after put; cache must be isolated.
+	src.Items[0].Verifying = true
+	src.Items[0].FindingIDs[0] = 999
+	*src.Items[0].TaskID = 88
+
+	got, hit := d.getCachedLootFunnel(LootFunnelFilter{TaskID: 11, Stage: "usable", Query: "openai"}, now.Add(2*time.Second))
+	if !hit || got == nil || len(got.Items) != 1 || got.Items[0].Verifying || got.Items[0].FindingIDs[0] != 77 || *got.Items[0].TaskID != 11 {
+		t.Fatalf("cache hit damaged by caller mutation: hit=%v got=%+v", hit, got)
+	}
+	// Mutate returned clone; subsequent hit must still be clean.
+	got.Items[0].Verifying = true
+	got.Categories[0].Providers[0].Total = 42
+	got2, hit2 := d.getCachedLootFunnel(filter, now.Add(3*time.Second))
+	if !hit2 || got2 == nil || got2.Items[0].Verifying || got2.Categories[0].Providers[0].Total != 1 {
+		t.Fatalf("clone isolation failed on second read: hit=%v got=%+v", hit2, got2)
+	}
+
+	if _, hitExp := d.getCachedLootFunnel(filter, now.Add(lootFunnelCacheTTL+time.Millisecond)); hitExp {
+		t.Fatal("expected loot funnel cache miss after TTL")
+	}
+
+	d.InvalidateLootFunnelCache()
+	if _, hitInv := d.getCachedLootFunnel(filter, now.Add(time.Second)); hitInv {
+		t.Fatal("expected cache miss after InvalidateLootFunnelCache")
+	}
+}

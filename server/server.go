@@ -200,6 +200,10 @@ type Server struct {
 
 	briefingSyncMu        sync.Mutex
 	briefingSyncPending   map[int64]bool
+	reporterTriggeredMu   sync.Mutex
+	reporterTriggered     map[int64]time.Time
+	scopeJudgeCacheMu     sync.Mutex
+	scopeJudgeCache       map[string]scopeJudgeCacheEntry
 	lootVerify            *lootVerifyQueue
 	allowVerifierLoopback bool
 }
@@ -227,7 +231,9 @@ type triggeredRun struct {
 	sourceTaskIDs []int64
 	// targetGate: the source task had the target gate on when the event fired; a
 	// merged run is gated if any of its fires is. Never carries pins.
-	targetGate bool
+	targetGate        bool
+	findingID         int64  // optional standalone finding link (e.g. funnel-gated reporter runs)
+	findingContextKey string // optional per-key context discriminator
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string, opts ...Option) *Server {

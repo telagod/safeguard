@@ -2,12 +2,18 @@ package db
 
 import (
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 	"weak"
 )
 
-const agentCacheTTL = 5 * time.Second
+const (
+	agentCacheTTL             = 5 * time.Second
+	lootFunnelCacheTTL        = 15 * time.Second
+	lootFunnelCacheMaxEntries = 64
+)
 
 type agentCacheEntry struct {
 	agent     *Agent
@@ -21,10 +27,16 @@ type settingCacheEntry struct {
 	expiresAt time.Time
 }
 
+type lootFunnelCacheEntry struct {
+	resp      *LootFunnelResponse
+	expiresAt time.Time
+}
+
 type dbReadCache struct {
-	mu       sync.RWMutex
-	agents   map[string]agentCacheEntry
-	settings map[string]settingCacheEntry
+	mu         sync.RWMutex
+	agents     map[string]agentCacheEntry
+	settings   map[string]settingCacheEntry
+	lootFunnel map[LootFunnelFilter]lootFunnelCacheEntry
 }
 
 var (
@@ -43,8 +55,9 @@ func readCacheFor(d *DB) *dbReadCache {
 		return c
 	}
 	c := &dbReadCache{
-		agents:   map[string]agentCacheEntry{},
-		settings: map[string]settingCacheEntry{},
+		agents:     map[string]agentCacheEntry{},
+		settings:   map[string]settingCacheEntry{},
+		lootFunnel: map[LootFunnelFilter]lootFunnelCacheEntry{},
 	}
 	dbReadCaches[wp] = c
 	runtime.AddCleanup(d, func(key weak.Pointer[DB]) {
@@ -151,4 +164,120 @@ func (d *DB) GetSettingCached(key string, ttl time.Duration) (string, bool, erro
 	}
 	c.mu.Unlock()
 	return val, ok, nil
+}
+
+func normalizeLootFunnelCacheKey(f LootFunnelFilter) LootFunnelFilter {
+	return LootFunnelFilter{
+		TaskID:    f.TaskID,
+		FindingID: f.FindingID,
+		Stage:     strings.ToLower(strings.TrimSpace(f.Stage)),
+		Category:  strings.TrimSpace(f.Category),
+		Provider:  strings.TrimSpace(f.Provider),
+		Query:     strings.ToLower(strings.TrimSpace(f.Query)),
+	}
+}
+
+func cloneLootFunnelResponse(src *LootFunnelResponse) *LootFunnelResponse {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.Categories != nil {
+		cp.Categories = make([]LootCategoryBucket, len(src.Categories))
+		for i, cat := range src.Categories {
+			cp.Categories[i] = cat
+			if cat.Providers != nil {
+				cp.Categories[i].Providers = slices.Clone(cat.Providers)
+			}
+		}
+	}
+	if src.Items != nil {
+		cp.Items = make([]LootFunnelItem, len(src.Items))
+		for i, it := range src.Items {
+			cp.Items[i] = it
+			if it.FindingIDs != nil {
+				cp.Items[i].FindingIDs = slices.Clone(it.FindingIDs)
+			}
+			if it.TaskID != nil {
+				v := *it.TaskID
+				cp.Items[i].TaskID = &v
+			}
+		}
+	}
+	if src.AgentQueue != nil {
+		aq := *src.AgentQueue
+		if src.AgentQueue.ActiveKeys != nil {
+			aq.ActiveKeys = slices.Clone(src.AgentQueue.ActiveKeys)
+		}
+		cp.AgentQueue = &aq
+	}
+	return &cp
+}
+
+func (d *DB) getCachedLootFunnel(filter LootFunnelFilter, now time.Time) (*LootFunnelResponse, bool) {
+	c := readCacheFor(d)
+	if c == nil {
+		return nil, false
+	}
+	key := normalizeLootFunnelCacheKey(filter)
+	c.mu.RLock()
+	ent, ok := c.lootFunnel[key]
+	c.mu.RUnlock()
+	if !ok || now.After(ent.expiresAt) || ent.resp == nil {
+		return nil, false
+	}
+	return cloneLootFunnelResponse(ent.resp), true
+}
+
+func (d *DB) putCachedLootFunnel(filter LootFunnelFilter, resp *LootFunnelResponse, now time.Time) {
+	if resp == nil {
+		return
+	}
+	c := readCacheFor(d)
+	if c == nil {
+		return
+	}
+	key := normalizeLootFunnelCacheKey(filter)
+	cloned := cloneLootFunnelResponse(resp)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lootFunnel == nil {
+		c.lootFunnel = map[LootFunnelFilter]lootFunnelCacheEntry{}
+	}
+	for k, ent := range c.lootFunnel {
+		if now.After(ent.expiresAt) {
+			delete(c.lootFunnel, k)
+		}
+	}
+	if _, exists := c.lootFunnel[key]; !exists && len(c.lootFunnel) >= lootFunnelCacheMaxEntries {
+		var oldestKey LootFunnelFilter
+		var oldestExp time.Time
+		first := true
+		for k, ent := range c.lootFunnel {
+			if first || ent.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = ent.expiresAt
+				first = false
+			}
+		}
+		if !first {
+			delete(c.lootFunnel, oldestKey)
+		}
+	}
+	c.lootFunnel[key] = lootFunnelCacheEntry{
+		resp:      cloned,
+		expiresAt: now.Add(lootFunnelCacheTTL),
+	}
+}
+
+// InvalidateLootFunnelCache clears cached BuildLootFunnel snapshots for this DB
+// after any finding, verification, or loot key write.
+func (d *DB) InvalidateLootFunnelCache() {
+	c := readCacheFor(d)
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	clear(c.lootFunnel)
+	c.mu.Unlock()
 }

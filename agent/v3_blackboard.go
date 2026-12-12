@@ -397,7 +397,7 @@ func (t *ToolSet) populatePlannerV3Overview(out map[string]any) {
 		}
 		out["capability_handles"] = summaries
 	}
-	if des, err := d.ListDeadEnds(t.taskID, true, 30); err == nil && len(des) > 0 {
+	if des, err := d.ListDeadEnds(t.taskID, true, 20); err == nil && len(des) > 0 {
 		out["cooled_off_dead_ends"] = des
 	}
 }
@@ -440,9 +440,21 @@ func (t *ToolSet) renderFocusedWorkerMissionPacket(ctx context.Context, intent *
 		b.Write(raw)
 	}
 
-	// Finding context capsule (mounted during deepen mode / single-finding deep dive).
+	seenHandles := map[int64]bool{}
+	// Finding capsule (mounted during deepen mode / single-finding deep dive).
 	if intentPayload != nil {
 		if capObj, ok := intentPayload["finding_capsule"]; ok && capObj != nil {
+			if capMap, ok := capObj.(map[string]any); ok {
+				if hs, ok := capMap["capability_handles"].([]any); ok {
+					for _, rawH := range hs {
+						if hm, ok := rawH.(map[string]any); ok {
+							if idFloat, ok := hm["id"].(float64); ok && idFloat > 0 {
+								seenHandles[int64(idFloat)] = true
+							}
+						}
+					}
+				}
+			}
 			if capBytes, err := json.Marshal(capObj); err == nil {
 				b.WriteString("\n\n[Deep-Dive Finding Context Capsule (read and verify/extend via update_finding_intel)]:\n")
 				b.WriteString(env.wrap("finding_capsule", string(capBytes)))
@@ -490,7 +502,6 @@ func (t *ToolSet) renderFocusedWorkerMissionPacket(ctx context.Context, intent *
 				}
 			}
 		}
-		seenHandles := map[int64]bool{}
 		var mounted []*db.CapabilityHandle
 		if len(explicitHandleIDs) > 0 {
 			if hs, err := d.GetCapabilityHandlesByIDs(explicitHandleIDs); err == nil {
@@ -577,14 +588,24 @@ func (t *ToolSet) renderFocusedWorkerMissionPacket(ctx context.Context, intent *
 					}
 				}
 				if match {
-					localFindings = append(localFindings, map[string]any{
+					fm := map[string]any{
 						"finding_id":       fr.ID,
 						"finding_category": fr.FindingCategory,
 						"vulnclass":        fr.VulnClass,
 						"severity":         fr.Severity,
 						"name":             fr.Name,
 						"summary":          fr.Summary,
-					})
+					}
+					if fr.FunnelVerdict != "" {
+						fm["funnel_verdict"] = fr.FunnelVerdict
+					}
+					if fr.ValueTier != "" {
+						fm["value_tier"] = fr.ValueTier
+					}
+					if fr.VerificationStatus != "" {
+						fm["verification_status"] = fr.VerificationStatus
+					}
+					localFindings = append(localFindings, fm)
 					if len(localFindings) >= 8 {
 						break
 					}

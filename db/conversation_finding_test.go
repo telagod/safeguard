@@ -43,6 +43,18 @@ func TestFindingConversationCRUDAndDeletionSetNull(t *testing.T) {
 		t.Fatalf("expected explicit agent filter to find %d, got %+v err=%v", cAutoSys.ID, got, err)
 	}
 
+	cReporter, err := d.CreateFindingConversation(ReporterAgentKey, "Auto report", nil, false, fid, "")
+	if err != nil {
+		t.Fatalf("CreateFindingConversation(reporter): %v", err)
+	}
+	convIDs = append(convIDs, cReporter.ID)
+	if got, err := d.FindLatestFindingConversation(fid, "", ""); err != nil || got != nil {
+		t.Fatalf("expected automated reporter conv to be excluded from default chat lookup, got %+v err=%v", got, err)
+	}
+	if got, err := d.FindLatestFindingConversation(fid, "", ReporterAgentKey); err != nil || got == nil || got.ID != cReporter.ID {
+		t.Fatalf("expected explicit reporter lookup to find %d, got %+v err=%v", cReporter.ID, got, err)
+	}
+
 	// Create interactive finding conversation with context key, and another general one without context key.
 	cKey, err := d.CreateFindingConversation("pentest", "Chat · key aaa", nil, true, fid, "sha16aaa")
 	if err != nil {
@@ -72,8 +84,8 @@ func TestFindingConversationCRUDAndDeletionSetNull(t *testing.T) {
 	}
 
 	listed, err := d.ListFindingConversations(fid, 10)
-	if err != nil || len(listed) != 3 {
-		t.Fatalf("expected 3 linked conversations, got %d err=%v", len(listed), err)
+	if err != nil || len(listed) != 4 {
+		t.Fatalf("expected 4 linked conversations, got %d err=%v", len(listed), err)
 	}
 
 	// Deleting the finding must preserve the conversation with finding_id = NULL (ON DELETE SET NULL).

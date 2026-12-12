@@ -16,11 +16,13 @@ import (
 type systemCaptureProvider struct {
 	mu      sync.Mutex
 	systems []string
+	rawSegs [][]string
 }
 
 func (p *systemCaptureProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	p.mu.Lock()
 	p.systems = append(p.systems, strings.Join(req.System, "\n---\n"))
+	p.rawSegs = append(p.rawSegs, append([]string(nil), req.System...))
 	p.mu.Unlock()
 	return func(yield func(llm.StreamEvent, error) bool) {
 		if yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "ok"}, nil) {
@@ -53,6 +55,11 @@ func TestChatSystemAppendixAndFindingChatWorkspace(t *testing.T) {
 	}
 	if len(p.systems) != 1 || !strings.Contains(p.systems[0], "[Linked Finding Context]") || !strings.Contains(p.systems[0], "provider=openai") {
 		t.Fatalf("expected system appendix injected into Chat prompt, got %v", p.systems)
+	}
+	// Prefix cache invariant: dynamic finding appendix sits after DynamicBoundary
+	// in its own tail segment rather than busting System[0] prefix caching.
+	if len(p.rawSegs) != 1 || len(p.rawSegs[0]) < 2 || strings.Contains(p.rawSegs[0][0], "[Linked Finding Context]") {
+		t.Fatalf("expected appendix separated out of static system[0] prefix segment, got %#v", p.rawSegs)
 	}
 	if !strings.Contains(p.systems[0], "**Sandbox paths**") {
 		t.Fatalf("expected sandbox paths notice for findingchat workspace, got %q", p.systems[0])

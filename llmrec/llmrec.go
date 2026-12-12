@@ -57,6 +57,17 @@ func WithWorker(ctx context.Context, worker string) context.Context {
 	return context.WithValue(ctx, workerContextKey{}, worker)
 }
 
+// WithDefaultWorker attaches an agent-lane ("worker") label only when none is
+// already attached to ctx, so downstream explicit overrides (such as "judge")
+// take precedence while conversational/triggered agents (reporter, loot_verifier,
+// pentest, auto, mainagent) never fall into <untagged>.
+func WithDefaultWorker(ctx context.Context, worker string) context.Context {
+	if workerFrom(ctx) != "" {
+		return ctx
+	}
+	return WithWorker(ctx, worker)
+}
+
 // workerFrom returns the explicit lane override, or "" when none is set.
 func workerFrom(ctx context.Context) string {
 	if ctx == nil {

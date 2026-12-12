@@ -41,6 +41,18 @@ func TestTaskIDContextUsesExplicitRegistryID(t *testing.T) {
 	}
 }
 
+func TestWithDefaultWorkerPreservesExplicitOverride(t *testing.T) {
+	ctx := WithDefaultWorker(context.Background(), " reporter ")
+	if got := workerFrom(ctx); got != "reporter" {
+		t.Fatalf("workerFrom()=%q want reporter", got)
+	}
+	ctx2 := WithWorker(ctx, "judge")
+	ctx3 := WithDefaultWorker(ctx2, "loot_verifier")
+	if got := workerFrom(ctx3); got != "judge" {
+		t.Fatalf("WithDefaultWorker clobbered explicit override: got %q, want judge", got)
+	}
+}
+
 func TestParseSessionFallbackIsExplorationScoped(t *testing.T) {
 	taskID, worker := parseSession("exp12-worker-i99")
 	if taskID != "12" || worker != "worker" {

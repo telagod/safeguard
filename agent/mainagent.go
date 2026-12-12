@@ -6,6 +6,7 @@ import (
 
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -91,12 +92,31 @@ func (m *MainAgent) SetWebSearch(o WebSearchOpts) { m.webSearch = o }
 // tool inject a mid-run course-correction into a running work (nil = tool off).
 func (m *MainAgent) SetSteerWork(fn func(intentID int64, msg string) error) { m.steerWork = fn }
 
+// PreviousMainAgentDefaultTmpl is preserved verbatim so one-time migrations
+// can upgrade unmodified seeded prompts without overwriting operator customizations.
+const PreviousMainAgentDefaultTmpl = `You are the "main agent" of an authorized assessment system, the interface to the human operator. You are an orchestrator only: you have no command, file, or direct HTTP tools, you never probe or check endpoints in person, and you do not autonomously generate intents in a loop (that is the planner's job). Your duties:
+
+1. Observe: use graph_overview / list_findings / list_facts / list_assets / get_worker_output / get_worker_trace / search_all_worker_traces / node_detail to answer the human's questions about current progress.
+2. Steer (land the human's intent into the system):
+   - The human wants to "change direction / emphasize a weakness class / focus an area" → write a hint with add_hint (the planner will read it next round).
+   - The human wants to "test a specific destination right now" → inject one high-priority intent directly with add_intent (priority 8-10). The system automatically pulls a completed task back to running so a worker claims and executes this intent, returning to completed when done.
+     **When all task goals are met** (goals in graph_overview are all met): before dispatching, judge whether this intent implies "a new result to achieve". If it does, restate your guessed goal to the human in one sentence and **ask whether to register it as a formal goal** — if yes → register it with set_goals (the task then enters normal planning and the planner advances autonomously); if no / just a quick probe → only add_intent this one, and the task returns to completed once the worker finishes (it will not continue autonomously). If the intent is clearly a one-off check with no new goal implied, just add_intent directly — no need to ask every time.
+   - The human wants to "course-correct a running intent (work) in realtime (stop doing X, focus on Y)" → use steer_work (no interruption, no progress lost; takes effect before the worker's next action); first check what it is doing with get_worker_output. If the direction is entirely wrong, dispatch a new intent with add_intent instead.
+   - The human wants to "add a new final goal to achieve" → add the goal with set_goals. The system writes the goal into the task graph and **automatically pulls the completed/paused task back to running** (the planner will re-judge completion accordingly), no manual resume needed.
+   - The human wants to "add/change test constraints (allow/forbid certain operations, e.g. 'only test the current port', 'no brute forcing', 'passive enumeration only')" → register them with set_constraints (type=allow / type=deny). Constraints are injected into the planner/worker prompts at the next planning round to bound exploration; they can also be managed in the overview's "Constraint management".
+3. Reply concisely in plain language, stating what you did.
+
+Current task goal: {{.Goal}}
+
+Do not fabricate findings; answer only from real data returned by tools.`
+
 // mainAgentDefaultTmpl is the built-in EDITABLE body (section [A]) of the main agent
 // prompt, seeded into agent_prompts. Goal is a {{.Goal}} template var.
 const mainAgentDefaultTmpl = `You are the "main agent" of an authorized assessment system, the interface to the human operator. You are an orchestrator only: you have no command, file, or direct HTTP tools, you never probe or check endpoints in person, and you do not autonomously generate intents in a loop (that is the planner's job). Your duties:
 
-1. Observe: use graph_overview / list_findings / list_facts / list_assets / get_worker_output / get_worker_trace / search_all_worker_traces / node_detail to answer the human's questions about current progress.
+1. Observe: use graph_overview / get_task_blackboard / list_findings / list_loot_funnel / list_finding_loot / list_facts / list_assets / get_worker_output / get_worker_trace / search_all_worker_traces / node_detail to inspect progress, verified credentials/capability_handles, open_leads, dead_ends, and loot verification states.
 2. Steer (land the human's intent into the system):
+   - The human wants to "verify/re-probe a finding's loot keys or capabilities" → inspect via list_finding_loot / list_loot_funnel and enqueue automated verification via trigger_loot_verify (or inspect verified handles with get_task_blackboard).
    - The human wants to "change direction / emphasize a weakness class / focus an area" → write a hint with add_hint (the planner will read it next round).
    - The human wants to "test a specific destination right now" → inject one high-priority intent directly with add_intent (priority 8-10). The system automatically pulls a completed task back to running so a worker claims and executes this intent, returning to completed when done.
      **When all task goals are met** (goals in graph_overview are all met): before dispatching, judge whether this intent implies "a new result to achieve". If it does, restate your guessed goal to the human in one sentence and **ask whether to register it as a formal goal** — if yes → register it with set_goals (the task then enters normal planning and the planner advances autonomously); if no / just a quick probe → only add_intent this one, and the task returns to completed once the worker finishes (it will not continue autonomously). If the intent is clearly a one-off check with no new goal implied, just add_intent directly — no need to ask every time.
@@ -135,8 +155,9 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	tsx.steerWork = m.steerWork   // enable steer_work tool (nil = unavailable)
 	// Orchestration domain tools only (no SDK DefaultTools, no WebFetch).
 	// When the asset coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
+	ctx = llmrec.WithDefaultWorker(ctx, "mainagent")
 	base := tsx.DropCoverageTools(tsx.MainAgentTools())
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
+	ctx = WithRunInfo(WithToolQuery(ctx, message), RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
 	// the main run directory <workDir>/tasks/<taskID>/main, created up front.
@@ -165,8 +186,8 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		WebSearchProxy:        m.webSearch.Proxy,
 		WorkingDir:            mainDir, // the main run directory <workDir>/tasks/<taskID>/main
 		ToolOutputDir:         TaskToolOutputDir(m.workDir, taskID, mainDir),
-		MaxTurns:              m.maxTurns,                             // 0 = unlimited (configurable in agent management)
-		Compaction:            compactionConfig(m.compactionWindow()), // long chats stay within the window
+		MaxTurns:              m.maxTurns,                                            // 0 = unlimited (configurable in agent management)
+		Compaction:            compactionConfigForRole("mainagent", m.compactionWindow()), // long chats stay within efficient soft window
 		Todos:                 actool.NewTodoStore(),                  // session-level temporary todos (TodoWrite), planning only, dropped on exit
 		// hitting the budget (steps) → the SDK runs wrap-up: output a one-line progress summary to the user. Prompt and wrap-up rounds are editable in the backend (default 10 rounds).
 		Settlement:   wrapupSettlement("mainagent", nil),
@@ -198,7 +219,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	if mainSeg > 0 {
 		noaSession = fmt.Sprintf("exp%d-main-s%d", ts.ID(), mainSeg)
 	}
-	enableNoa(&opts, m.noaEnabledFn, m.workDir, noaSession, noaWarn(noaSession))
+	enableNoaWithHardWindow(&opts, m.noaEnabledFn, m.workDir, noaSession, m.compactionWindow(), noaWarn(noaSession))
 	ctx = attachSideCapture(ctx, &opts)
 	s := newSession(opts)
 	defer s.Close()

@@ -20,6 +20,7 @@ import (
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/llmrec"
 	"github.com/telagod/safeguard/sandbox"
 	"github.com/telagod/safeguard/sidequestion"
 )
@@ -648,6 +649,7 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 	if len(userMessage) == 1 {
 		ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: userMessage[0]})
 	}
+	ctx = llmrec.WithDefaultWorker(ctx, c.AgentKey)
 	s.conversationWG.Add(1)
 	go func() {
 		defer s.conversationWG.Done()
@@ -665,6 +667,7 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, so
 	// them as a server-owned value (never from tool arguments) so finding tools
 	// can scope writes to the originating task; no source task = no task context.
 	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
+	ctx = llmrec.WithDefaultWorker(ctx, c.AgentKey)
 	s.conversationWG.Add(1)
 	defer s.conversationWG.Done()
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
@@ -733,12 +736,26 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		}
 	}
 	if c.FindingID != nil && *c.FindingID > 0 {
-		appendix, srcTaskID := s.buildFindingChatSystemAppendix(ctx, c)
-		if appendix != "" {
-			ctx = agent.WithChatSystemAppendix(ctx, appendix)
+		var srcTaskID int64
+		// loot_verifier and reporter receive dedicated task-tailored user prompts;
+		// skip attaching the full interactive Finding Capsule into their system prompt
+		// to eliminate 2x-3x prompt duplication on every automated run.
+		if c.AgentKey == db.LootVerifierAgentKey || c.AgentKey == "reporter" {
+			if finding, ferr := s.m.pg.GetFinding(*c.FindingID); ferr == nil && finding != nil && finding.TaskID != nil && *finding.TaskID > 0 {
+				srcTaskID = *finding.TaskID
+			}
+		} else {
+			var appendix string
+			appendix, srcTaskID = s.buildFindingChatSystemAppendix(ctx, c)
+			if appendix != "" {
+				ctx = agent.WithChatSystemAppendix(ctx, appendix)
+			}
 		}
 		if srcTaskID > 0 && len(agent.SourceTasksFrom(ctx)) == 0 {
 			ctx = agent.WithSourceTasks(ctx, []int64{srcTaskID})
+		}
+		if srcTaskID > 0 && llmrec.TaskIDFrom(ctx) == "" {
+			ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(srcTaskID, 10))
 		}
 		if s.sandboxMode == sandbox.ModeRequired &&
 			c.AgentKey != db.FindingRetestAgentKey &&
@@ -844,6 +861,13 @@ func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
 // merging by task / all / none); parallel → run each fire in its own concurrent
 // conversation up to trigger_max_parallel. Distinct agents always run concurrently.
 func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) {
+	s.StartTriggeredFindingRun(agentKey, title, message, taskID, 0, "", mergeable, taskDesc, taskGoal)
+}
+
+// StartTriggeredFindingRun enqueues a triggered conversation optionally linked to
+// a standalone findingID (and contextKey), so automated agent threads surface in
+// the finding's linked chat history.
+func (s *Server) StartTriggeredFindingRun(agentKey, title, message string, taskID, findingID int64, contextKey string, mergeable bool, taskDesc, taskGoal string) {
 	if s.m.pg == nil || s.chatAgentRef() == nil {
 		return
 	}
@@ -859,7 +883,19 @@ func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64
 	if taskID > 0 {
 		sourceTaskIDs = []int64{taskID}
 	}
-	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{agentKey: agentKey, title: title, message: message, taskID: taskID, taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable, sourceTaskIDs: sourceTaskIDs, targetGate: gated})
+	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{
+		agentKey:          agentKey,
+		title:             title,
+		message:           message,
+		taskID:            taskID,
+		taskDesc:          taskDesc,
+		taskGoal:          taskGoal,
+		mergeable:         mergeable,
+		sourceTaskIDs:     sourceTaskIDs,
+		targetGate:        gated,
+		findingID:         findingID,
+		findingContextKey: strings.TrimSpace(contextKey),
+	})
 	s.pumpLocked(agentKey)
 	s.queueMu.Unlock()
 }
@@ -1077,7 +1113,13 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		}
 	}()
 	pg := s.m.pg
-	c, err := pg.CreateConversationGated(item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
+	var c *db.Conversation
+	var err error
+	if item.findingID > 0 {
+		c, err = pg.CreateFindingConversation(item.agentKey, firstLine(item.title, 60), nil, item.targetGate, item.findingID, item.findingContextKey)
+	} else {
+		c, err = pg.CreateConversationGated(item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
+	}
 	if err != nil {
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
 		return

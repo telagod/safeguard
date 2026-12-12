@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -230,6 +231,86 @@ func compactionConfig(windowTokens int) *compaction.Config {
 		windowTokens = defaultWindowK * 1000
 	}
 	return &compaction.Config{ContextWindow: windowTokens}
+}
+
+const (
+	defaultSoftCompactionWorkerTokens  = 64_000
+	defaultSoftCompactionPlannerTokens = 56_000
+	defaultSoftCompactionChatTokens    = 56_000
+)
+
+// softCompactionWindow decouples the aggressive compaction trigger budget from
+// huge model hardware limits (e.g. 1M-token profiles), preventing unbounded
+// context snowballing while preserving Config.CompactionWindow() semantics.
+func softCompactionWindow(role string, modelWindow int) int {
+	if modelWindow <= 0 {
+		modelWindow = defaultWindowK * 1000
+	}
+	r := strings.ToLower(strings.TrimSpace(role))
+	var softCap int
+	switch r {
+	case "worker":
+		softCap = defaultSoftCompactionWorkerTokens
+	case "planner":
+		softCap = defaultSoftCompactionPlannerTokens
+	default:
+		softCap = defaultSoftCompactionChatTokens
+	}
+	if roleEnv := roleCompactionEnvName(r); roleEnv != "" {
+		if capVal, ok := parseCompactionTargetEnv(os.Getenv(roleEnv), modelWindow); ok {
+			return clampSoftWindow(capVal, modelWindow)
+		}
+	}
+	if capVal, ok := parseCompactionTargetEnv(os.Getenv("SAFEGUARD_COMPACTION_TARGET_TOKENS"), modelWindow); ok {
+		return clampSoftWindow(capVal, modelWindow)
+	}
+	return clampSoftWindow(softCap, modelWindow)
+}
+
+func roleCompactionEnvName(role string) string {
+	switch role {
+	case "worker":
+		return "SAFEGUARD_COMPACTION_TARGET_WORKER"
+	case "planner":
+		return "SAFEGUARD_COMPACTION_TARGET_PLANNER"
+	case "":
+		return ""
+	default:
+		return "SAFEGUARD_COMPACTION_TARGET_CHAT"
+	}
+}
+
+func parseCompactionTargetEnv(raw string, modelWindow int) (int, bool) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" {
+		return 0, false
+	}
+	if v == "0" || v == "model" || v == "unlimited" || v == "off" {
+		return modelWindow, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func clampSoftWindow(target, modelWindow int) int {
+	floor := minWindowK * 1000
+	if modelWindow < floor {
+		return modelWindow
+	}
+	if target < floor {
+		target = floor
+	}
+	if target > modelWindow {
+		return modelWindow
+	}
+	return target
+}
+
+func compactionConfigForRole(role string, modelWindow int) *compaction.Config {
+	return compactionConfig(softCompactionWindow(role, modelWindow))
 }
 
 // defaultOpenAIResponsesModel is the model used by the openai-responses format

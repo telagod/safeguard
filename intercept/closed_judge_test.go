@@ -255,3 +255,55 @@ func TestDefaultJudgeFailActionIsAsk(t *testing.T) {
 		t.Fatalf("defaultJudgeFailAction = %q, want ask", defaultJudgeFailAction)
 	}
 }
+
+func TestJudgeAllowCacheBehavior(t *testing.T) {
+	cfg := closedCfg()
+	f := &fakeCompleter{reply: closedReply(map[string]string{QReadOnly: "yes", QPentestAction: "yes"})}
+	cache := &judgeAllowCache{}
+	ctx := WithTargetScope(t.Context(), TargetScope{TaskID: "101", ConversationID: 5})
+
+	// 1. Identical allow hits cache on second call.
+	d1, ok := judgeWithCache(ctx, cache, cfg, nil, f.complete, "Bash", json.RawMessage(`{"command":"ls -la"}`))
+	if !ok || d1.Action != "allow" || f.calls != 1 {
+		t.Fatalf("first call: ok=%v dec=%+v calls=%d", ok, d1, f.calls)
+	}
+	d2, ok := judgeWithCache(ctx, cache, cfg, nil, f.complete, "Bash", json.RawMessage(`{ "command" : "ls -la" }`))
+	if !ok || d2.Action != "allow" || !strings.Contains(d2.Message, "[cached]") || f.calls != 1 {
+		t.Fatalf("second identical Bash call should hit cache: ok=%v dec=%+v calls=%d", ok, d2, f.calls)
+	}
+
+	// 2. Different Bash command MUST NOT hit cache (exact command match only).
+	dDiff, ok := judgeWithCache(ctx, cache, cfg, nil, f.complete, "Bash", json.RawMessage(`{"command":"ls -la /etc"}`))
+	if !ok || dDiff.Action != "allow" || f.calls != 2 {
+		t.Fatalf("different Bash command must miss cache: ok=%v dec=%+v calls=%d", ok, dDiff, f.calls)
+	}
+
+	// 3. Different task scope isolates cache.
+	ctxOther := WithTargetScope(t.Context(), TargetScope{TaskID: "202", ConversationID: 5})
+	if _, ok := judgeWithCache(ctxOther, cache, cfg, nil, f.complete, "Bash", json.RawMessage(`{"command":"ls -la"}`)); !ok || f.calls != 3 {
+		t.Fatalf("different TaskID scope must miss cache, calls=%d", f.calls)
+	}
+
+	// 4. Config / prompt change invalidates cache via ConfigDigest.
+	cfgChanged := cfg
+	cfgChanged.Prompt = "strict operator policy"
+	if _, ok := judgeWithCache(ctx, cache, cfgChanged, nil, f.complete, "Bash", json.RawMessage(`{"command":"ls -la"}`)); !ok || f.calls != 4 {
+		t.Fatalf("changed prompt must miss cache, calls=%d", f.calls)
+	}
+
+	// 5. "ask" and "deny" verdicts are NEVER cached.
+	fAsk := &fakeCompleter{reply: closedReply(map[string]string{QDataLoss: "unknown"})}
+	if dec, _ := judgeWithCache(ctx, cache, cfg, nil, fAsk.complete, "Bash", json.RawMessage(`{"command":"probe1"}`)); dec.Action != "ask" || fAsk.calls != 1 {
+		t.Fatalf("first ask: %+v calls=%d", dec, fAsk.calls)
+	}
+	if dec, _ := judgeWithCache(ctx, cache, cfg, nil, fAsk.complete, "Bash", json.RawMessage(`{"command":"probe1"}`)); dec.Action != "ask" || fAsk.calls != 2 {
+		t.Fatalf("ask verdict must never be cached, calls=%d", fAsk.calls)
+	}
+	fDeny := &fakeCompleter{reply: closedReply(map[string]string{QDataLoss: "yes"})}
+	if dec, _ := judgeWithCache(ctx, cache, cfg, nil, fDeny.complete, "Bash", json.RawMessage(`{"command":"rm -rf /tmp/x"}`)); dec.Action != "deny" || fDeny.calls != 1 {
+		t.Fatalf("first deny: %+v calls=%d", dec, fDeny.calls)
+	}
+	if dec, _ := judgeWithCache(ctx, cache, cfg, nil, fDeny.complete, "Bash", json.RawMessage(`{"command":"rm -rf /tmp/x"}`)); dec.Action != "deny" || fDeny.calls != 2 {
+		t.Fatalf("deny verdict must never be cached, calls=%d", fDeny.calls)
+	}
+}

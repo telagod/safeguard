@@ -550,7 +550,18 @@ func intentAssetIDs(intent *db.Node) []int64 {
 }
 
 func renderIntentTask(intent *db.Node) string {
-	return fmt.Sprintf("\n\n[The intent you claimed (your only job this time: do just this one, produce only facts, stop when done)]:\n%s\nIntent id: %d (pass it when writing back record_fact / report_finding)", string(intent.Payload), intent.ID)
+	raw := string(intent.Payload)
+	var m map[string]any
+	if err := json.Unmarshal(intent.Payload, &m); err == nil && m != nil {
+		if _, hasCap := m["finding_capsule"]; hasCap {
+			delete(m, "finding_capsule")
+			m["finding_capsule_mounted"] = true
+			if compact, merr := json.Marshal(m); merr == nil {
+				raw = string(compact)
+			}
+		}
+	}
+	return fmt.Sprintf("\n\n[The intent you claimed (your only job this time: do just this one, produce only facts, stop when done)]:\n%s\nIntent id: %d (pass it when writing back record_fact / report_finding)", raw, intent.ID)
 }
 
 // renderWorkerGraphOverview folds the global situational snapshot into the worker's
@@ -788,7 +799,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// full output preserved on disk, in cmd-output/ or in the task's spill
 		// directory (spill.go). The truncation cap uses the SDK default (30000 chars).
 		ToolOutputDir: TaskToolOutputDir(w.workDir, taskID, runDir),
-		Compaction:    compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
+		Compaction:    compactionConfigForRole("worker", w.compactionWindow()), // keep tool-heavy runs within efficient soft window
 		Todos:         actool.NewTodoStore(),                  // session-level scratch todos (TodoWrite), pure planning, discarded on exit
 		NonStreaming:  w.nonStreaming(),                       // when this profile selects non-streaming, use Provider.Complete
 		MaxTokens:     w.maxTokens(),                          // 0 = send no cap; the server default decides
@@ -829,7 +840,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 
 	// Experimental: when on, noa takes over context compression (archives persist under <workDir>/noa/<SessionID>).
 	noaSession := WorkerSessionID(ts.ID(), intent.ID)
-	enableNoa(&opts, w.noaEnabledFn, w.workDir, noaSession, noaWarn(noaSession))
+	enableNoaWithHardWindow(&opts, w.noaEnabledFn, w.workDir, noaSession, w.compactionWindow(), noaWarn(noaSession))
 	ctx = attachSideCapture(ctx, &opts)
 	s := newSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)

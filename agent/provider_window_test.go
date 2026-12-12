@@ -26,3 +26,30 @@ func TestContextWindowTokensDoesNotApplyCompactionFloor(t *testing.T) {
 		}
 	}
 }
+
+func TestSoftCompactionWindowByRoleAndEnv(t *testing.T) {
+	if got := softCompactionWindow("worker", 1_000_000); got != 64_000 {
+		t.Fatalf("worker 1M soft window = %d, want 64000", got)
+	}
+	if got := softCompactionWindow("planner", 1_000_000); got != 56_000 {
+		t.Fatalf("planner 1M soft window = %d, want 56000", got)
+	}
+	if got := softCompactionWindow("reporter", 1_000_000); got != 56_000 {
+		t.Fatalf("chat/reporter 1M soft window = %d, want 56000", got)
+	}
+	if got := softCompactionWindow("worker", 32_000); got != 32_000 {
+		t.Fatalf("worker 32K model window = %d, want 32000", got)
+	}
+	t.Run("role env override", func(t *testing.T) {
+		t.Setenv("SAFEGUARD_COMPACTION_TARGET_WORKER", "80000")
+		if got := softCompactionWindow("worker", 1_000_000); got != 80_000 {
+			t.Fatalf("worker override = %d, want 80000", got)
+		}
+	})
+	t.Run("model mode disables soft cap", func(t *testing.T) {
+		t.Setenv("SAFEGUARD_COMPACTION_TARGET_TOKENS", "model")
+		if got := softCompactionWindow("worker", 1_000_000); got != 1_000_000 {
+			t.Fatalf("model override = %d, want 1000000", got)
+		}
+	})
+}

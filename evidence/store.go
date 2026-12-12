@@ -226,8 +226,11 @@ func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.
 		out, err = db.RecordFindingTx(ctx, tx, in, prepared)
 		return err
 	})
-	if err == nil && out != nil && out.FindingID > 0 && s.OnFindingRecorded != nil {
-		s.OnFindingRecorded(out.FindingID)
+	if err == nil && out != nil && out.FindingID > 0 {
+		s.DB.InvalidateLootFunnelCache()
+		if s.OnFindingRecorded != nil {
+			s.OnFindingRecorded(out.FindingID)
+		}
 	}
 	return
 }

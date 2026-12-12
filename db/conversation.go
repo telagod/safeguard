@@ -496,9 +496,12 @@ func (d *DB) LinkConversationFinding(id, findingID int64, contextKey string) err
 	return err
 }
 
+// ReporterAgentKey identifies the automated weakness report writer agent.
+const ReporterAgentKey = "reporter"
+
 // FindLatestFindingConversation returns the most recently updated conversation
 // linked to findingID and contextKey. When agentKey is empty, automated
-// verification threads (retester, loot_verifier) are excluded.
+// verification/reporting threads (retester, loot_verifier, reporter) are excluded.
 func (d *DB) FindLatestFindingConversation(findingID int64, contextKey, agentKey string) (*Conversation, error) {
 	if findingID <= 0 {
 		return nil, nil
@@ -513,8 +516,8 @@ WHERE finding_id=$1 AND COALESCE(finding_context_key,'')=$2 AND agent_key=$3
 ORDER BY updated_at DESC, id DESC LIMIT 1`, findingID, contextKey, agentKey)
 	} else {
 		row = d.QueryRow(`SELECT `+convCols+` FROM conversations
-WHERE finding_id=$1 AND COALESCE(finding_context_key,'')=$2 AND agent_key NOT IN ($3, $4)
-ORDER BY updated_at DESC, id DESC LIMIT 1`, findingID, contextKey, FindingRetestAgentKey, LootVerifierAgentKey)
+WHERE finding_id=$1 AND COALESCE(finding_context_key,'')=$2 AND agent_key NOT IN ($3, $4, $5)
+ORDER BY updated_at DESC, id DESC LIMIT 1`, findingID, contextKey, FindingRetestAgentKey, LootVerifierAgentKey, ReporterAgentKey)
 	}
 	c, err := scanConv(row)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -340,6 +340,29 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 			if !containsFold(tr.ToolNames, e.Tool) {
 				continue
 			}
+			if tr.AgentKey == db.ReporterAgentKey && e.Tool == "report_finding" && sc.s != nil {
+				findingID, nodeID := extractReportFindingIDs(e.ToolOutput)
+				if findingID == 0 && nodeID > 0 && sc.pg != nil {
+					findingID, _ = sc.pg.FindingIDByNodeID(nodeID)
+				}
+				if findingID > 0 && sc.s.verifierDispatcher != nil {
+					if f, ferr := sc.pg.GetFinding(findingID); ferr == nil && f != nil {
+						// Rejected or already-reported findings never run reporter;
+						// pre-funnel findings ("", "stage0") wait for onFunnelOutcomePersisted.
+						switch {
+						case f.FunnelVerdict == "rejected" || strings.TrimSpace(f.Report) != "":
+							continue
+						case f.FunnelVerdict == "" || f.FunnelVerdict == "stage0" || f.FunnelVerdict == "unverified":
+							continue
+						default:
+							sc.s.triggerReporterForFinding(findingID, e.TaskID, "tool_call")
+							continue
+						}
+					}
+				}
+				sc.s.StartTriggeredFindingRun(tr.AgentKey, fmt.Sprintf("Tool trigger · %s · task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+msgCtx, e.TaskID, findingID, "", true, e.TaskDesc, e.TaskGoal)
+				continue
+			}
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Tool trigger · %s · task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}

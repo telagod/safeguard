@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -83,6 +84,7 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolSpawnTask(),
 		s.toolPauseTask(),
 		s.toolGetTaskGraph(),
+		s.toolGetTaskBlackboard(),
 		s.toolListTaskFindings(),
 		s.toolAddHint(),
 		s.toolGetWorkerTrace(),
@@ -277,20 +279,20 @@ func (s *Server) toolListLLMProfiles() actool.CoreTool {
 
 func (s *Server) toolSpawnTask() actool.CoreTool {
 	return wrTool("spawn_task",
-		"Create a subtask and start its exploration engine; returns task_id. Use it to spin one piece of work (e.g. a challenge/a goal) off into an independent task. parent_ref is optional: set the parent task id of the current orchestration to link parent and child.",
+		"Create and start an assessment task; returns task_id.",
 		objSchema(map[string]any{
-			"description":            strParam("task description (short title)"),
-			"goal":                   strParam("task goal (what to achieve)"),
-			"parent_ref":             strParam("optional: parent task id (for parent-child linking)"),
-			"source_task_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": fmt.Sprintf("optional: ids of source tasks to inherit read-only (at most %d). The subtask may read the assets/conclusions those tasks already explored as its starting point; unlike parent_ref's plain parent-child pointer, this is content inheritance.", db.MaxTaskSourceCount)},
-			"company_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": fmt.Sprintf("optional: ids of companies to link to this task at creation (at most %d). Populates task_scope from the linked companies and makes the task visible in company-filtered views.", db.MaxTaskCompanyCount)},
-			"collection_ids":         map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": fmt.Sprintf("optional: ids of named asset collections to link to this task at creation (at most %d). Populates task_scope with the collection's assets.", db.MaxTaskCollectionCount)},
-			"llm_profile_id":         map[string]any{"type": "integer", "description": "optional: the LLM profile id this subtask's planner/worker uses (see list_llm_profiles); empty inherits the parent task, then falls back to the global active profile"},
-			"timeout_seconds":        map[string]any{"type": "integer", "description": "optional: task-level timeout (seconds). When it fires, a graceful wrap-up runs and the task enters the timeout terminal state; empty or 0 = no time limit"},
-			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "optional: planner heartbeat interval (seconds). When this much time has passed since the last planning round ended/the task started with no trigger in between → run one planning round (deadlock backstop + wakes the planner to supervise in-flight workers). Empty or 0 = default 600 (10min);"},
-			"seed_first_intent":      map[string]any{"type": "boolean", "description": "optional: pass true to issue one seed intent at creation (content = description + goal) so a worker starts immediately without waiting for the first planner round (Auto should pass true when dispatching a user destination/objective); default false (the standard plan-then-execute flow)."},
-			"engagement_mode":        map[string]any{"type": "string", "enum": []string{"hunt", "deepen", "audit"}, "description": "optional: task engagement mode (hunt=EV-driven rapid capture, deepen=single-finding exploitation, audit=comprehensive surface coverage). Inherits parent task when omitted."},
-			"category_id":            map[string]any{"type": "integer", "description": "optional: task category id. Inherits parent task category when omitted."},
+			"description":            strParam("short task title"),
+			"goal":                   strParam("task objective"),
+			"parent_ref":             strParam("optional parent task id"),
+			"source_task_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": fmt.Sprintf("read-only inherited source task ids (max %d)", db.MaxTaskSourceCount)},
+			"company_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": fmt.Sprintf("linked company ids (max %d; populates task_scope)", db.MaxTaskCompanyCount)},
+			"collection_ids":         map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": fmt.Sprintf("linked collection ids (max %d; populates task_scope)", db.MaxTaskCollectionCount)},
+			"llm_profile_id":         map[string]any{"type": "integer", "description": "LLM profile id override (defaults to parent/active)"},
+			"timeout_seconds":        map[string]any{"type": "integer", "description": "task timeout in seconds (0 = unlimited)"},
+			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "planner heartbeat interval in seconds (default 600)"},
+			"seed_first_intent":      map[string]any{"type": "boolean", "description": "true to enqueue immediate seed intent without waiting for planner round 1"},
+			"engagement_mode":        map[string]any{"type": "string", "enum": []string{"hunt", "deepen", "audit"}, "description": "engagement mode: hunt|deepen|audit"},
+			"category_id":            map[string]any{"type": "integer", "description": "task category id"},
 		}, "description", "goal"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -470,6 +472,107 @@ func (s *Server) toolGetTaskGraph() actool.CoreTool {
 		})
 }
 
+func (s *Server) toolGetTaskBlackboard() actool.CoreTool {
+	return roTool("get_task_blackboard",
+		"Inspect shared V3 task blackboard state (masked capability_handles, open_leads, cooled_off_dead_ends, and task_credentials metadata). task_id defaults to the active/source task when omitted.",
+		objSchema(map[string]any{
+			"task_id": map[string]any{"type": "integer", "description": "Task ID (optional when called within a task or linked finding session)"},
+			"section": map[string]any{"type": "string", "enum": []string{"all", "handles", "leads", "dead_ends", "credentials"}, "description": "Blackboard section filter (default: all)"},
+			"limit":   map[string]any{"type": "integer", "description": "Max items per section (default 20, max 50)"},
+		}),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if s == nil || s.m == nil || s.m.pg == nil {
+				return actool.Errorf("database unavailable"), nil
+			}
+			var a struct {
+				TaskID  json.RawMessage `json:"task_id"`
+				Section string          `json:"section"`
+				Limit   int             `json:"limit"`
+			}
+			_ = json.Unmarshal(in, &a)
+			tid := parseProfileID(a.TaskID)
+			if tid <= 0 {
+				if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
+					tid = ri.TaskID
+				} else if src := agent.SourceTasksFrom(ctx); len(src) == 1 && src[0] > 0 {
+					tid = src[0]
+				}
+			}
+			if tid <= 0 {
+				return actool.Errorf("task_id is required when not running inside a single task context"), nil
+			}
+			sec := strings.ToLower(strings.TrimSpace(a.Section))
+			if sec == "" {
+				sec = "all"
+			}
+			limit := a.Limit
+			if limit <= 0 {
+				limit = 20
+			} else if limit > 50 {
+				limit = 50
+			}
+			pg := s.m.pg
+			out := map[string]any{"task_id": tid, "section": sec}
+
+			if sec == "all" || sec == "handles" {
+				handles, herr := pg.ListCapabilityHandles(tid, true)
+				if herr == nil {
+					if len(handles) > limit {
+						handles = handles[:limit]
+					}
+					hList := make([]map[string]any, 0, len(handles))
+					for _, h := range handles {
+						hList = append(hList, map[string]any{
+							"id":                h.ID,
+							"task_id":           h.TaskID,
+							"kind":              h.Kind,
+							"label":             h.Label,
+							"target_scope":      h.TargetScope,
+							"liveness":          h.Liveness,
+							"secret_masked":     h.SecretMasked,
+							"capabilities":      h.Capabilities,
+							"source_finding_id": h.SourceFindingID,
+						})
+					}
+					out["capability_handles"] = hList
+				}
+			}
+			if sec == "all" || sec == "leads" {
+				if leads, lerr := pg.ListExplorationLeads(tid, "open", limit); lerr == nil {
+					out["open_leads"] = leads
+				}
+			}
+			if sec == "all" || sec == "dead_ends" {
+				if des, derr := pg.ListDeadEnds(tid, true, limit); derr == nil {
+					out["cooled_off_dead_ends"] = des
+				}
+			}
+			if sec == "all" || sec == "credentials" {
+				if creds, cerr := pg.TaskCredentials(tid); cerr == nil {
+					if len(creds) > limit {
+						creds = creds[:limit]
+					}
+					cList := make([]map[string]any, 0, len(creds))
+					for _, c := range creds {
+						m := map[string]any{
+							"id":           c.ID,
+							"domain":       c.Domain,
+							"username":     c.Username,
+							"source":       c.Source,
+							"has_password": c.Password != "",
+						}
+						if c.Note != "" {
+							m["note"] = c.Note
+						}
+						cList = append(cList, m)
+					}
+					out["task_credentials"] = cList
+				}
+			}
+			return jsonResult(out)
+		})
+}
+
 func (s *Server) toolListTaskFindings() actool.CoreTool {
 	return roTool("list_task_findings", "Read the confirmed weaknesses of the given task (with flags/PoCs; each carries id/task_id/intent_id/vulnclass/severity/summary/status), selecting the task via task_id.",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
@@ -641,6 +744,8 @@ func (s *Server) seedOrchestrationTools() {
 		bindings := autoAgents
 		if t.Name() == "bind_finding_traffic" {
 			bindings = json.RawMessage(`["reporter"]`)
+		} else if t.Name() == "get_task_blackboard" {
+			bindings = json.RawMessage(`["auto","pentest","mainagent","planner","worker"]`)
 		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
@@ -715,6 +820,9 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedWorkerPrompt()            // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
+	s.seedBlackboardToolBinding()
+	s.upgradeReporterPromptForLoot()
+	s.upgradeMainAgentPromptForLootBlackboard()
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
 	s.seedFindingVerificationSchema() // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
@@ -812,7 +920,7 @@ WHERE key='add_task_scope' AND system AND description IN ($2,$3)`, seed.Desc, ol
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v11_loot_linkage"
+	const flag = "tool_schema_refresh_v12_efficiency"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -845,6 +953,16 @@ func (s *Server) refreshBuiltinToolSchemas() {
 		"update_finding_intel":  true,
 	}
 	for _, sd := range agent.BuiltinToolSeeds() {
+		if sd.Key == "record_fact" {
+			legacyDesc, _, _ := agent.RecordFactLegacyDescriptions()
+			if row, rerr := s.m.pg.GetTool("record_fact"); rerr == nil && row != nil && row.System && slices.Contains(legacyDesc, row.Description) {
+				schema, _ := json.Marshal(sd.Schema)
+				if err := s.m.pg.RefreshToolDefaults(sd.Key, sd.Desc, schema); err != nil {
+					log.Printf("[tools] refresh record_fact desc failed: %v", err)
+				}
+			}
+			continue
+		}
 		if !refreshBuiltin[sd.Key] {
 			continue
 		}
@@ -1115,6 +1233,59 @@ func (s *Server) seedReporterAgent() {
 		log.Printf("[reporter] failed to create trigger: %v", err)
 	}
 	log.Printf("[reporter] seeded the 'report writer' agent + finding trigger")
+}
+
+func (s *Server) seedBlackboardToolBinding() {
+	const flag = "blackboard_tool_linkage_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, agentKey := range []string{"auto", "pentest", "mainagent", "planner", "worker"} {
+		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"get_task_blackboard"}); err != nil {
+			log.Printf("[blackboard] bind tool for %s failed: %v", agentKey, err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+func (s *Server) upgradeReporterPromptForLoot() {
+	const flag = "reporter_loot_intel_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+	a, err := s.m.pg.GetAgentByKey(db.ReporterAgentKey)
+	if err != nil || a == nil {
+		return
+	}
+	_ = s.m.pg.AddAgentToToolBinding(db.ReporterAgentKey, []string{"list_finding_loot"})
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && (cur == "" || cur == agent.PreviousReporterDefaultPrompt) {
+		if _, err := s.m.pg.ResetPromptToDefault(a.ID, agent.ReporterDefaultPrompt); err != nil {
+			log.Printf("[reporter] upgrade prompt for loot failed: %v", err)
+		}
+	}
+}
+
+func (s *Server) upgradeMainAgentPromptForLootBlackboard() {
+	const flag = "mainagent_prompt_loot_blackboard_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+	a, err := s.m.pg.GetAgentByKey("mainagent")
+	if err != nil || a == nil {
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()["mainagent"]
+	if tmpl == "" {
+		return
+	}
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && (cur == "" || cur == agent.PreviousMainAgentDefaultTmpl) {
+		if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+			log.Printf("[mainagent] upgrade prompt for loot/blackboard failed: %v", err)
+		}
+	}
 }
 
 // seedAutoReportFindingBinding adds "auto" to report_finding's binding ONCE so

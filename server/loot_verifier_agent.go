@@ -44,16 +44,27 @@ type lootVerifyQueue struct {
 	mu            sync.Mutex
 	running       map[string]int64
 	queued        map[string]*lootVerifyJob
+	findingActive map[int64]int
 	order         []string
 	activeWorkers int
 }
 
 func newLootVerifyQueue(srv *Server) *lootVerifyQueue {
 	return &lootVerifyQueue{
-		srv:     srv,
-		running: map[string]int64{},
-		queued:  map[string]*lootVerifyJob{},
+		srv:           srv,
+		running:       map[string]int64{},
+		queued:        map[string]*lootVerifyJob{},
+		findingActive: map[int64]int{},
 	}
+}
+
+func (q *lootVerifyQueue) ActiveCountForFinding(findingID int64) int {
+	if q == nil || findingID <= 0 {
+		return 0
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.findingActive[findingID]
 }
 
 func (q *lootVerifyQueue) IsVerifying(dedupKey string) bool {
@@ -207,6 +218,13 @@ func (q *lootVerifyQueue) Enqueue(item db.LootFunnelItem, finding *db.DBFinding)
 		return "queued", existing.Conv.ID, nil
 	}
 	q.queued[item.DedupKey] = job
+	fid := item.FindingID
+	if fid <= 0 && finding != nil {
+		fid = finding.ID
+	}
+	if fid > 0 {
+		q.findingActive[fid]++
+	}
 	q.order = append(q.order, item.DedupKey)
 	q.pumpLocked()
 	if _, isRun := q.running[item.DedupKey]; isRun {
@@ -235,12 +253,35 @@ func (q *lootVerifyQueue) pumpLocked() {
 }
 
 func (q *lootVerifyQueue) runJob(job *lootVerifyJob) {
+	fid := job.Item.FindingID
+	if fid <= 0 && job.Finding != nil {
+		fid = job.Finding.ID
+	}
+	var lastForFinding bool
 	defer func() {
 		q.mu.Lock()
 		delete(q.running, job.Item.DedupKey)
+		if fid > 0 {
+			q.findingActive[fid]--
+			if q.findingActive[fid] <= 0 {
+				delete(q.findingActive, fid)
+				lastForFinding = true
+			}
+		}
 		q.activeWorkers--
 		q.pumpLocked()
 		q.mu.Unlock()
+		if lastForFinding && fid > 0 && q.srv != nil && q.srv.m != nil && q.srv.m.pg != nil && (q.srv.ctx == nil || q.srv.ctx.Err() == nil) {
+			if f, ferr := q.srv.m.pg.GetFinding(fid); ferr == nil && f != nil && f.FunnelVerdict == "confirmed" && strings.TrimSpace(f.Report) == "" {
+				var effTaskID int64
+				if f.TaskID != nil && *f.TaskID > 0 {
+					effTaskID = *f.TaskID
+				} else if len(job.SourceTaskIDs) > 0 {
+					effTaskID = job.SourceTaskIDs[0]
+				}
+				q.srv.triggerReporterForFinding(f.ID, effTaskID, "loot_verify_complete")
+			}
+		}
 		q.srv.conversationWG.Done()
 	}()
 	if q.srv.ctx != nil && q.srv.ctx.Err() != nil {
@@ -351,7 +392,7 @@ func (s *Server) seedLootVerifierAgent() error {
 	}
 	// One-shot: existing DBs keep older bindings from earlier seeds (SeedTool is
 	// first-insert-only), so add each role's loot tools idempotently once.
-	if v, _, _ := s.m.pg.GetSetting("loot_tools_linkage_v2"); v != "true" {
+	if v, _, _ := s.m.pg.GetSetting("loot_tools_linkage_v3"); v != "true" {
 		roleTools := []struct {
 			agentKey string
 			tools    []string
@@ -360,6 +401,8 @@ func (s *Server) seedLootVerifierAgent() error {
 			{"auto", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify"}},
 			{"mainagent", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify"}},
 			{"planner", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify"}},
+			{"worker", []string{"list_finding_loot"}},
+			{db.ReporterAgentKey, []string{"list_finding_loot"}},
 			{db.LootVerifierAgentKey, []string{"list_loot_funnel", "list_finding_loot", "probe_loot_http", "record_loot_verification"}},
 		}
 		for _, rt := range roleTools {
@@ -367,7 +410,7 @@ func (s *Server) seedLootVerifierAgent() error {
 				return err
 			}
 		}
-		if _, err := s.m.pg.Exec(`INSERT INTO settings(key,value) VALUES ($1,'true') ON CONFLICT(key) DO UPDATE SET value='true'`, "loot_tools_linkage_v2"); err != nil {
+		if _, err := s.m.pg.Exec(`INSERT INTO settings(key,value) VALUES ($1,'true') ON CONFLICT(key) DO UPDATE SET value='true'`, "loot_tools_linkage_v3"); err != nil {
 			return err
 		}
 	}
@@ -827,21 +870,21 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 			}),
 
 		wrTool("record_loot_verification",
-			"Persist per-key verification results (provider, category, liveness, value_tier, billing_tier, actual_concurrency, actual_request, actual_response, verify_cmd) back onto a finding.",
+			"Persist per-key verification results (provider, category, liveness, value_tier, billing_tier, actual_concurrency, actual_request, actual_response, verify_cmd) onto a finding.",
 			objSchema(map[string]any{
 				"finding_id":         map[string]any{"type": "integer", "description": "Finding ID"},
-				"secret_sha16":       strParam("16-char secret SHA256 prefix from prompt, or 'default' for non-secret findings"),
-				"provider":           strParam("Normalized vendor/provider key (e.g. aistudio, vertex_ai, claude, openai, azure_openai, aws_bedrock, openrouter, deepseek, groq, xai, huggingface, dashscope, aws_iam, gcp_iam, github, redis, sqli)"),
-				"category":           map[string]any{"type": "string", "enum": db.OrderedFindingCategories, "description": "Optional top-level built-in category override"},
-				"liveness":           map[string]any{"type": "string", "enum": []string{"live", "limited", "observed", "exhausted", "revoked", "unreachable", "unverified"}, "description": "Empirically observed liveness state"},
+				"secret_sha16":       strParam("16-char secret SHA256 prefix, or 'default'"),
+				"provider":           strParam("Normalized vendor key (aistudio|vertex_ai|claude|openai|azure_openai|aws_bedrock|openrouter|deepseek|groq|xai|huggingface|dashscope|aws_iam|gcp_iam|github|redis|...)"),
+				"category":           map[string]any{"type": "string", "enum": db.OrderedFindingCategories, "description": "Optional top-level category override"},
+				"liveness":           map[string]any{"type": "string", "enum": []string{"live", "limited", "observed", "exhausted", "revoked", "unreachable", "unverified"}, "description": "Observed liveness state"},
 				"value_tier":         map[string]any{"type": "string", "enum": []string{"P0", "P1", "P2", "P3"}, "description": "Assessed value tier"},
-				"billing_tier":       strParam("Observed billing/plan tier or credit status (e.g. Pay-as-you-go Tier 2 · $42.50 credit, Free Tier 429 quota-locked)"),
-				"actual_concurrency": strParam("Measured safe concurrency result & limits (e.g. 5/5 OK · 210ms (RPM=500, TPM=200k))"),
-				"actual_request":     strParam("Exact HTTP method, URL, and observed status executed (e.g. POST https://... -> HTTP 200)"),
-				"actual_response":    strParam("Concise response status/headers/excerpt proving liveness and tier"),
-				"verify_cmd":         strParam("Single deterministic curl command to reproduce"),
-				"models_summary":     strParam("Optional short summary of accessible models or roles (e.g. 38 models · gemini-2.5-pro)"),
-				"secret_plain":       strParam("Optional confirmed live secret to register as a reusable CapabilityHandle"),
+				"billing_tier":       strParam("Observed plan/credit status (e.g. Pay-as-you-go Tier 2 · $42.50, Free Tier 429 quota-locked)"),
+				"actual_concurrency": strParam("Measured safe concurrency result (e.g. 5/5 OK · 210ms (RPM=500))"),
+				"actual_request":     strParam("HTTP method, URL, and status executed"),
+				"actual_response":    strParam("Concise response excerpt proving liveness and tier"),
+				"verify_cmd":         strParam("Deterministic curl reproduction command"),
+				"models_summary":     strParam("Accessible models/roles summary"),
+				"secret_plain":       strParam("Confirmed live secret for CapabilityHandle reuse"),
 				"target_scope":       strParam("Optional endpoint/domain scope"),
 			}, "finding_id", "provider", "liveness", "value_tier", "billing_tier", "actual_concurrency", "actual_request"),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -901,6 +944,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				if updated.TaskID != nil {
 					effTaskID = *updated.TaskID
 				}
+				var handleIDPtr *int64
 				if (rec.Liveness == "live" || rec.Liveness == "limited" || rec.Liveness == "observed") &&
 					(strings.TrimSpace(a.SecretPlain) != "" || strings.TrimSpace(a.TargetScope) != "") {
 					var tidPtr *int64
@@ -921,7 +965,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					} else if rec.Liveness == "observed" {
 						lvHandle = "observed_usable"
 					}
-					_, _ = s.m.pg.UpsertCapabilityHandle(db.CapabilityHandleInput{
+					if h, herr := s.m.pg.UpsertCapabilityHandle(db.CapabilityHandleInput{
 						TaskID:          tidPtr,
 						SourceFindingID: &updated.ID,
 						Kind:            "api_key",
@@ -930,11 +974,50 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 						SecretPlain:     strings.TrimSpace(a.SecretPlain),
 						Capabilities:    caps,
 						Liveness:        lvHandle,
-					})
+					}); herr == nil && h != nil {
+						hid := h.ID
+						handleIDPtr = &hid
+					}
+				}
+				if rec.Liveness == "live" || rec.Liveness == "limited" || rec.Liveness == "observed" {
+					if effTaskID > 0 {
+						if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
+							if mode := db.NormalizeEngagementMode(t.EngagementMode); mode == db.ModeHunt || mode == db.ModeDeepen {
+								var assetPtr *int64
+								if len(updated.AssetIDs) > 0 && updated.AssetIDs[0] > 0 {
+									aid := updated.AssetIDs[0]
+									assetPtr = &aid
+								}
+								evScore := 85
+								if strings.EqualFold(rec.ValueTier, "P0") {
+									evScore = 95
+								} else if strings.EqualFold(rec.ValueTier, "P1") {
+									evScore = 90
+								}
+								_, _ = s.m.pg.InsertExplorationLead(db.ExplorationLeadInput{
+									TaskID:         effTaskID,
+									AssetID:        assetPtr,
+									TargetURL:      firstNonEmptyStr(a.TargetScope, s.resolveFindingTargetURL(updated), updated.Name),
+									VulnClass:      db.CanonicalVulnClassOrLower(updated.VulnClass),
+									Hypothesis:     fmt.Sprintf("Loot verified [%s/%s] on finding #%d (%s · tier=%s · conc=%s): pivot to high-value models, billing/admin APIs, or sibling tenant surfaces", rec.ValueTier, rec.Liveness, updated.ID, rec.Provider, rec.BillingTier, rec.ActualConcurrency),
+									EVScore:        evScore,
+									UnlockHandleID: handleIDPtr,
+								})
+							}
+							t.NotifyFinding(0, fmt.Sprintf("[Loot Verified %s/%s] finding #%d (%s): tier=%s concurrency=%s", rec.ValueTier, rec.Liveness, updated.ID, rec.Provider, rec.BillingTier, rec.ActualConcurrency))
+						}
+					}
+					if strings.TrimSpace(updated.Report) == "" && (s.lootVerify == nil || s.lootVerify.ActiveCountForFinding(updated.ID) == 0) {
+						s.triggerReporterForFinding(updated.ID, effTaskID, "loot_verified")
+					}
 				} else if (rec.Liveness == "revoked" || rec.Liveness == "exhausted") && effTaskID > 0 {
 					surface := firstNonEmptyStr(a.TargetScope, s.resolveFindingTargetURL(updated), updated.Name)
 					if surface != "" {
 						_, _ = s.m.pg.RecordDeadEndStrike(effTaskID, surface, updated.VulnClass, "agent_loot_rejected", rec.BillingTier, "")
+						_ = s.m.pg.DismissLeadsForSurface(effTaskID, surface, updated.VulnClass)
+					}
+					if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
+						t.Notify()
 					}
 				}
 				s.onFindingIntelUpdated(effTaskID, a.FindingID)

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"regexp"
 	"regexp/syntax"
 	"slices"
@@ -394,12 +395,162 @@ type Interceptor struct {
 	// targets is what the target gate reads and writes; resolve resolves the
 	// names it checks. firstUse holds the exemptions and pin versions whose first
 	// use this process has logged.
-	targets   targetStore
-	resolve  *resolveCache
-	firstUse sync.Map
+	targets    targetStore
+	resolve    *resolveCache
+	firstUse   sync.Map
+	judgeCache judgeAllowCache
 	// dial is the base dialer of PinnedDialer: every connection it lets through
 	// is opened here. See SetBaseDialer.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+const (
+	judgeCacheTTL        = 10 * time.Minute
+	judgeCacheMaxEntries = 512
+)
+
+type judgeCacheEntry struct {
+	dec       Decision
+	expiresAt time.Time
+}
+
+// judgeAllowCache stores ONLY terminal, non-fallback "allow" verdicts keyed by
+// effective judge config digest, scope identity, tool name, and canonical args.
+// Deny, ask, and fallback decisions are never cached.
+type judgeAllowCache struct {
+	mu      sync.Mutex
+	entries map[string]judgeCacheEntry
+}
+
+func (c *judgeAllowCache) clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	clear(c.entries)
+	c.mu.Unlock()
+}
+
+func (c *judgeAllowCache) get(key string, now time.Time) (Decision, bool) {
+	if c == nil || key == "" {
+		return Decision{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ent, ok := c.entries[key]
+	if !ok {
+		return Decision{}, false
+	}
+	if now.After(ent.expiresAt) {
+		delete(c.entries, key)
+		return Decision{}, false
+	}
+	return ent.dec, true
+}
+
+func (c *judgeAllowCache) put(key string, dec Decision, now time.Time) {
+	if c == nil || key == "" || dec.Action != "allow" || dec.ModelFallback {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]judgeCacheEntry{}
+	}
+	for k, ent := range c.entries {
+		if now.After(ent.expiresAt) {
+			delete(c.entries, k)
+		}
+	}
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= judgeCacheMaxEntries {
+		var oldestK string
+		var oldestExp time.Time
+		first := true
+		for k, ent := range c.entries {
+			if first || ent.expiresAt.Before(oldestExp) {
+				oldestK = k
+				oldestExp = ent.expiresAt
+				first = false
+			}
+		}
+		if !first {
+			delete(c.entries, oldestK)
+		}
+	}
+	stored := dec
+	if !strings.Contains(stored.Message, "[cached]") {
+		stored.Message = strings.TrimSpace(stored.Message) + " [cached]"
+	}
+	stored.RuleID = 0
+	c.entries[key] = judgeCacheEntry{
+		dec:       stored,
+		expiresAt: now.Add(judgeCacheTTL),
+	}
+}
+
+func judgeConfigDigest(cfg JudgeConfig) string {
+	norm := cfg
+	norm.Prompt = EffectiveJudgePrompt(norm.Prompt)
+	raw, _ := json.Marshal(norm)
+	return digestInput(raw)
+}
+
+func canonicalJudgeSignature(tool string, arguments json.RawMessage) string {
+	var parsed map[string]any
+	_ = json.Unmarshal(arguments, &parsed)
+	switch tool {
+	case "Bash":
+		if cmd, ok := parsed["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+			if len(parsed) == 1 {
+				return "bash:" + digestInput([]byte(strings.TrimSpace(cmd)))
+			}
+			norm := map[string]any{"command": strings.TrimSpace(cmd)}
+			for k, v := range parsed {
+				if k != "command" {
+					norm[k] = v
+				}
+			}
+			b, _ := json.Marshal(norm)
+			return "bash:" + digestInput(b)
+		}
+	case "WebFetch":
+		if rawURL, ok := parsed["url"].(string); ok && strings.TrimSpace(rawURL) != "" {
+			if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Scheme != "" && u.Host != "" {
+				return fmt.Sprintf("get:%s://%s%s", strings.ToLower(u.Scheme), strings.ToLower(u.Host), u.Path)
+			}
+		}
+	default:
+		if parsed != nil {
+			method, _ := parsed["method"].(string)
+			mUp := strings.ToUpper(strings.TrimSpace(method))
+			body, _ := parsed["body"].(string)
+			rawURL, _ := parsed["url"].(string)
+			if (mUp == "GET" || mUp == "HEAD" || mUp == "OPTIONS") && strings.TrimSpace(body) == "" && strings.TrimSpace(rawURL) != "" {
+				if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Scheme != "" && u.Host != "" && len(parsed) <= 3 {
+					return fmt.Sprintf("ro:%s:%s:%s://%s%s", tool, mUp, strings.ToLower(u.Scheme), strings.ToLower(u.Host), u.Path)
+				}
+			}
+		}
+	}
+	var generic any
+	if err := json.Unmarshal(arguments, &generic); err == nil {
+		if canon, err := json.Marshal(generic); err == nil {
+			return "json:" + digestInput(canon)
+		}
+	}
+	return "raw:" + digestInput(arguments)
+}
+
+func judgeCacheKey(ctx context.Context, cfg JudgeConfig, tool string, arguments json.RawMessage) string {
+	scope, _ := TargetScopeFromContext(ctx)
+	return fmt.Sprintf("%s|t=%s|sc=%d|c=%d|%s|%s",
+		judgeConfigDigest(cfg),
+		scope.TaskID,
+		scope.ConversationID,
+		ConvIDFromContext(ctx),
+		tool,
+		canonicalJudgeSignature(tool, arguments),
+	)
 }
 
 // SetUpstreamProxyCheck installs the function that reports whether an upstream
@@ -427,6 +578,7 @@ func (i *Interceptor) SetReviewer(r Reviewer) {
 	i.mu.Lock()
 	i.reviewer = r
 	i.mu.Unlock()
+	i.judgeCache.clear()
 }
 
 // SetCompleter installs the closed-question judge callback. Passing nil disables it.
@@ -434,6 +586,7 @@ func (i *Interceptor) SetCompleter(c Completer) {
 	i.mu.Lock()
 	i.completer = c
 	i.mu.Unlock()
+	i.judgeCache.clear()
 }
 
 // defaultEnabledTools is the hard-coded set of tools that enter the intercept
@@ -463,6 +616,7 @@ func (i *Interceptor) Invalidate() {
 	i.cached = nil
 	i.enabledTools = nil
 	i.mu.Unlock()
+	i.judgeCache.clear()
 }
 
 // loadLocked reads the rules and the enabled-tools setting. It installs both or,
@@ -784,7 +938,26 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 	i.mu.RLock()
 	rv, cp := i.reviewer, i.completer
 	i.mu.RUnlock()
-	return judgeWith(ctx, cfg, rv, cp, tool, arguments)
+	return judgeWithCache(ctx, &i.judgeCache, cfg, rv, cp, tool, arguments)
+}
+
+func judgeWithCache(ctx context.Context, cache *judgeAllowCache, cfg JudgeConfig, rv Reviewer, cp Completer, tool string, arguments json.RawMessage) (Decision, bool) {
+	closed := cfg.Mode != JudgeModeFreeform
+	if !cfg.Enabled || (!closed && rv == nil) {
+		return Decision{}, false
+	}
+	cacheKey := ""
+	if cache != nil {
+		cacheKey = judgeCacheKey(ctx, cfg, tool, arguments)
+		if hit, ok := cache.get(cacheKey, time.Now()); ok {
+			return hit, true
+		}
+	}
+	out, ok := judgeWith(ctx, cfg, rv, cp, tool, arguments)
+	if cache != nil && ok && out.Action == "allow" && !out.ModelFallback {
+		cache.put(cacheKey, out, time.Now())
+	}
+	return out, ok
 }
 
 // judgeWith is Judge on a resolved configuration, without the database.

@@ -172,8 +172,11 @@ func renderPlannerTodos(items []actool.Todo, env dataEnvelope) string {
 // the planner's own todos, and last the code-owned goal anchor, so the operator's
 // goal is the final thing read after all the data.
 func plannerRoundInputWithClock(lead, situational, todos, goal, constraints string, tc TaskClock) string {
-	situational += plannerTimeBudgetBlockNow(tc)
-	return plannerRoundInput(lead, situational, todos, goal, constraints)
+	out := plannerRoundInput(lead, situational, todos, goal, constraints)
+	if budget := plannerTimeBudgetBlockNow(tc); budget != "" {
+		out += budget
+	}
+	return out
 }
 
 func plannerRoundInput(lead, situational, todos, goal, constraints string) string {
@@ -396,6 +399,33 @@ func truncOutput(s string, n int) string {
 // derived ones in env's frame (#124, F3); deeper detail is still one tool call
 // away (node_detail / list_facts / …).
 func renderGraphOverview(data map[string]any, env dataEnvelope) string {
+	// Shallow-copy and bound cold_digests previews for the planner just like workers
+	// (300 runes per digest), avoiding multi-KB digest replays every wake-up.
+	if digests, ok := data["cold_digests"].([]map[string]any); ok && len(digests) > 0 {
+		cp := make(map[string]any, len(data)+1)
+		for k, v := range data {
+			cp[k] = v
+		}
+		trimmed := make([]map[string]any, len(digests))
+		anyTruncated := false
+		for i, digest := range digests {
+			d := make(map[string]any, len(digest)+1)
+			for k, v := range digest {
+				d[k] = v
+			}
+			if body, ok := d["body"].(string); ok && len([]rune(body)) > 300 {
+				d["body"] = string([]rune(body)[:300]) + "…"
+				d["body_truncated"] = true
+				anyTruncated = true
+			}
+			trimmed[i] = d
+		}
+		cp["cold_digests"] = trimmed
+		if anyTruncated {
+			cp["cold_digest_instruction"] = "Historical digest previews are bounded. Call expand_digest(id) for full text when needed."
+		}
+		data = cp
+	}
 	sections := renderOverviewSections(data, env)
 	if sections == "" {
 		return "" // fall back to the model calling graph_overview itself
@@ -432,18 +462,26 @@ func factOnlyBlock(ts *db.ExplorationStore, env dataEnvelope) string {
 	if ts == nil {
 		return ""
 	}
-	rows, err := ts.FactOnlyIntents(0)
+	rows, err := ts.FactOnlyIntents(100)
 	if err != nil || len(rows) == 0 {
 		return ""
+	}
+	const factOnlyDisplayCap = 12
+	total := len(rows)
+	shown := rows
+	tailNote := ""
+	if total > factOnlyDisplayCap {
+		shown = rows[:factOnlyDisplayCap]
+		tailNote = fmt.Sprintf(" (showing newest %d of %d; use list_facts/node_detail for older ones)", factOnlyDisplayCap, total)
 	}
 	var b strings.Builder
 	var list strings.Builder
 	b.WriteString("\n\n[Proved but not registered: ")
-	b.WriteString(strconv.Itoa(len(rows)))
-	b.WriteString(" finished intent(s) produced facts and NO finding. For each, decide explicitly: " +
+	b.WriteString(strconv.Itoa(total))
+	b.WriteString(" finished intent(s) produced facts and NO finding" + tailNote + ". For each, decide explicitly: " +
 		"either register the defect as a finding (report_finding, with the executed request as evidence) " +
 		"or state why the fact is not a defect. Facts carry no defect flag — only you can turn one into a finding.]\n")
-	for _, r := range rows {
+	for _, r := range shown {
 		// 140: one sentence of intent summary; 140 characters is enough to tell the
 		// directions apart (the full text is in one node_detail). The cut is shared
 		// with the triggers so the block does not become a second context source.
@@ -561,6 +599,16 @@ func hasNonEmptyGoalNodes(ts *db.ExplorationStore) bool {
 	return false
 }
 
+func plannerHasWorkerProgress(origin int64, overviewData map[string]any) bool {
+	factCount, _ := overviewData["facts"].(int)
+	doneIntents, _ := overviewData["done_intents_total"].(int)
+	nonOriginFacts := factCount
+	if origin > 0 && nonOriginFacts > 0 {
+		nonOriginFacts--
+	}
+	return nonOriginFacts > 0 || doneIntents > 0
+}
+
 func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, hooks harness.HookRunner, emit func(db.Activity)) (met bool, reason string, err error) {
 	if ts == nil {
 		msg := fmt.Sprintf("task %d: refusing to plan on empty context (exploration store is nil)", taskID)
@@ -609,15 +657,28 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
-	if origin, _ := ts.OriginFactID(); origin > 0 {
+	origin, _ := ts.OriginFactID()
+	if origin > 0 {
 		tsx.SetOwnerNode(origin) // planner-side anchors default to the task root (origin fact)
 	}
-	// Domain tools + the basic default tool set (Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash).
-	// When the asset-coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
-	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), defaultTools(p.workDir)...)
+	overviewData := tsx.graphOverviewDataFor(ctx, true)
+	hasWorkerProgress := plannerHasWorkerProgress(origin, overviewData)
+	// Domain tools + minimal read-only SDK tools (Write/Edit/MultiEdit/Glob/Grep/Sleep
+	// are always dropped for planners; Bash and WebFetch are also dropped once the
+	// graph already holds worker facts or completed intents so planning rounds shed heavy execution schemas).
+	var sdkTools []actool.CoreTool
+	if hasWorkerProgress {
+		sdkTools = defaultToolsExcept(p.workDir, "Write", "Edit", "MultiEdit", "Glob", "Grep", "Sleep", "Bash")
+	} else {
+		sdkTools = defaultToolsExcept(p.workDir, "Write", "Edit", "MultiEdit", "Glob", "Grep", "Sleep")
+	}
+	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), sdkTools...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, plannerToolQuery(goal, triggers)), "planner", base)
 	defer cleanup()
+	if !hasWorkerProgress {
+		tools = withWebFetch(ctx, tools, p.proxyAddr, p.proxyCACert)
+	}
 	// The key situation (just-finished intents + the pre-fetched full graph) goes into
 	// [this round's user input] (see input below); the system prompt keeps only the
 	// static planning body. Moving it out keeps the system prompt stable across rounds,
@@ -626,7 +687,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// risk). situational is spliced into input below.
 	// One envelope (one fresh nonce) per user message (#124, F3).
 	env := newDataEnvelope()
-	situational := plannerSituational(triggers, storeTriggerLookup(ts), tsx.graphOverviewDataFor(ctx, true), env)
+	situational := plannerSituational(triggers, storeTriggerLookup(ts), overviewData, env)
 	if d := tsx.pgDB(); d != nil && taskID > 0 {
 		if tk, err := d.GetTask(taskID); err == nil && tk != nil {
 			situational += plannerModeDirective(tk.EngagementMode, tk.SeedFindingIDs)
@@ -673,7 +734,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		Provider:        observedProvider,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
-		Tools:           withWebFetch(ctx, tools, p.proxyAddr, p.proxyCACert), // WebFetch: route through the recording proxy for traceability; load the proxy CA to verify MITM-re-signed HTTPS certs; every redirect hop is gated
+		Tools:           tools,
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
@@ -694,7 +755,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		ToolOutputDir:         TaskToolOutputDir(p.workDir, taskID, taskDir),
 		MaxTurns:              p.turnCap(ctx), // 0 = unlimited; clamped by task turn budget and forced wrap-up cap
 		MaxDuration:           maxDur,         // 0=unlimited; with a deadline = time remaining until it
-		Compaction:            compactionConfig(p.compactionWindow()),
+		Compaction:            compactionConfigForRole("planner", p.compactionWindow()),
 		// Planning todos shared across wake-ups: keep the serial chain across rounds (the session is new; the store isn't).
 		Todos: p.todoFor(ts.ID()),
 		// Hitting [this round's] turn budget → the SDK runs wrap-up: land what this round
@@ -723,7 +784,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	}
 	// Experimental: when on, noa takes over context compression (archives persist under <workDir>/noa/<SessionID>).
 	noaSession := fmt.Sprintf("exp%d-planner", ts.ID())
-	enableNoa(&opts, p.noaEnabledFn, p.workDir, noaSession, noaWarn(noaSession))
+	enableNoaWithHardWindow(&opts, p.noaEnabledFn, p.workDir, noaSession, p.compactionWindow(), noaWarn(noaSession))
 	// The situation (just-finished intents + the full graph) is now spliced into this
 	// round's user input (see input below). The user message also carries the
 	// instruction + cross-wake todos (todos are the model's own planning scratchpad,

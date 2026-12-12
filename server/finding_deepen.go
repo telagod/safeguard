@@ -300,9 +300,6 @@ func (s *Server) BuildFindingContextCapsule(ctx context.Context, findingID int64
 	if targetURL != "" {
 		capsule["target_url"] = targetURL
 	}
-	if len(finding.IntelMeta) > 0 {
-		capsule["intel_meta"] = finding.IntelMeta
-	}
 	if len(assetsOut) > 0 {
 		capsule["assets"] = assetsOut
 	}
@@ -318,14 +315,42 @@ func (s *Server) BuildFindingContextCapsule(ctx context.Context, findingID int64
 	// Loot/briefing keys aggregated under this finding — gives any linked chat
 	// or deep dive the full key picture (stage, liveness, tier, proof), not
 	// just the focused key the operator happened to click.
+	var lootKeys []map[string]any
 	if resp, lerr := s.m.pg.BuildLootFunnel(db.LootFunnelFilter{FindingID: finding.ID, Stage: "all"}); lerr == nil && resp != nil {
 		s.overlayLootQueueState(resp.Items)
-		lootKeys := make([]map[string]any, 0, len(resp.Items))
+		lootKeys = make([]map[string]any, 0, len(resp.Items))
+		const maxVerboseLootKeys = 3
 		for i := range resp.Items {
-			lootKeys = append(lootKeys, lootFunnelItemSummary(&resp.Items[i], true))
+			entry := lootFunnelItemSummary(&resp.Items[i], true)
+			// When a finding holds many keys, keep bulky response/cmd/plain fields only
+			// on the first few entries; remaining keys stay compact and can be read via list_finding_loot.
+			if len(resp.Items) > 5 && i >= maxVerboseLootKeys {
+				delete(entry, "actual_response")
+				delete(entry, "verify_cmd")
+				delete(entry, "secret_plain")
+			}
+			lootKeys = append(lootKeys, entry)
 		}
 		if len(lootKeys) > 0 {
 			capsule["loot_keys"] = lootKeys
+		}
+	}
+	// Deduplicate intel_meta["key_verifications"] once structured loot_keys already
+	// surfaces per-key verification state cleanly.
+	if len(finding.IntelMeta) > 0 {
+		if len(lootKeys) > 0 {
+			metaCopy := make(map[string]any, len(finding.IntelMeta))
+			for k, v := range finding.IntelMeta {
+				if k == "key_verifications" {
+					continue
+				}
+				metaCopy[k] = v
+			}
+			if len(metaCopy) > 0 {
+				capsule["intel_meta"] = metaCopy
+			}
+		} else {
+			capsule["intel_meta"] = finding.IntelMeta
 		}
 	}
 	if pbKey := normalizeDeepenPlaybook(playbook); pbKey != "" {
