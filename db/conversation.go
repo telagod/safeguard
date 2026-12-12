@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -62,7 +63,9 @@ type Conversation struct {
 	UpdatedAt    time.Time  `json:"updated_at"`
 	// TargetGate is the per-conversation opt-in of the approval gate for asset
 	// endpoints (a chat has no task). false (default) = no gate.
-	TargetGate bool `json:"target_gate"`
+	TargetGate        bool   `json:"target_gate"`
+	FindingID         *int64 `json:"finding_id,omitempty"`
+	FindingContextKey string `json:"finding_context_key,omitempty"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -72,15 +75,20 @@ type ConversationPatch struct {
 	TargetGate *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, target_gate`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, target_gate, finding_id, COALESCE(finding_context_key, '')`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate)
+	var findingID sql.NullInt64
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate, &findingID, &c.FindingContextKey)
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
+	}
+	if findingID.Valid {
+		v := findingID.Int64
+		c.FindingID = &v
 	}
 	return c, err
 }
@@ -434,4 +442,99 @@ ORDER BY id DESC LIMIT 1`, convID).Scan(&lastID, &userMsg)
 		return "", 0, err
 	}
 	return userMsg, remainingUserTurnsBefore, tx.Commit()
+}
+
+// CreateFindingConversation opens a new chat thread linked to findingID (and an
+// optional per-key context discriminator contextKey) following the same
+// profile-locking transaction protocol as CreateConversationGated.
+func (d *DB) CreateFindingConversation(agentKey, title string, llmProfileID *int64, targetGate bool, findingID int64, contextKey string) (*Conversation, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var fidArg any
+	if findingID > 0 {
+		fidArg = findingID
+	}
+	contextKey = strings.TrimSpace(contextKey)
+
+	c, err := scanConv(tx.QueryRow(`
+INSERT INTO conversations(agent_key, title, llm_profile_id, target_gate, finding_id, finding_context_key)
+VALUES ($1, $2, NULL, $3, $4, $5)
+RETURNING `+convCols, agentKey, title, targetGate, fidArg, contextKey))
+	if err != nil {
+		return nil, err
+	}
+	if err := lockLLMProfileForReference(tx, llmProfileID); err != nil {
+		return nil, err
+	}
+	if llmProfileID != nil {
+		c, err = scanConv(tx.QueryRow(`UPDATE conversations SET llm_profile_id=$2
+WHERE id=$1 RETURNING `+convCols, c.ID, llmProfileID))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// FindLatestFindingConversation returns the most recently updated conversation
+// linked to findingID and contextKey. When agentKey is empty, automated
+// verification threads (retester, loot_verifier) are excluded.
+func (d *DB) FindLatestFindingConversation(findingID int64, contextKey, agentKey string) (*Conversation, error) {
+	if findingID <= 0 {
+		return nil, nil
+	}
+	contextKey = strings.TrimSpace(contextKey)
+	agentKey = strings.TrimSpace(agentKey)
+
+	var row *sql.Row
+	if agentKey != "" {
+		row = d.QueryRow(`SELECT `+convCols+` FROM conversations
+WHERE finding_id=$1 AND COALESCE(finding_context_key,'')=$2 AND agent_key=$3
+ORDER BY updated_at DESC, id DESC LIMIT 1`, findingID, contextKey, agentKey)
+	} else {
+		row = d.QueryRow(`SELECT `+convCols+` FROM conversations
+WHERE finding_id=$1 AND COALESCE(finding_context_key,'')=$2 AND agent_key NOT IN ($3, $4)
+ORDER BY updated_at DESC, id DESC LIMIT 1`, findingID, contextKey, FindingRetestAgentKey, LootVerifierAgentKey)
+	}
+	c, err := scanConv(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// ListFindingConversations returns recent conversations linked to findingID.
+func (d *DB) ListFindingConversations(findingID int64, limit int) ([]*Conversation, error) {
+	if findingID <= 0 {
+		return []*Conversation{}, nil
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := d.Query(`SELECT `+convCols+` FROM conversations
+WHERE finding_id=$1
+ORDER BY updated_at DESC, id DESC LIMIT $2`, findingID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Conversation{}
+	for rows.Next() {
+		c, err := scanConv(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &c)
+	}
+	return out, rows.Err()
 }

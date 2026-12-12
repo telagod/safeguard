@@ -3486,5 +3486,19 @@
   "Agent Verify": "Vérifier (Agent)",
   "Billing Tier": "Niveau tarifaire",
   "Actual Request": "Requête réelle",
-  "Proof": "Preuve"
+  "Proof": "Preuve",
+  "Linked finding is no longer available": "La vulnérabilité liée n'est plus disponible",
+  "View finding": "Voir la vulnérabilité",
+  "New thread": "Nouveau fil",
+  "Focused finding & briefing context mounted": "Contexte ciblé du résultat et du briefing monté",
+  "Ask directly about this item or launch a quick analysis:": "Posez directement vos questions ou lancez une analyse rapide :",
+  "Analyze exploitability & impact": "Analyser l'exploitabilité et l'impact",
+  "Analyze the exploitability, preconditions, and realistic impact of this finding based on the mounted evidence.": "Analysez l'exploitabilité, les prérequis et l'impact réel de cette vulnérabilité à partir des preuves montées.",
+  "Verify & craft minimal PoC": "Vérifier et créer un PoC minimal",
+  "Verify live status/capabilities cleanly and build a minimal, deterministic reproduction command or PoC.": "Vérifiez proprement l'état actif et les capacités, puis construisez une commande de reproduction ou un PoC minimal et déterministe.",
+  "Explore lateral pivot surfaces": "Explorer les surfaces latérales",
+  "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.": "Identifiez les hôtes, sous-domaines, API ou services connexes où cette faille ou ce secret pourrait s'appliquer latéralement.",
+  "Draft remediation & summary": "Rédiger remédiation et résumé",
+  "Provide a concise remediation plan and technical summary suitable for engineering handoff.": "Rédigez un plan de remédiation concis et un résumé technique adapté à l'équipe d'ingénierie.",
+  "Linked to finding #{id}": "Lié à la vulnérabilité #{id}"
 }

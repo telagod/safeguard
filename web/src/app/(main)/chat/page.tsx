@@ -2,14 +2,19 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
   ArrowUpIcon,
+  ArrowUpRightIcon,
   BarChart3Icon,
   Bot,
   ChevronDownIcon,
   ChevronRightIcon,
+  KeyRoundIcon,
   ListChecksIcon,
   Loader2Icon,
+  MessageSquarePlusIcon,
   MoreHorizontalIcon,
   PanelLeftCloseIcon,
   PanelLeftIcon,
@@ -20,6 +25,7 @@ import {
   PinOffIcon,
   PlusIcon,
   RotateCcwIcon,
+  ShieldAlertIcon,
   Square,
   SquarePenIcon,
   Trash2Icon,
@@ -32,6 +38,7 @@ import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/
 import { MentionTextarea } from "@/components/mention-textarea";
 import { ScrollToBottomButton, useStickyBottomScroll } from "@/components/scroll-to-bottom-button";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
+import { StatusBadge } from "@/components/status-badge";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
 import {
@@ -68,11 +75,12 @@ import { api } from "@/lib/api";
 import { getToken } from "@/lib/api-fetch";
 import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "@/lib/chat-agent-filter";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
+import { findingCategoryMeta } from "@/lib/finding-taxonomy-meta";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
 import { isBtwCommand } from "@/lib/side-questions";
-import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
+import type { Activity, Agent, ChatAttachment, Conversation, Finding, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { chatPageReducer, conversationIsPinned, initChatPageState } from "./_state/chat-page.reducer";
@@ -740,6 +748,7 @@ function ChatView({
   headerQuickNew,
   onTitleMaybeChanged,
   onConvUpdated,
+  onConversationStarted,
 }: {
   conv: Conversation;
   agents: Agent[];
@@ -751,6 +760,7 @@ function ChatView({
   headerQuickNew?: React.ReactNode;
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
+  onConversationStarted?: (nextConv: Conversation) => void;
 }) {
   const approvalFocus: ReturnType<typeof useApprovalFocus> = useApprovalFocus({ conversationId: conv.id });
   const initialCacheRef = React.useRef<CachedConvHistory | undefined>(undefined);
@@ -789,6 +799,31 @@ function ChatView({
   const agent = agents.find((a) => a.key === conv.agent_key);
   const currentProfileId = conv.llm_profile_id ?? null;
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
+  const [linkedFinding, setLinkedFinding] = React.useState<Finding | null>(null);
+  const [linkedFindingFailed, setLinkedFindingFailed] = React.useState(false);
+  const [creatingNewThread, setCreatingNewThread] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!conv.finding_id) {
+      setLinkedFinding(null);
+      setLinkedFindingFailed(false);
+      return;
+    }
+    let active = true;
+    setLinkedFinding(null);
+    setLinkedFindingFailed(false);
+    api
+      .getFinding(String(conv.finding_id))
+      .then((f) => {
+        if (active) setLinkedFinding(f);
+      })
+      .catch(() => {
+        if (active) setLinkedFindingFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [conv.finding_id]);
 
   async function changeProfile(id: number | null) {
     try {
@@ -1036,6 +1071,37 @@ function ChatView({
     }
   }
 
+  async function sendPromptText(rawMsg: string) {
+    const msg = rawMsg.trim();
+    if (!msg || sending || running) return;
+    dispatch({ type: "messageSendStarted" });
+    try {
+      await api.sendConversationMessage(conv.id, msg);
+      dispatch({ type: "transcriptChanged", patch: { running: true } });
+    } catch (e) {
+      toast.error(t("Send failed: {error}", { error: (e as Error).message }));
+      dispatch({ type: "messageSendFailed", input: msg, attachments: [] });
+    } finally {
+      dispatch({ type: "request/finished", key: "send" });
+    }
+  }
+
+  async function startNewFindingThread() {
+    if (!conv.finding_id || creatingNewThread) return;
+    setCreatingNewThread(true);
+    try {
+      const res = await api.startFindingChat(conv.finding_id, {
+        secret_sha16: conv.finding_context_key ? conv.finding_context_key : undefined,
+        force_new: true,
+      });
+      onConversationStarted?.(res.conversation);
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setCreatingNewThread(false);
+    }
+  }
+
   // stop aborts the in-flight run for this conversation. running flips to false on
   // the next 1s poll once the backend unwinds the agent; the trigger queue is not
   // affected — the agent's next queued fire still starts.
@@ -1148,6 +1214,62 @@ function ChatView({
           </div>
         </div>
 
+        {conv.finding_id ? (
+          <div className="bg-muted/40 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs sm:px-4">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <ShieldAlertIcon className="text-primary size-3.5 shrink-0" />
+              <span className="font-mono font-semibold text-foreground">#{conv.finding_id}</span>
+              {linkedFinding ? (
+                <>
+                  <span className="max-w-xs truncate font-medium text-foreground">
+                    {linkedFinding.name || linkedFinding.vulnclass}
+                  </span>
+                  <StatusBadge domain="severity" value={linkedFinding.severity} />
+                  {linkedFinding.finding_category && (
+                    <Badge
+                      variant="outline"
+                      className={cn("text-[10px]", findingCategoryMeta(linkedFinding.finding_category).badgeClass)}
+                    >
+                      {findingCategoryMeta(linkedFinding.finding_category).label}
+                    </Badge>
+                  )}
+                </>
+              ) : linkedFindingFailed ? (
+                <span className="text-muted-foreground">{t("Linked finding is no longer available")}</span>
+              ) : null}
+              {conv.finding_context_key && (
+                <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
+                  <KeyRoundIcon className="size-2.5" />
+                  {conv.finding_context_key}
+                </Badge>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button asChild size="sm" variant="ghost" className="h-6 gap-1 px-2 text-[11px]">
+                <Link href={`/function/findings/detail?id=${conv.finding_id}`}>
+                  {t("View finding")}
+                  <ArrowUpRightIcon className="size-3" />
+                </Link>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-6 gap-1 px-2 text-[11px]"
+                disabled={creatingNewThread}
+                onClick={startNewFindingThread}
+              >
+                {creatingNewThread ? (
+                  <Loader2Icon className="size-3 animate-spin" />
+                ) : (
+                  <MessageSquarePlusIcon className="size-3" />
+                )}
+                {t("New thread")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
 
         {/* messages */}
@@ -1157,9 +1279,61 @@ function ChatView({
               {!historyLoaded && messages.length === 0 ? (
                 <ChatTranscriptSkeleton />
               ) : messages.length === 0 && !running ? (
-                <div className="text-muted-foreground py-10 text-center text-sm">
-                  {t('Start a conversation with "{name}"', { name: agent?.name ?? conv.agent_key })}
-                </div>
+                conv.finding_id ? (
+                  <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 py-10 text-center">
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-foreground">
+                        {t("Focused finding & briefing context mounted")}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {t("Ask directly about this item or launch a quick analysis:")}
+                      </p>
+                    </div>
+                    <div className="grid w-full gap-2 sm:grid-cols-2">
+                      {[
+                        {
+                          label: t("Analyze exploitability & impact"),
+                          prompt: t(
+                            "Analyze the exploitability, preconditions, and realistic impact of this finding based on the mounted evidence.",
+                          ),
+                        },
+                        {
+                          label: t("Verify & craft minimal PoC"),
+                          prompt: t(
+                            "Verify live status/capabilities cleanly and build a minimal, deterministic reproduction command or PoC.",
+                          ),
+                        },
+                        {
+                          label: t("Explore lateral pivot surfaces"),
+                          prompt: t(
+                            "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.",
+                          ),
+                        },
+                        {
+                          label: t("Draft remediation & summary"),
+                          prompt: t(
+                            "Provide a concise remediation plan and technical summary suitable for engineering handoff.",
+                          ),
+                        },
+                      ].map((chip) => (
+                        <Button
+                          key={chip.label}
+                          type="button"
+                          variant="outline"
+                          className="h-auto justify-start px-3 py-2.5 text-left text-xs whitespace-normal"
+                          disabled={sending || running}
+                          onClick={() => void sendPromptText(chip.prompt)}
+                        >
+                          {chip.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-muted-foreground py-10 text-center text-sm">
+                    {t('Start a conversation with "{name}"', { name: agent?.name ?? conv.agent_key })}
+                  </div>
+                )
               ) : (
                 <>
                   {hasMore && (
@@ -1317,6 +1491,15 @@ const ConversationItem = React.memo(function ConversationItem({
             ) : null}
           </div>
           <div className="text-muted-foreground flex min-w-0 items-center gap-1 text-[11px]">
+            {conv.finding_id && (
+              <Badge
+                variant="outline"
+                className="h-4 shrink-0 gap-0.5 px-1 py-0 font-mono text-[9px] text-primary"
+                title={t("Linked to finding #{id}", { id: conv.finding_id })}
+              >
+                <ShieldAlertIcon className="size-2.5" />#{conv.finding_id}
+              </Badge>
+            )}
             {showAgent && (
               <>
                 <Bot className="size-3 shrink-0" />
@@ -2104,6 +2287,10 @@ export default function ChatPage() {
               headerQuickNew={headerQuickNew}
               onTitleMaybeChanged={reloadConvs}
               onConvUpdated={reloadConvs}
+              onConversationStarted={(nextConv) => {
+                dispatch({ type: "conversationStarted", conversation: nextConv });
+                selectConversation(nextConv.id);
+              }}
             />
           ) : selectedId !== null && !convsLoaded ? (
             <div className="flex min-h-0 flex-1 flex-col">

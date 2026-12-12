@@ -3486,5 +3486,19 @@
   "Agent Verify": "Verificar (Agent)",
   "Billing Tier": "Nível de cobrança",
   "Actual Request": "Requisição real",
-  "Proof": "Prova"
+  "Proof": "Prova",
+  "Linked finding is no longer available": "A descoberta vinculada não está mais disponível",
+  "View finding": "Ver descoberta",
+  "New thread": "Novo tópico",
+  "Focused finding & briefing context mounted": "Contexto focado da descoberta e briefing montado",
+  "Ask directly about this item or launch a quick analysis:": "Pergunte diretamente sobre este item ou inicie uma análise rápida:",
+  "Analyze exploitability & impact": "Analisar explorabilidade e impacto",
+  "Analyze the exploitability, preconditions, and realistic impact of this finding based on the mounted evidence.": "Analise a explorabilidade, as pré-condições e o impacto real desta descoberta com base nas evidências montadas.",
+  "Verify & craft minimal PoC": "Verificar e criar PoC mínimo",
+  "Verify live status/capabilities cleanly and build a minimal, deterministic reproduction command or PoC.": "Verifique o status ativo e as capacidades com segurança e crie um comando de reprodução ou PoC mínimo e determinístico.",
+  "Explore lateral pivot surfaces": "Explorar superfícies de pivô lateral",
+  "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.": "Identifique hosts, subdomínios, APIs ou serviços relacionados onde esta falha ou credencial possa ser aplicada lateralmente.",
+  "Draft remediation & summary": "Redigir remediação e resumo",
+  "Provide a concise remediation plan and technical summary suitable for engineering handoff.": "Forneça um plano de remediação conciso e um resumo técnico adequado para entrega à engenharia.",
+  "Linked to finding #{id}": "Vinculado à descoberta #{id}"
 }

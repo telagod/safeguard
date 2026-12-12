@@ -161,6 +161,27 @@ func sessionDirInside(workDir, sessionWorkDir string) bool {
 	return clean == base || strings.HasPrefix(clean, base+sep)
 }
 
+type chatSystemAppendixKey struct{}
+
+// WithChatSystemAppendix attaches dynamic, conversation-scoped domain context
+// (such as a linked finding / loot key capsule) appended to ChatAgent's system prompt.
+func WithChatSystemAppendix(ctx context.Context, appendix string) context.Context {
+	appendix = strings.TrimSpace(appendix)
+	if appendix == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, chatSystemAppendixKey{}, appendix)
+}
+
+// ChatSystemAppendixFromContext extracts any dynamic system prompt appendix attached to ctx.
+func ChatSystemAppendixFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(chatSystemAppendixKey{}).(string)
+	return v
+}
+
 // Chat runs ONE turn of a conversation with the agent identified by agentKey,
 // resuming prior history keyed by sessionID. maxTurns is the per-turn agent step
 // budget (0 = unlimited). maxDuration is the wall-clock run budget per turn
@@ -186,21 +207,34 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if !sessionDirInside(c.workDir, sessionWorkDir) {
 		return "", fmt.Errorf("invalid session id %q", sessionID)
 	}
-	// Sandboxed retests and loot verifications share the runner's task workspace with file tools.
-	// Bind these exceptions strictly to their owning agent key, conversation, and exact directory;
-	// ordinary conversations keep the sessions/ boundary above.
-	if info, ok := SandboxRunInfoFromContext(ctx); ok && (strings.HasPrefix(info.TaskID, "retest-") || strings.HasPrefix(info.TaskID, "lootverify-")) {
+	// Sandboxed retests, loot verifications, and finding chats share the runner's
+	// task workspace with file tools. Bind these exceptions strictly to their owning
+	// agent class, conversation, and exact directory; ordinary conversations keep the
+	// sessions/ boundary above.
+	if info, ok := SandboxRunInfoFromContext(ctx); ok &&
+		(strings.HasPrefix(info.TaskID, "retest-") ||
+			strings.HasPrefix(info.TaskID, "lootverify-") ||
+			strings.HasPrefix(info.TaskID, "findingchat-")) {
 		raw, isConversation := strings.CutPrefix(sessionID, "conv-")
 		id, err := strconv.ParseInt(raw, 10, 64)
-		expectedAgent := db.FindingRetestAgentKey
-		prefix := "retest-"
-		if strings.HasPrefix(info.TaskID, "lootverify-") {
-			expectedAgent = db.LootVerifierAgentKey
+		var prefix string
+		var agentOK bool
+		switch {
+		case strings.HasPrefix(info.TaskID, "lootverify-"):
 			prefix = "lootverify-"
+			agentOK = agentKey == db.LootVerifierAgentKey
+		case strings.HasPrefix(info.TaskID, "findingchat-"):
+			prefix = "findingchat-"
+			agentOK = !isOrchestrationChatAgent(agentKey) &&
+				agentKey != db.FindingRetestAgentKey &&
+				agentKey != db.LootVerifierAgentKey
+		default:
+			prefix = "retest-"
+			agentOK = agentKey == db.FindingRetestAgentKey
 		}
 		taskID := prefix + raw
 		taskDir := filepath.Join(c.workDir, "tasks", taskID)
-		if agentKey != expectedAgent || !isConversation ||
+		if !agentOK || !isConversation ||
 			err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw ||
 			info.TaskID != taskID || info.TaskDir != taskDir {
 			return "", fmt.Errorf("invalid sandbox workspace for session %q", sessionID)
@@ -224,8 +258,14 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	}
 
 	systemPrompt := chatSystem(agentKey, c.workDir, sessionWorkDir)
-	if info, ok := SandboxRunInfoFromContext(ctx); ok && (strings.HasPrefix(info.TaskID, "retest-") || strings.HasPrefix(info.TaskID, "lootverify-")) {
+	if info, ok := SandboxRunInfoFromContext(ctx); ok &&
+		(strings.HasPrefix(info.TaskID, "retest-") ||
+			strings.HasPrefix(info.TaskID, "lootverify-") ||
+			strings.HasPrefix(info.TaskID, "findingchat-")) {
 		systemPrompt += "\n**Sandbox paths**: Bash runs in /workspace, which is the same directory as the file-tool working directory above. Prefer relative paths when sharing files between Bash and file tools; their absolute path prefixes differ."
+	}
+	if appendix := ChatSystemAppendixFromContext(ctx); appendix != "" {
+		systemPrompt += "\n\n" + appendix
 	}
 	system, boundary := deferredSystem(systemPrompt, def)
 	opts := agentcore.Options{

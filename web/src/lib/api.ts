@@ -1897,6 +1897,26 @@ export const api = {
       candidates: number;
       agent_queue?: import("@/lib/types").LootAgentQueueStatus;
     }>("/loot/sweep", body ?? {}),
+  startFindingChat: (
+    findingId: string | number,
+    body?: {
+      secret_sha16?: string;
+      dedup_key?: string;
+      agent_key?: string;
+      llm_profile_id?: number;
+      reuse_existing?: boolean;
+      force_new?: boolean;
+      initial_message?: string;
+    },
+  ) =>
+    post<import("@/lib/types").StartFindingChatResponse>(
+      `/findings/${encodeURIComponent(String(findingId))}/chat`,
+      body ?? {},
+    ),
+  findingChats: (findingId: string | number) =>
+    get<{ conversations: import("@/lib/types").Conversation[] }>(
+      `/findings/${encodeURIComponent(String(findingId))}/chats`,
+    ).then((r) => arr(r.conversations)),
   actionReports: (findingId?: string | number) =>
     get<{ reports: import("@/lib/types").ActionReport[] }>(
       `/action-reports${findingId ? `?finding_id=${encodeURIComponent(String(findingId))}` : ""}`,

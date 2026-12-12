@@ -20,6 +20,7 @@ import (
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/sandbox"
 	"github.com/telagod/safeguard/sidequestion"
 )
 
@@ -743,6 +744,27 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		}
 		ctx = sandboxCtx
 		defer cleanup()
+	}
+	if c.FindingID != nil && *c.FindingID > 0 {
+		appendix, srcTaskID := s.buildFindingChatSystemAppendix(ctx, c)
+		if appendix != "" {
+			ctx = agent.WithChatSystemAppendix(ctx, appendix)
+		}
+		if srcTaskID > 0 && len(agent.SourceTasksFrom(ctx)) == 0 {
+			ctx = agent.WithSourceTasks(ctx, []int64{srcTaskID})
+		}
+		if s.sandboxMode == sandbox.ModeRequired &&
+			c.AgentKey != db.FindingRetestAgentKey &&
+			c.AgentKey != db.LootVerifierAgentKey &&
+			c.AgentKey != "auto" {
+			sandboxCtx, cleanup, serr := s.findingChatSandboxContext(ctx, c.ID, srcTaskID)
+			if serr != nil {
+				log.Printf("[conv %d] finding chat sandbox setup skipped (Q&A continues): %v", c.ID, serr)
+			} else {
+				ctx = sandboxCtx
+				defer cleanup()
+			}
+		}
 	}
 	if ctx.Err() != nil {
 		return

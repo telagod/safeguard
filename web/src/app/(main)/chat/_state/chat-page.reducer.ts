@@ -126,7 +126,9 @@ function conversationsEqual(a: Conversation[], b: Conversation[]): boolean {
       (x.pinned_at ?? null) !== (y.pinned_at ?? null) ||
       x.created_at !== y.created_at ||
       x.updated_at !== y.updated_at ||
-      Boolean(x.running) !== Boolean(y.running)
+      Boolean(x.running) !== Boolean(y.running) ||
+      (x.finding_id ?? null) !== (y.finding_id ?? null) ||
+      (x.finding_context_key ?? "") !== (y.finding_context_key ?? "")
     ) {
       return false;
     }

@@ -801,6 +801,14 @@ export interface Conversation {
   pinned_at?: string | null;
   created_at: string;
   updated_at: string;
+  finding_id?: number;
+  finding_context_key?: string;
+}
+
+export interface StartFindingChatResponse {
+  conversation: Conversation;
+  reused: boolean;
+  started: boolean;
 }
 
 // ---- Backend logs (/logs page) ----

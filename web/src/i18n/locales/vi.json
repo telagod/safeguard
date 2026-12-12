@@ -3486,5 +3486,19 @@
   "Agent Verify": "Xác minh Agent",
   "Billing Tier": "Gói cước",
   "Actual Request": "Yêu cầu thực tế",
-  "Proof": "Bằng chứng"
+  "Proof": "Bằng chứng",
+  "Linked finding is no longer available": "Phát hiện được liên kết không còn khả dụng",
+  "View finding": "Xem phát hiện",
+  "New thread": "Chủ đề mới",
+  "Focused finding & briefing context mounted": "Đã gắn ngữ cảnh phát hiện & báo cáo tập trung",
+  "Ask directly about this item or launch a quick analysis:": "Hỏi trực tiếp về mục này hoặc chạy nhanh một phân tích:",
+  "Analyze exploitability & impact": "Phân tích khả năng khai thác & tác động",
+  "Analyze the exploitability, preconditions, and realistic impact of this finding based on the mounted evidence.": "Phân tích khả năng khai thác, điều kiện tiên quyết và tác động thực tế của phát hiện này dựa trên bằng chứng đã gắn.",
+  "Verify & craft minimal PoC": "Xác minh & tạo PoC tối giản",
+  "Verify live status/capabilities cleanly and build a minimal, deterministic reproduction command or PoC.": "Xác minh an toàn trạng thái hoạt động/năng lực và xây dựng lệnh tái hiện hoặc PoC tối giản, xác định.",
+  "Explore lateral pivot surfaces": "Khám phá bề mặt mở rộng ngang",
+  "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.": "Xác định các máy chủ, tên miền phụ, API hoặc dịch vụ liên quan mà phát hiện hoặc thông tin xác thực này có thể dùng ngang.",
+  "Draft remediation & summary": "Soạn phương án khắc phục & tóm tắt",
+  "Provide a concise remediation plan and technical summary suitable for engineering handoff.": "Cung cấp kế hoạch khắc phục ngắn gọn và tóm tắt kỹ thuật phù hợp để bàn giao cho đội kỹ thuật.",
+  "Linked to finding #{id}": "Liên kết tới phát hiện #{id}"
 }

@@ -2003,3 +2003,8 @@ CREATE INDEX IF NOT EXISTS idx_dead_ends_task_cooled ON dead_ends(task_id, coole
 DROP TRIGGER IF EXISTS trg_dead_ends_upd ON dead_ends;
 CREATE TRIGGER trg_dead_ends_upd BEFORE UPDATE ON dead_ends
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Direct single-finding / single-briefing conversation linking (must run after findings exists).
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS finding_id BIGINT REFERENCES findings(id) ON DELETE SET NULL;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS finding_context_key TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_conversations_finding ON conversations(finding_id, updated_at DESC) WHERE finding_id IS NOT NULL;

@@ -3486,5 +3486,19 @@
   "Agent Verify": "Agent 验活",
   "Billing Tier": "付费层级",
   "Actual Request": "实际请求",
-  "Proof": "回执"
+  "Proof": "回执",
+  "Linked finding is no longer available": "关联漏洞已删除或不可用",
+  "View finding": "查看漏洞详情",
+  "New thread": "新建话题",
+  "Focused finding & briefing context mounted": "已自动挂载当前漏洞与简报完整上下文",
+  "Ask directly about this item or launch a quick analysis:": "可直接针对该条目自由提问，或点击下方快捷分析动作：",
+  "Analyze exploitability & impact": "分析可利用性与危害影响",
+  "Analyze the exploitability, preconditions, and realistic impact of this finding based on the mounted evidence.": "基于已挂载的证据、流量与资产上下文，分析该漏洞的可利用性、前提条件与真实安全影响。",
+  "Verify & craft minimal PoC": "复核活度并构造最小 PoC",
+  "Verify live status/capabilities cleanly and build a minimal, deterministic reproduction command or PoC.": "安全复核当前有效性与权限/额度能力范围，并给出最小可确定性复现命令或 PoC。",
+  "Explore lateral pivot surfaces": "挖掘同源横向扩展面",
+  "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.": "分析该漏洞或凭据可横向复用的同源主机、子域名、API 或关联服务目标。",
+  "Draft remediation & summary": "整理修复建议与技术摘要",
+  "Provide a concise remediation plan and technical summary suitable for engineering handoff.": "面向研发交付整理一份简明扼要的技术成因摘要与可落地修复方案。",
+  "Linked to finding #{id}": "已关联漏洞 #{id}"
 }

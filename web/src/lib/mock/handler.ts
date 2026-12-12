@@ -3222,6 +3222,22 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   if (path === "/loot/sweep" && m === "POST")
     return { queued: 0, already_active: 0, candidates: 0, agent_queue: { running: 0, queued: 0 } };
+  if (seg[0] === "findings" && seg[1] && seg[2] === "chat" && m === "POST") {
+    const fid = Number(seg[1]) || 1;
+    return {
+      conversation: {
+        id: 1,
+        agent_key: "pentest",
+        title: `Chat · #${fid}`,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        finding_id: fid,
+      },
+      reused: false,
+      started: false,
+    };
+  }
+  if (seg[0] === "findings" && seg[1] && seg[2] === "chats" && m === "GET") return { conversations: [] };
   if (path === "/evolution/radar") return { capability_gaps: [], skill_gaps: [], funnel_rejections: [] };
   if (path === "/system/update/status" || path === "/system/update/check")
     return {

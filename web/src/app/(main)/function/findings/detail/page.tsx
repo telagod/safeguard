@@ -3,9 +3,16 @@
 import * as React from "react";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
-import { ArrowLeftIcon, ArrowUpRightIcon, FlaskConicalIcon, ShieldAlertIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  FlaskConicalIcon,
+  Loader2Icon,
+  MessageSquareIcon,
+  ShieldAlertIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
@@ -69,6 +76,7 @@ function FieldRow({ label, children }: { label: string; children: React.ReactNod
 }
 
 function FindingDetailInner() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const backHref = findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task"));
@@ -76,7 +84,22 @@ function FindingDetailInner() {
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
   const [deepenOpen, setDeepenOpen] = React.useState(false);
+  const [startingChat, setStartingChat] = React.useState(false);
   const [tab, setTab] = useQueryState("tab", "overview", ["overview", "lineage"]);
+
+  const openFindingChat = React.useCallback(async () => {
+    const targetId = finding?.finding_id ?? finding?.id;
+    if (!targetId || startingChat) return;
+    setStartingChat(true);
+    try {
+      const res = await api.startFindingChat(targetId);
+      router.push(`/chat?c=${res.conversation.id}`);
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setStartingChat(false);
+    }
+  }, [finding, router, startingChat]);
 
   const load = React.useCallback(() => {
     if (!id) {
@@ -193,17 +216,28 @@ function FindingDetailInner() {
           {finding.inherited && finding.source_task_id && (
             <Badge variant="outline">{t("Source task #{id} · read-only", { id: finding.source_task_id })}</Badge>
           )}
-          {!finding.inherited && (
+          <div className="ml-auto flex items-center gap-2">
             <Button
               size="sm"
-              variant="default"
-              className="ml-auto h-7 gap-1.5 text-xs"
-              onClick={() => setDeepenOpen(true)}
+              variant="outline"
+              className="h-7 gap-1.5 text-xs"
+              disabled={startingChat}
+              onClick={openFindingChat}
             >
-              <FlaskConicalIcon className="size-3.5" />
-              {t("Deepen")}
+              {startingChat ? (
+                <Loader2Icon className="size-3.5 animate-spin" />
+              ) : (
+                <MessageSquareIcon className="size-3.5" />
+              )}
+              {t("Chat")}
             </Button>
-          )}
+            {!finding.inherited && (
+              <Button size="sm" variant="default" className="h-7 gap-1.5 text-xs" onClick={() => setDeepenOpen(true)}>
+                <FlaskConicalIcon className="size-3.5" />
+                {t("Deepen")}
+              </Button>
+            )}
+          </div>
         </div>
         <TabsList>
           <TabsTrigger value="overview">{t("Overview")}</TabsTrigger>

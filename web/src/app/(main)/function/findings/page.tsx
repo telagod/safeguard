@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import {
   ArrowUpRightIcon,
@@ -851,9 +852,23 @@ export default function FindingsPage() {
     [refreshAfterMutation, setFindings, company],
   );
 
+  const router = useRouter();
   const openDeepen = React.useCallback((f: Finding) => {
     dispatch({ type: "deepenOpened", finding: f });
   }, []);
+
+  const openChat = React.useCallback(
+    async (f: Finding) => {
+      if (!f.finding_id) return;
+      try {
+        const res = await api.startFindingChat(f.finding_id);
+        router.push(`/chat?c=${res.conversation.id}`);
+      } catch (e) {
+        toast.error((e as Error).message);
+      }
+    },
+    [router],
+  );
 
   const setRetestFinding = React.useCallback((finding: Finding | null) => {
     dispatch({ type: "retestTargetChanged", finding });
@@ -897,6 +912,7 @@ export default function FindingsPage() {
     onReportStateChange: updateReportState,
     onRetest: setRetestFinding,
     activeRetests,
+    onChat: openChat,
     onDeepen: openDeepen,
     onDelete: deleteFinding,
   };

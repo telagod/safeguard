@@ -3486,5 +3486,19 @@
   "Agent Verify": "Ajanla Doğrula",
   "Billing Tier": "Faturalandırma Katmanı",
   "Actual Request": "Gerçek İstek",
-  "Proof": "Kanıt"
+  "Proof": "Kanıt",
+  "Linked finding is no longer available": "Bağlı bulgu artık mevcut değil",
+  "View finding": "Bulguyu görüntüle",
+  "New thread": "Yeni konu",
+  "Focused finding & briefing context mounted": "Odaklı bulgu ve brifing bağlamı yüklendi",
+  "Ask directly about this item or launch a quick analysis:": "Doğrudan bu öğe hakkında soru sorun veya hızlı bir analiz başlatın:",
+  "Analyze exploitability & impact": "Sömürülebilirlik ve etkiyi analiz et",
+  "Analyze the exploitability, preconditions, and realistic impact of this finding based on the mounted evidence.": "Bağlı kanıtlara dayanarak bu bulgunun sömürülebilirliğini, önkoşullarını ve gerçekçi etkisini analiz edin.",
+  "Verify & craft minimal PoC": "Doğrula ve minimal PoC oluştur",
+  "Verify live status/capabilities cleanly and build a minimal, deterministic reproduction command or PoC.": "Aktif durumu ve yetenekleri güvenli şekilde doğrulayın ve minimal, deterministik bir yeniden üretme komutu veya PoC oluşturun.",
+  "Explore lateral pivot surfaces": "Yanal geçiş yüzeylerini keşfet",
+  "Identify sibling hosts, subdomains, APIs, or services where this finding or credential could apply laterally.": "Bu bulgunun veya kimlik bilgisinin yanal olarak uygulanabileceği eş sunucuları, alt alan adlarını, API'leri veya hizmetleri belirleyin.",
+  "Draft remediation & summary": "Düzeltme ve özet taslağı hazırla",
+  "Provide a concise remediation plan and technical summary suitable for engineering handoff.": "Mühendislik ekibine devir için uygun, özlü bir düzeltme planı ve teknik özet sunun.",
+  "Linked to finding #{id}": "Bulgu #{id} ile bağlantılı"
 }

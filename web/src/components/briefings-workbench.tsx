@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import {
   ActivityIcon,
@@ -16,6 +17,7 @@ import {
   FlaskConicalIcon,
   GaugeIcon,
   Loader2Icon,
+  MessageSquareIcon,
   PlayIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -146,6 +148,7 @@ function triggerFileDownload(filename: string, content: string, mime: string) {
 }
 
 export function BriefingsWorkbench() {
+  const router = useRouter();
   const [data, setData] = React.useState<LootFunnelResponse | null>(null);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [taskIdFilter, setTaskIdFilter] = React.useState<string>("all");
@@ -156,6 +159,7 @@ export function BriefingsWorkbench() {
   const [debouncedQuery, setDebouncedQuery] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [sweeping, setSweeping] = React.useState(false);
+  const [chattingKey, setChattingKey] = React.useState<string | null>(null);
   const [pendingKeys, setPendingKeys] = React.useState<Set<string>>(() => new Set());
   const [revealedKeys, setRevealedKeys] = React.useState<Set<string>>(() => new Set());
   const [expandedProofs, setExpandedProofs] = React.useState<Set<string>>(() => new Set());
@@ -282,6 +286,21 @@ export function BriefingsWorkbench() {
         next.delete(it.dedup_key);
         return next;
       });
+    }
+  }
+
+  async function openFindingChat(it: LootFunnelItem) {
+    setChattingKey(it.dedup_key);
+    try {
+      const res = await api.startFindingChat(it.finding_id, {
+        secret_sha16: it.secret_sha16 ? it.secret_sha16 : undefined,
+        dedup_key: it.dedup_key,
+      });
+      router.push(`/chat?c=${res.conversation.id}`);
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setChattingKey((prev) => (prev === it.dedup_key ? null : prev));
     }
   }
 
@@ -820,6 +839,20 @@ export function BriefingsWorkbench() {
                                         <BotIcon className="size-3" />
                                       )}
                                       {isVerifying ? t("Verifying...") : t("Agent Verify")}
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-6 px-2 text-[11px]"
+                                      disabled={chattingKey === it.dedup_key}
+                                      onClick={() => openFindingChat(it)}
+                                    >
+                                      {chattingKey === it.dedup_key ? (
+                                        <Loader2Icon className="size-3 animate-spin" />
+                                      ) : (
+                                        <MessageSquareIcon className="size-3" />
+                                      )}
+                                      {t("Chat")}
                                     </Button>
                                     <Button
                                       size="sm"

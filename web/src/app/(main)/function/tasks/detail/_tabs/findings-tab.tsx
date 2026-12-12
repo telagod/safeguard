@@ -3,12 +3,21 @@
 import * as React from "react";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
-import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  ArrowUpRightIcon,
+  ChevronRightIcon,
+  Loader2Icon,
+  MessageSquareIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { intlLocale, t } from "@/i18n";
@@ -46,10 +55,14 @@ function Row({
   f,
   contextTaskId,
   onStatus,
+  onChat,
+  chatting,
 }: {
   f: Finding;
   contextTaskId: string;
   onStatus: (f: Finding, next: FindingStatus) => void;
+  onChat: (f: Finding) => void;
+  chatting: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   return (
@@ -117,18 +130,31 @@ function Row({
             {new Date(f.ts).toLocaleString(intlLocale)}
           </span>
           {f.finding_id && (
-            <Link
-              href={
-                f.inherited
-                  ? `/function/findings/detail?id=${f.finding_id}&context_task=${contextTaskId}&from_task=${contextTaskId}`
-                  : `/function/findings/detail?id=${f.finding_id}&from_task=${contextTaskId}`
-              }
-              className="text-muted-foreground hover:text-primary ml-auto inline-flex shrink-0 items-center gap-0.5 text-xs md:ml-0"
-              title={t("View weakness details")}
-            >
-              {t("Details")}
-              <ArrowUpRightIcon className="size-3" />
-            </Link>
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 gap-1 px-2 text-xs"
+                disabled={chatting}
+                onClick={() => onChat(f)}
+              >
+                {chatting ? <Loader2Icon className="size-3 animate-spin" /> : <MessageSquareIcon className="size-3" />}
+                {t("Chat")}
+              </Button>
+              <Link
+                href={
+                  f.inherited
+                    ? `/function/findings/detail?id=${f.finding_id}&context_task=${contextTaskId}&from_task=${contextTaskId}`
+                    : `/function/findings/detail?id=${f.finding_id}&from_task=${contextTaskId}`
+                }
+                className="text-muted-foreground hover:text-primary ml-auto inline-flex shrink-0 items-center gap-0.5 text-xs md:ml-0"
+                title={t("View weakness details")}
+              >
+                {t("Details")}
+                <ArrowUpRightIcon className="size-3" />
+              </Link>
+            </>
           )}
         </div>
       </div>
@@ -145,7 +171,9 @@ function Row({
 }
 
 export function FindingsTab({ taskId }: { taskId: string }) {
+  const router = useRouter();
   const [findings, setFindings] = React.useState<Finding[]>([]);
+  const [chattingId, setChattingId] = React.useState<string | null>(null);
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     FINDING_SORT_PREFERENCE_KEY,
     FINDING_SORT_FIELDS,
@@ -186,6 +214,22 @@ export function FindingsTab({ taskId }: { taskId: string }) {
     }
   }, []);
 
+  const onChat = React.useCallback(
+    async (f: Finding) => {
+      if (!f.finding_id) return;
+      setChattingId(f.finding_id);
+      try {
+        const res = await api.startFindingChat(f.finding_id);
+        router.push(`/chat?c=${res.conversation.id}`);
+      } catch (e) {
+        toast.error((e as Error).message);
+      } finally {
+        setChattingId((prev) => (prev === f.finding_id ? null : prev));
+      }
+    },
+    [router],
+  );
+
   const items = findings
     .filter((f) => f.task_id === taskId || f.inherited)
     .sort((a, b) => {
@@ -223,7 +267,14 @@ export function FindingsTab({ taskId }: { taskId: string }) {
           </button>
         </div>
         {items.map((f) => (
-          <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} />
+          <Row
+            key={f.id}
+            f={f}
+            contextTaskId={taskId}
+            onStatus={onStatus}
+            onChat={onChat}
+            chatting={Boolean(f.finding_id && chattingId === f.finding_id)}
+          />
         ))}
         {items.length === 0 && (
           <p className="px-4 py-8 text-center text-sm text-muted-foreground">

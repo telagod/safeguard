@@ -9,6 +9,7 @@ import {
   ChevronRightIcon,
   FileTextIcon,
   FlaskConicalIcon,
+  MessageSquareIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
   Trash2Icon,
@@ -170,6 +171,7 @@ interface FindingsTableProps {
   onReportStateChange: (finding: Finding, next: FindingReportState) => void;
   onRetest: (finding: Finding) => void;
   activeRetests: Record<string, ActiveFindingRetest>;
+  onChat?: (finding: Finding) => void;
   onDeepen: (finding: Finding) => void;
   onDelete: (finding: Finding) => void;
   /** The select-all checkbox's accessibility label; the flat and grouped views word it differently. */
@@ -194,6 +196,7 @@ export function FindingsTable({
   onReportStateChange,
   onRetest,
   activeRetests,
+  onChat,
   onDeepen,
   onDelete,
   selectAllLabel = t("Select all on this page"),
@@ -209,7 +212,7 @@ export function FindingsTable({
 
   return (
     /* Fixed column widths keep expanded content from stretching the table; narrow screens scroll horizontally inside the table only. */
-    <Table className="min-w-[68rem] table-fixed">
+    <Table className="min-w-[71rem] table-fixed">
       <TableHeader>
         <TableRow>
           <TableHead className="w-8">
@@ -227,7 +230,7 @@ export function FindingsTable({
           <TableHead className="w-36">{t("Report")}</TableHead>
           <TableHead className="w-32">{t("Task")}</TableHead>
           <TableHead className="w-24">{t("Time")}</TableHead>
-          <TableHead className="w-48">{t("Actions")}</TableHead>
+          <TableHead className="w-60">{t("Actions")}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -408,6 +411,12 @@ export function FindingsTable({
                         {t("Retest")}
                       </Button>
                     ) : null}
+                    {f.finding_id && onChat && (
+                      <Button size="sm" variant="ghost" onClick={() => onChat(f)}>
+                        <MessageSquareIcon data-icon="inline-start" />
+                        {t("Chat")}
+                      </Button>
+                    )}
                     {f.finding_id && (
                       <Button size="sm" variant="ghost" onClick={() => onDeepen(f)}>
                         <FlaskConicalIcon data-icon="inline-start" />

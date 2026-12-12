@@ -1003,6 +1003,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
 	s.handle(mux, "POST /api/exploration/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
 	s.handle(mux, "POST /api/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
+	s.handle(mux, "POST /api/findings/{id}/chat", perm.Authenticated, s.startFindingChat)
+	s.handle(mux, "GET /api/findings/{id}/chats", perm.Authenticated, s.listFindingChats)
 	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
 	s.handle(mux, "GET /api/exploration/findings/retests/active", perm.Authenticated, s.listActiveFindingRetests)
 	s.handle(mux, "POST /api/exploration/findings/{id}/retests", perm.Authenticated, s.startFindingRetest)
