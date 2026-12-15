@@ -12,6 +12,7 @@ import (
 
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/intercept"
 	"github.com/telagod/safeguard/sandbox"
 )
 
@@ -77,22 +78,59 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 	return nil
 }
 
+// workerPublicEgressNoApproval reports whether sandboxed workers are configured
+// to access public targets without per-host approval (global/task block rules
+// and private/loopback/metadata hard-denies still hold).
+func workerPublicEgressNoApproval(pg *db.DB) bool {
+	if intercept.WorkerPublicEgressEnvDisabled() || pg == nil {
+		return false
+	}
+	v, ok, err := pg.GetSettingCached("worker_public_egress_no_approval", 2*time.Second)
+	if err != nil || !ok {
+		return false
+	}
+	return v == "true" || v == "1"
+}
+
+// attachSourceTaskRefresh wires live RefreshScope, RefreshEgress, and
+// ResolveScope callbacks reading srcTaskID while keeping info.TaskID unchanged.
+func attachSourceTaskRefresh(info *agent.SandboxRunInfo, pg *db.DB, dataDir, srcTaskID string) {
+	if info == nil || pg == nil || strings.TrimSpace(srcTaskID) == "" {
+		return
+	}
+	info.ResolveScope = func() ([]string, []string) {
+		fresh, _ := taskSandboxRunInfoChecked(pg, dataDir, srcTaskID)
+		return fresh.ScopeDomains, fresh.ScopeCIDRs
+	}
+	info.RefreshScope = func(ctx context.Context) ([]string, []string, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, srcTaskID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return fresh.ScopeDomains, fresh.ScopeCIDRs, nil
+	}
+	info.RefreshEgress = func(ctx context.Context) ([]string, []string, bool, []sandbox.EgressDenyRule, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, false, nil, err
+		}
+		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, srcTaskID)
+		if err != nil {
+			return nil, nil, false, nil, err
+		}
+		return fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.AllowPublicEgress, fresh.DenyRules, nil
+	}
+}
+
 // taskSandboxRunInfo builds the per-task sandbox metadata (including scope
 // domains and CIDRs for the per-task egress proxy) from PostgreSQL.
 func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo {
 	// A read error leaves the scope narrower, which the deny-by-default proxy
 	// turns into a denial, so the error is not needed here.
 	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
-	info.RefreshScope = func(ctx context.Context) ([]string, []string, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
-		if err != nil {
-			return nil, nil, err
-		}
-		return fresh.ScopeDomains, fresh.ScopeCIDRs, nil
-	}
+	attachSourceTaskRefresh(&info, pg, dataDir, taskID)
 	info.NetworkAccessRules = func(ctx context.Context) ([]db.AssetInterceptRule, error) {
 		if pg == nil {
 			return nil, errors.New("no database")
@@ -253,6 +291,46 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	} else {
 		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
+	if workerPublicEgressNoApproval(pg) {
+		var rawDeny []sandbox.EgressDenyRule
+		denyFailed := false
+		if globalRules, err := pg.ListAssetInterceptRules(); err != nil {
+			denyFailed = true
+			errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
+		} else {
+			for _, r := range globalRules {
+				if !r.Enabled {
+					continue
+				}
+				switch r.Kind {
+				case "exact_domain", "domain_suffix", "fuzzy_domain", "exact_ip", "cidr", "fuzzy_ip":
+					rawDeny = append(rawDeny, sandbox.EgressDenyRule{Kind: r.Kind, Pattern: r.Pattern})
+				}
+			}
+		}
+		if taskBlocks, _, err := pg.Assets().TaskInterceptRulesSplit(tid); err != nil {
+			denyFailed = true
+			errs = append(errs, fmt.Errorf("task_intercept_rules(block): %w", err))
+		} else {
+			for _, r := range taskBlocks {
+				if !r.Enabled {
+					continue
+				}
+				switch r.Kind {
+				case "exact_domain", "domain_suffix", "fuzzy_domain", "exact_ip", "cidr", "fuzzy_ip":
+					rawDeny = append(rawDeny, sandbox.EgressDenyRule{Kind: r.Kind, Pattern: r.Pattern})
+				}
+			}
+		}
+		if !denyFailed {
+			if canonDeny, err := sandbox.ValidateDenyRules(rawDeny); err != nil {
+				errs = append(errs, fmt.Errorf("deny_rules: %w", err))
+			} else {
+				info.AllowPublicEgress = true
+				info.DenyRules = canonDeny
+			}
+		}
+	}
 	return info, errors.Join(errs...)
 }
 
@@ -262,7 +340,7 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 // them), so the per-task proxy starts empty and denies every connection. ""
 // when there is nothing to warn about.
 func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) string {
-	if pg == nil || tid <= 0 || len(info.ScopeDomains) > 0 || len(info.ScopeCIDRs) > 0 {
+	if pg == nil || tid <= 0 || info.AllowPublicEgress || len(info.ScopeDomains) > 0 || len(info.ScopeCIDRs) > 0 {
 		return ""
 	}
 	var n int

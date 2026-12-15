@@ -823,6 +823,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedBlackboardToolBinding()
 	s.upgradeReporterPromptForLoot()
 	s.upgradeMainAgentPromptForLootBlackboard()
+	s.upgradePromptsForDeepPenetration()
 	s.seedFindingTrafficTools() // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
 	s.seedFindingVerificationSchema() // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
@@ -1284,6 +1285,41 @@ func (s *Server) upgradeMainAgentPromptForLootBlackboard() {
 	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && (cur == "" || cur == agent.PreviousMainAgentDefaultTmpl) {
 		if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
 			log.Printf("[mainagent] upgrade prompt for loot/blackboard failed: %v", err)
+		}
+	}
+}
+
+// upgradePromptsForDeepPenetration appends a new built-in default prompt version
+// for planner, worker, and pentest ONCE on existing DBs ONLY when their active
+// prompt is still empty or matches the previous built-in default verbatim.
+func (s *Server) upgradePromptsForDeepPenetration() {
+	const flag = "deep_penetration_prompts_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+	seeds := agent.BuiltinPromptSeeds()
+	targets := []struct {
+		key  string
+		prev string
+	}{
+		{"planner", agent.PreviousPlannerDefaultTmpl},
+		{"worker", agent.PreviousWorkerDefaultTmpl},
+		{"pentest", agent.PreviousPentestDefaultTmpl},
+	}
+	for _, tgt := range targets {
+		a, err := s.m.pg.GetAgentByKey(tgt.key)
+		if err != nil || a == nil {
+			continue
+		}
+		tmpl := seeds[tgt.key]
+		if tmpl == "" {
+			continue
+		}
+		if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && (cur == "" || cur == tgt.prev) {
+			if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+				log.Printf("[%s] upgrade prompt for deep penetration failed: %v", tgt.key, err)
+			}
 		}
 	}
 }

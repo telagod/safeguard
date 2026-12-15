@@ -347,11 +347,7 @@ func (s *Server) lootVerifySandboxContext(ctx context.Context, convID, sourceTas
 		var err error
 		info, err = taskSandboxRunInfoChecked(s.m.pg, s.m.dir, srcStr)
 		if err == nil {
-			pg, dir := s.m.pg, s.m.dir
-			info.ResolveScope = func() ([]string, []string) {
-				fresh := taskSandboxRunInfo(pg, dir, srcStr)
-				return fresh.ScopeDomains, fresh.ScopeCIDRs
-			}
+			attachSourceTaskRefresh(&info, s.m.pg, s.m.dir, srcStr)
 		}
 	}
 	info.TaskID = "lootverify-" + strconv.FormatInt(convID, 10)

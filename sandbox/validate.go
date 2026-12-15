@@ -1,11 +1,16 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
+	"unicode"
+
+	"golang.org/x/net/idna"
 )
 
 var (
@@ -65,8 +70,9 @@ func toUpperFast(s string) string {
 // MaxScopeBytes their comma-joined length: the egress proxy gets each list as one
 // environment string, which Linux limits to 128 KiB.
 const (
-	MaxScopeEntries = 8192
-	MaxScopeBytes   = 120 << 10
+	MaxScopeEntries    = 8192
+	MaxScopeBytes      = 120 << 10
+	MaxDenyRuleEntries = 2048
 )
 
 // ValidateTaskID verifies a task ID is safe for Docker names, labels, and workspace paths.
@@ -188,6 +194,13 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if joinedLen(req.ScopeDomains) > MaxScopeBytes || joinedLen(req.ScopeCIDRs) > MaxScopeBytes {
 		return fmt.Errorf("%w: scope lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
 	}
+	if len(req.DenyRules) > 0 {
+		canonDeny, err := ValidateDenyRules(req.DenyRules)
+		if err != nil {
+			return err
+		}
+		req.DenyRules = canonDeny
+	}
 	return ValidateEnv(req.Env)
 }
 
@@ -275,4 +288,106 @@ func canonScopeCIDR(c string) (string, bool) {
 		return "", false
 	}
 	return a.Unmap().String(), true
+}
+
+func canonicalDenyDomain(s string) string {
+	d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+	if d == "" {
+		return ""
+	}
+	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
+		return ascii
+	}
+	return d
+}
+
+// ValidateDenyRules validates, canonicalizes, deduplicates, and deterministically
+// sorts egress block rules so runner policy and container fingerprints agree.
+func ValidateDenyRules(rules []EgressDenyRule) ([]EgressDenyRule, error) {
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	if len(rules) > MaxDenyRuleEntries {
+		return nil, fmt.Errorf("%w: more than %d deny rules", ErrBadRequest, MaxDenyRuleEntries)
+	}
+	seen := make(map[EgressDenyRule]struct{}, len(rules))
+	out := make([]EgressDenyRule, 0, len(rules))
+	for _, r := range rules {
+		kind := strings.ToLower(strings.TrimSpace(r.Kind))
+		pat := strings.TrimSpace(r.Pattern)
+		if kind == "" || pat == "" {
+			return nil, fmt.Errorf("%w: empty deny rule kind or pattern", ErrBadRequest)
+		}
+		for _, ch := range pat {
+			if unicode.IsControl(ch) {
+				return nil, fmt.Errorf("%w: deny rule pattern contains control character", ErrBadRequest)
+			}
+		}
+		var canon string
+		switch kind {
+		case "exact_domain":
+			canon = canonicalDenyDomain(pat)
+			if canon == "" {
+				return nil, fmt.Errorf("%w: invalid exact_domain deny rule %q", ErrBadRequest, pat)
+			}
+		case "domain_suffix":
+			trimmed := pat
+			if rest, ok := strings.CutPrefix(trimmed, "*."); ok {
+				trimmed = rest
+			} else {
+				trimmed = strings.TrimPrefix(trimmed, ".")
+			}
+			canon = canonicalDenyDomain(trimmed)
+			if canon == "" {
+				return nil, fmt.Errorf("%w: invalid domain_suffix deny rule %q", ErrBadRequest, pat)
+			}
+		case "fuzzy_domain":
+			canon = canonicalDenyDomain(pat)
+			if canon == "" {
+				return nil, fmt.Errorf("%w: invalid fuzzy_domain deny rule %q", ErrBadRequest, pat)
+			}
+		case "exact_ip":
+			addr, err := netip.ParseAddr(pat)
+			if err != nil || addr.Zone() != "" {
+				return nil, fmt.Errorf("%w: invalid exact_ip deny rule %q", ErrBadRequest, pat)
+			}
+			canon = addr.Unmap().String()
+		case "cidr":
+			pfx, err := netip.ParsePrefix(pat)
+			if err != nil || pfx.Addr().Zone() != "" {
+				return nil, fmt.Errorf("%w: invalid cidr deny rule %q", ErrBadRequest, pat)
+			}
+			if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+				pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+			}
+			canon = pfx.Masked().String()
+		case "fuzzy_ip":
+			if addr, err := netip.ParseAddr(pat); err == nil {
+				canon = addr.Unmap().WithZone("").String()
+			} else {
+				canon = strings.ToLower(pat)
+			}
+		default:
+			return nil, fmt.Errorf("%w: unsupported deny rule kind %q", ErrBadRequest, kind)
+		}
+		item := EgressDenyRule{Kind: kind, Pattern: canon}
+		if _, exists := seen[item]; !exists {
+			seen[item] = struct{}{}
+			out = append(out, item)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		return out[i].Pattern < out[j].Pattern
+	})
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MaxScopeBytes {
+		return nil, fmt.Errorf("%w: deny rules payload longer than %d bytes", ErrBadRequest, MaxScopeBytes)
+	}
+	return out, nil
 }

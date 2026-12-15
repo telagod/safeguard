@@ -51,16 +51,21 @@ func SandboxRequired() bool {
 
 // SandboxRunInfo carries per-task sandbox metadata on context.Context.
 type SandboxRunInfo struct {
-	TaskID       string
-	TaskDir      string // panel host path for /app/data/tasks/<id>
-	ScopeDomains []string
-	ScopeCIDRs   []string
+	TaskID            string
+	TaskDir           string // panel host path for /app/data/tasks/<id>
+	ScopeDomains      []string
+	ScopeCIDRs        []string
+	AllowPublicEgress bool
+	DenyRules         []sandbox.EgressDenyRule
 	// ResolveScope, when non-nil, refreshes ScopeDomains and ScopeCIDRs on each
 	// sandbox execution or policy check so operator scope approvals and
 	// revocations apply immediately inside an already-running intent or round.
 	ResolveScope func() (domains, cidrs []string)
 	// RefreshScope reads approved scope before subsequent commands and dials.
 	RefreshScope func(context.Context) ([]string, []string, error)
+	// RefreshEgress, when non-nil, atomically refreshes scope domains/CIDRs,
+	// worker public-egress mode, and operator deny rules for subsequent runs.
+	RefreshEgress func(context.Context) (domains, cidrs []string, allowPublic bool, denyRules []sandbox.EgressDenyRule, err error)
 	// NetworkAccessRules only checks declarations. Existing destination gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
 	// NetworkAccessReviewer, when non-nil, synchronously reviews a non-blocked
@@ -85,7 +90,13 @@ func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
 	if !ok {
 		return info, errors.New("missing task sandbox context")
 	}
-	if info.RefreshScope != nil {
+	if info.RefreshEgress != nil {
+		var err error
+		info.ScopeDomains, info.ScopeCIDRs, info.AllowPublicEgress, info.DenyRules, err = info.RefreshEgress(ctx)
+		if err != nil {
+			return SandboxRunInfo{}, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read task egress policy: %w", err)
+		}
+	} else if info.RefreshScope != nil {
 		var err error
 		info.ScopeDomains, info.ScopeCIDRs, err = info.RefreshScope(ctx)
 		if err != nil {
@@ -93,6 +104,9 @@ func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
 		}
 	} else if info.ResolveScope != nil {
 		info.ScopeDomains, info.ScopeCIDRs = info.ResolveScope()
+	}
+	if intercept.WorkerPublicEgressEnvDisabled() {
+		info.AllowPublicEgress = false
 	}
 	return info, nil
 }
@@ -157,12 +171,14 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		return sandbox.ExecResponse{}, err
 	}
 	req := sandbox.ExecRequest{
-		Argv:         argv,
-		Workdir:      containerWorkdir(info.TaskDir, workingDir),
-		TimeoutMS:    timeoutMS,
-		Env:          sandbox.FilterPanelEnv(env),
-		ScopeDomains: info.ScopeDomains,
-		ScopeCIDRs:   info.ScopeCIDRs,
+		Argv:              argv,
+		Workdir:           containerWorkdir(info.TaskDir, workingDir),
+		TimeoutMS:         timeoutMS,
+		Env:               sandbox.FilterPanelEnv(env),
+		ScopeDomains:      info.ScopeDomains,
+		ScopeCIDRs:        info.ScopeCIDRs,
+		AllowPublicEgress: info.AllowPublicEgress,
+		DenyRules:         info.DenyRules,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	// A run deadline or task cancellation says nothing about runner health.
@@ -248,6 +264,18 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 	return actool.Text(out)
 }
 
+func applyRunInfoToPolicy(pol *sandbox.EgressPolicy, info SandboxRunInfo) error {
+	if pol == nil {
+		return nil
+	}
+	if err := pol.SetDenyRules(info.DenyRules); err != nil {
+		pol.AllowPublicEgress = false
+		return err
+	}
+	pol.AllowPublicEgress = info.AllowPublicEgress && !intercept.WorkerPublicEgressEnvDisabled()
+	return nil
+}
+
 // SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx, the one
 // WebFetch enforces in SAFEGUARD_SANDBOX=required mode: the scope domains and CIDRs
 // of the run, or, when they do not parse or the run carries none, a policy that
@@ -258,7 +286,8 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	if err != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	}
-	if info.RefreshScope != nil || info.ResolveScope != nil {
+	_ = applyRunInfoToPolicy(pol, info)
+	if info.RefreshEgress != nil || info.RefreshScope != nil || info.ResolveScope != nil {
 		pol.Reload = func(ctx context.Context) (*sandbox.EgressPolicy, error) {
 			fresh, err := CurrentSandboxRunInfo(context.WithValue(ctx, sandboxCtxKey{}, info))
 			if err != nil {
@@ -266,6 +295,9 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 			}
 			current, err := sandbox.NewEgressPolicy(fresh.TaskID, fresh.ScopeDomains, fresh.ScopeCIDRs, nil)
 			if err != nil {
+				return nil, err
+			}
+			if err := applyRunInfoToPolicy(current, fresh); err != nil {
 				return nil, err
 			}
 			return current, nil

@@ -205,6 +205,30 @@ func (d *DB) ListPendingIntercepts() ([]InterceptPending, error) {
 	return out, rows.Err()
 }
 
+// ExpireStalePendingIntercepts cleans up abandoned pending approvals older than
+// olderThan (e.g. left open across server restarts or dead triggered conversations).
+func (d *DB) ExpireStalePendingIntercepts(olderThan time.Duration) (int64, error) {
+	if d == nil || olderThan <= 0 {
+		return 0, nil
+	}
+	secs := int64(olderThan.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	res, err := d.Exec(`
+UPDATE intercept_pending
+SET status='timeout',
+    decided_by='system',
+    reason=CASE WHEN COALESCE(reason,'')='' THEN 'expired stale pending approval after restart' ELSE reason || ' (expired stale pending approval)' END,
+    decided_at=NOW()
+WHERE status='pending'
+  AND created_at < NOW() - ($1 * INTERVAL '1 second')`, secs)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // GetInterceptPending returns one pending record (nil if absent).
 func (d *DB) GetInterceptPending(id int64) (*InterceptPending, error) {
 	var p InterceptPending

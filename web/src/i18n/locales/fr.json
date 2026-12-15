@@ -3513,5 +3513,11 @@
   "No loot items extracted for this finding.": "Aucun élément de butin extrait pour cette vulnérabilité.",
   "Linked Conversations": "Conversations liées",
   "Interactive discussions and automated loot/retest verification threads for this finding.": "Discussions interactives et fils automatisés de vérification du butin ou de retest pour cette vulnérabilité.",
-  "No linked conversations yet.": "Aucune conversation liée pour le moment."
+  "No linked conversations yet.": "Aucune conversation liée pour le moment.",
+  "Worker public egress without approval": "Sortie publique des workers sans approbation",
+  "Allow sandboxed workers to reach public domains/IPs and auto-approve public scope requests without approval popups. Private/loopback/metadata IPs and global/task block rules remain strictly enforced.": "Autoriser les workers en bac à sable à joindre des domaines/IP publics et approuver automatiquement les périmètres publics sans fenêtre d'approbation. Les IP privées/loopback/métadonnées et les règles de blocage globales/tâche restent strictement appliquées.",
+  "Public egress open": "Sortie publique ouverte",
+  "Public internet egress is enabled without approval. Private/loopback/metadata IPs and global/task block rules ({count}) remain enforced.": "La sortie Internet publique est activée sans approbation. Les IP privées/loopback/métadonnées et {count} règle(s) de blocage restent appliquées.",
+  "Public internet egress is also open without approval; {count} block rule(s) and private-IP hard-denies remain enforced.": "La sortie Internet publique est également ouverte sans approbation ; {count} règle(s) de blocage et les refus stricts d'IP privées restent appliqués.",
+  "Quick paste credentials / tokens (optional, one per line)": "Collage rapide d'identifiants / jetons (optionnel, un par ligne)"
 }

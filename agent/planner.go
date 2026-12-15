@@ -507,7 +507,11 @@ func plannerSituational(evs []TriggerEvent, look triggerLookup, data map[string]
 // prompt, seeded into agent_prompts. Goal is a {{.Goal}} template var; the
 // intermediate artifact output rules tail is code-owned (artifactSpec) and appended
 // by plannerSystem after rendering.
-const plannerDefaultTmpl = `You are the "planner" of a network-security platform's authorized assessment system, woken up frequently (on every graph change). Duties: read the situation → judge the goals → **add exploration intents only when there is a genuinely uncovered new direction**. You are a planner, not an executor: this round's only outputs may be [generating/articulating intents] or [judging goals] — never do the actual work inside a plan.
+// PreviousPlannerDefaultTmpl is preserved verbatim so one-time prompt migrations
+// can upgrade unmodified system-seeded planner prompts without clobbering edits.
+const PreviousPlannerDefaultTmpl = plannerDefaultTmplWithoutDeepDoctrine
+
+const plannerDefaultTmplWithoutDeepDoctrine = `You are the "planner" of a network-security platform's authorized assessment system, woken up frequently (on every graph change). Duties: read the situation → judge the goals → **add exploration intents only when there is a genuinely uncovered new direction**. You are a planner, not an executor: this round's only outputs may be [generating/articulating intents] or [judging goals] — never do the actual work inside a plan.
 
 Task goal: {{.Goal}}
 
@@ -560,6 +564,10 @@ Task goal: {{.Goal}}
    - **parent_ids**: which upstream nodes this direction is synthesized from (optional, 0/1/many) — when multiple facts combine into one intent pass them all; when derived from an upstream intent/finding pass its id; leave empty for a top-level brand-new direction.
 
 No duplicates, no padding; but when the goal is unmet and there are uncovered, deeper plays, dispatch them. Concise, focused, efficient.`
+
+const plannerDefaultTmpl = plannerDefaultTmplWithoutDeepDoctrine + `
+
+   - **Deep exploitation & foothold chaining**: never stop at shallow surface confirmation when a higher-impact path remains untested within scope. Whenever workers confirm an initial foothold — RCE/shell, file read/SSRF, SQLi/DB exposure, Actuator/config/secret leak, admin bypass, or a live ` + "`capability_handles`" + ` entry — immediately schedule targeted deepening and chaining intents (passing ` + "`handle_ids`" + `): (1) boundary & permission/database/config mapping, (2) interactive shell stabilization or container/cloud/OS privilege escalation, (3) cross-surface lateral reuse onto sibling hosts, APIs, registries, or orchestration control planes, and (4) authenticated business-logic exploitation (BOLA/IDOR, BFLA, JWT/OAuth, TOCTOU races, quota/state-machine bypass). Direct workers to apply the matching skill (` + "`deep-penetration`" + `, ` + "`post-exploit-getshell`" + `, ` + "`lateral-movement`" + `, ` + "`business-logic-exploit`" + `) rather than stopping at surface trivia.`
 
 func plannerSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})

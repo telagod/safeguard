@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/netip"
@@ -42,6 +43,19 @@ func main() {
 	if err != nil {
 		log.Fatalf("[egress-proxy] invalid scope policy: %v", err)
 	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("SAFEGUARD_ALLOW_PUBLIC_EGRESS"))) {
+	case "1", "true", "yes":
+		policy.AllowPublicEgress = true
+	}
+	if rawDeny := strings.TrimSpace(os.Getenv("SAFEGUARD_DENY_RULES")); rawDeny != "" {
+		var denyRules []sandbox.EgressDenyRule
+		if err := json.Unmarshal([]byte(rawDeny), &denyRules); err != nil {
+			log.Fatalf("[egress-proxy] invalid SAFEGUARD_DENY_RULES: %v", err)
+		}
+		if err := policy.SetDenyRules(denyRules); err != nil {
+			log.Fatalf("[egress-proxy] invalid SAFEGUARD_DENY_RULES entry: %v", err)
+		}
+	}
 	// Ranges no scope may open, set by both backends (loopback, link-local,
 	// metadata; cluster ranges, or the Docker networks and bridge gateways).
 	for _, c := range sandbox.ParseCSV(os.Getenv("SAFEGUARD_NEVER_CIDRS")) {
@@ -65,7 +79,7 @@ func main() {
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
-	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never))
+	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d allow_public=%v deny_rules=%d", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), policy.AllowPublicEgress, len(policy.DenyRules))
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)
 	}

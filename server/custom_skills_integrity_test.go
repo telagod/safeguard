@@ -21,9 +21,13 @@ func TestCustomSkillsIntegrity(t *testing.T) {
 		"ai-key-valuation",
 		"api-recon",
 		"artex-auth-rce",
+		"business-logic-exploit",
+		"deep-penetration",
 		"iot-protocols",
+		"lateral-movement",
 		"mqtt-iov",
 		"playwright-cli",
+		"post-exploit-getshell",
 		"satcom-recon",
 		"scopesentry",
 	}

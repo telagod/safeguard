@@ -191,3 +191,31 @@ test("auto coverage-only rows are ignored and unapproved cross-kind duplicates c
     [{ kind: "subdomain", value: "dup.test" }],
   );
 });
+
+test("approved /32 or /128 host entry suppresses cross-kind ip and cidr pending rows", () => {
+  assert.deepEqual(
+    pendingScopeApprovals(
+      [
+        row({ id: 1, kind: "cidr", net: "82.70.72.49/32", source: "manual", approved_by_operator: true }),
+        row({ id: 2, kind: "ip", net: "82.70.72.49/32", source: "agent", approved_by_operator: false }),
+        row({ id: 3, kind: "ip", net: "2001:db8::9/128", source: "manual", approved_by_operator: true }),
+        row({ id: 4, kind: "cidr", net: "2001:db8::9/128", source: "agent", approved_by_operator: false }),
+      ],
+      "7",
+    ),
+    [],
+  );
+
+  // Genuine CIDR subnet (/24) is NOT confused with single host /32
+  const pendingSubnet = pendingScopeApprovals(
+    [
+      row({ id: 5, kind: "ip", net: "82.70.72.49/32", source: "manual", approved_by_operator: true }),
+      row({ id: 6, kind: "cidr", net: "82.70.72.0/24", source: "agent", approved_by_operator: false }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pendingSubnet.map((p) => p.key),
+    ["cidr:82.70.72.0/24"],
+  );
+});

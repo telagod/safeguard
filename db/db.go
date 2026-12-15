@@ -400,6 +400,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV6(); err != nil {
 		return fmt.Errorf("seed intercept rules v6: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV7(); err != nil {
+		return fmt.Errorf("seed intercept rules v7: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -447,11 +450,15 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":      {"pentest", "worker"},
-	"artex-auth-rce": {"pentest", "worker"},
-	"iot-protocols":  {"pentest", "worker"},
-	"mqtt-iov":       {"pentest", "worker"},
-	"satcom-recon":   {"pentest", "worker"},
+	"api-recon":              {"pentest", "worker"},
+	"artex-auth-rce":         {"pentest", "worker"},
+	"business-logic-exploit": {"pentest", "worker"},
+	"deep-penetration":       {"pentest", "worker"},
+	"iot-protocols":          {"pentest", "worker"},
+	"lateral-movement":       {"pentest", "worker"},
+	"mqtt-iov":               {"pentest", "worker"},
+	"post-exploit-getshell":  {"pentest", "worker"},
+	"satcom-recon":           {"pentest", "worker"},
 }
 
 // syncArtexGodSkillVisibility removes legacy skill visibility bindings once on
@@ -462,7 +469,11 @@ func (d *DB) syncArtexGodSkillVisibility() error {
 	}
 	if _, err := d.Exec(`
 DELETE FROM agent_skill_visibility
-WHERE skill_name NOT IN ('api-recon', 'artex-auth-rce', 'iot-protocols', 'mqtt-iov', 'playwright-cli', 'satcom-recon', 'scopesentry')`); err != nil {
+WHERE skill_name NOT IN (
+	'ai-key-valuation', 'api-recon', 'artex-auth-rce', 'business-logic-exploit',
+	'deep-penetration', 'iot-protocols', 'lateral-movement', 'mqtt-iov',
+	'playwright-cli', 'post-exploit-getshell', 'satcom-recon', 'scopesentry'
+)`); err != nil {
 		return fmt.Errorf("prune legacy skill visibility: %w", err)
 	}
 	return d.SetSetting("artex_god_skills_sync_v1", "done")
@@ -1049,4 +1060,77 @@ func (d *DB) seedDefaultInterceptRulesV6() error {
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v6", "done")
+}
+
+// Exported constants for unit testing the v7 destructive-command patterns without PG.
+const (
+	cloudStorageMassDeletePattern         = `(?i)\baws\s+s3\s+(?:rm\b[^\n]*--recursive|rb\b)`
+	terraformDestroyPattern               = `(?i)\b(?:terraform|tofu)\s+destroy\b`
+	crontabRemovePattern                  = `(?i)\bcrontab\b[^;&|\n]*\s-[a-zA-Z]*r\b`
+	rawBlockDeviceWritePattern            = `(?i)>\s*/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|mapper/|disk\d)`
+	windowsDiskMassDeletePattern          = `(?i)(?:\b(?:diskpart|format-volume|clear-disk)\b|\bformat\s+[a-z]:|\b(?:del|erase|rd|rmdir)\s+[^\n]*\/[sqf]\b)`
+	powershellRecursiveForceDeletePattern = `(?i)\b(?:remove-item|ri)\b[^\n]*-(?:recurse|r)\b[^\n]*-(?:force|fo)\b|\b(?:remove-item|ri)\b[^\n]*-(?:force|fo)\b[^\n]*-(?:recurse|r)\b`
+)
+
+// seedDefaultInterceptRulesV7 adds six additional destructive-command deny rules
+// covering cloud bucket recursive deletion, IaC destroy, crontab wipe, direct
+// raw block-device writes, and Windows/PowerShell mass deletion, once per DB.
+func (d *DB) seedDefaultInterceptRulesV7() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v7"); v == "done" {
+		return nil
+	}
+	rules := []struct {
+		name     string
+		pattern  string
+		message  string
+		priority int
+	}{
+		{
+			name:     "[built-in] Cloud storage mass delete (AWS S3)",
+			pattern:  cloudStorageMassDeletePattern,
+			message:  "Destructive cloud storage deletion rejected (aws s3 rm --recursive / rb)",
+			priority: 90,
+		},
+		{
+			name:     "[built-in] Infrastructure destroy (Terraform / OpenTofu)",
+			pattern:  terraformDestroyPattern,
+			message:  "Infrastructure destruction command rejected (terraform/tofu destroy)",
+			priority: 90,
+		},
+		{
+			name:     "[built-in] Remove all cron jobs",
+			pattern:  crontabRemovePattern,
+			message:  "Removing scheduled cron table rejected (crontab -r)",
+			priority: 90,
+		},
+		{
+			name:     "[built-in] Direct overwrite of raw block device",
+			pattern:  rawBlockDeviceWritePattern,
+			message:  "Direct write to raw block device node rejected",
+			priority: 95,
+		},
+		{
+			name:     "[built-in] Windows disk format or mass delete",
+			pattern:  windowsDiskMassDeletePattern,
+			message:  "Destructive Windows disk or recursive delete command rejected",
+			priority: 90,
+		},
+		{
+			name:     "[built-in] PowerShell recursive force delete",
+			pattern:  powershellRecursiveForceDeletePattern,
+			message:  "Destructive PowerShell Remove-Item -Recurse -Force rejected",
+			priority: 90,
+		},
+	}
+	for _, r := range rules {
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, $2, 'tool_input', 'regex', $3, 'deny', $4, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+			r.name, r.priority, r.pattern, r.message,
+		); err != nil {
+			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v7", "done")
 }

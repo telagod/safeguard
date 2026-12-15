@@ -383,3 +383,61 @@ func TestNetworkAccessReviewerDecisions(t *testing.T) {
 		t.Fatalf("missing operator store should record unapproved agent row: %+v", basicStore.rows)
 	}
 }
+
+func TestNetworkAccessPublicEgressNoApproval(t *testing.T) {
+	previous := CurrentSandboxExecutor()
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+
+	rules := []db.AssetInterceptRule{{Enabled: true, Kind: "fuzzy_domain", Pattern: ".gov.cn"}}
+	reviewerCalls := 0
+	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{
+		TaskID:            "7",
+		AllowPublicEgress: true,
+		DenyRules:         []sandbox.EgressDenyRule{{Kind: "fuzzy_domain", Pattern: ".gov.cn"}},
+		NetworkAccessRules: func(context.Context) ([]db.AssetInterceptRule, error) {
+			return rules, nil
+		},
+		NetworkAccessReviewer: func(_ context.Context, _ int64, _, _, _ string, _, _ []string) NetworkAccessDecision {
+			reviewerCalls++
+			return NetworkAccessDecision{Action: "ask", Reason: "should not be called for public targets"}
+		},
+	})
+	store := &networkOperatorScopeRecorder{}
+
+	// Public domain and public IP pass immediately without invoking reviewer or queueing approval.
+	for _, host := range []string{"api.github.com", "8.8.8.8"} {
+		in, _ := json.Marshal(map[string]string{"host": host, "reason": "public probe"})
+		res, err := declareNetworkAccess(ctx, 7, store, in)
+		if err != nil || res.IsError || !strings.Contains(resultString(res), `"status":"in_scope"`) {
+			t.Fatalf("public host %s: err=%v out=%s", host, err, res.Flatten())
+		}
+	}
+	if reviewerCalls != 0 || len(store.rows) != 0 {
+		t.Fatalf("public egress should pass without reviewer or scope rows: calls=%d rows=%+v", reviewerCalls, store.rows)
+	}
+
+	// Blocked domain still returns denied.
+	res, err := declareNetworkAccess(ctx, 7, store, []byte(`{"host":"www.gov.cn","reason":"check"}`))
+	if err != nil || res.IsError || !strings.Contains(resultString(res), `"status":"denied"`) {
+		t.Fatalf("blocked .gov.cn: err=%v out=%s", err, res.Flatten())
+	}
+
+	// Private / metadata IP still denied/gated, never auto-allowed by AllowPublicEgress.
+	res, err = declareNetworkAccess(ctx, 7, store, []byte(`{"host":"10.0.0.5","reason":"internal"}`))
+	if err != nil || res.IsError || !strings.Contains(resultString(res), `"status":"approval_pending"`) {
+		t.Fatalf("private IP should remain gated: err=%v out=%s", err, res.Flatten())
+	}
+	if reviewerCalls != 1 {
+		t.Fatalf("private IP should have hit reviewer once, got %d", reviewerCalls)
+	}
+
+	// Env kill-switch disables public egress bypass immediately.
+	t.Setenv("SAFEGUARD_WORKER_PUBLIC_EGRESS_NO_APPROVAL", "0")
+	infoCur, err := CurrentSandboxRunInfo(ctx)
+	if err != nil || infoCur.AllowPublicEgress {
+		t.Fatalf("CurrentSandboxRunInfo kill-switch failed: info=%+v err=%v", infoCur, err)
+	}
+}
+
+func resultString(r interface{ Flatten() string }) string { return r.Flatten() }

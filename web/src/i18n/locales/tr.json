@@ -3513,5 +3513,11 @@
   "No loot items extracted for this finding.": "Bu bulgu için çıkarılan ganimet öğesi yok.",
   "Linked Conversations": "Bağlı Konuşmalar",
   "Interactive discussions and automated loot/retest verification threads for this finding.": "Bu bulgu için etkileşimli tartışmalar ve otomatik ganimet/yeniden test doğrulama oturumları.",
-  "No linked conversations yet.": "Henüz bağlı konuşma yok."
+  "No linked conversations yet.": "Henüz bağlı konuşma yok.",
+  "Worker public egress without approval": "Onaysız worker genel ağ çıkışı",
+  "Allow sandboxed workers to reach public domains/IPs and auto-approve public scope requests without approval popups. Private/loopback/metadata IPs and global/task block rules remain strictly enforced.": "Korumalı alandaki worker'ların genel alan adlarına/IP'lere ulaşmasına ve genel kapsam isteklerini onay penceresi olmadan otomatik onaylamasına izin ver. Özel/loopback/meta veri IP'leri ile genel/görev engelleme kuralları sıkı şekilde uygulanmaya devam eder.",
+  "Public egress open": "Genel çıkış açık",
+  "Public internet egress is enabled without approval. Private/loopback/metadata IPs and global/task block rules ({count}) remain enforced.": "Onaysız genel internet çıkışı etkinleştirildi. Özel/loopback/meta veri IP'leri ve {count} engelleme kuralı uygulanmaya devam eder.",
+  "Public internet egress is also open without approval; {count} block rule(s) and private-IP hard-denies remain enforced.": "Onaysız genel internet çıkışı da açık; {count} engelleme kuralı ve özel IP kesin engellemeleri uygulanmaya devam eder.",
+  "Quick paste credentials / tokens (optional, one per line)": "Hızlı kimlik bilgisi / belirteç yapıştırma (isteğe bağlı, satır başına bir tane)"
 }

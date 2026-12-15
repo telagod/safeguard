@@ -71,13 +71,15 @@ func LoadMCPProfiles(path string) (map[string]MCPProfile, error) {
 }
 
 type MCPRequest struct {
-	Server       string          `json:"server"`
-	Method       string          `json:"method"`
-	Name         string          `json:"name,omitempty"`
-	Input        json.RawMessage `json:"input,omitempty"`
-	TimeoutMS    int             `json:"timeout_ms"`
-	ScopeDomains []string        `json:"scope_domains,omitempty"`
-	ScopeCIDRs   []string        `json:"scope_cidrs,omitempty"`
+	Server            string           `json:"server"`
+	Method            string           `json:"method"`
+	Name              string           `json:"name,omitempty"`
+	Input             json.RawMessage  `json:"input,omitempty"`
+	TimeoutMS         int              `json:"timeout_ms"`
+	ScopeDomains      []string         `json:"scope_domains,omitempty"`
+	ScopeCIDRs        []string         `json:"scope_cidrs,omitempty"`
+	AllowPublicEgress bool             `json:"allow_public_egress,omitempty"`
+	DenyRules         []EgressDenyRule `json:"deny_rules,omitempty"`
 }
 
 type MCPTool struct {
@@ -116,12 +118,19 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
-	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs}
+	scope := ExecRequest{
+		Argv:              []string{"true"},
+		ScopeDomains:      req.ScopeDomains,
+		ScopeCIDRs:        req.ScopeCIDRs,
+		AllowPublicEgress: req.AllowPublicEgress,
+		DenyRules:         req.DenyRules,
+	}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return
 	}
 	req.ScopeDomains, req.ScopeCIDRs = scope.ScopeDomains, scope.ScopeCIDRs
+	req.DenyRules = scope.DenyRules
 	b, ok := rs.backend.(MCPRunner)
 	if !ok {
 		writeRunnerErr(w, 400, "task-scoped stdio MCP requires the Docker backend")

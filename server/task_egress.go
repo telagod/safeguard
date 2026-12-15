@@ -28,16 +28,18 @@ const (
 const taskEgressScopeErrorLabel = "The task scope could not be read; see the server log."
 
 type taskEgressResponse struct {
-	SandboxMode      string                   `json:"sandbox_mode"`
-	Domains          []string                 `json:"domains"`
-	CIDRs            []string                 `json:"cidrs"`
-	AllowRuleCount   int                      `json:"allow_rule_count"`
-	ScopeError       string                   `json:"scope_error"`
-	AuditWritten     bool                     `json:"audit_written"`
-	AuditSize        int64                    `json:"audit_size"`
-	AuditMTime       string                   `json:"audit_mtime"`
-	Entries          []sandbox.EgressLogEntry `json:"entries"`
-	EntriesTruncated bool                     `json:"entries_truncated"`
+	SandboxMode       string                   `json:"sandbox_mode"`
+	AllowPublicEgress bool                     `json:"allow_public_egress"`
+	DenyRuleCount     int                      `json:"deny_rule_count"`
+	Domains           []string                 `json:"domains"`
+	CIDRs             []string                 `json:"cidrs"`
+	AllowRuleCount    int                      `json:"allow_rule_count"`
+	ScopeError        string                   `json:"scope_error"`
+	AuditWritten      bool                     `json:"audit_written"`
+	AuditSize         int64                    `json:"audit_size"`
+	AuditMTime        string                   `json:"audit_mtime"`
+	Entries           []sandbox.EgressLogEntry `json:"entries"`
+	EntriesTruncated  bool                     `json:"entries_truncated"`
 }
 
 // GET /api/tasks/{id}/egress exposes why a task's sandbox traffic was blocked:
@@ -68,6 +70,8 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[task %s] egress scope read failed: %v", id, scopeErr)
 		resp.ScopeError = taskEgressScopeErrorLabel
 	}
+	resp.AllowPublicEgress = info.AllowPublicEgress
+	resp.DenyRuleCount = len(info.DenyRules)
 	if len(info.ScopeDomains) > 0 {
 		resp.Domains = info.ScopeDomains
 	}

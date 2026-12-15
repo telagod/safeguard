@@ -176,20 +176,214 @@ func (l *EgressLogger) Log(e EgressLogEntry) {
 const egressScopeHint = " (approve destination in Task Scope; target-gate approval only clears the tool gate and does not widen worker egress)"
 
 type EgressPolicy struct {
-	TaskID   string
-	Domains  []string
-	CIDRs    []netip.Prefix
-	Resolver func(ctx context.Context, host string) ([]netip.Addr, error)
-	Dialer   func(ctx context.Context, network, addr string) (net.Conn, error)
-	Logger   *EgressLogger
+	TaskID            string
+	Domains           []string
+	CIDRs             []netip.Prefix
+	AllowPublicEgress bool
+	DenyRules         []EgressDenyRule
+	Resolver          func(ctx context.Context, host string) ([]netip.Addr, error)
+	Dialer            func(ctx context.Context, network, addr string) (net.Conn, error)
+	Logger            *EgressLogger
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
 
-	domainSet    map[string]struct{}
-	domainSetLen int
+	domainSet        map[string]struct{}
+	domainSetLen     int
+	denyCompiledLen  int
+	denyExactDomains map[string]struct{}
+	denySuffixes     []string
+	denyFuzzyDomains []string
+	denyExactIPs     map[netip.Addr]struct{}
+	denyCIDRs        []netip.Prefix
+	denyFuzzyIPs     []string
 	// Reload is panel-owned. The container proxy receives an immutable policy.
 	Reload func(context.Context) (*EgressPolicy, error)
+}
+
+// SetDenyRules validates and compiles operator block rules onto p.
+func (p *EgressPolicy) SetDenyRules(rules []EgressDenyRule) error {
+	canon, err := ValidateDenyRules(rules)
+	if err != nil {
+		return err
+	}
+	p.DenyRules = canon
+	p.compileDenyRules(canon)
+	return nil
+}
+
+func (p *EgressPolicy) compileDenyRules(rules []EgressDenyRule) {
+	p.denyCompiledLen = len(rules)
+	p.denyExactDomains = nil
+	p.denySuffixes = nil
+	p.denyFuzzyDomains = nil
+	p.denyExactIPs = nil
+	p.denyCIDRs = nil
+	p.denyFuzzyIPs = nil
+	for _, r := range rules {
+		switch r.Kind {
+		case "exact_domain":
+			if p.denyExactDomains == nil {
+				p.denyExactDomains = make(map[string]struct{})
+			}
+			p.denyExactDomains[r.Pattern] = struct{}{}
+		case "domain_suffix":
+			p.denySuffixes = append(p.denySuffixes, r.Pattern)
+		case "fuzzy_domain":
+			p.denyFuzzyDomains = append(p.denyFuzzyDomains, r.Pattern)
+		case "exact_ip":
+			if addr, err := netip.ParseAddr(r.Pattern); err == nil {
+				if p.denyExactIPs == nil {
+					p.denyExactIPs = make(map[netip.Addr]struct{})
+				}
+				p.denyExactIPs[addr.Unmap()] = struct{}{}
+			}
+		case "cidr":
+			if pfx, err := netip.ParsePrefix(r.Pattern); err == nil {
+				p.denyCIDRs = append(p.denyCIDRs, pfx.Masked())
+			}
+		case "fuzzy_ip":
+			p.denyFuzzyIPs = append(p.denyFuzzyIPs, r.Pattern)
+		}
+	}
+}
+
+func (p *EgressPolicy) isBlockedHost(host string) bool {
+	if len(p.DenyRules) == 0 {
+		return false
+	}
+	cd := canonicalDenyDomain(host)
+	if cd == "" {
+		return false
+	}
+	if p.denyCompiledLen == len(p.DenyRules) {
+		if _, ok := p.denyExactDomains[cd]; ok {
+			return true
+		}
+		for _, suffix := range p.denySuffixes {
+			if cd == suffix || (len(cd) > len(suffix) && cd[len(cd)-len(suffix)-1] == '.' && strings.HasSuffix(cd, suffix)) {
+				return true
+			}
+		}
+		for _, sub := range p.denyFuzzyDomains {
+			if sub != "" && strings.Contains(cd, sub) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, r := range p.DenyRules {
+		switch strings.ToLower(strings.TrimSpace(r.Kind)) {
+		case "exact_domain":
+			if cd == canonicalDenyDomain(r.Pattern) {
+				return true
+			}
+		case "domain_suffix":
+			trimmed := strings.TrimSpace(r.Pattern)
+			if rest, ok := strings.CutPrefix(trimmed, "*."); ok {
+				trimmed = rest
+			} else {
+				trimmed = strings.TrimPrefix(trimmed, ".")
+			}
+			want := canonicalDenyDomain(trimmed)
+			if want != "" && (cd == want || strings.HasSuffix(cd, "."+want)) {
+				return true
+			}
+		case "fuzzy_domain":
+			sub := canonicalDenyDomain(r.Pattern)
+			if sub != "" && strings.Contains(cd, sub) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (p *EgressPolicy) isBlockedAddr(addr netip.Addr) bool {
+	if len(p.DenyRules) == 0 || !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap().WithZone("")
+	ipStr := addr.String()
+	if p.denyCompiledLen == len(p.DenyRules) {
+		if _, ok := p.denyExactIPs[addr]; ok {
+			return true
+		}
+		for _, pfx := range p.denyCIDRs {
+			if pfx.Contains(addr) {
+				return true
+			}
+		}
+		for _, sub := range p.denyFuzzyIPs {
+			if sub != "" && strings.Contains(ipStr, sub) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, r := range p.DenyRules {
+		switch strings.ToLower(strings.TrimSpace(r.Kind)) {
+		case "exact_ip":
+			if want, err := netip.ParseAddr(strings.TrimSpace(r.Pattern)); err == nil && want.Unmap().WithZone("") == addr {
+				return true
+			}
+		case "cidr":
+			if pfx, err := netip.ParsePrefix(strings.TrimSpace(r.Pattern)); err == nil {
+				if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+					pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+				}
+				if pfx.Masked().Contains(addr) {
+					return true
+				}
+			}
+		case "fuzzy_ip":
+			pat := strings.ToLower(strings.TrimSpace(r.Pattern))
+			if wa, err := netip.ParseAddr(pat); err == nil {
+				pat = wa.Unmap().WithZone("").String()
+			}
+			if pat != "" && strings.Contains(ipStr, pat) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IsDefaultDeniedAddr reports whether addr falls in any reserved, loopback,
+// private, CGNAT, link-local, cloud-metadata, multicast, or non-global range.
+func IsDefaultDeniedAddr(addr netip.Addr) bool {
+	return isDefaultDeniedAddr(addr) || IsNeverAllowedIP(addr)
+}
+
+// PrefixOverlapsDefaultDenied reports whether pfx covers any reserved, private,
+// loopback, link-local, metadata, multicast, or non-global IPv6 address.
+func PrefixOverlapsDefaultDenied(pfx netip.Prefix) bool {
+	if !pfx.IsValid() || pfx.Bits() == 0 {
+		return true
+	}
+	if pfx.Addr().Is4In6() {
+		if pfx.Bits() < 96 {
+			return true
+		}
+		pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+	}
+	pfx = pfx.Masked()
+	if pfx.Addr().Is6() {
+		if pfx.Bits() < ipv6GlobalUnicast.Bits() || !ipv6GlobalUnicast.Contains(pfx.Addr()) {
+			return true
+		}
+	}
+	for _, d := range defaultDeniedPrefixes {
+		if pfx.Overlaps(d) {
+			return true
+		}
+	}
+	for _, raw := range neverCIDRs {
+		if n := netip.MustParsePrefix(raw); pfx.Overlaps(n) {
+			return true
+		}
+	}
+	return pfx.Overlaps(nat64WKP)
 }
 
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
@@ -211,9 +405,18 @@ func IsNeverAllowedIP(addr netip.Addr) bool {
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
-		return p.ipInScopeCIDR(addr)
+		if p.isBlockedAddr(addr) || p.inNever(addr) {
+			return false
+		}
+		if p.ipInScopeCIDR(addr) {
+			return true
+		}
+		return p.AllowPublicEgress && !IsDefaultDeniedAddr(addr)
 	}
-	return p.domainAllowed(host)
+	if p.isBlockedHost(host) {
+		return false
+	}
+	return p.domainAllowed(host) || p.AllowPublicEgress
 }
 
 // NewEgressPolicy parses comma-separated domain suffixes and IP/CIDR entries.
@@ -314,7 +517,10 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 // ResolveAndCheck makes on a name before it resolves it. It resolves nothing.
 func (p *EgressPolicy) AllowsDomain(host string) bool {
 	current, err := p.current(context.Background())
-	return err == nil && current.domainAllowed(host)
+	if err != nil || current.isBlockedHost(host) {
+		return false
+	}
+	return current.domainAllowed(host) || current.AllowPublicEgress
 }
 
 // Refresh only scope; preserve caller-owned transport and hard-deny constraints.
@@ -332,6 +538,14 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	current := *fresh
 	current.Reload = nil
 	current.Never = append(append([]netip.Prefix{}, fresh.Never...), p.Never...)
+	if len(p.DenyRules) > 0 {
+		merged := append(append([]EgressDenyRule{}, fresh.DenyRules...), p.DenyRules...)
+		if err := current.SetDenyRules(merged); err != nil {
+			return nil, err
+		}
+	} else if len(fresh.DenyRules) > 0 && fresh.denyCompiledLen != len(fresh.DenyRules) {
+		current.compileDenyRules(fresh.DenyRules)
+	}
 	if p.Resolver != nil {
 		current.Resolver = p.Resolver
 	}
@@ -472,17 +686,30 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		return netip.Addr{}, errors.New("egress denied: empty host")
 	}
 
-	// Literal IP target: allowed ONLY if explicitly in SAFEGUARD_SCOPE_CIDRS.
+	// Literal IP target: check operator block & hard-deny rules first, then allow
+	// if explicitly scoped or public when AllowPublicEgress is active.
 	if addr, err := netip.ParseAddr(h); err == nil {
 		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) {
-			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+		if p.isBlockedAddr(addr) {
+			return addr, fmt.Errorf("egress denied: IP %s matched operator block rule", addr)
 		}
-		return addr, nil
+		if p.inNever(addr) {
+			return addr, fmt.Errorf("egress denied: IP %s is in hard-denied range", addr)
+		}
+		if p.ipInScopeCIDR(addr) {
+			return addr, nil
+		}
+		if p.AllowPublicEgress && !IsDefaultDeniedAddr(addr) {
+			return addr, nil
+		}
+		return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 	}
 
-	// Domain target: must match SAFEGUARD_SCOPE_DOMAINS.
-	if !p.domainAllowed(h) {
+	// Domain target: operator block rules precede scope/public checks before DNS lookup.
+	if p.isBlockedHost(h) {
+		return netip.Addr{}, fmt.Errorf("egress denied: domain %q matched operator block rule", h)
+	}
+	if !p.domainAllowed(h) && !p.AllowPublicEgress {
 		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
 	}
 
@@ -493,8 +720,15 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	// Prefer an allowed IPv4 address over IPv6 so dual-stack domains work on
 	// IPv4-only Docker/Kubernetes egress networks where DialPinned dials once.
 	var fallbackV6 netip.Addr
+	var blockedAddr netip.Addr
 	for _, rawAddr := range addrs {
 		addr := rawAddr.Unmap()
+		if p.isBlockedAddr(addr) {
+			if !blockedAddr.IsValid() {
+				blockedAddr = addr
+			}
+			continue
+		}
 		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!isDefaultDeniedAddr(rawAddr) && !p.inNever(addr))
 		if !allowed {
 			continue
@@ -508,6 +742,9 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	}
 	if fallbackV6.IsValid() {
 		return fallbackV6, nil
+	}
+	if blockedAddr.IsValid() {
+		return blockedAddr, fmt.Errorf("egress denied: %q resolved to operator-blocked address %s", h, blockedAddr)
 	}
 	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
 }
@@ -589,15 +826,27 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	if host == "" {
 		return fmt.Errorf("egress denied: URL %q has no host", rawURL)
 	}
-	// Literal IP target: allowed ONLY if explicitly in ScopeCIDRs.
+	// Literal IP target: block rules & Never always apply; otherwise ScopeCIDRs or public when AllowPublicEgress is set.
 	if addr, err := netip.ParseAddr(host); err == nil {
 		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) {
-			return fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+		if p.isBlockedAddr(addr) {
+			return fmt.Errorf("egress denied: IP %s matched operator block rule", addr)
 		}
-		return nil
+		if p.inNever(addr) {
+			return fmt.Errorf("egress denied: IP %s is in hard-denied range", addr)
+		}
+		if p.ipInScopeCIDR(addr) {
+			return nil
+		}
+		if p.AllowPublicEgress && !IsDefaultDeniedAddr(addr) {
+			return nil
+		}
+		return fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 	}
-	if !p.domainAllowed(host) {
+	if p.isBlockedHost(host) {
+		return fmt.Errorf("egress denied: domain %q matched operator block rule", host)
+	}
+	if !p.domainAllowed(host) && !p.AllowPublicEgress {
 		return fmt.Errorf("egress denied: domain %q is not in task scope%s", host, egressScopeHint)
 	}
 	addrs, err := p.resolve(ctx, host)
@@ -609,6 +858,9 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	}
 	for _, rawAddr := range addrs {
 		addr := rawAddr.Unmap()
+		if p.isBlockedAddr(addr) {
+			return fmt.Errorf("egress denied: %q resolved to operator-blocked address %s", host, addr)
+		}
 		allowedByScope := rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)
 		if !allowedByScope && (isDefaultDeniedAddr(rawAddr) || p.inNever(addr)) {
 			return fmt.Errorf("egress denied: %q resolved to disallowed/private/non-public address %s", host, addr)

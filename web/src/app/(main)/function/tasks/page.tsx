@@ -151,7 +151,12 @@ import {
   concurrencySettingsDialogReducer,
   initialConcurrencySettingsDialogState,
 } from "./_state/concurrency-settings-dialog.reducer";
-import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
+import {
+  createTaskSheetReducer,
+  inferCredentialDomainHint,
+  initialCreateTaskSheetState,
+  mergeRawCredentials,
+} from "./_state/create-task-sheet.reducer";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
 
@@ -3293,6 +3298,7 @@ function CreateTaskSheet({
     interceptRules,
     targetGateMode,
     credentials,
+    rawCredentials,
   } = form;
   const { profiles, companies, collections } = state.options;
   const { pending: creating } = state.requests.create;
@@ -3376,14 +3382,7 @@ function CreateTaskSheet({
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
-        credentials: credentials
-          .map((c) => ({
-            domain: c.domain.trim(),
-            username: c.username.trim(),
-            password: c.password,
-            note: c.note?.trim() ?? "",
-          }))
-          .filter((c) => c.domain !== "" && c.username !== ""),
+        credentials: mergeRawCredentials(rawCredentials, credentials, inferCredentialDomainHint(goal, description)),
       });
       toast.success(t("Task created"));
       dispatch({ type: "taskCreated" });
@@ -3665,6 +3664,21 @@ function CreateTaskSheet({
                 >
                   <PlusIcon className="size-4" /> {t("Add account")}
                 </Button>
+                <div className="mt-1 grid gap-1.5">
+                  <Label htmlFor="task-raw-credentials" className="text-xs text-muted-foreground">
+                    {t("Quick paste credentials / tokens (optional, one per line)")}
+                  </Label>
+                  <Textarea
+                    id="task-raw-credentials"
+                    rows={3}
+                    className="font-mono text-xs"
+                    placeholder={
+                      "admin:Password123\nhttps://app.example.com bob:Secret!\nAuthorization: Bearer eyJ...\nCookie: session=..."
+                    }
+                    value={rawCredentials}
+                    onChange={(e) => setField({ rawCredentials: e.target.value })}
+                  />
+                </div>
               </div>
               <FieldDescription>
                 {t(

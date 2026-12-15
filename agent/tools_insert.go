@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 // assetInterceptCandidates extracts the domain/IP/URL candidate strings of an
@@ -513,7 +515,7 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			"value":   str("[single] company name or id / domain / IP / CIDR / ICP / keyword"),
 			"reason":  str("basis for adding (for audit); required"),
 		}),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.as == nil {
 				return actool.Errorf("add_task_scope is not enabled: AssetStore is not initialized"), nil
 			}
@@ -534,17 +536,69 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			if len(items) == 0 {
 				items = []scopeEntry{a.scopeEntry}
 			}
+
+			info, infoErr := CurrentSandboxRunInfo(ctx)
+			var rules []db.AssetInterceptRule
+			var rulesErr error
+			if infoErr == nil && info.NetworkAccessRules != nil {
+				rules, rulesErr = info.NetworkAccessRules(ctx)
+			}
+
 			var added []map[string]any
 			errs := map[string]string{}
 			for i, e := range items {
-				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				kind := strings.ToLower(strings.TrimSpace(e.Kind))
+				val := strings.TrimSpace(e.Value)
+				idx := strconv.Itoa(i)
+
+				if infoErr == nil && info.NetworkAccessRules != nil && (kind == "root_domain" || kind == "subdomain" || kind == "ip" || kind == "cidr") {
+					if rulesErr != nil {
+						errs[idx] = "cannot read block policy: " + rulesErr.Error()
+						continue
+					}
+					if hitMsg := scopeEntryBlockReason(rules, kind, val); hitMsg != "" {
+						errs[idx] = hitMsg
+						continue
+					}
+				}
+
+				var (
+					ts  db.TaskScope
+					err error
+				)
+				switch {
+				case infoErr == nil && info.AllowPublicEgress && isPublicScopeAutoApprovable(kind, val):
+					ts, err = t.as.AddOperatorScope(t.taskID, kind, val, "Public egress auto-approved: "+a.Reason)
+				case infoErr == nil && info.NetworkAccessReviewer != nil:
+					verdict := info.NetworkAccessReviewer(ctx, t.taskID, kind, val, a.Reason, info.ScopeDomains, info.ScopeCIDRs)
+					switch strings.ToLower(strings.TrimSpace(verdict.Action)) {
+					case "allow":
+						reason := "Task scope approved by AI judge: " + a.Reason
+						if rr := strings.TrimSpace(verdict.Reason); rr != "" {
+							reason += " [" + rr + "]"
+						}
+						ts, err = t.as.AddOperatorScope(t.taskID, kind, val, truncateUTF8Bytes(reason, 2000))
+					case "deny":
+						msg := "denied by AI scope judge"
+						if rr := strings.TrimSpace(verdict.Reason); rr != "" {
+							msg += ": " + rr
+						}
+						errs[idx] = msg
+						continue
+					default:
+						ts, err = t.as.AddAgentScope(t.taskID, kind, val, a.Reason, "agent")
+					}
+				default:
+					ts, err = t.as.AddAgentScope(t.taskID, kind, val, a.Reason, "agent")
+				}
 				if err != nil {
-					errs[strconv.Itoa(i)] = err.Error()
+					errs[idx] = err.Error()
 					continue
 				}
 				added = append(added, map[string]any{
 					"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value,
 					"company_id": ts.CompanyID, "source": ts.Source, "reason": ts.Reason, "expanded": ts.Expanded,
+					"approved_by_operator": ts.ApprovedByOperator,
 				})
 			}
 			out := map[string]any{"added": added}
@@ -554,6 +608,72 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			return jsonResult(out)
 		},
 	)
+}
+
+func scopeEntryBlockReason(rules []db.AssetInterceptRule, kind, val string) string {
+	var domains, ips []string
+	switch kind {
+	case "root_domain", "subdomain":
+		if d := db.DomainKey(stripHostPortScopeVal(val)); d != "" {
+			domains = []string{d}
+		}
+	case "ip":
+		raw := strings.TrimPrefix(strings.TrimSuffix(stripHostPortScopeVal(val), "]"), "[")
+		if pfx, err := netip.ParsePrefix(raw); err == nil && pfx.Addr().IsValid() {
+			if pfx.Bits() == pfx.Addr().BitLen() {
+				ips = []string{pfx.Addr().Unmap().String()}
+			} else {
+				ips = []string{pfx.Masked().Addr().String()}
+			}
+		} else if addr, err := netip.ParseAddr(raw); err == nil {
+			addr = addr.Unmap()
+			if sandbox.IsNeverAllowedIP(addr) {
+				return fmt.Sprintf("address %s is blocked by runner hard-deny policy", addr)
+			}
+			ips = []string{addr.String()}
+		}
+	case "cidr":
+		if pfx, err := netip.ParsePrefix(val); err == nil {
+			ips = []string{pfx.Masked().Addr().String()}
+		}
+	}
+	if len(domains) == 0 && len(ips) == 0 {
+		return ""
+	}
+	if rule, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, nil); hit {
+		return rule.Reason()
+	}
+	return ""
+}
+
+func stripHostPortScopeVal(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if idx := strings.LastIndexByte(raw, ':'); idx > 0 && !strings.Contains(raw, "/") {
+		if _, err := netip.ParseAddr(raw); err != nil {
+			return strings.TrimPrefix(strings.TrimSuffix(raw[:idx], "]"), "[")
+		}
+	}
+	return raw
+}
+
+func isPublicScopeAutoApprovable(kind, val string) bool {
+	switch kind {
+	case "company", "collection", "root_domain", "subdomain", "icp", "keyword":
+		return true
+	case "ip":
+		raw := strings.TrimPrefix(strings.TrimSuffix(stripHostPortScopeVal(val), "]"), "[")
+		if strings.Contains(raw, "/") {
+			pfx, err := netip.ParsePrefix(raw)
+			return err == nil && !sandbox.PrefixOverlapsDefaultDenied(pfx)
+		}
+		addr, err := netip.ParseAddr(raw)
+		return err == nil && !sandbox.IsDefaultDeniedAddr(addr)
+	case "cidr":
+		pfx, err := netip.ParsePrefix(strings.TrimSpace(val))
+		return err == nil && !sandbox.PrefixOverlapsDefaultDenied(pfx)
+	default:
+		return false
+	}
 }
 
 // listUntestedAssets lets the plan agent pull the current + directly inherited

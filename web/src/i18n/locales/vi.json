@@ -3513,5 +3513,11 @@
   "No loot items extracted for this finding.": "Chưa trích xuất được mục chiến lợi phẩm nào cho phát hiện này.",
   "Linked Conversations": "Cuộc trò chuyện liên kết",
   "Interactive discussions and automated loot/retest verification threads for this finding.": "Các cuộc trao đổi tương tác và luồng xác minh chiến lợi phẩm/kiểm thử lại tự động cho phát hiện này.",
-  "No linked conversations yet.": "Chưa có cuộc trò chuyện liên kết nào."
+  "No linked conversations yet.": "Chưa có cuộc trò chuyện liên kết nào.",
+  "Worker public egress without approval": "Cho phép worker ra mạng công khai không cần phê duyệt",
+  "Allow sandboxed workers to reach public domains/IPs and auto-approve public scope requests without approval popups. Private/loopback/metadata IPs and global/task block rules remain strictly enforced.": "Cho phép worker trong sandbox truy cập tên miền/IP công khai và tự động duyệt phạm vi công khai mà không bật hộp thoại chờ duyệt. IP nội bộ/loopback/metadata và quy tắc chặn toàn cục/tác vụ vẫn được thực thi nghiêm ngặt.",
+  "Public egress open": "Đã mở ra mạng công khai",
+  "Public internet egress is enabled without approval. Private/loopback/metadata IPs and global/task block rules ({count}) remain enforced.": "Đã bật truy cập mạng công khai không cần phê duyệt. IP nội bộ/loopback/metadata và {count} quy tắc chặn vẫn được thực thi.",
+  "Public internet egress is also open without approval; {count} block rule(s) and private-IP hard-denies remain enforced.": "Truy cập mạng công khai cũng đang mở không cần phê duyệt; {count} quy tắc chặn và lệnh cấm cứng IP nội bộ vẫn có hiệu lực.",
+  "Quick paste credentials / tokens (optional, one per line)": "Dán nhanh thông tin đăng nhập / token (tùy chọn, mỗi dòng một mục)"
 }

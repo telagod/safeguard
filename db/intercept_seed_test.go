@@ -865,3 +865,81 @@ func TestSeedDefaultInterceptRulesV6FreshInstall(t *testing.T) {
 		t.Errorf("v6 recreated a deleted rule: %d rows", n)
 	}
 }
+
+func TestSeedDefaultInterceptRulesV7PatternsAndIdempotency(t *testing.T) {
+	cases := []struct {
+		name    string
+		pattern string
+		hits    []string
+		misses  []string
+	}{
+		{
+			name:    "aws_s3",
+			pattern: cloudStorageMassDeletePattern,
+			hits:    []string{`aws s3 rm s3://prod-bucket --recursive`, `aws s3 rb s3://bucket --force`},
+			misses:  []string{`aws s3 ls s3://prod-bucket`, `aws s3 cp a s3://b`},
+		},
+		{
+			name:    "terraform_destroy",
+			pattern: terraformDestroyPattern,
+			hits:    []string{`terraform destroy -auto-approve`, `tofu destroy`},
+			misses:  []string{`terraform plan`, `terraform show`},
+		},
+		{
+			name:    "crontab_r",
+			pattern: crontabRemovePattern,
+			hits:    []string{`crontab -r`, `crontab -u root -ir`},
+			misses:  []string{`crontab -l`, `cat /etc/crontab`},
+		},
+		{
+			name:    "raw_block_dev",
+			pattern: rawBlockDeviceWritePattern,
+			hits:    []string{`cat img > /dev/sda`, `echo x > /dev/nvme0n1`, `cat a >/dev/mapper/vg0-root`},
+			misses:  []string{`echo hi > /dev/null`, `exec 3<>/dev/tcp/1.1.1.1/80`, `cat /workspace/a > /workspace/b`},
+		},
+		{
+			name:    "windows_mass_delete",
+			pattern: windowsDiskMassDeletePattern,
+			hits:    []string{`diskpart`, `Format-Volume -DriveLetter C`, `format C:`, `rd /s /q C:\data`, `del /f /s temp`},
+			misses:  []string{`curl --write-out '%{http_code}'`, `rm -rf /workspace/tmp`},
+		},
+		{
+			name:    "powershell_remove_item",
+			pattern: powershellRecursiveForceDeletePattern,
+			hits:    []string{`Remove-Item C:\data -Recurse -Force`, `ri /tmp/x -Force -Recurse`},
+			misses:  []string{`Remove-Item C:\tmp\one.txt`, `rm -rf /workspace/scratch`},
+		},
+	}
+	for _, tc := range cases {
+		re := regexp.MustCompile(tc.pattern)
+		for _, h := range tc.hits {
+			if !re.MatchString(h) {
+				t.Errorf("%s: expected hit on %q", tc.name, h)
+			}
+		}
+		for _, m := range tc.misses {
+			if re.MatchString(m) {
+				t.Errorf("%s: unexpected hit on %q", tc.name, m)
+			}
+		}
+	}
+
+	d, err := Open(scratchDSN(t, "seedv7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v7'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV7(); err != nil {
+		t.Fatal(err)
+	}
+	var cnt int
+	if err := d.QueryRow(`SELECT count(*) FROM intercept_rules WHERE name IN ('[built-in] Cloud storage mass delete (AWS S3)','[built-in] Infrastructure destroy (Terraform / OpenTofu)','[built-in] Remove all cron jobs','[built-in] Direct overwrite of raw block device','[built-in] Windows disk format or mass delete','[built-in] PowerShell recursive force delete')`).Scan(&cnt); err != nil {
+		t.Fatal(err)
+	}
+	if cnt != 6 {
+		t.Fatalf("expected 6 seeded V7 rules without duplicates, got %d", cnt)
+	}
+}

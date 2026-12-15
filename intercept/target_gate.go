@@ -223,6 +223,9 @@ func (c *targetCheck) nameApproved(ct *checkedTarget, ex exemptions, grants []db
 	if err != nil {
 		return false, err
 	}
+	if c.i.IsWorkerPublicEgressNoApproval() && c.ref.TaskID > 0 && ct.Kind == TargetDomain {
+		return true, nil
+	}
 	return pinned || ex.stored[db.TargetKey(ct.Host, ct.Port)] || scopeGrantCover(grants, ct), nil
 }
 
@@ -240,11 +243,12 @@ func (c *targetCheck) readPins() error {
 
 // What let a destination pass, recorded in checkedTarget.cover.
 const (
-	coverDerived  = "derived"     // an exemption derived from the configuration
-	coverStored   = "stored"      // a stored exemption that holds
-	coverPin      = "pin"         // a pin that holds every resolved address
-	coverNameOnly = "name_only"   // a pin that is name-only for this call
-	coverScope    = "scope_grant" // an operator-approved egress grant that covers the destination
+	coverDerived      = "derived"       // an exemption derived from the configuration
+	coverStored       = "stored"        // a stored exemption that holds
+	coverPin          = "pin"           // a pin that holds every resolved address
+	coverNameOnly     = "name_only"     // a pin that is name-only for this call
+	coverScope        = "scope_grant"   // an operator-approved egress grant that covers the destination
+	coverPublicEgress = "public_egress" // global worker public-egress no-approval mode
 )
 
 // checkedTarget is one destination of the call and what the gate learned about it.
@@ -339,6 +343,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	// target) is not behind the proxies either: the tool dials it itself.
 	nameOnly := !(c.direct || DirectHop(c.ctx)) && ((proxied != nil && proxied()) || (toolProxy != nil && toolProxy(c.tool)))
 
+	allowPublicTask := c.ref.TaskID > 0 && c.i.IsWorkerPublicEgressNoApproval()
 	// The decision on each target, in the order the call declares them. slots
 	// holds the request of a destination that no pin covers.
 	slots := make([]*TargetRequest, len(checked))
@@ -358,6 +363,13 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			}
 			// A void exemption is not a block: the destination goes on like any other.
 			ct.exemptVoid = true
+		}
+		if allowPublicTask && ct.Kind == TargetDomain && IsRuntimeEgress(c.ctx) && c.tool == "Bash" {
+			// Sandboxed worker Bash goes through the task egress proxy, which
+			// performs DNS resolution, private/never denial, and operator deny
+			// enforcement at dial time; no human pin popup is needed here.
+			ct.cover = coverPublicEgress
+			return TargetResult{}
 		}
 		if ct.unresolved {
 			// Requested by name: the addresses are resolved when a human
@@ -386,6 +398,10 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 				ct.cover = coverNameOnly
 			}
 			uses = append(uses, func() { c.scopeGrantUsed(ct, grantsDigest) })
+			return TargetResult{}
+		}
+		if allowPublicTask && targetIsStrictlyPublic(ct) {
+			ct.cover = coverPublicEgress
 			return TargetResult{}
 		}
 		pins, err := c.activePins(ct.Host, ct.Port)
@@ -445,6 +461,14 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	var named []int
 	for n, ct := range checked {
 		if ct.Kind == TargetDomain && !ex.derived[db.TargetKey(ct.Host, ct.Port)] {
+			if allowPublicTask && IsRuntimeEgress(c.ctx) && c.tool == "Bash" {
+				// Skip panel-side DNS resolution for runtime-egress Bash; decide
+				// grants coverPublicEgress after block rules above have checked it.
+				if res := decide(n, ct); res.Code != "" {
+					return nil, res
+				}
+				continue
+			}
 			approved, err := c.nameApproved(ct, ex, grants)
 			if err != nil {
 				return c.block(TargetGateUnavailable, "gate_unavailable", ct, "the pins could not be read: "+err.Error())
@@ -729,4 +753,118 @@ func hasRequest(list []TargetRequest, r TargetRequest) bool {
 		}
 	}
 	return false
+}
+
+var (
+	publicIPv6Global   = netip.MustParsePrefix("2000::/3")
+	publicNAT64WKP     = netip.MustParsePrefix("64:ff9b::/96")
+	nonPublicIPv6Cidrs = []netip.Prefix{
+		netip.MustParsePrefix("::/128"),
+		netip.MustParsePrefix("::1/128"),
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("fe80::/10"),
+		netip.MustParsePrefix("fd00:ec2::254/128"),
+		netip.MustParsePrefix("ff00::/8"),
+		netip.MustParsePrefix("2001::/23"),
+		netip.MustParsePrefix("2001:db8::/32"),
+		netip.MustParsePrefix("3fff::/20"),
+		netip.MustParsePrefix("2002::/16"),
+	}
+	nonPublicIPv4Cidrs = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("100.100.100.200/32"),
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("168.63.129.16/32"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("224.0.0.0/4"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+	}
+)
+
+func isPublicTargetIP(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		if publicNAT64WKP.Contains(addr) || !publicIPv6Global.Contains(addr) {
+			return false
+		}
+		for _, pfx := range nonPublicIPv6Cidrs {
+			if pfx.Contains(addr) {
+				return false
+			}
+		}
+		return true
+	}
+	if !addr.Is4() {
+		return false
+	}
+	for _, pfx := range nonPublicIPv4Cidrs {
+		if pfx.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPublicTargetCIDR(raw string) bool {
+	pfx, err := netip.ParsePrefix(strings.TrimSpace(raw))
+	if err != nil || pfx.Bits() == 0 {
+		return false
+	}
+	if pfx.Addr().Is4In6() {
+		if pfx.Bits() < 96 {
+			return false
+		}
+		pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+	}
+	pfx = pfx.Masked()
+	if pfx.Addr().Is6() {
+		if pfx.Bits() < publicIPv6Global.Bits() || !publicIPv6Global.Contains(pfx.Addr()) || pfx.Overlaps(publicNAT64WKP) {
+			return false
+		}
+		for _, np := range nonPublicIPv6Cidrs {
+			if pfx.Overlaps(np) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, np := range nonPublicIPv4Cidrs {
+		if pfx.Overlaps(np) {
+			return false
+		}
+	}
+	return true
+}
+
+func targetIsStrictlyPublic(ct *checkedTarget) bool {
+	if ct == nil {
+		return false
+	}
+	switch ct.Kind {
+	case TargetIP:
+		a, err := netip.ParseAddr(strings.TrimPrefix(strings.TrimSuffix(ct.Host, "]"), "["))
+		return err == nil && isPublicTargetIP(a)
+	case TargetCIDR:
+		return isPublicTargetCIDR(ct.Host)
+	case TargetDomain:
+		if ct.err != nil || len(ct.ips) == 0 {
+			return false
+		}
+		for _, raw := range ct.ips {
+			a, err := netip.ParseAddr(raw)
+			if err != nil || !isPublicTargetIP(a) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }

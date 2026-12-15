@@ -660,8 +660,8 @@ func plannerModeDirective(mode string, seedFindingIDs []int64) string {
 			ids = append(ids, strconv.FormatInt(id, 10))
 		}
 		return "\n\n[Engagement Mode = DEEPEN (Single-Finding Deep Exploitation)]:\n" +
-			"- Seed finding IDs: [" + strings.Join(ids, ", ") + "]. Spend 100% of intents driving these exact findings through the 4 tactical stages: (1) boundary/quota mapping, (2) privilege escalation/chaining, (3) same-origin/provenance lateral discovery, (4) PoC & traffic crystallization.\n" +
-			"- Always mount available capability_handles via handle_ids on add_intent and require workers to write results back via update_finding_intel + report_finding."
+			"- Seed finding IDs: [" + strings.Join(ids, ", ") + "]. Spend 100% of intents driving these exact findings through the 4 tactical stages: (1) boundary/quota/config mapping, (2) privilege escalation, DB/config read-through, interactive PTY shell (`shell_open`), or business-logic chaining, (3) cross-surface lateral discovery & sibling credential reuse, (4) deterministic PoC & traffic crystallization.\n" +
+			"- Instruct workers to apply the matching skill (`deep-penetration`, `post-exploit-getshell`, `lateral-movement`, `business-logic-exploit`), mount `capability_handles` via `handle_ids` on `add_intent`, persist harvested secrets via `save_task_credential` + `emit_lead`, and write back via `update_finding_intel` + chained `report_finding`."
 	case db.ModeAudit:
 		return "\n\n[Engagement Mode = AUDIT (Attack-Surface Tiered Coverage)]:\n" +
 			"- Drive entry points systematically from P0 -> P1 -> P2 -> P3 using attack_surface_ranked_summary and list_untested_assets (already ranked by triage_score DESC).\n" +

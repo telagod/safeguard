@@ -12,12 +12,21 @@ func WithRuntimeEgress(ctx context.Context) context.Context {
 	return context.WithValue(ctx, runtimeEgressKey{}, true)
 }
 
+// IsRuntimeEgress reports whether ctx carries mandatory sandbox execution set
+// by trusted server runtime wiring.
+func IsRuntimeEgress(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	enabled, _ := ctx.Value(runtimeEgressKey{}).(bool)
+	return enabled
+}
+
 func runtimeEgressOwnsCall(ctx context.Context, tool string, input []byte) bool {
 	if inner, _, ok := UnwrapExtraTool(tool, input); ok {
 		tool = inner
 	}
-	enabled, _ := ctx.Value(runtimeEgressKey{}).(bool)
-	return enabled && tool == "Bash"
+	return IsRuntimeEgress(ctx) && tool == "Bash"
 }
 
 // runtimeEgressMayOwnCall skips only task-scoped calls with no enabled block

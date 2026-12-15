@@ -242,10 +242,7 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 	info.NetworkAccessReviewer = e.networkAccessReviewer
 	e.networkAccessReviewerMu.RUnlock()
 	if pg != nil {
-		info.ResolveScope = func() ([]string, []string) {
-			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
-			return fresh.ScopeDomains, fresh.ScopeCIDRs
-		}
+		attachSourceTaskRefresh(&info, pg, e.sandboxDataDir, taskID)
 	}
 	return agent.WithSandboxRunInfo(ctx, info)
 }

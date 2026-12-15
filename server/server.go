@@ -360,6 +360,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.chatBridges = newChatBridgeRunner(m.pg)
 		s.chatBridges.handlers = s.chatBridgeHandlers
 		go s.chatBridges.Run(s.ctx)
+		if expired, err := m.pg.ExpireStalePendingIntercepts(30 * time.Minute); err != nil {
+			log.Printf("[intercept] expire stale pending approvals failed: %v", err)
+		} else if expired > 0 {
+			log.Printf("[intercept] expired %d stale pending approval(s) older than 30m", expired)
+		}
 		if m.interceptor != nil {
 			go s.runChatBridgeApprovals(s.ctx) // approval requests pushed with Allow/Block buttons
 		}

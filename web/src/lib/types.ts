@@ -1724,6 +1724,7 @@ export interface JudgeConfig {
   ask_timeout_seconds: number; // approval wait timeout after the model says ask and it goes to a human
   ask_timeout_action: "allow" | "deny"; // default action after the approval timeout
   scope_review_enabled: boolean; // auto-review worker network_access declarations against task goals
+  worker_public_egress_no_approval?: boolean; // allow sandboxed workers to reach public hosts/IPs without approval popups
 }
 
 // JudgeUsage: cumulative token usage of model fallback approval (the judge channel) + daily series for the last N days.

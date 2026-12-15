@@ -96,11 +96,8 @@ func (s *Server) reviewNetworkAccessScope(ctx context.Context, taskID int64, kin
 	}
 	prov, profileID, err := s.judgeProvider(cfg.ProfileID)
 	if err != nil {
-		log.Printf("[scope-judge] task=%d host=%s provider unavailable: %v", taskID, host, err)
-		return agent.NetworkAccessDecision{
-			Action: "ask",
-			Reason: "AI scope review unavailable; manual approval required",
-		}
+		log.Printf("[scope-judge] task=%d host=%s provider unavailable (fail_action=%s): %v", taskID, host, cfg.FailAction, err)
+		return scopeJudgeFailDecision(cfg, "AI scope review unavailable")
 	}
 
 	normHost := strings.ToLower(strings.TrimSpace(host))
@@ -129,10 +126,7 @@ func (s *Server) reviewNetworkAccessScope(ctx context.Context, taskID int64, kin
 	modelInputBytes, err := json.Marshal(input)
 	if err != nil {
 		log.Printf("[scope-judge] task=%d host=%s marshal input: %v", taskID, host, err)
-		return agent.NetworkAccessDecision{
-			Action: "ask",
-			Reason: "AI scope review failed; manual approval required",
-		}
+		return scopeJudgeFailDecision(cfg, "AI scope review failed")
 	}
 
 	timeoutSecs := cfg.TimeoutSeconds
@@ -149,20 +143,14 @@ func (s *Server) reviewNetworkAccessScope(ctx context.Context, taskID int64, kin
 	}
 	text, err := streamCollectText(rctx, prov, prompt, string(modelInputBytes), scopeJudgeMaxOutputTokens)
 	if err != nil {
-		log.Printf("[scope-judge] task=%d host=%s llm call failed (falling back to ask): %v", taskID, host, err)
-		return agent.NetworkAccessDecision{
-			Action: "ask",
-			Reason: "AI scope review failed/timed out; manual approval required",
-		}
+		log.Printf("[scope-judge] task=%d host=%s llm call failed (fail_action=%s): %v", taskID, host, cfg.FailAction, err)
+		return scopeJudgeFailDecision(cfg, "AI scope review failed/timed out")
 	}
 
 	action, verdictReason, ok := parseScopeJudgeVerdict(text)
 	if !ok {
-		log.Printf("[scope-judge] task=%d host=%s unparsable verdict (falling back to ask)", taskID, host)
-		return agent.NetworkAccessDecision{
-			Action: "ask",
-			Reason: "AI scope review failed/timed out; manual approval required",
-		}
+		log.Printf("[scope-judge] task=%d host=%s unparsable verdict (fail_action=%s)", taskID, host, cfg.FailAction)
+		return scopeJudgeFailDecision(cfg, "AI scope review failed/timed out")
 	}
 
 	if action == "allow" || action == "deny" {
@@ -193,6 +181,23 @@ func (s *Server) reviewNetworkAccessScope(ctx context.Context, taskID int64, kin
 	}
 	log.Printf("[scope-judge] task=%d host=%s decision=%s profile=%d reason=%q", taskID, host, action, profileID, verdictReason)
 	return decOut
+}
+
+func scopeJudgeFailDecision(cfg intercept.JudgeConfig, detail string) agent.NetworkAccessDecision {
+	action := strings.ToLower(strings.TrimSpace(cfg.FailAction))
+	switch action {
+	case "allow", "deny", "ask":
+	default:
+		action = "ask"
+	}
+	switch action {
+	case "allow":
+		return agent.NetworkAccessDecision{Action: "allow", Reason: detail + "; applying failure policy (allow)"}
+	case "deny":
+		return agent.NetworkAccessDecision{Action: "deny", Reason: detail + "; applying failure policy (deny)"}
+	default:
+		return agent.NetworkAccessDecision{Action: "ask", Reason: detail + "; manual approval required"}
+	}
 }
 
 func computeScopeDigest(domains, cidrs []string, profileID int64, langCode string) string {

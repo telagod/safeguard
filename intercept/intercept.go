@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"os"
 	"regexp"
 	"regexp/syntax"
 	"slices"
@@ -395,10 +396,11 @@ type Interceptor struct {
 	// targets is what the target gate reads and writes; resolve resolves the
 	// names it checks. firstUse holds the exemptions and pin versions whose first
 	// use this process has logged.
-	targets    targetStore
-	resolve    *resolveCache
-	firstUse   sync.Map
-	judgeCache judgeAllowCache
+	targets              targetStore
+	resolve              *resolveCache
+	firstUse             sync.Map
+	judgeCache           judgeAllowCache
+	publicEgressOverride func() bool
 	// dial is the base dialer of PinnedDialer: every connection it lets through
 	// is opened here. See SetBaseDialer.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -787,16 +789,29 @@ type Decision struct {
 
 // Judge settings keys (stored in the settings KV table). See docs §3.
 const (
-	settingJudgeEnabled          = "llm_judge_enabled"
-	settingJudgeProfileID        = "llm_judge_profile_id"
-	settingJudgePrompt           = "llm_judge_prompt"
-	settingJudgeTimeoutSecs      = "llm_judge_timeout_seconds"
-	settingJudgeFailAction       = "llm_judge_fail_action"
-	settingJudgeAskTimeoutSecs   = "llm_judge_ask_timeout_seconds"
-	settingJudgeAskTimeoutAction = "llm_judge_ask_timeout_action"
-	settingJudgeMode             = "llm_judge_mode"
-	settingJudgeScopeReview      = "llm_judge_scope_review"
+	settingJudgeEnabled                 = "llm_judge_enabled"
+	settingJudgeProfileID               = "llm_judge_profile_id"
+	settingJudgePrompt                  = "llm_judge_prompt"
+	settingJudgeTimeoutSecs             = "llm_judge_timeout_seconds"
+	settingJudgeFailAction              = "llm_judge_fail_action"
+	settingJudgeAskTimeoutSecs          = "llm_judge_ask_timeout_seconds"
+	settingJudgeAskTimeoutAction        = "llm_judge_ask_timeout_action"
+	settingJudgeMode                    = "llm_judge_mode"
+	settingJudgeScopeReview             = "llm_judge_scope_review"
+	settingWorkerPublicEgressNoApproval = "worker_public_egress_no_approval"
+	envWorkerPublicEgressNoApproval     = "SAFEGUARD_WORKER_PUBLIC_EGRESS_NO_APPROVAL"
 )
+
+// WorkerPublicEgressEnvDisabled reports whether the process environment explicitly
+// disables worker public egress no-approval mode as an operator/CI kill-switch.
+func WorkerPublicEgressEnvDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(envWorkerPublicEgressNoApproval))) {
+	case "0", "false", "no", "off":
+		return true
+	default:
+		return false
+	}
+}
 
 // Judge modes: closed asks the code-owned questions and decides in code;
 // freeform is the original allow/ask/deny prompt.
@@ -817,15 +832,16 @@ const (
 // JudgeConfig is the resolved LLM-fallback-judge configuration. Prompt is always
 // non-empty (falls back to DefaultJudgePrompt).
 type JudgeConfig struct {
-	Enabled            bool   `json:"enabled"`
-	Mode               string `json:"mode"`       // closed|freeform
-	ProfileID          int64  `json:"profile_id"` // 0 = follow active/default
-	Prompt             string `json:"prompt"`
-	TimeoutSeconds     int    `json:"timeout_seconds"`
-	FailAction         string `json:"fail_action"` // allow|ask|deny
-	AskTimeoutSeconds  int    `json:"ask_timeout_seconds"`
-	AskTimeoutAction   string `json:"ask_timeout_action"` // allow|deny
-	ScopeReviewEnabled bool   `json:"scope_review_enabled"`
+	Enabled                      bool   `json:"enabled"`
+	Mode                         string `json:"mode"`       // closed|freeform
+	ProfileID                    int64  `json:"profile_id"` // 0 = follow active/default
+	Prompt                       string `json:"prompt"`
+	TimeoutSeconds               int    `json:"timeout_seconds"`
+	FailAction                   string `json:"fail_action"` // allow|ask|deny
+	AskTimeoutSeconds            int    `json:"ask_timeout_seconds"`
+	AskTimeoutAction             string `json:"ask_timeout_action"` // allow|deny
+	ScopeReviewEnabled           bool   `json:"scope_review_enabled"`
+	WorkerPublicEgressNoApproval bool   `json:"worker_public_egress_no_approval"`
 }
 
 // judgeConfig reads the judge configuration from settings, applying defaults for
@@ -833,14 +849,15 @@ type JudgeConfig struct {
 // follows dwarfs a few KV reads, and freshness avoids a cache-invalidation path.
 func (i *Interceptor) judgeConfig() JudgeConfig {
 	c := JudgeConfig{
-		Enabled:            i.db.GetBool(settingJudgeEnabled, false),
-		Mode:               i.getSettingChoice(settingJudgeMode, JudgeModeClosed, JudgeModeClosed, JudgeModeFreeform),
-		ProfileID:          int64(i.getSettingInt(settingJudgeProfileID, 0)),
-		TimeoutSeconds:     i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
-		FailAction:         i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
-		AskTimeoutSeconds:  i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
-		AskTimeoutAction:   i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
-		ScopeReviewEnabled: i.db.GetBool(settingJudgeScopeReview, true),
+		Enabled:                      i.db.GetBool(settingJudgeEnabled, false),
+		Mode:                         i.getSettingChoice(settingJudgeMode, JudgeModeClosed, JudgeModeClosed, JudgeModeFreeform),
+		ProfileID:                    int64(i.getSettingInt(settingJudgeProfileID, 0)),
+		TimeoutSeconds:               i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
+		FailAction:                   i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
+		AskTimeoutSeconds:            i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
+		AskTimeoutAction:             i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
+		ScopeReviewEnabled:           i.db.GetBool(settingJudgeScopeReview, true),
+		WorkerPublicEgressNoApproval: !WorkerPublicEgressEnvDisabled() && i.db.GetBool(settingWorkerPublicEgressNoApproval, false),
 	}
 	// Prompt: stored value if non-empty, else the built-in template.
 	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
@@ -922,7 +939,29 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 	if err := i.db.SetBool(settingJudgeScopeReview, c.ScopeReviewEnabled); err != nil {
 		return err
 	}
+	if err := i.db.SetBool(settingWorkerPublicEgressNoApproval, c.WorkerPublicEgressNoApproval); err != nil {
+		return err
+	}
 	return nil
+}
+
+// IsWorkerPublicEgressNoApproval reports whether sandboxed workers are allowed
+// to access public targets and declare public task scopes without operator popups.
+func (i *Interceptor) IsWorkerPublicEgressNoApproval() bool {
+	if WorkerPublicEgressEnvDisabled() || i == nil {
+		return false
+	}
+	if i.publicEgressOverride != nil {
+		return i.publicEgressOverride()
+	}
+	if i.db == nil {
+		return false
+	}
+	v, ok, err := i.db.GetSettingCached(settingWorkerPublicEgressNoApproval, 2*time.Second)
+	if err != nil || !ok {
+		return false
+	}
+	return v == "true" || v == "1"
 }
 
 // Judge runs the LLM fallback judge for a tool call that matched no rule. It
@@ -945,6 +984,19 @@ func judgeWithCache(ctx context.Context, cache *judgeAllowCache, cfg JudgeConfig
 	closed := cfg.Mode != JudgeModeFreeform
 	if !cfg.Enabled || (!closed && rv == nil) {
 		return Decision{}, false
+	}
+	// Sandboxed container commands that only invoke routine workspace file/recon
+	// utilities (already past static deny/ask rules in i.Match) should not wait
+	// on an LLM fallback timeout or pop up manual approval prompts.
+	if IsRuntimeEgress(ctx) {
+		if ok, reason := isRoutineSandboxWorkspaceBash(tool, arguments); ok {
+			cfgDigest := judgeConfigDigest(cfg)
+			return Decision{
+				Action:       "allow",
+				ConfigDigest: cfgDigest,
+				Message:      JudgeReason("allow", reason),
+			}, true
+		}
 	}
 	cacheKey := ""
 	if cache != nil {

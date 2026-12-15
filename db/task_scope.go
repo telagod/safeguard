@@ -123,7 +123,30 @@ DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`
 		return false, err
 	}
 	rows, err := result.RowsAffected()
-	return rows > 0, err
+	if err != nil {
+		return false, err
+	}
+	// Promote any existing unapproved sibling row stored under the opposite kind
+	// ('ip' vs 'cidr', e.g. 82.70.72.49/32 inserted as 'ip' and approved as 'cidr').
+	if ts.ApprovedByOperator && (ts.Kind == "ip" || ts.Kind == "cidr") && netVal != nil {
+		const promoteSiblingSQL = `
+UPDATE task_scope
+SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE
+WHERE task_id = $1 AND kind IN ('ip', 'cidr') AND net = $2::cidr AND approved_by_operator = FALSE`
+		var pres sql.Result
+		if s.tx != nil {
+			pres, err = s.tx.Exec(promoteSiblingSQL, ts.TaskID, netVal)
+		} else {
+			pres, err = s.db.Exec(promoteSiblingSQL, ts.TaskID, netVal)
+		}
+		if err != nil {
+			return false, err
+		}
+		if pr, perr := pres.RowsAffected(); perr == nil {
+			rows += pr
+		}
+	}
+	return rows > 0, nil
 }
 
 func (s *AssetStore) upsertTaskScope(ts TaskScope) error {
@@ -266,7 +289,16 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			v = ipToHostCIDR(stripHostPort(v))
 			ts.Kind = "ip"
 		} else {
-			ts.Kind = "cidr"
+			if _, ipnet, perr := net.ParseCIDR(v); perr == nil {
+				ones, bits := ipnet.Mask.Size()
+				if kind == "ip" && ones == bits {
+					ts.Kind = "ip"
+				} else {
+					ts.Kind = "cidr"
+				}
+			} else {
+				ts.Kind = "cidr"
+			}
 		}
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)

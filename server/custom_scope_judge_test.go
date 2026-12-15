@@ -160,3 +160,22 @@ func TestScopeJudgeAllowCacheAndScopeInvalidation(t *testing.T) {
 		t.Fatal("deny decision must never be cached in scope judge cache")
 	}
 }
+
+func TestScopeJudgeFailDecisionHonorsFailAction(t *testing.T) {
+	cases := []struct {
+		failAction string
+		want       string
+	}{
+		{"allow", "allow"},
+		{"deny", "deny"},
+		{"ask", "ask"},
+		{"", "ask"},
+		{"invalid", "ask"},
+	}
+	for _, tc := range cases {
+		dec := scopeJudgeFailDecision(intercept.JudgeConfig{FailAction: tc.failAction}, "provider error")
+		if dec.Action != tc.want {
+			t.Errorf("failAction=%q: got %+v, want action=%q", tc.failAction, dec, tc.want)
+		}
+	}
+}

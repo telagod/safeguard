@@ -553,24 +553,31 @@ func (b *KubernetesBackend) basePodSpec() map[string]any {
 
 func (b *KubernetesBackend) neverList() string { return joinPrefixes(b.never) }
 
-func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string) map[string]any {
+func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string, allowPublic bool, denyEnv string) map[string]any {
 	_, ctrSec := b.podSecurity()
 	spec := b.basePodSpec()
 	// ndots 1: scope names are looked up as given, not first as *.svc.cluster.local.
 	spec["dnsConfig"] = map[string]any{"options": []any{map[string]any{"name": "ndots", "value": "1"}}}
+	proxyEnv := []any{
+		map[string]any{"name": "SAFEGUARD_TASK_ID", "value": kt.taskID},
+		map[string]any{"name": "SAFEGUARD_SCOPE_DOMAINS", "value": strings.Join(scopeDomains, ",")},
+		map[string]any{"name": "SAFEGUARD_SCOPE_CIDRS", "value": strings.Join(scopeCIDRs, ",")},
+		map[string]any{"name": "SAFEGUARD_PROXY_PORT", "value": strconv.Itoa(DefaultProxyPort)},
+		map[string]any{"name": "SAFEGUARD_SOCKS_PORT", "value": strconv.Itoa(DefaultSocksPort)},
+		map[string]any{"name": "SAFEGUARD_EGRESS_LOG_PATH", "value": "/audit/egress.jsonl"},
+		map[string]any{"name": "SAFEGUARD_NEVER_CIDRS", "value": b.neverList()},
+	}
+	if allowPublic {
+		proxyEnv = append(proxyEnv, map[string]any{"name": "SAFEGUARD_ALLOW_PUBLIC_EGRESS", "value": "1"})
+	}
+	if denyEnv != "" {
+		proxyEnv = append(proxyEnv, map[string]any{"name": "SAFEGUARD_DENY_RULES", "value": denyEnv})
+	}
 	spec["containers"] = []any{map[string]any{
 		"name":            kubeProxyName,
 		"image":           b.cfg.ProxyImage,
 		"imagePullPolicy": b.cfg.ImagePullPolicy,
-		"env": []any{
-			map[string]any{"name": "SAFEGUARD_TASK_ID", "value": kt.taskID},
-			map[string]any{"name": "SAFEGUARD_SCOPE_DOMAINS", "value": strings.Join(scopeDomains, ",")},
-			map[string]any{"name": "SAFEGUARD_SCOPE_CIDRS", "value": strings.Join(scopeCIDRs, ",")},
-			map[string]any{"name": "SAFEGUARD_PROXY_PORT", "value": strconv.Itoa(DefaultProxyPort)},
-			map[string]any{"name": "SAFEGUARD_SOCKS_PORT", "value": strconv.Itoa(DefaultSocksPort)},
-			map[string]any{"name": "SAFEGUARD_EGRESS_LOG_PATH", "value": "/audit/egress.jsonl"},
-			map[string]any{"name": "SAFEGUARD_NEVER_CIDRS", "value": b.neverList()},
-		},
+		"env":             proxyEnv,
 		"ports": []any{
 			map[string]any{"name": "http-proxy", "containerPort": DefaultProxyPort, "protocol": "TCP"},
 			map[string]any{"name": "socks", "containerPort": DefaultSocksPort, "protocol": "TCP"},
@@ -1012,6 +1019,10 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found
 }
 
 func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*kubeTask, error) {
+	return b.ensureTaskWithPolicy(ctx, taskID, scopeDomains, scopeCIDRs, false, nil)
+}
+
+func (b *KubernetesBackend) ensureTaskWithPolicy(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, allowPublic bool, denyRules []EgressDenyRule) (*kubeTask, error) {
 	unlock, deleted := b.lockTask(taskID)
 	defer unlock()
 	if deleted {
@@ -1023,7 +1034,15 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		cp := *cur
 		kt = &cp
 	}
-	sh := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs))
+	fp, err := egressPolicyFingerprint(scopeDomains, scopeCIDRs, allowPublic, denyRules)
+	if err != nil {
+		return nil, err
+	}
+	denyEnv, err := marshalDenyRulesEnv(denyRules)
+	if err != nil {
+		return nil, err
+	}
+	sh := sha256Hex(fp)
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
 	workerOK := false
 	if err == nil {
@@ -1039,7 +1058,7 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	// A scope change replaces both pods, so the probes run in a worker no command
 	// has touched (a hostile process in a used worker could fake them).
 	keep := kt.scopeHash == sh
-	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keep && workerOK, scopeDomains, scopeCIDRs); err != nil {
+	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keep && workerOK, scopeDomains, scopeCIDRs, allowPublic, denyEnv); err != nil {
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
@@ -1055,7 +1074,7 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	return kt, nil
 }
 
-func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string) error {
+func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, allowPublic bool, denyEnv string) error {
 	b.prepareDirs(kt.taskID)
 	name := func(prefix string) string { return prefix + kt.hash }
 
@@ -1111,7 +1130,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 	if !keepProxy {
 		kt.scopeHash = sh
 		n := kubePodName("safeguard-p-", kt.hash, kt.proxyPod)
-		if err := b.create(ctx, "pods", b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs), &created); err != nil {
+		if err := b.create(ctx, "pods", b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs, allowPublic, denyEnv), &created); err != nil {
 			return fmt.Errorf("create proxy pod: %w", err)
 		}
 		kt.proxyPod, kt.proxyUID = n, created.Metadata.UID
@@ -1227,7 +1246,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	}
 	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
 	start := time.Now()
-	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
+	kt, err := b.ensureTaskWithPolicy(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.AllowPublicEgress, req.DenyRules)
 	if err != nil {
 		return ExecResponse{}, err
 	}

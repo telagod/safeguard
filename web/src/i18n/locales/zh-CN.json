@@ -3513,5 +3513,11 @@
   "No loot items extracted for this finding.": "该漏洞暂未提取到战果条目。",
   "Linked Conversations": "关联对话记录",
   "Interactive discussions and automated loot/retest verification threads for this finding.": "围绕该漏洞的交互式排查对话与自动化战果核验、复测会话记录。",
-  "No linked conversations yet.": "暂无关联对话记录。"
+  "No linked conversations yet.": "暂无关联对话记录。",
+  "Worker public egress without approval": "Worker 公网出网无需审批",
+  "Allow sandboxed workers to reach public domains/IPs and auto-approve public scope requests without approval popups. Private/loopback/metadata IPs and global/task block rules remain strictly enforced.": "允许沙箱中的 Worker 直接访问公网域名/公网 IP 并自动批准公网测试范围，不再弹出审批确认；私网、回环、云元数据 IP 及全局/任务级阻断规则仍严格生效。",
+  "Public egress open": "公网出网免审已开启",
+  "Public internet egress is enabled without approval. Private/loopback/metadata IPs and global/task block rules ({count}) remain enforced.": "已开启公网出网免审批，Worker 可直接访问未命中阻断规则的公网目标；私网、回环、元数据 IP 与 {count} 条阻断规则仍强制拦截。",
+  "Public internet egress is also open without approval; {count} block rule(s) and private-IP hard-denies remain enforced.": "已开启公网出网免审批；{count} 条阻断规则与私网 IP 硬性禁止仍然生效。",
+  "Quick paste credentials / tokens (optional, one per line)": "快速批量粘贴凭据 / Token（可选，每行一条）"
 }

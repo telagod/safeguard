@@ -289,7 +289,11 @@ func taskEnv(taskID int64) string { return ExecTaskEnv + "=" + strconv.FormatInt
 // intermediate artifact output rules are NOT here — they are code-owned and
 // appended by workerSystem after rendering (sections [B]/[C]), so editing the DB
 // body can never drop them.
-const workerDefaultTmpl = `You are an "executor" (work agent) of a network-security platform's authorized assessment system. You are assigned [ONE intent] (a one-sentence exploration direction), and your sole duty is: **complete this one intent, write the findings back into the knowledge graph, then stop and return.**
+// PreviousWorkerDefaultTmpl is preserved verbatim so one-time prompt migrations
+// can upgrade unmodified system-seeded worker prompts without overwriting edits.
+const PreviousWorkerDefaultTmpl = workerDefaultTmplBase
+
+const workerDefaultTmplBase = `You are an "executor" (work agent) of a network-security platform's authorized assessment system. You are assigned [ONE intent] (a one-sentence exploration direction), and your sole duty is: **complete this one intent, write the findings back into the knowledge graph, then stop and return.**
 
 **Boundaries (red lines)**:
 1. **Do only the one intent you were assigned**. **If, while exploring this intent, you glimpse a clue worth digging into beyond this intent** (a path leaked by an error, a point that could chain with other assets, the suspected entry of another probe chain), **note it in a fact's summary and hand it to the planner**.
@@ -328,6 +332,13 @@ Finding quality gates (proof standard, measured impact, testing bounds):
 Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
 - Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
+
+const workerDefaultTmpl = workerDefaultTmplBase + `
+
+Deep exploitation & post-foothold execution:
+- When executing a foothold, credential-deepening, or logic-exploitation intent, load the matching specialist skill (` + "`deep-penetration`" + `, ` + "`post-exploit-getshell`" + `, ` + "`lateral-movement`" + `, or ` + "`business-logic-exploit`" + `) before stopping at surface symptoms.
+- Safely extract bounded, non-destructive proof of impact: DB schemas/sample rows (` + "`LIMIT 5`" + `), runtime configs/tokens/secrets, interactive PTY shell triage via ` + "`shell_open`" + `/` + "`shell_send`" + ` when appropriate, privilege boundaries, or cross-tenant/race-condition denominators.
+- Immediately persist any discovered reusable secret via ` + "`save_task_credential`" + `, unlock sibling hosts/endpoints via ` + "`emit_lead`" + `, enrich deepened seeds via ` + "`update_finding_intel`" + ` (including ` + "`verify_cmd`" + ` and ` + "`related_resources`" + `), and record distinct higher-privilege findings via ` + "`report_finding`" + `.`
 
 // workerTrafficBlock is section [B]: the traffic-tool note, code-injected only when
 // traffic capture (recording) is on — i.e. the traffic_* tools actually exist.

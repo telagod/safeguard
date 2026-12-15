@@ -1291,6 +1291,11 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Task egress")}
           {view?.sandbox_mode ? <Badge variant="secondary">{view.sandbox_mode}</Badge> : null}
+          {view?.allow_public_egress ? (
+            <Badge variant="secondary" className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+              {t("Public egress open")}
+            </Badge>
+          ) : null}
         </CardTitle>
         <Button size="icon-xs" variant="ghost" aria-label={t("Refresh")} disabled={busy} onClick={() => void load()}>
           <RefreshCwIcon className={busy ? "animate-spin" : undefined} />
@@ -1310,11 +1315,26 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
                 </Badge>
               ))}
             </div>
+          ) : view?.allow_public_egress ? (
+            <p className="text-xs text-emerald-600 dark:text-emerald-400">
+              {t(
+                "Public internet egress is enabled without approval. Private/loopback/metadata IPs and global/task block rules ({count}) remain enforced.",
+                { count: view.deny_rule_count ?? 0 },
+              )}
+            </p>
           ) : (
             <p className="text-xs text-amber-600 dark:text-amber-400">
               {t("The allowlist is empty: the proxy denies every connection until an operator approves task scope.")}
             </p>
           )}
+          {view?.allow_public_egress && domains.length + cidrs.length > 0 ? (
+            <p className="text-xs text-emerald-600 dark:text-emerald-400">
+              {t(
+                "Public internet egress is also open without approval; {count} block rule(s) and private-IP hard-denies remain enforced.",
+                { count: view.deny_rule_count ?? 0 },
+              )}
+            </p>
+          ) : null}
           {allowRuleCount > 0 ? (
             <p className="text-muted-foreground text-xs">
               {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}

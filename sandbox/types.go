@@ -87,14 +87,24 @@ var (
 	ErrMissingSandboxContext = errors.New("missing sandbox execution context")
 )
 
+// EgressDenyRule is a host/IP/CIDR operator block rule pushed to the task
+// egress proxy so explicit block policies still hold even when public egress is
+// allowed without prior per-host approval.
+type EgressDenyRule struct {
+	Kind    string `json:"kind"`
+	Pattern string `json:"pattern"`
+}
+
 // ExecRequest is the request body for POST /v1/tasks/{id}/exec.
 type ExecRequest struct {
-	Argv         []string          `json:"argv"`
-	Workdir      string            `json:"workdir,omitempty"`
-	TimeoutMS    int               `json:"timeout_ms,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	ScopeDomains []string          `json:"scope_domains,omitempty"`
-	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
+	Argv              []string          `json:"argv"`
+	Workdir           string            `json:"workdir,omitempty"`
+	TimeoutMS         int               `json:"timeout_ms,omitempty"`
+	Env               map[string]string `json:"env,omitempty"`
+	ScopeDomains      []string          `json:"scope_domains,omitempty"`
+	ScopeCIDRs        []string          `json:"scope_cidrs,omitempty"`
+	AllowPublicEgress bool              `json:"allow_public_egress,omitempty"`
+	DenyRules         []EgressDenyRule  `json:"deny_rules,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.

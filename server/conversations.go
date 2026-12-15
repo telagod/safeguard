@@ -872,10 +872,13 @@ func (s *Server) StartTriggeredFindingRun(agentKey, title, message string, taskI
 		return
 	}
 	cfg := s.readTriggerBehavior(agentKey) // DB read BEFORE the lock (never under queueMu)
-	// A conversation triggered by a gated task is gated (the flag only, never pins).
+	// A conversation triggered by a gated task is gated (the flag only, never pins),
+	// except automated post-confirmation report writing (reporter).
 	gated := false
-	if t, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok && taskID > 0 {
-		gated = t.targetGate.Load()
+	if agentKey != db.ReporterAgentKey {
+		if t, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok && taskID > 0 {
+			gated = t.targetGate.Load()
+		}
 	}
 	s.queueMu.Lock()
 	s.triggerCfg[agentKey] = cfg

@@ -61,6 +61,8 @@ export type CreateTaskForm = {
   targetGateMode: "auto" | "on" | "off";
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
+  /** Quick multi-line paste buffer for credentials / Authorization headers / cookies / raw tokens. */
+  rawCredentials: string;
 };
 
 export type CreateTaskOptions = {
@@ -119,6 +121,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
   interceptRules: [],
   targetGateMode: "auto",
   credentials: [],
+  rawCredentials: "",
 };
 
 export const initialCreateTaskSheetState: CreateTaskSheetState = {
@@ -174,4 +177,159 @@ export function createTaskSheetReducer(
     case "taskCreated":
       return { ...state, open: false, form: initialCreateTaskForm, upload: { ...state.upload, count: 0 } };
   }
+}
+
+function extractDomainFromToken(raw: string): string {
+  const t = raw.trim();
+  if (!t) return "";
+  try {
+    if (/^https?:\/\//i.test(t)) {
+      return new URL(t).hostname.toLowerCase();
+    }
+  } catch {
+    // fall through
+  }
+  return t
+    .replace(/^https?:\/\//i, "")
+    .split("/")[0]
+    .toLowerCase();
+}
+
+export function inferCredentialDomainHint(...texts: string[]): string {
+  for (const txt of texts) {
+    if (!txt) continue;
+    const urlMatch = /https?:\/\/([^\s/:?#"'<>]+)/i.exec(txt);
+    if (urlMatch?.[1]) return urlMatch[1].toLowerCase();
+  }
+  return "";
+}
+
+/**
+ * mergeRawCredentials parses multi-line quick-pasted credentials (`user:pass`,
+ * `host | user:pass`, `Authorization: ...`, `Cookie: ...`, or raw API tokens) and
+ * merges them with structured `TaskCredentialInput[]` rows without violating the
+ * backend's non-empty `(domain, username)` requirement. Structured entries win on
+ * duplicate `(domain, username)`.
+ */
+export function mergeRawCredentials(
+  raw: string,
+  structured: TaskCredentialInput[],
+  fallbackDomain = "",
+): TaskCredentialInput[] {
+  const defaultDomain = fallbackDomain.trim() || "*";
+  const merged: TaskCredentialInput[] = [];
+  const seen = new Set<string>();
+  for (const c of structured) {
+    const domain = c.domain.trim();
+    const username = c.username.trim();
+    if (!domain || !username) continue;
+    const key = `${domain.toLowerCase()}\0${username}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push({
+      domain,
+      username,
+      password: c.password,
+      note: c.note?.trim() ?? "",
+    });
+  }
+
+  const nextUniqueUsername = (domain: string, base: string): string => {
+    const domKey = domain.toLowerCase();
+    if (!seen.has(`${domKey}\0${base}`)) return base;
+    for (let i = 2; ; i++) {
+      const cand = `${base}#${i}`;
+      if (!seen.has(`${domKey}\0${cand}`)) return cand;
+    }
+  };
+
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+
+    let domain = defaultDomain;
+    let body = line;
+    let explicitUser: string | null = null;
+    let explicitPass: string | null = null;
+    const explicitNote = "quick paste";
+
+    const urlPrefix = /^(https?:\/\/[^\s/]+(?:\/\S*)?)\s+(.+)$/i.exec(line);
+    if (urlPrefix) {
+      const host = extractDomainFromToken(urlPrefix[1]);
+      if (host) domain = host;
+      body = urlPrefix[2].trim();
+    } else if (line.includes("|")) {
+      const bar = line.indexOf("|");
+      const lhs = extractDomainFromToken(line.slice(0, bar));
+      const rhs = line.slice(bar + 1).trim();
+      if (lhs && rhs) {
+        domain = lhs;
+        body = rhs;
+      }
+    } else if (line.includes("\t")) {
+      const cols = line
+        .split("\t")
+        .map((s) => s.trim())
+        .filter((s) => s !== "");
+      if (cols.length >= 3) {
+        domain = extractDomainFromToken(cols[0]) || defaultDomain;
+        explicitUser = cols[1];
+        explicitPass = cols.slice(2).join("\t");
+      } else if (cols.length === 2) {
+        const hostLike = extractDomainFromToken(cols[0]);
+        if (hostLike.includes(".") && cols[1].includes(":")) {
+          domain = hostLike;
+          body = cols[1];
+        } else {
+          explicitUser = cols[0];
+          explicitPass = cols[1];
+        }
+      }
+    } else {
+      const hostPair = /^([a-z0-9.-]+\.[a-z]{2,})\s+([^\s:]+:\S.*)$/i.exec(line);
+      if (hostPair) {
+        domain = hostPair[1].toLowerCase();
+        body = hostPair[2].trim();
+      }
+    }
+
+    let username = "";
+    let password = "";
+    let note = explicitNote;
+
+    if (explicitUser !== null && explicitPass !== null) {
+      username = explicitUser;
+      password = explicitPass;
+    } else {
+      const headerMatch = /^(authorization|cookie|set-cookie|x-[a-z0-9-]+|api-key|token)\s*:\s*(.+)$/i.exec(body);
+      if (headerMatch) {
+        username = nextUniqueUsername(domain, headerMatch[1].trim());
+        password = headerMatch[2].trim();
+        note = "quick paste (header)";
+      } else if (!/^[a-z]+:\/\//i.test(body) && body.includes(":")) {
+        const colon = body.indexOf(":");
+        const u = body.slice(0, colon).trim();
+        const p = body.slice(colon + 1).trim();
+        if (u) {
+          username = u;
+          password = p;
+        } else {
+          username = nextUniqueUsername(domain, "token");
+          password = body;
+          note = "quick paste (token)";
+        }
+      } else {
+        username = nextUniqueUsername(domain, "token");
+        password = body;
+        note = "quick paste (token)";
+      }
+    }
+
+    if (!domain || !username) continue;
+    const key = `${domain.toLowerCase()}\0${username}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push({ domain, username, password, note });
+  }
+  return merged;
 }

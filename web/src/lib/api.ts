@@ -320,6 +320,8 @@ export type TaskEgressEntry = {
 
 export type TaskEgressView = {
   sandbox_mode: string;
+  allow_public_egress?: boolean;
+  deny_rule_count?: number;
   domains: string[] | null;
   cidrs: string[] | null;
   allow_rule_count: number;

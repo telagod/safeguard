@@ -733,10 +733,18 @@ func (s *Server) interceptGetJudgeConfig(w http.ResponseWriter, r *http.Request)
 
 // interceptSetJudgeConfig persists the judge configuration.
 func (s *Server) interceptSetJudgeConfig(w http.ResponseWriter, r *http.Request) {
-	var req intercept.JudgeConfig
+	var req struct {
+		intercept.JudgeConfig
+		WorkerPublicEgressNoApproval *bool `json:"worker_public_egress_no_approval"`
+	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if req.WorkerPublicEgressNoApproval != nil {
+		req.JudgeConfig.WorkerPublicEgressNoApproval = *req.WorkerPublicEgressNoApproval
+	} else {
+		req.JudgeConfig.WorkerPublicEgressNoApproval = s.m.interceptor.GetJudgeConfig().WorkerPublicEgressNoApproval
 	}
 	switch req.FailAction {
 	case "allow", "ask", "deny":
@@ -756,7 +764,7 @@ func (s *Server) interceptSetJudgeConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "ask_timeout_action must be allow or deny")
 		return
 	}
-	if err := s.m.interceptor.SetJudgeConfig(req); err != nil {
+	if err := s.m.interceptor.SetJudgeConfig(req.JudgeConfig); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}

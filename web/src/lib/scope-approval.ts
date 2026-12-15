@@ -51,6 +51,22 @@ function isDomainCovered(domain: string, approvedDomains: Set<string>): boolean 
   return false;
 }
 
+// Postgres cidr::text returns single IPs as "<ip>/32" or "<ipv6>/128", which can
+// leave sibling "ip" and "cidr" rows for the exact same host address.
+function canonicalHostIP(kind: TaskScopeRow["kind"], value: string): string | null {
+  if (kind !== "ip" && kind !== "cidr") return null;
+  let v = value.trim().toLowerCase();
+  if (v.startsWith("[") && v.endsWith("]")) v = v.slice(1, -1);
+  if (v.includes(":")) {
+    if (v.endsWith("/128")) v = v.slice(0, -4);
+    if (v.includes("/")) return null;
+    return `hostip:${v}`;
+  }
+  if (v.endsWith("/32")) v = v.slice(0, -3);
+  if (v.includes("/")) return null;
+  return `hostip:${v}`;
+}
+
 // Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go);
 // an approved row inherited from a source task grants nothing, so it must not mask a pending
 // own row. A key approved here still clears identical inherited rows from the list.
@@ -58,6 +74,7 @@ export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): Sco
   const ownTaskID = Number(taskId);
   const approvedKeys = new Set<string>();
   const approvedDomains = new Set<string>();
+  const approvedHostIPs = new Set<string>();
   for (const row of rows) {
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
@@ -67,6 +84,8 @@ export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): Sco
       if (norm) approvedDomains.add(norm);
     } else {
       approvedKeys.add(`${target.kind}:${target.value}`);
+      const hostIP = canonicalHostIP(target.kind, target.value);
+      if (hostIP) approvedHostIPs.add(hostIP);
     }
   }
   const seen = new Set<string>();
@@ -76,15 +95,19 @@ export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): Sco
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     let key: string;
+    let dedupKey: string;
     if (isDomainKind(target.kind)) {
       if (isDomainCovered(target.value, approvedDomains)) continue;
       key = `domain:${normalizeDomain(target.value)}`;
+      dedupKey = key;
     } else {
       key = `${target.kind}:${target.value}`;
-      if (approvedKeys.has(key)) continue;
+      const hostIP = canonicalHostIP(target.kind, target.value);
+      if (approvedKeys.has(key) || (hostIP && approvedHostIPs.has(hostIP))) continue;
+      dedupKey = hostIP ?? key;
     }
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
     pending.push({
       key,
       kind: target.kind,

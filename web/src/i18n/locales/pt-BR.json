@@ -3513,5 +3513,11 @@
   "No loot items extracted for this finding.": "Nenhum item de espólio extraído para esta descoberta.",
   "Linked Conversations": "Conversas vinculadas",
   "Interactive discussions and automated loot/retest verification threads for this finding.": "Discussões interativas e threads automatizadas de verificação de espólio ou reteste desta descoberta.",
-  "No linked conversations yet.": "Nenhuma conversa vinculada ainda."
+  "No linked conversations yet.": "Nenhuma conversa vinculada ainda.",
+  "Worker public egress without approval": "Saída pública do worker sem aprovação",
+  "Allow sandboxed workers to reach public domains/IPs and auto-approve public scope requests without approval popups. Private/loopback/metadata IPs and global/task block rules remain strictly enforced.": "Permite que workers em sandbox acessem domínios/IPs públicos e aprovem automaticamente escopos públicos sem pop-ups de aprovação. IPs privados/loopback/metadados e regras de bloqueio globais/da tarefa continuam estritamente aplicados.",
+  "Public egress open": "Saída pública liberada",
+  "Public internet egress is enabled without approval. Private/loopback/metadata IPs and global/task block rules ({count}) remain enforced.": "A saída pública para a internet está habilitada sem aprovação. IPs privados/loopback/metadados e {count} regra(s) de bloqueio continuam aplicados.",
+  "Public internet egress is also open without approval; {count} block rule(s) and private-IP hard-denies remain enforced.": "A saída pública para a internet também está liberada sem aprovação; {count} regra(s) de bloqueio e bloqueios rígidos de IP privado continuam aplicados.",
+  "Quick paste credentials / tokens (optional, one per line)": "Colar credenciais / tokens rapidamente (opcional, um por linha)"
 }

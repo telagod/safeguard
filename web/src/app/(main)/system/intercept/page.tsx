@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { BotIcon, ListFilterIcon, PencilIcon, PlusIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
+import { BotIcon, GlobeIcon, ListFilterIcon, PencilIcon, PlusIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -278,6 +278,41 @@ function JudgeCard() {
             checked={cfg.scope_review_enabled ?? true}
             disabled={loading}
             onCheckedChange={(v) => patch({ scope_review_enabled: v })}
+          />
+        </div>
+      </div>
+
+      {/* Global worker public egress no-approval switch */}
+      <div
+        className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 ${
+          (cfg.worker_public_egress_no_approval ?? false)
+            ? "border-emerald-400/50 bg-emerald-50/40 dark:bg-emerald-950/20"
+            : "bg-muted/40"
+        }`}
+      >
+        <div className="flex items-center gap-2.5">
+          <GlobeIcon
+            className={`h-5 w-5 shrink-0 ${
+              (cfg.worker_public_egress_no_approval ?? false) ? "text-emerald-600" : "text-muted-foreground"
+            }`}
+          />
+          <div>
+            <p className="text-sm font-semibold leading-tight">{t("Worker public egress without approval")}</p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {t(
+                "Allow sandboxed workers to reach public domains/IPs and auto-approve public scope requests without approval popups. Private/loopback/metadata IPs and global/task block rules remain strictly enforced.",
+              )}
+            </p>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="text-xs text-muted-foreground">
+            {(cfg.worker_public_egress_no_approval ?? false) ? t("Enabled") : t("Disabled")}
+          </span>
+          <Switch
+            checked={cfg.worker_public_egress_no_approval ?? false}
+            disabled={loading}
+            onCheckedChange={(v) => patch({ worker_public_egress_no_approval: v })}
           />
         </div>
       </div>

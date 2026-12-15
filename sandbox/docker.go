@@ -732,7 +732,50 @@ func scopeFingerprint(domains, cidrs []string) string {
 	return strings.Join(d, ",") + "|" + strings.Join(c, ",")
 }
 
+func marshalDenyRulesEnv(denyRules []EgressDenyRule) (string, error) {
+	if len(denyRules) == 0 {
+		return "", nil
+	}
+	canon, err := ValidateDenyRules(denyRules)
+	if err != nil {
+		return "", err
+	}
+	if len(canon) == 0 {
+		return "", nil
+	}
+	raw, err := json.Marshal(canon)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func egressPolicyFingerprint(domains, cidrs []string, allowPublic bool, denyRules []EgressDenyRule) (string, error) {
+	base := scopeFingerprint(domains, cidrs)
+	if !allowPublic && len(denyRules) == 0 {
+		return base, nil
+	}
+	var b strings.Builder
+	b.WriteString(base)
+	if allowPublic {
+		b.WriteString("|pub=1")
+	}
+	denyEnv, err := marshalDenyRulesEnv(denyRules)
+	if err != nil {
+		return "", err
+	}
+	if denyEnv != "" {
+		b.WriteString("|deny=")
+		b.WriteString(denyEnv)
+	}
+	return b.String(), nil
+}
+
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*taskContainers, error) {
+	return b.ensureTaskWithPolicy(ctx, taskID, scopeDomains, scopeCIDRs, false, nil)
+}
+
+func (b *DockerBackend) ensureTaskWithPolicy(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, allowPublic bool, denyRules []EgressDenyRule) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -740,7 +783,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
-	return b.ensureTaskState(ctx, tc, scopeDomains, scopeCIDRs, nil)
+	return b.ensureTaskStateWithPolicy(ctx, tc, scopeDomains, scopeCIDRs, allowPublic, denyRules, nil)
 }
 
 func (b *DockerBackend) workerMemoryBytes() int64 {
@@ -753,6 +796,10 @@ func (b *DockerBackend) workerMemoryBytes() int64 {
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
 func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64) (*taskContainers, error) {
+	return b.ensureTaskStateWithPolicy(ctx, tc, scopeDomains, scopeCIDRs, false, nil, epoch)
+}
+
+func (b *DockerBackend) ensureTaskStateWithPolicy(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, allowPublic bool, denyRules []EgressDenyRule, epoch *uint64) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -768,7 +815,10 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	tc.netName = netName
 	proxyName := "safeguard-egress-" + taskID
 	workerName := "safeguard-worker-" + taskID
-	sh := scopeFingerprint(scopeDomains, scopeCIDRs)
+	sh, err := egressPolicyFingerprint(scopeDomains, scopeCIDRs, allowPublic, denyRules)
+	if err != nil {
+		return nil, err
+	}
 	curGen := b.upstreamGen.Load()
 
 	// Fast path: reuse verified live worker & proxy within TTL without Docker HTTP round-trips.
@@ -843,18 +893,27 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 		if err != nil {
 			return nil, err
 		}
+		proxyEnv := []string{
+			"SAFEGUARD_TASK_ID=" + taskID,
+			"SAFEGUARD_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
+			"SAFEGUARD_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
+			fmt.Sprintf("SAFEGUARD_PROXY_PORT=%d", DefaultProxyPort),
+			fmt.Sprintf("SAFEGUARD_SOCKS_PORT=%d", DefaultSocksPort),
+			"SAFEGUARD_EGRESS_LOG_PATH=/audit/egress.jsonl",
+			"SAFEGUARD_NEVER_CIDRS=" + never,
+		}
+		if allowPublic {
+			proxyEnv = append(proxyEnv, "SAFEGUARD_ALLOW_PUBLIC_EGRESS=1")
+		}
+		if denyEnv, derr := marshalDenyRulesEnv(denyRules); derr != nil {
+			return nil, derr
+		} else if denyEnv != "" {
+			proxyEnv = append(proxyEnv, "SAFEGUARD_DENY_RULES="+denyEnv)
+		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
-			"Env": []string{
-				"SAFEGUARD_TASK_ID=" + taskID,
-				"SAFEGUARD_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
-				"SAFEGUARD_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
-				fmt.Sprintf("SAFEGUARD_PROXY_PORT=%d", DefaultProxyPort),
-				fmt.Sprintf("SAFEGUARD_SOCKS_PORT=%d", DefaultSocksPort),
-				"SAFEGUARD_EGRESS_LOG_PATH=/audit/egress.jsonl",
-				"SAFEGUARD_NEVER_CIDRS=" + never,
-			},
+			"Env":   proxyEnv,
 			"Labels": map[string]string{
 				LabelTask:      taskID,
 				LabelComponent: ComponentProxy,
@@ -991,7 +1050,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		return ExecResponse{}, blockedProxyError(ucfg.Reason)
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
+		tc, err := b.ensureTaskWithPolicy(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.AllowPublicEgress, req.DenyRules)
 		if err != nil {
 			return ExecResponse{}, err
 		}
