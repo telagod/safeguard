@@ -507,7 +507,12 @@ func assembleWorkerSystem(staticPart, dynamicTail string, def DeferredInfo, spli
 	if !split {
 		return deferredSystem(staticPart+dynamicTail, def)
 	}
-	dyn := strings.TrimPrefix(dynamicTail+def.FindingGuidance+def.SkillIndex, "\n\n")
+	if def.SkillIndex != "" {
+		// Same ordering as deferredSystem: the skill rule heads the prompt and stays
+		// in the shared static prefix.
+		staticPart = strings.TrimPrefix(def.SkillIndex, "\n\n") + "\n\n" + staticPart
+	}
+	dyn := strings.TrimPrefix(dynamicTail+def.FindingGuidance, "\n\n")
 	if block := actool.RenderDeferredToolsBlock(def.GlobalNames); block != "" {
 		dyn += "\n\n" + block
 	}

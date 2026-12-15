@@ -885,6 +885,22 @@ func (d *DB) CurrentPrompt(agentID int64) (string, error) {
 	return tmpl.String, err
 }
 
+// CurrentPromptMeta returns the agent's active prompt text and its version note.
+// The note lets one-time migrations tell a system-seeded default ("built-in
+// default") apart from a user edit when the template text itself has drifted
+// across code versions.
+func (d *DB) CurrentPromptMeta(agentID int64) (tmpl, note string, err error) {
+	var t, n sql.NullString
+	err = d.QueryRow(`SELECT p.template_text, p.note FROM agents a JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.id=$1`, agentID).Scan(&t, &n)
+	if err == sql.ErrNoRows {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return t.String, n.String, nil
+}
+
 // SeedPromptIfEmpty writes the code-default template as the agent's first prompt
 // version ONLY when it has none yet (current_prompt_id IS NULL). Mirrors
 // SeedTool's first-insert-only philosophy: a user's edited prompt is never

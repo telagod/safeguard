@@ -402,6 +402,35 @@ func (t *ToolSet) populatePlannerV3Overview(out map[string]any) {
 	}
 }
 
+// filterVisibleRecommendedSkills keeps only recommended skills that are enabled
+// for the worker agent. Without a DB/agent context it passes the list through
+// (unit tests and offline builders); when an agent is present, an unavailable
+// recommendation is dropped rather than shown to the model.
+func (t *ToolSet) filterVisibleRecommendedSkills(d *db.DB, skills []string) []string {
+	if d == nil || len(skills) == 0 {
+		return skills
+	}
+	a, err := d.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		return skills
+	}
+	names, err := d.AgentSkillNames(a.ID)
+	if err != nil {
+		return skills
+	}
+	visible := make(map[string]bool, len(names))
+	for _, n := range names {
+		visible[n] = true
+	}
+	out := make([]string, 0, len(skills))
+	for _, s := range skills {
+		if visible[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // renderFocusedWorkerMissionPacket builds the V3 slim mission packet for a worker,
 // replacing the legacy global graph dump + "Digressing is good" prompt.
 func (t *ToolSet) renderFocusedWorkerMissionPacket(ctx context.Context, intent *db.Node, env dataEnvelope) string {
@@ -633,11 +662,14 @@ func (t *ToolSet) renderFocusedWorkerMissionPacket(ctx context.Context, intent *
 		}
 	}
 
-	// Domain skill routing hint.
+	// Domain skill routing hint — filtered to skills the worker can actually
+	// invoke, so the prompt never advertises an invisible skill.
 	vc, _ := contract["vulnclass"].(string)
 	skills := db.RecommendedSkillsForContext(triageCats, "", vc)
+	skills = t.filterVisibleRecommendedSkills(d, skills)
 	if len(skills) > 0 {
-		b.WriteString("\n\n[Recommended Domain Skills (invoke via Skill if applicable)]: " + strings.Join(skills, ", "))
+		b.WriteString("\n\n[Recommended Domain Skills — load via Skill FIRST if applicable]: " + strings.Join(skills, ", "))
+		b.WriteString("\nIf a listed skill matches this intent, call the Skill tool for it before running further probes (e.g. `Skill {\"name\": \"" + skills[0] + "\"}`).")
 	}
 
 	// Preserve task credentials visibility if configured.

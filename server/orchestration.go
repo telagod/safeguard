@@ -824,6 +824,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.upgradeReporterPromptForLoot()
 	s.upgradeMainAgentPromptForLootBlackboard()
 	s.upgradePromptsForDeepPenetration()
+	s.refreshBuiltinDefaultPrompts()
 	s.seedFindingTrafficTools() // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
 	s.seedFindingVerificationSchema() // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
@@ -1316,11 +1317,53 @@ func (s *Server) upgradePromptsForDeepPenetration() {
 		if tmpl == "" {
 			continue
 		}
-		if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && (cur == "" || cur == tgt.prev) {
+		cur, note, err := s.m.pg.CurrentPromptMeta(a.ID)
+		if err != nil {
+			continue
+		}
+		// Upgrade when the active prompt is empty, equals the immediately previous
+		// code default, OR is still the untouched system-seeded default ("built-in
+		// default") whose text drifted across several code versions. User-edited
+		// prompts carry a different/empty note and are left alone.
+		if cur == "" || cur == tgt.prev || (cur != tmpl && strings.TrimSpace(note) == "built-in default") {
 			if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
 				log.Printf("[%s] upgrade prompt for deep penetration failed: %v", tgt.key, err)
 			}
 		}
+	}
+}
+
+// refreshBuiltinDefaultPrompts upgrades any built-in agent whose active prompt is
+// still the untouched system-seeded body (note "built-in default") to the current
+// code default. Prompt edits and explicit restores are never touched. Runs once
+// per flag so DBs seeded by an older image don't stay stale across restarts.
+func (s *Server) refreshBuiltinDefaultPrompts() {
+	const flag = "builtin_prompt_refresh_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+	seeds := agent.BuiltinPromptSeeds()
+	for key, tmpl := range seeds {
+		if tmpl == "" {
+			continue
+		}
+		a, err := s.m.pg.GetAgentByKey(key)
+		if err != nil || a == nil {
+			continue
+		}
+		cur, note, err := s.m.pg.CurrentPromptMeta(a.ID)
+		if err != nil || cur == "" || cur == tmpl {
+			continue
+		}
+		if strings.TrimSpace(note) != "built-in default" {
+			continue // user-edited or explicitly restored prompt
+		}
+		if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+			log.Printf("[%s] refresh built-in default prompt failed: %v", key, err)
+			continue
+		}
+		log.Printf("[prompts] refreshed %s built-in default prompt to current version", key)
 	}
 }
 

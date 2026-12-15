@@ -84,7 +84,36 @@ func TestAssembleWorkerSystem_SkillIndexKeepsSplitIdentical(t *testing.T) {
 	if got, want := strings.Join(split, "\n\n"), strings.Join(unsplit, "\n\n"); got != want {
 		t.Fatalf("split prompt differs from unsplit:\n--- split\n%s\n--- unsplit\n%s", got, want)
 	}
-	if !strings.Contains(split[1], "api-recon") {
-		t.Fatalf("index must land in the dynamic segment:\n%s", split[1])
+	if !strings.Contains(split[0], "api-recon") || !strings.HasPrefix(split[0], "**Skills available to you") {
+		t.Fatalf("index must head the cached static segment:\n%s", split[0])
+	}
+}
+
+func TestSkillRoutingBlockIncludesDescriptionsAndDegrades(t *testing.T) {
+	block := SkillRoutingBlock([]SkillSummary{
+		{Name: "web-authz-testing", Description: "  Test\n  authorization flaws  "},
+		{Name: "api-recon", Description: strings.Repeat("x", skillRoutingDescMax+50)},
+	})
+	if !strings.Contains(block, "(MANDATORY routing)") || !strings.Contains(block, "Skill tool") {
+		t.Fatalf("missing routing rule:\n%s", block)
+	}
+	if !strings.Contains(block, "- api-recon: "+strings.Repeat("x", skillRoutingDescMax)+"…") {
+		t.Fatalf("description not folded/clipped:\n%s", block)
+	}
+	if !strings.Contains(block, "- web-authz-testing: Test authorization flaws") {
+		t.Fatalf("description not normalized:\n%s", block)
+	}
+	if strings.Index(block, "api-recon") > strings.Index(block, "web-authz-testing") {
+		t.Fatalf("skills not sorted:\n%s", block)
+	}
+
+	// Names are never dropped even if the description budget is exhausted.
+	var many []SkillSummary
+	for i := range 80 {
+		many = append(many, SkillSummary{Name: fmt.Sprintf("skill-%03d", i), Description: strings.Repeat("d", 200)})
+	}
+	capped := SkillRoutingBlock(many)
+	if !strings.Contains(capped, "skill-000") || !strings.Contains(capped, "skill-079") {
+		t.Fatalf("capped block dropped a skill name:\n%s", capped)
 	}
 }

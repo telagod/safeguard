@@ -192,3 +192,44 @@ func TestUpgradePromptsForDeepPenetrationPreservesCustomEdits(t *testing.T) {
 		t.Fatalf("custom pentest prompt was overwritten: %q", gotPt)
 	}
 }
+
+func TestRefreshBuiltinDefaultPromptsUpgradesStaleBuiltinAndPreservesEdits(t *testing.T) {
+	g := newGateServer(t)
+	wk, err := g.m.pg.GetAgentByKey("worker")
+	if err != nil || wk == nil {
+		t.Fatalf("get worker: %v", err)
+	}
+	orig, origNote, err := g.m.pg.CurrentPromptMeta(wk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = g.m.pg.SavePrompt(wk.ID, orig, origNote, "test-cleanup") })
+
+	const flag = "builtin_prompt_refresh_v1"
+	deleteFlag := func() {
+		if _, err := g.m.pg.Exec(`DELETE FROM settings WHERE key=$1`, flag); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A stale system-seeded default (note "built-in default") is upgraded.
+	if _, err := g.m.pg.SavePrompt(wk.ID, "STALE OLD BUILT-IN DEFAULT", "built-in default", "system"); err != nil {
+		t.Fatal(err)
+	}
+	deleteFlag()
+	g.s.refreshBuiltinDefaultPrompts()
+	if got, _ := g.m.pg.CurrentPrompt(wk.ID); got != agent.BuiltinPromptSeeds()["worker"] {
+		t.Fatalf("stale built-in default prompt was not refreshed")
+	}
+
+	// A user-edited prompt (different note) is never overwritten.
+	const custom = "Operator custom worker prompt"
+	if _, err := g.m.pg.SavePrompt(wk.ID, custom, "my edit", "ui"); err != nil {
+		t.Fatal(err)
+	}
+	deleteFlag()
+	g.s.refreshBuiltinDefaultPrompts()
+	if got, _ := g.m.pg.CurrentPrompt(wk.ID); got != custom {
+		t.Fatalf("custom worker prompt was overwritten: %q", got)
+	}
+}

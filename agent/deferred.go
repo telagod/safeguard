@@ -21,7 +21,14 @@ import (
 // breakpoint entirely (#809: planner/mainagent/chat rebilled the whole prompt
 // every round on instances without global MCP servers).
 func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary int) {
-	sysText += def.FindingGuidance + def.SkillIndex
+	// Put the skill routing rule at the very top of the system prompt (not the
+	// tail): the worker prompt is ~26KB and a skill hint buried after the intent
+	// payload is ignored by the model. It is identical for every run of an agent,
+	// so keeping it in the prefix costs no extra cache.
+	if def.SkillIndex != "" {
+		sysText = strings.TrimPrefix(def.SkillIndex, "\n\n") + "\n\n" + sysText
+	}
+	sysText += def.FindingGuidance
 	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
 	if block == "" {
 		s := []string{sysText}
@@ -37,14 +44,18 @@ func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary
 // its own instructions out of the prompt.
 const skillIndexMax = 1200
 
-// SkillIndexBlock renders the agent's skills as a system-prompt block.
+// SkillRoutingRule is the mandatory-routing instruction shared by both skill
+// system-prompt blocks.
+const skillRoutingRule = "**Skills available to you (MANDATORY routing)** — before exploring any weakness class or hand-rolling a procedure, check this list. When a skill matches your intent, your FIRST action must be to call the Skill tool (`Skill {\"name\": \"<skill>\"}`) and follow its phases; where the skill and your own plan disagree, the skill wins."
+
+// SkillIndexBlock renders the agent's skills as a names-only system-prompt block.
+// Kept for callers without descriptions; SkillRoutingBlock adds one-line triggers.
 //
 // The Skill tool's own description already carries the listing, but a description is
 // only read once the model decides to open the tool: on a live run with 36 skills
 // assigned, the agent called Skill zero times across 485 trace records while the
 // listing sat unread in one tool description — a system prompt is what every turn
-// looks at. Names-only keeps it to a few hundred bytes instead of duplicating the
-// descriptions. Returns "" for an agent without skills, so its prompt is unchanged.
+// looks at. Returns "" for an agent without skills, so its prompt is unchanged.
 func SkillIndexBlock(names []string) string {
 	if len(names) == 0 {
 		return ""
@@ -71,8 +82,65 @@ func SkillIndexBlock(names []string) string {
 	if hidden := len(sorted) - shown; hidden > 0 {
 		tail = fmt.Sprintf(" (+%d more, all listed in the Skill tool)", hidden)
 	}
-	return "\n\n**Skills available to you** — before hunting a class of weakness, invoke the matching skill with the Skill tool (`Skill {\"name\": \"<skill>\"}`) and follow its phases; where the skill and your own plan disagree, the skill wins.\n" +
-		b.String() + tail
+	return "\n\n" + skillRoutingRule + "\n" + b.String() + tail
+}
+
+// SkillSummary is the prompt-facing subset of one visible skill: its invoke name
+// plus its one-line trigger description.
+type SkillSummary struct {
+	Name        string
+	Description string
+}
+
+const (
+	// skillRoutingMax bounds the detailed routing block. Once the budget is hit,
+	// remaining skills degrade to name-only so they stay invokable.
+	skillRoutingMax     = 3600
+	skillRoutingDescMax = 220 // runes per clipped description
+)
+
+// SkillRoutingBlock renders the visible skills with clipped trigger descriptions
+// and a mandatory-routing rule. Names are never dropped; long descriptions are
+// clipped and later entries degrade to name-only past skillRoutingMax.
+func SkillRoutingBlock(skills []SkillSummary) string {
+	if len(skills) == 0 {
+		return ""
+	}
+	sorted := append([]SkillSummary(nil), skills...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+	var b strings.Builder
+	b.WriteString("\n\n")
+	b.WriteString(skillRoutingRule)
+	for _, s := range sorted {
+		name := strings.TrimSpace(s.Name)
+		if name == "" {
+			continue
+		}
+		line := "- " + name
+		if desc := shortSkillDescription(s.Description); desc != "" {
+			withDesc := line + ": " + desc
+			if b.Len()+1+len(withDesc) <= skillRoutingMax {
+				line = withDesc
+			}
+		}
+		b.WriteByte('\n')
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+// shortSkillDescription folds whitespace and clips a skill description to
+// skillRoutingDescMax runes, appending an ellipsis when clipped.
+func shortSkillDescription(desc string) string {
+	desc = strings.Join(strings.Fields(desc), " ")
+	if desc == "" {
+		return ""
+	}
+	r := []rune(desc)
+	if len(r) <= skillRoutingDescMax {
+		return desc
+	}
+	return string(r[:skillRoutingDescMax]) + "…"
 }
 
 // seedUnlockFromHistory replays prior Skill() invocations in the conversation so

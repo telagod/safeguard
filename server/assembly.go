@@ -218,10 +218,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				browser.AgentDone(browserHolder)
 			}
 		}
-		var skillNames []string
+		var skillSummaries []agent.SkillSummary
 		if reg != nil {
 			for _, s := range reg.List() {
-				skillNames = append(skillNames, s.Name)
+				skillSummaries = append(skillSummaries, agent.SkillSummary{Name: s.Name, Description: s.Description})
 			}
 		}
 		slices.Sort(allNames)
@@ -231,7 +231,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			GlobalNames: globalNames,
 			Unlock:      unlock,
 			UnlockSkill: unlockSkill,
-			SkillIndex:  agent.SkillIndexBlock(skillNames),
+			SkillIndex:  agent.SkillRoutingBlock(skillSummaries),
 		}
 		return extra, def, cleanup
 	})

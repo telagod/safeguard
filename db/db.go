@@ -450,6 +450,7 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
+	"ai-key-valuation":       {"pentest", "worker"},
 	"api-recon":              {"pentest", "worker"},
 	"artex-auth-rce":         {"pentest", "worker"},
 	"business-logic-exploit": {"pentest", "worker"},
