@@ -195,6 +195,80 @@ func probeProxyAddress(ctx context.Context, rawProxy string) (ok bool, latencyMS
 	return true, latencyMS, ip, ""
 }
 
+// proxyProbeTimeout bounds one proxy health probe.
+var proxyProbeTimeout = 15 * time.Second
+
+// proxyProbeFn performs one connectivity probe; tests may replace it.
+var proxyProbeFn = probeProxyAddress
+
+// probeProxy runs one probe under its own timeout so a slow or dead proxy can
+// never expire a deadline shared with other pool entries.
+func probeProxy(ctx context.Context, rawProxy string) (ok bool, latencyMS int64, ip string, errMsg string) {
+	pctx, cancel := context.WithTimeout(ctx, proxyProbeTimeout)
+	defer cancel()
+	return proxyProbeFn(pctx, rawProxy)
+}
+
+type proxyProbeOutcome struct {
+	entry   db.ProxyPoolEntry
+	skipped bool // parent context ended before this entry was probed; keep prior state
+	ok      bool
+	ip      string
+	errMsg  string
+}
+
+// probeProxyEntries probes entries concurrently, each with its own per-probe
+// timeout inside probeProxyAddress. The parent context bounds the overall work
+// only when the server itself is shutting down: an expired probe never poisons
+// the other entries, and unstarted entries are marked skipped instead of being
+// recorded as health-check failures.
+func probeProxyEntries(ctx context.Context, entries []db.ProxyPoolEntry) []proxyProbeOutcome {
+	outcomes := make([]proxyProbeOutcome, len(entries))
+	if len(entries) == 0 {
+		return outcomes
+	}
+	sem := make(chan struct{}, proxyCheckAllConcurrency)
+	var wg sync.WaitGroup
+	for i, e := range entries {
+		outcomes[i].entry = e
+		wg.Add(1)
+		go func(idx int, item db.ProxyPoolEntry) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				outcomes[idx].skipped = true
+				outcomes[idx].errMsg = classifyProxyProbeError(ctx.Err())
+				return
+			}
+			ok, _, ip, errMsg := probeProxy(ctx, item.Address)
+			outcomes[idx].ok = ok
+			outcomes[idx].ip = ip
+			outcomes[idx].errMsg = errMsg
+		}(i, e)
+	}
+	wg.Wait()
+	return outcomes
+}
+
+// staleProxyPoolEntries returns enabled entries whose health is unknown or older
+// than ttl. Used by the periodic refresh so stale failures recover automatically
+// instead of excluding working proxies forever.
+func staleProxyPoolEntries(entries []db.ProxyPoolEntry, now time.Time, ttl time.Duration) []db.ProxyPoolEntry {
+	out := make([]db.ProxyPoolEntry, 0, len(entries))
+	for _, e := range entries {
+		if !e.Enabled {
+			continue
+		}
+		if e.LastCheckAt != nil && now.Sub(*e.LastCheckAt) < ttl {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 // filterEligibleProxyEntries selects enabled entries eligible for routing or rotation.
 // Fails closed (returns nil) if no enabled entry exists OR if every enabled entry
 // has failed its latest health check.
@@ -287,6 +361,7 @@ type proxyPoolRotator struct {
 	syncMu          sync.Mutex
 	runnerSyncMu    sync.Mutex
 	probeMu         sync.Mutex
+	refreshMu       sync.Mutex
 	rrCounter       atomic.Uint64
 	configGen       atomic.Uint64
 	syncedRunnerGen atomic.Uint64
@@ -756,11 +831,8 @@ func (r *proxyPoolRotator) EnsureProxyAvailable(ctx context.Context, allowRechec
 		return nil
 	}
 
-	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
 	if !poolMode {
-		ok, _, _, errMsg := probeProxyAddress(pctx, globalProxy)
+		ok, _, _, errMsg := probeProxy(ctx, globalProxy)
 		r.RecordManualProxyCheck(globalProxy, ok, errMsg)
 		r.Sync()
 		if !ok {
@@ -789,11 +861,12 @@ func (r *proxyPoolRotator) EnsureProxyAvailable(ctx context.Context, allowRechec
 		return outErr
 	}
 
-	// Probe active entry first when present.
+	// Probe active entry first when present. probeProxyAddress applies its own
+	// 15s timeout; never share a single deadline across the whole pool.
 	var firstHealthy *db.ProxyPoolEntry
 	var firstErr string
 	if active != nil {
-		probeOK, _, ip, errMsg := probeProxyAddress(pctx, active.Address)
+		probeOK, _, ip, errMsg := probeProxy(ctx, active.Address)
 		if _, recErr := r.s.m.pg.RecordProxyPoolCheck(active.ID, probeOK, ip); recErr != nil {
 			log.Printf("[proxy-pool] record active check id=%d failed: %v", active.ID, recErr)
 		}
@@ -806,12 +879,8 @@ func (r *proxyPoolRotator) EnsureProxyAvailable(ctx context.Context, allowRechec
 	}
 
 	// Active entry missing or unhealthy: probe remaining enabled entries concurrently.
-	type outcome struct {
-		entry  db.ProxyPoolEntry
-		ok     bool
-		ip     string
-		errMsg string
-	}
+	// Each goroutine gets its own probe deadline; a slow/failed active probe cannot
+	// expire the context and falsely mark every other entry unhealthy.
 	var remaining []db.ProxyPoolEntry
 	for _, e := range enabled {
 		if active != nil && e.ID == active.ID {
@@ -819,28 +888,10 @@ func (r *proxyPoolRotator) EnsureProxyAvailable(ctx context.Context, allowRechec
 		}
 		remaining = append(remaining, e)
 	}
-	outcomes := make([]outcome, len(remaining))
-	sem := make(chan struct{}, proxyCheckAllConcurrency)
-	var wg sync.WaitGroup
-	for i, e := range remaining {
-		wg.Add(1)
-		go func(idx int, item db.ProxyPoolEntry) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-pctx.Done():
-				outcomes[idx] = outcome{entry: item, ok: false, errMsg: classifyProxyProbeError(pctx.Err())}
-				return
-			}
-			ok, _, ip, errMsg := probeProxyAddress(pctx, item.Address)
-			outcomes[idx] = outcome{entry: item, ok: ok, ip: ip, errMsg: errMsg}
-		}(i, e)
-	}
-	wg.Wait()
+	outcomes := probeProxyEntries(ctx, remaining)
 
 	for _, o := range outcomes {
-		if o.entry.ID == 0 {
+		if o.entry.ID == 0 || o.skipped {
 			continue
 		}
 		if _, recErr := r.s.m.pg.RecordProxyPoolCheck(o.entry.ID, o.ok, o.ip); recErr != nil {
@@ -888,6 +939,56 @@ func (r *proxyPoolRotator) hasActiveRunningTasks() bool {
 	return false
 }
 
+// refreshStalePoolEntries re-probes enabled pool entries whose last check is
+// missing or older than proxyHealthCacheTTL. This recovers entries that were
+// marked unhealthy by an earlier transient failure (or by an old shared-deadline
+// bug) so per-request/interval rotation can use the whole healthy pool again.
+// Each probe has its own timeout via probeProxyAddress.
+func (r *proxyPoolRotator) refreshStalePoolEntries(ctx context.Context) {
+	if r == nil || r.s == nil || r.s.m == nil || r.s.m.pg == nil || !r.s.m.IsProxyIsolationActive() {
+		return
+	}
+	if !r.refreshMu.TryLock() {
+		return // a refresh is already running
+	}
+	defer r.refreshMu.Unlock()
+
+	cfg := r.s.m.ProxyPoolRotationConfig()
+	entries, err := r.s.m.pg.ListProxyPool()
+	if err != nil {
+		return
+	}
+	hasPool := cfg.Mode != proxyRotateModeOff
+	for _, e := range entries {
+		if e.Active {
+			hasPool = true
+			break
+		}
+	}
+	if !hasPool {
+		return
+	}
+	stale := staleProxyPoolEntries(entries, time.Now(), proxyHealthCacheTTL)
+	if len(stale) == 0 {
+		return
+	}
+	changed := false
+	for _, o := range probeProxyEntries(ctx, stale) {
+		if o.entry.ID == 0 || o.skipped {
+			continue
+		}
+		if _, recErr := r.s.m.pg.RecordProxyPoolCheck(o.entry.ID, o.ok, o.ip); recErr != nil {
+			log.Printf("[proxy-pool] record refresh id=%d failed: %v", o.entry.ID, recErr)
+			continue
+		}
+		r.SetEntryError(o.entry.ID, o.ok, o.errMsg)
+		changed = true
+	}
+	if changed {
+		r.Sync()
+	}
+}
+
 func (r *proxyPoolRotator) verifyOnStartup(ctx context.Context) {
 	if r == nil || r.s == nil || r.s.m == nil || !r.s.m.IsProxyIsolationActive() {
 		return
@@ -896,7 +997,12 @@ func (r *proxyPoolRotator) verifyOnStartup(ctx context.Context) {
 	if err := r.EnsureProxyAvailable(ctx, true); err != nil {
 		log.Printf("[proxy-isolation] startup verification blocked: %v", err)
 		r.s.pauseTasksForProxyUnavailable(err)
+		return
 	}
+	// The active entry may already be healthy while the rest of the pool still
+	// carries stale failed marks from an earlier outage; refresh them so rotation
+	// has the full healthy pool available.
+	r.refreshStalePoolEntries(ctx)
 }
 
 func (r *proxyPoolRotator) loop(ctx context.Context) {
@@ -929,6 +1035,10 @@ func (r *proxyPoolRotator) watchdogTick(ctx context.Context) {
 	if !due {
 		return
 	}
+	// Periodically refresh stale/unhealthy entries even while the active proxy is
+	// healthy, so failed marks recover and the per-request pool does not shrink
+	// to the active entry forever. The internal 5m TTL makes this cheap.
+	r.refreshStalePoolEntries(ctx)
 	if !r.hasActiveRunningTasks() {
 		return
 	}
@@ -1056,7 +1166,11 @@ func (s *Server) checkProxyIsolationForEngine(ctx context.Context) error {
 	if s.proxyRotator == nil {
 		return nil
 	}
-	return s.proxyRotator.EnsureProxyAvailable(ctx, false)
+	// Task starts happen once (startup restore / resume), so re-validate a stale
+	// unavailable state instead of trusting an old DB failure mark. This also
+	// avoids the startup race where tasks are refused before verifyOnStartup
+	// finishes probing the active entry.
+	return s.proxyRotator.EnsureProxyAvailable(ctx, true)
 }
 
 func (s *Server) checkProxyIsolationForTool(ctx context.Context) error {

@@ -279,3 +279,62 @@ func TestCustomHTTPToolProxyFollowsGlobalIsolation(t *testing.T) {
 // Keep unused json import only if needed, check compile cleanly.
 var _ = json.Marshal
 var _ = time.Second
+
+func TestStaleProxyPoolEntries(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-2 * time.Hour)
+	fresh := now.Add(-time.Minute)
+	okTrue, okFalse := true, false
+	entries := []db.ProxyPoolEntry{
+		{ID: 1, Enabled: true, LastCheckAt: &fresh, LastCheckOK: &okTrue},  // fresh healthy -> skip
+		{ID: 2, Enabled: true, LastCheckAt: &old, LastCheckOK: &okTrue},    // stale healthy -> refresh
+		{ID: 3, Enabled: true, LastCheckAt: &fresh, LastCheckOK: &okFalse}, // freshly failed -> skip until TTL
+		{ID: 4, Enabled: true, LastCheckAt: &old, LastCheckOK: &okFalse},   // stale failed -> refresh
+		{ID: 5, Enabled: true}, // never checked -> refresh
+		{ID: 6, Enabled: false, LastCheckAt: &old, LastCheckOK: &okTrue}, // disabled -> skip
+	}
+	got := staleProxyPoolEntries(entries, now, time.Hour)
+	var ids []int64
+	for _, e := range got {
+		ids = append(ids, e.ID)
+	}
+	want := []int64{2, 4, 5}
+	if len(ids) != len(want) {
+		t.Fatalf("stale ids = %v, want %v", ids, want)
+	}
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("stale ids = %v, want %v", ids, want)
+		}
+	}
+}
+
+func TestProbeProxyEntriesEachHasOwnTimeout(t *testing.T) {
+	oldFn, oldTimeout := proxyProbeFn, proxyProbeTimeout
+	t.Cleanup(func() { proxyProbeFn, proxyProbeTimeout = oldFn, oldTimeout })
+	proxyProbeTimeout = 40 * time.Millisecond
+	proxyProbeFn = func(ctx context.Context, addr string) (bool, int64, string, string) {
+		if strings.Contains(addr, "slow") {
+			<-ctx.Done()
+			return false, 0, "", classifyProxyProbeError(ctx.Err())
+		}
+		if ctx.Err() != nil {
+			return false, 0, "", "shared context already expired"
+		}
+		return true, 1, "203.0.113.7", ""
+	}
+	entries := []db.ProxyPoolEntry{
+		{ID: 1, Address: "http://slow.invalid:1"},
+		{ID: 2, Address: "http://fast.invalid:1"},
+	}
+	out := probeProxyEntries(context.Background(), entries)
+	if len(out) != 2 {
+		t.Fatalf("outcomes = %d, want 2", len(out))
+	}
+	if out[0].ok || out[0].skipped || out[0].errMsg == "" {
+		t.Fatalf("slow entry outcome = %+v, want unskipped timeout failure", out[0])
+	}
+	if !out[1].ok || out[1].skipped {
+		t.Fatalf("fast entry outcome = %+v, want success (must not inherit slow entry's deadline)", out[1])
+	}
+}
