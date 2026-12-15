@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -126,7 +126,9 @@ type UpstreamProxyStore struct {
 	hasMod     bool
 	mod        time.Time
 	size       int64
-	rr         atomic.Uint64
+	orderMu    sync.Mutex
+	order      []int // shuffled rotation cycle over parsed URLs
+	orderPos   int
 	trMu       sync.Mutex
 	transports map[string]*http.Transport
 }
@@ -248,12 +250,32 @@ func (s *UpstreamProxyStore) selectCandidates(cfg UpstreamProxyConfig, urls []*u
 		return nil
 	}
 	if cfg.RotateMode == "per_request" && n > 1 {
-		start := int((s.rr.Add(1) - 1) % uint64(n))
+		// Use a shuffled cycle (shuffle bag) instead of a fixed sequential order:
+		// every n fresh connections still hit every proxy exactly once, but a short
+		// retry burst does not deterministically land in one long run of blocked
+		// exits. Fallback candidates (for dial failures) come from the same cycle
+		// and are distinct from the primary one.
+		s.orderMu.Lock()
+		if len(s.order) != n {
+			s.order = make([]int, n)
+			for i := range s.order {
+				s.order[i] = i
+			}
+			rand.Shuffle(n, func(i, j int) { s.order[i], s.order[j] = s.order[j], s.order[i] })
+			s.orderPos = 0
+		}
+		if s.orderPos >= n {
+			rand.Shuffle(n, func(i, j int) { s.order[i], s.order[j] = s.order[j], s.order[i] })
+			s.orderPos = 0
+		}
+		startPos := s.orderPos
+		s.orderPos++
 		limit := min(n, maxUpstreamTries)
 		out := make([]*url.URL, 0, limit)
 		for i := 0; i < limit; i++ {
-			out = append(out, urls[(start+i)%n])
+			out = append(out, urls[s.order[(startPos+i)%n]])
 		}
+		s.orderMu.Unlock()
 		return out
 	}
 	return []*url.URL{urls[0]}

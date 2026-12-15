@@ -394,3 +394,42 @@ func TestCustomRunnerUpstreamProxySyncAndBlockedExec(t *testing.T) {
 	// Unused import guard for netip in this file if needed.
 	_ = netip.Addr{}
 }
+
+func TestPerRequestRotationShuffleBagFair(t *testing.T) {
+	store := NewUpstreamProxyStore("")
+	cfg := UpstreamProxyConfig{Mode: UpstreamProxyModeProxy, RotateMode: "per_request"}
+	var urls []*url.URL
+	for i := 0; i < 5; i++ {
+		u, err := url.Parse(fmt.Sprintf("http://proxy-%d.example:8080", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		urls = append(urls, u)
+	}
+	counts := map[string]int{}
+	for i := 0; i < 5; i++ {
+		cands := store.selectCandidates(cfg, urls)
+		if len(cands) != 3 {
+			t.Fatalf("candidates = %d, want 3 fallback candidates", len(cands))
+		}
+		if cands[0] == cands[1] || cands[0] == cands[2] || cands[1] == cands[2] {
+			t.Fatalf("candidates not distinct: %v", cands)
+		}
+		counts[cands[0].String()]++
+	}
+	for _, u := range urls {
+		if counts[u.String()] != 1 {
+			t.Fatalf("primary rotation counts = %v, want each proxy once per cycle", counts)
+		}
+	}
+	// The next cycle must also cover every proxy exactly once.
+	counts = map[string]int{}
+	for i := 0; i < 5; i++ {
+		counts[store.selectCandidates(cfg, urls)[0].String()]++
+	}
+	for _, u := range urls {
+		if counts[u.String()] != 1 {
+			t.Fatalf("second cycle counts = %v, want each proxy once", counts)
+		}
+	}
+}
