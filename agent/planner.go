@@ -52,6 +52,12 @@ type Planner struct {
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
 
+	// passiveSignals reports deterministic passive leads from recorded traffic
+	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
+	// per task so each planning round receives only new or escalated leads.
+	passiveSignals func(taskID int64) []PassiveSignalSummary
+	signalMu       sync.Mutex
+	seenSignals    map[int64]map[string]int
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
 	// session, but the shared store lets it record a serial probe chain once and
@@ -742,6 +748,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// wrap-up round. Its agent-reported gap lines are framed with this message's env.
 	budgetRound := budgetRoundFrom(ctx)
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
+	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
+	passiveBlock, passiveShown := p.passiveSignalsBlock(taskID, env)
+	situational += passiveBlock
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
@@ -861,6 +870,10 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		})
 	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp && (budgetRound.Meter == nil || !budgetRound.Meter.Exhausted()) {
 		err = p.checkPlanningProgress(ctx, ts, tsx, before, terminal, observedProvider.refused.Load(), toolErrors)
+	}
+	if err == nil {
+		// A failed round is retried or reopened: it shows its passive leads again.
+		p.markPassiveSignalsSeen(taskID, passiveShown)
 	}
 	return tsx.GoalMet, tsx.Reason, err
 }
