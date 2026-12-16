@@ -108,7 +108,7 @@ var (
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".
 // Every other setting stays in clear.
-var secretSettingKeys = []string{"brave_search_api_key", "tavily_search_api_key", "keenable_search_api_key", "web_search_proxy", "global_proxy", "shodan_api_key", "shodan_proxy", "fofa_api_key", "fofa_proxy", "update_github_token"}
+var secretSettingKeys = []string{"dnslog_config", "brave_search_api_key", "tavily_search_api_key", "keenable_search_api_key", "web_search_proxy", "global_proxy", "shodan_api_key", "shodan_proxy", "fofa_api_key", "fofa_proxy", "update_github_token"}
 
 func secretSettingColumns() []secretColumn {
 	out := make([]secretColumn, 0, len(secretSettingKeys))

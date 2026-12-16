@@ -516,7 +516,7 @@ func assembleWorkerSystem(staticPart, dynamicTail string, def DeferredInfo, spli
 		// in the shared static prefix.
 		staticPart = strings.TrimPrefix(def.SkillIndex, "\n\n") + "\n\n" + staticPart
 	}
-	dyn := strings.TrimPrefix(dynamicTail+def.FindingGuidance, "\n\n")
+	dyn := strings.TrimPrefix(dynamicTail+def.FindingGuidance+def.DNSLogGuidance, "\n\n")
 	if block := actool.RenderDeferredToolsBlock(def.GlobalNames); block != "" {
 		dyn += "\n\n" + block
 	}

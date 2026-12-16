@@ -28,7 +28,7 @@ func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary
 	if def.SkillIndex != "" {
 		sysText = strings.TrimPrefix(def.SkillIndex, "\n\n") + "\n\n" + sysText
 	}
-	sysText += def.FindingGuidance
+	sysText += def.FindingGuidance + def.DNSLogGuidance
 	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
 	if block == "" {
 		s := []string{sysText}
