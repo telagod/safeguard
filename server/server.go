@@ -53,6 +53,8 @@ var BuildVersion = "dev"
 // frontend.
 type Server struct {
 	dnslogService dnslogService
+	dnslogWG      sync.WaitGroup
+	dnslogCfgFn   func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
 	m             *Manager
 	engine        *Engine
 	ctx           context.Context
@@ -416,6 +418,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.restoreTaskRuntimes()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
+	s.startDNSLogWatcher()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
 	s.wireCustomScopeJudge()
 	return s
@@ -477,6 +480,7 @@ func (s *Server) Wait(ctx context.Context) error {
 	go func() {
 		s.conversationWG.Wait()
 		s.archiveWG.Wait()
+		s.dnslogWG.Wait()
 		close(done)
 	}()
 	select {
