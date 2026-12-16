@@ -91,14 +91,15 @@ func NormalizeTaskModeAndCoverage(mode, profile string, classes []string) (strin
 		merged = append(merged, preset...)
 	}
 	for _, raw := range classes {
-		c := normRiskArea(raw)
-		if c == "" {
-			continue
+		for _, c := range CanonicalCoverageRiskAreas(raw) {
+			if c == "" {
+				continue
+			}
+			if utf8.RuneCountInString(c) > MaxCoverageRiskArea {
+				return "", "", nil, fmt.Errorf("coverage risk class %q exceeds max length %d", c, MaxCoverageRiskArea)
+			}
+			merged = append(merged, c)
 		}
-		if utf8.RuneCountInString(c) > MaxCoverageRiskArea {
-			return "", "", nil, fmt.Errorf("coverage risk class %q exceeds max length %d", c, MaxCoverageRiskArea)
-		}
-		merged = append(merged, c)
 	}
 	if m == TaskModeCoverage && len(merged) == 0 {
 		p = "web_api"
@@ -380,15 +381,16 @@ func normalizeFrontierSeedInputs(surfaces []frontierSurface, riskAreas []string)
 	validRiskAreas := make([]string, 0, len(riskAreas))
 	seenRiskAreas := make(map[string]struct{}, len(riskAreas))
 	for _, ra := range riskAreas {
-		risk := normRiskArea(ra)
-		if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
-			continue
+		for _, risk := range CanonicalCoverageRiskAreas(ra) {
+			if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
+				continue
+			}
+			if _, ok := seenRiskAreas[risk]; ok {
+				continue
+			}
+			seenRiskAreas[risk] = struct{}{}
+			validRiskAreas = append(validRiskAreas, risk)
 		}
-		if _, ok := seenRiskAreas[risk]; ok {
-			continue
-		}
-		seenRiskAreas[risk] = struct{}{}
-		validRiskAreas = append(validRiskAreas, risk)
 	}
 	return validSurfaces, validRiskAreas
 }
@@ -474,23 +476,24 @@ ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 }
 
 // effectiveCoverageRiskAreas returns the task's normalized risk classes
-// (configured classes union goal vulnclass) when the task is in coverage mode.
-func (s *AssetStore) effectiveCoverageRiskAreas(taskID int64) ([]string, bool, error) {
-	mode, _, configured, err := s.TaskCoverageConfig(taskID)
+// (configured classes union goal vulnclass) and its configured coverage profile
+// when the task is in coverage mode.
+func (s *AssetStore) effectiveCoverageRiskAreas(taskID int64) ([]string, string, bool, error) {
+	mode, profile, configured, err := s.TaskCoverageConfig(taskID)
 	if err != nil || mode != TaskModeCoverage {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	var goalClasses []string
 	if err := s.scanStrings(&goalClasses, `SELECT DISTINCT lower(btrim(n.payload->>'vulnclass')) FROM exploration_nodes n
 JOIN tasks t ON t.exploration_id=n.exploration_id
 WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'')<>'' ORDER BY 1`, taskID); err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	_, _, riskAreas, err := NormalizeTaskModeAndCoverage(TaskModeCoverage, "", append(append([]string(nil), configured...), goalClasses...))
 	if err != nil || len(riskAreas) == 0 {
-		return nil, false, err
+		return nil, "", false, err
 	}
-	return riskAreas, true, nil
+	return riskAreas, profile, true, nil
 }
 
 // taskFrontierActors returns the actor identities to materialize for
@@ -567,7 +570,7 @@ func (s *AssetStore) RefreshFrontierFromTaskAssets(taskID int64) (int, bool, err
 	if s == nil || s.db == nil || taskID <= 0 {
 		return 0, false, nil
 	}
-	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
+	riskAreas, _, active, err := s.effectiveCoverageRiskAreas(taskID)
 	if err != nil || !active {
 		return 0, false, err
 	}
@@ -602,7 +605,7 @@ func (s *AssetStore) SeedFrontierAssetsInDeclaredScope(taskID int64, assetIDs []
 	if s == nil || s.db == nil || taskID <= 0 || len(assetIDs) == 0 {
 		return 0, false, nil
 	}
-	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
+	riskAreas, _, active, err := s.effectiveCoverageRiskAreas(taskID)
 	if err != nil || !active {
 		return 0, false, err
 	}

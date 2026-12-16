@@ -21,7 +21,7 @@ import (
 func (t *ToolSet) recordCoverage() actool.CoreTool {
 	return writeRawTool(
 		"record_coverage",
-		"Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target.",
+		"Record what you examined on a surface for one canonical risk class (reuse the seeded frontier risk_area verbatim when present, e.g. route_discovery, authn_authz, idor_bola, injection, ssrf, business_logic, misconfig; or a concise lowercase class like sqli, xss, secrets_leakage), including negative results, so an absent finding is never read as a clean target.",
 		recordCoverageSchema(),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.coverageDisabled {
@@ -97,7 +97,7 @@ func recordCoverageSchema() map[string]any {
 	artifact["description"] = "Required for route-discovery no_issue_found or ruled_out, and validated whenever supplied. All five checks must be complete. For incomplete discovery, use needs_follow_up and omit this artifact; never invent completed checks."
 	return obj(map[string]any{
 		"surface":            bounded("what was examined: a URL, endpoint, parameter, host or feature", db.MaxCoverageSurface),
-		"risk_area":          bounded("canonical risk class (24 allowed keys: ai_key_leak, ai_endpoint_exposure, cloud_iam_leak, credential_exposure, secrets_config_leak, unauth_access, auth_bypass, broken_access_control, idor, rce, sqli, ssrf, xss, csrf, cors, path_traversal, file_upload, xxe, open_redirect, storage_misconfig, info_disclosure, rate_limit_dos, misconfiguration, or route_discovery). Never pass process/wrapup/handoff.", db.MaxCoverageRiskArea),
+		"risk_area":          bounded("canonical risk class (reuse the seeded frontier risk_area verbatim when present, e.g. route_discovery, authn_authz, idor_bola, injection, ssrf, business_logic, misconfig; or a concise class like sqli, xss, secrets_leakage). Never pass process/wrapup/handoff.", db.MaxCoverageRiskArea),
 		"vector":             bounded("optional entry vector for the surface (e.g. http, deeplink, exported_activity)", db.MaxCoverageVector),
 		"actor":              bounded("optional caller identity or auth state tested (e.g. anon, user_a, admin, app:com.other.package, shell)", db.MaxCoverageActor),
 		"outcome":            map[string]any{"type": "string", "enum": []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp}, "description": "result for this surface and risk class"},
@@ -107,6 +107,11 @@ func recordCoverageSchema() map[string]any {
 	}, "surface", "risk_area", "outcome")
 }
 
+const (
+	legacyRecordCoverageDescription  = "Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target."
+	legacyRecordCoverageRiskAreaDesc = "risk class, e.g. sqli, xss, idor"
+)
+
 // Keep stored annotations while repairing the fixed handler's input structure.
 func repairCoverageSchema(stored map[string]any) map[string]any {
 	schema := recordCoverageSchema()
@@ -114,7 +119,11 @@ func repairCoverageSchema(stored map[string]any) map[string]any {
 	for name, field := range schema["properties"].(map[string]any) {
 		previous, _ := old[name].(map[string]any)
 		if desc, ok := previous["description"].(string); ok && strings.TrimSpace(desc) != "" && name != "discovery_artifact" {
-			field.(map[string]any)["description"] = desc
+			if name == "risk_area" && desc == legacyRecordCoverageRiskAreaDesc {
+				// Upgrade the legacy default parameter text to canonical-class guidance.
+			} else {
+				field.(map[string]any)["description"] = desc
+			}
 		}
 		if value, ok := previous["default"]; ok && name != "discovery_artifact" {
 			field.(map[string]any)["default"] = value
