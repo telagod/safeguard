@@ -75,6 +75,9 @@ type Task struct {
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
 	EngagementMode       string                 `json:"engagement_mode"`        // hunt | deepen | audit
 	SeedFindingIDs       []int64                `json:"seed_finding_ids,omitempty"`
+	TaskMode             string                 `json:"task_mode"` // "goal" (default) or "coverage" (Active-SLAM frontier)
+	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
+	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
 	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
 	Store                *pgdb.ExplorationStore `json:"-"`
@@ -1335,11 +1338,14 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
 		CollectionIDs:  append([]int64(nil), pt.CollectionIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
-		PlanQuietMode:   pt.PlanQuietMode,
-		CoverageEnabled: pt.CoverageEnabled,
-		EngagementMode:  pgdb.NormalizeEngagementMode(pt.EngagementMode),
-		SeedFindingIDs:  append([]int64(nil), pt.SeedFindingIDs...),
-		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
+		PlanQuietMode:       pt.PlanQuietMode,
+		CoverageEnabled:     pt.CoverageEnabled,
+		EngagementMode:      pgdb.NormalizeEngagementMode(pt.EngagementMode),
+		SeedFindingIDs:      append([]int64(nil), pt.SeedFindingIDs...),
+		TaskMode:            pt.TaskMode,
+		CoverageProfile:     pt.CoverageProfile,
+		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),
+		FirstRunAt:          unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
 	}

@@ -21,6 +21,7 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 		obj(map[string]any{
 			"surface":            str("what was examined: a URL, endpoint, parameter, host or feature"),
 			"risk_area":          str("canonical risk class (24 allowed keys: ai_key_leak, ai_endpoint_exposure, cloud_iam_leak, credential_exposure, secrets_config_leak, unauth_access, auth_bypass, broken_access_control, idor, rce, sqli, ssrf, xss, csrf, cors, path_traversal, file_upload, xxe, open_redirect, storage_misconfig, info_disclosure, rate_limit_dos, misconfiguration, or route_discovery). Never pass process/wrapup/handoff."),
+			"actor":              str("optional identity, role, or auth state tested (e.g. anon, user_a, admin)"),
 			"outcome":            map[string]any{"type": "string", "enum": []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp}, "description": "result for this surface and risk class"},
 			"evidence":           str("required for no_issue_found: a fact id, intent id or traffic id that shows the test"),
 			"reason":             str("required for ruled_out and not_applicable: why"),
@@ -89,16 +90,17 @@ func (t *ToolSet) coverageLedgerBlock(wrapup bool, env dataEnvelope) string {
 	if t.coverageDisabled || t.as == nil || t.taskID <= 0 {
 		return ""
 	}
+	frontierBlock := t.coverageFrontierBlock(wrapup, env)
 	if !wrapup { // a normal round shows nothing without entries: skip the full load
 		if n, err := t.as.CoverageEntryCount(t.taskID); err != nil || n == 0 {
-			return ""
+			return frontierBlock
 		}
 	}
 	l, err := t.as.CoverageLedger(t.taskID)
 	if err != nil {
-		return ""
+		return frontierBlock
 	}
-	return renderCoverageLedger(l, wrapup, env)
+	return renderCoverageLedger(l, wrapup, env) + frontierBlock
 }
 
 const (

@@ -65,6 +65,11 @@ type Task struct {
 	CoverageEnabled bool    `json:"coverage_enabled"`
 	EngagementMode  string  `json:"engagement_mode"`
 	SeedFindingIDs  []int64 `json:"seed_finding_ids,omitempty"`
+	// TaskMode selects existential goal completion ("goal", default) vs
+	// Active-SLAM exhaustive frontier coverage ("coverage").
+	TaskMode            string   `json:"task_mode"`
+	CoverageProfile     string   `json:"coverage_profile,omitempty"`
+	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -174,6 +179,10 @@ type TaskCreateOptions struct {
 	// creation paths that do not care about the switch (orchestration spawn, old API) keep the
 	// original behavior. Only web task creation can explicitly pass false to turn it off.
 	CoverageEnabled *bool
+	// TaskMode selects "goal" (default) or "coverage" (Active-SLAM frontier gating).
+	TaskMode            string
+	CoverageProfile     string
+	CoverageRiskClasses []string
 	// InterceptRules are task-level asset interception rules, written into task_intercept_rules in the same transaction as the task at creation.
 	InterceptRules []TaskInterceptRuleInput
 	// LLMRotate enables per-intent round-robin rotation of the task's LLM chain
@@ -247,7 +256,18 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		opts.TimeoutSeconds = 0
 	}
 	opts.PlanHeartbeatSeconds = normalizeHeartbeat(opts.PlanHeartbeatSeconds)
+	taskMode, coverageProfile, coverageRiskClasses, err := NormalizeTaskModeAndCoverage(opts.TaskMode, opts.CoverageProfile, opts.CoverageRiskClasses)
+	if err != nil {
+		return nil, err
+	}
 	coverageEnabled := opts.CoverageEnabled == nil || *opts.CoverageEnabled
+	if taskMode == TaskModeCoverage {
+		coverageEnabled = true
+	}
+	riskClassesJSON, _ := json.Marshal(coverageRiskClasses)
+	if len(coverageRiskClasses) == 0 {
+		riskClassesJSON = []byte("[]")
+	}
 	var categoryName string
 	if opts.CategoryID != nil {
 		if *opts.CategoryID <= 0 {
@@ -284,10 +304,13 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		CompanyIDs:     append([]int64(nil), opts.CompanyIDs...),
 		CollectionIDs:  append([]int64(nil), opts.CollectionIDs...),
 		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
-		PlanQuietMode:   quietMode,
-		CoverageEnabled: coverageEnabled,
-		EngagementMode:  mode,
-		SeedFindingIDs:  append([]int64(nil), seeds...),
+		PlanQuietMode:       quietMode,
+		CoverageEnabled:     coverageEnabled,
+		EngagementMode:      mode,
+		SeedFindingIDs:      append([]int64(nil), seeds...),
+		TaskMode:            taskMode,
+		CoverageProfile:     coverageProfile,
+		CoverageRiskClasses: coverageRiskClasses,
 	}
 	rotate := false
 	if opts.LLMRotate != nil {
@@ -303,9 +326,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, engagement_mode, seed_finding_ids)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, mode, string(seedsRaw)).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, engagement_mode, seed_finding_ids, task_mode, coverage_profile, coverage_risk_classes)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, mode, string(seedsRaw), taskMode, coverageProfile, string(riskClassesJSON)).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
@@ -619,17 +642,24 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(engagement_mode,'hunt'), COALESCE(seed_finding_ids,'[]'::jsonb)`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(engagement_mode,'hunt'), COALESCE(seed_finding_ids,'[]'::jsonb), COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var seedsRaw string
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.EngagementMode, &seedsRaw); err != nil {
+	var rawRiskClasses []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.EngagementMode, &seedsRaw, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses); err != nil {
 		return nil, err
 	}
 	t.EngagementMode = NormalizeEngagementMode(t.EngagementMode)
 	if seedsRaw != "" {
 		_ = json.Unmarshal([]byte(seedsRaw), &t.SeedFindingIDs)
+	}
+	if len(rawRiskClasses) > 0 {
+		_ = json.Unmarshal(rawRiskClasses, &t.CoverageRiskClasses)
+	}
+	if t.TaskMode == "" {
+		t.TaskMode = TaskModeGoal
 	}
 	t.Pinned = t.PinnedAt != nil
 	return &t, nil
