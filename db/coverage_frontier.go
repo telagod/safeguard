@@ -752,11 +752,14 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4 AND vector=$5`,
 	if n, _ := res.RowsAffected(); n > 0 {
 		return nil
 	}
-	// An actor-specific negative or out-of-scope result must NEVER close an
-	// actor-agnostic (actor='') cell, because other identities remain untested.
-	// Only a confirmed vulnerability (OutcomeReported) promotes the actor-agnostic
-	// cell as well.
-	if e.Actor != "" && nextState == FrontierStateVulnerable {
+	// On actor-scoped risk classes (idor_bola, authn_authz, ...), an actor-specific
+	// negative or out-of-scope result must NEVER close an actor-agnostic (actor='')
+	// cell, because other identities remain untested; only a confirmed vulnerability
+	// promotes actor='' there.
+	// On generic risk classes (injection, ssrf, route_discovery, misconfig, ...),
+	// only the actor='' cell is seeded, so an actor-labeled recording closes it
+	// cleanly instead of leaving actor='' permanently open with an orphan cell.
+	if e.Actor != "" && (nextState == FrontierStateVulnerable || !isActorScopedRiskArea(e.RiskArea)) {
 		res2, err := tx.Exec(`UPDATE coverage_frontier
 SET state = CASE
       WHEN state = 'waived' AND $5 <> 'vulnerable' THEN state
