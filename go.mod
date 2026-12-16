@@ -3,6 +3,7 @@ module github.com/telagod/safeguard
 go 1.26.11
 
 require (
+	github.com/Autumn-27/artex v0.3.15
 	github.com/Autumn-27/norma v0.4.11
 	github.com/andybalholm/brotli v1.3.0
 	github.com/aws/aws-sdk-go-v2 v1.47.5
