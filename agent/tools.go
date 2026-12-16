@@ -1372,6 +1372,7 @@ func compactFact(n *db.Node) map[string]any {
 		m["summary"] = string([]rune(s)[:factSummaryMax]) + "…"
 		m["summary_truncated"] = true
 	}
+	attachCompactFactScope(m, n)
 	return m
 }
 
@@ -2064,18 +2065,19 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 // must NOT be stuffed into the asset graph via upsert_asset.
 // factItem is one fact of a record_fact batch/single call.
 type factItem struct {
-	Outcome          string            `json:"outcome"`
-	Checkpoint       string            `json:"checkpoint"`
-	RevisitCondition string            `json:"revisit_condition"`
-	TestDimension    string            `json:"test_dimension"`
-	Summary          string            `json:"summary"`
-	Detail           string            `json:"detail"`
-	Evidence         string            `json:"evidence"`   // one line of key evidence (command + key output lines) supporting the conclusion, for later verification
-	Confidence       string            `json:"confidence"` // observed (seen directly) | inferred (inferred from phenomena)
-	Source           string            `json:"source"`     // where the content came from, one of factSources; empty = inference
-	IntentID         json.RawMessage   `json:"intent_id"`
-	AssetIDs         []json.RawMessage `json:"asset_ids"`
-	TestedAssetIDs   []json.RawMessage `json:"tested_asset_ids"`
+	Outcome          string                `json:"outcome"`
+	Checkpoint       string                `json:"checkpoint"`
+	RevisitCondition string                `json:"revisit_condition"`
+	TestDimension    string                `json:"test_dimension"`
+	ObservationScope *FactObservationScope `json:"observation_scope,omitempty"`
+	Summary          string                `json:"summary"`
+	Detail           string                `json:"detail"`
+	Evidence         string                `json:"evidence"`   // one line of key evidence (command + key output lines) supporting the conclusion, for later verification
+	Confidence       string                `json:"confidence"` // observed (seen directly) | inferred (inferred from phenomena)
+	Source           string                `json:"source"`     // where the content came from, one of factSources; empty = inference
+	IntentID         json.RawMessage       `json:"intent_id"`
+	AssetIDs         []json.RawMessage     `json:"asset_ids"`
+	TestedAssetIDs   []json.RawMessage     `json:"tested_asset_ids"`
 }
 
 // Fact sources (#124, F4): where a fact's content came from, as declared by the
@@ -2273,10 +2275,17 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if it.Outcome != "" && it.Outcome != "verified" && it.Outcome != "negative" && it.Outcome != "blocked" && it.Outcome != "incomplete" {
 		return 0, fmt.Errorf("invalid fact outcome")
 	}
+	scope, err := normalizeFactObservationScope(it.ObservationScope)
+	if err != nil {
+		return 0, err
+	}
 	for key, value := range map[string]string{"outcome": it.Outcome, "checkpoint": it.Checkpoint, "revisit_condition": it.RevisitCondition, "test_dimension": it.TestDimension} {
 		if strings.TrimSpace(value) != "" {
 			payload[key] = value
 		}
+	}
+	if scope != nil {
+		payload["observation_scope"] = scope
 	}
 	if it.Detail != "" {
 		payload["detail"] = it.Detail
@@ -2323,7 +2332,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 	return t.writeExpToolRaw("record_fact", "Record exploration conclusions (positive or negative) into the graph linked to intent_id. Consolidate all observations from one exploration into ONE fact unless truly unrelated.\n"+
 		"- evidence: brief verbatim output line(s) from THIS intent's recorded tool_result (commands/long logs go in detail; echoed tool inputs do not count).\n"+
 		"- confidence: observed|inferred; source: target_response|tool_output|third_party_intel|operator_input|inference.\n"+
-		"- Negative findings: state observation + tentative reading cleanly; mark inferred unless options are truly exhausted."+
+		"- Negative findings: state observation + tentative reading cleanly; set outcome=\"negative\" and fill observation_scope ({host, path, method, actor, status_code, untested_dimensions}) so a single-actor/method failure is never misread as closing untested identities or methods; mark inferred unless options are truly exhausted."+
 		recordFactContractNote,
 		recordFactSchema(),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
