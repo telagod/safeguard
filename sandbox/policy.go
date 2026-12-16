@@ -386,6 +386,36 @@ func PrefixOverlapsDefaultDenied(pfx netip.Prefix) bool {
 	return pfx.Overlaps(nat64WKP)
 }
 
+// PrefixWithinDefaultDenied reports whether every address in pfx falls inside
+// one of the default-denied ranges (private, reserved, loopback, metadata,
+// non-global IPv6, never-list, or the NAT64 well-known prefix). A broad prefix
+// that merely overlaps those ranges while also spanning public addresses — for
+// example 0.0.0.0/0 — returns false: it cannot be auto-approved as a public
+// scope, because approving it would open private ranges as well.
+func PrefixWithinDefaultDenied(pfx netip.Prefix) bool {
+	if !pfx.IsValid() {
+		return false
+	}
+	pfx = pfx.Masked()
+	if pfx.Bits() == 0 {
+		return false
+	}
+	for _, raw := range neverCIDRs {
+		if d := netip.MustParsePrefix(raw); d.Bits() <= pfx.Bits() && d.Contains(pfx.Addr()) {
+			return true
+		}
+	}
+	if nat64WKP.Bits() <= pfx.Bits() && nat64WKP.Contains(pfx.Addr()) {
+		return true
+	}
+	for _, d := range defaultDeniedPrefixes {
+		if d.Bits() <= pfx.Bits() && d.Contains(pfx.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
 // Runner-specific networks are checked by the runtime proxy.
 func IsNeverAllowedIP(addr netip.Addr) bool {

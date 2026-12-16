@@ -125,3 +125,24 @@ func TestEgressPolicyFingerprintBackwardCompat(t *testing.T) {
 		t.Fatalf("public egress fingerprint = %q (err=%v), want distinct", fpPub, err)
 	}
 }
+
+func TestPrefixWithinDefaultDenied(t *testing.T) {
+	for _, raw := range []string{
+		"10.0.0.0/8", "172.16.0.0/12", "192.168.1.0/24", "127.0.0.1/32",
+		"100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4", "0.0.0.0/8",
+		"fc00::/7", "fe80::/10", "2001:db8::/32", "::1/128", "::ffff:10.0.0.0/104",
+		"64:ff9b::/96",
+	} {
+		if !PrefixWithinDefaultDenied(netip.MustParsePrefix(raw)) {
+			t.Errorf("PrefixWithinDefaultDenied(%s) = false, want true", raw)
+		}
+	}
+	for _, raw := range []string{
+		"0.0.0.0/0", "::/0", "1.0.0.0/5", "8.8.8.0/24", "2001:4860::/32",
+		"64:ff9b::/95",
+	} {
+		if PrefixWithinDefaultDenied(netip.MustParsePrefix(raw)) {
+			t.Errorf("PrefixWithinDefaultDenied(%s) = true, want false (spans public space)", raw)
+		}
+	}
+}

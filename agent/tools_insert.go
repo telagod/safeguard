@@ -508,6 +508,7 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			"Supported kinds: company (all assets under the company) / root_domain (a whole root domain, including all subdomains) / subdomain (a single precise subdomain) / ip / cidr / icp / keyword.\n"+
 			"Note: hosts a worker touches one by one are [automatically] added to the scope by the system (precise subdomains), but they count toward coverage and list_untested_assets only under a declared domain or IP root (a root_domain/subdomain/ip/cidr goal destination or scope added here or manually; a company/icp/keyword entry is not such a root); this tool is for [deliberate widening] — pulling in a whole root domain / whole company, or adding a specific subdomain/IP.\n"+
 			"value: for company pass the company name or id (the company must already exist); for root_domain/subdomain pass a domain; for ip/cidr pass an IP or range; for icp/keyword pass an ICP number or company keyword.\n"+
+			"Under worker public-egress mode, public domains/IPs are auto-approved without approval; a broad CIDR that also spans private/denied ranges (e.g. 0.0.0.0/0) is ignored as a no-op instead of creating an approval prompt.\n"+
 			"Always give reason explaining the basis (auditable). Use the entries array for multiple entries.",
 		obj(map[string]any{
 			"entries": map[string]any{"type": "array", "description": "batch: [{kind, value}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword.", "items": map[string]any{"type": "object"}},
@@ -544,7 +545,7 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 				rules, rulesErr = info.NetworkAccessRules(ctx)
 			}
 
-			var added []map[string]any
+			var added, skipped []map[string]any
 			errs := map[string]string{}
 			for i, e := range items {
 				kind := strings.ToLower(strings.TrimSpace(e.Kind))
@@ -560,6 +561,13 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 						errs[idx] = hitMsg
 						continue
 					}
+				}
+				if infoErr == nil && info.AllowPublicEgress && skipBroadPublicEgressCIDR(kind, val) {
+					skipped = append(skipped, map[string]any{
+						"kind": kind, "value": val,
+						"reason": "public egress already allows public addresses and default-denied ranges stay blocked; broad CIDR adds no reachable scope and needs no approval",
+					})
+					continue
 				}
 
 				var (
@@ -602,12 +610,31 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 				})
 			}
 			out := map[string]any{"added": added}
+			if len(skipped) > 0 {
+				out["skipped"] = skipped
+			}
 			if len(errs) > 0 {
 				out["errors"] = errs
 			}
 			return jsonResult(out)
 		},
 	)
+}
+
+// skipBroadPublicEgressCIDR reports whether a cidr entry under public egress
+// mode spans both public and default-denied addresses (e.g. 0.0.0.0/0). Such a
+// row cannot be auto-approved (its private part must stay denied) and adds no
+// reachable scope because public addresses are already open; storing it as a
+// pending task_scope row would only raise a useless approval prompt.
+func skipBroadPublicEgressCIDR(kind, val string) bool {
+	if kind != "cidr" && kind != "ip" {
+		return false
+	}
+	pfx, err := netip.ParsePrefix(strings.TrimSpace(val))
+	if err != nil {
+		return false
+	}
+	return sandbox.PrefixOverlapsDefaultDenied(pfx) && !sandbox.PrefixWithinDefaultDenied(pfx)
 }
 
 func scopeEntryBlockReason(rules []db.AssetInterceptRule, kind, val string) string {

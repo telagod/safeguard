@@ -129,6 +129,26 @@ func TestWorkerPublicEgressServerWiringAndAddTaskScope(t *testing.T) {
 		t.Fatalf("private IP must NOT be auto-approved: %+v", priv)
 	}
 
+	// A broad CIDR spanning public + hard-denied ranges is skipped (no pending
+	// approval prompt): public egress already covers the public part and the
+	// private part must stay denied.
+	skipRes, err := addTool.Call(ctx, json.RawMessage(`{"kind":"cidr","value":"0.0.0.0/0","reason":"other clouds public IP range"}`), nil)
+	if err != nil || skipRes.IsError {
+		t.Fatalf("broad cidr add_task_scope failed: err=%v res=%s", err, skipRes.Flatten())
+	}
+	if !strings.Contains(skipRes.Flatten(), `"skipped"`) {
+		t.Fatalf("broad CIDR under public egress should be reported skipped: %s", skipRes.Flatten())
+	}
+	rows, err = g.m.pg.Assets().ListTaskScope(tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Kind == "cidr" && r.Net == "0.0.0.0/0" {
+			t.Fatalf("broad CIDR must not create a pending task_scope row: %+v", r)
+		}
+	}
+
 	// 6. Triggered reporter conversation NEVER inherits targetGate=true even on gated task.
 	g.s.cfgMu.Lock()
 	g.s.chatAgent = agent.NewChatAgent(newScopeProbeProvider(), "test-model", g.m.dir, nil, 10000)
