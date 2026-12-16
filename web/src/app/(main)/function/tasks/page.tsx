@@ -123,6 +123,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { ENGAGEMENT_MODES, engagementModeMeta } from "@/lib/finding-taxonomy-meta";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -131,12 +132,14 @@ import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preferen
 import type {
   AssetCollection,
   Company,
+  CoverageProfile,
   DeleteTaskOptions,
   DeleteTaskResult,
   Task,
   TaskArchive,
   TaskArchiveState,
   TaskCategory,
+  TaskMode,
   TaskStatus,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -3295,6 +3298,8 @@ function CreateTaskSheet({
     heartbeatMin,
     seedFirstIntent,
     coverageEnabled,
+    taskMode,
+    coverageProfile,
     interceptRules,
     targetGateMode,
     credentials,
@@ -3378,6 +3383,8 @@ function CreateTaskSheet({
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
+        taskMode: taskMode === "coverage" ? "coverage" : undefined,
+        coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
@@ -3761,6 +3768,45 @@ function CreateTaskSheet({
                     )}
                   </p>
                 </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="task-mode">{t("Task mode")}</Label>
+                  <NativeSelect
+                    id="task-mode"
+                    className="w-80"
+                    value={taskMode}
+                    onChange={(e) => setField({ taskMode: e.target.value as TaskMode })}
+                  >
+                    <NativeSelectOption value="goal">{t("Goal (stop once goals are proven)")}</NativeSelectOption>
+                    <NativeSelectOption value="coverage">
+                      {t("Coverage (exhaust surface x risk frontier)")}
+                    </NativeSelectOption>
+                  </NativeSelect>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "Goal mode finishes as soon as all goals are proven. Coverage mode builds a surface x risk frontier and keeps planning until every cell is verified, vulnerable, out of scope, or waived.",
+                    )}
+                  </p>
+                </div>
+                {taskMode === "coverage" && (
+                  <div className="grid gap-2">
+                    <Label htmlFor="coverage-profile">{t("Coverage profile")}</Label>
+                    <NativeSelect
+                      id="coverage-profile"
+                      className="w-80"
+                      value={coverageProfile}
+                      onChange={(e) => setField({ coverageProfile: e.target.value as CoverageProfile })}
+                    >
+                      <NativeSelectOption value="web_api">{t("Web / API")}</NativeSelectOption>
+                      <NativeSelectOption value="auth_access">{t("Auth & Access")}</NativeSelectOption>
+                      <NativeSelectOption value="recon_surface">{t("Recon Surface")}</NativeSelectOption>
+                    </NativeSelect>
+                    <p className="text-muted-foreground text-xs">
+                      {t("Risk classes: {classes}", {
+                        classes: COVERAGE_PROFILES[coverageProfile].riskClasses.join(", "),
+                      })}
+                    </p>
+                  </div>
+                )}
                 <div className="grid gap-2">
                   <Label htmlFor="target-gate-mode">{t("Network target gate")}</Label>
                   <NativeSelect
