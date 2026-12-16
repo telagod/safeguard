@@ -9,9 +9,9 @@ import (
 	"github.com/Autumn-27/norma/skill"
 )
 
-// TestCustomSkillsIntegrity verifies that skills/ matches the 7 Xiao1an/ARTEX-God
-// skills and that every SKILL.md frontmatter parses cleanly with matching name,
-// non-empty description, and ScopeSentry MCP gating on scopesentry.
+// TestCustomSkillsIntegrity verifies that skills/ matches the shipped skill
+// directory and that every SKILL.md frontmatter parses cleanly with matching
+// name, non-empty description, and ScopeSentry MCP gating on scopesentry.
 func TestCustomSkillsIntegrity(t *testing.T) {
 	reg, err := skill.LoadDir(filepath.Join("..", "skills"))
 	if err != nil {
@@ -20,16 +20,21 @@ func TestCustomSkillsIntegrity(t *testing.T) {
 	want := []string{
 		"ai-key-valuation",
 		"api-recon",
+		"api-security",
 		"artex-auth-rce",
 		"business-logic-exploit",
+		"codeaudit",
 		"deep-penetration",
+		"ghidra",
 		"iot-protocols",
 		"lateral-movement",
 		"mqtt-iov",
+		"patch-diff",
 		"playwright-cli",
 		"post-exploit-getshell",
 		"satcom-recon",
 		"scopesentry",
+		"third-party-code-review",
 	}
 	var got []string
 	var hasScopeSentryMCP bool

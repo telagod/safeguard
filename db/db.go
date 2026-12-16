@@ -450,16 +450,21 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"ai-key-valuation":       {"pentest", "worker"},
-	"api-recon":              {"pentest", "worker"},
-	"artex-auth-rce":         {"pentest", "worker"},
-	"business-logic-exploit": {"pentest", "worker"},
-	"deep-penetration":       {"pentest", "worker"},
-	"iot-protocols":          {"pentest", "worker"},
-	"lateral-movement":       {"pentest", "worker"},
-	"mqtt-iov":               {"pentest", "worker"},
-	"post-exploit-getshell":  {"pentest", "worker"},
-	"satcom-recon":           {"pentest", "worker"},
+	"ai-key-valuation":        {"pentest", "worker"},
+	"api-recon":               {"pentest", "worker"},
+	"api-security":            {"pentest", "worker"},
+	"artex-auth-rce":          {"pentest", "worker"},
+	"business-logic-exploit":  {"pentest", "worker"},
+	"codeaudit":               {"pentest", "worker"},
+	"deep-penetration":        {"pentest", "worker"},
+	"ghidra":                  {"pentest", "worker"},
+	"iot-protocols":           {"pentest", "worker"},
+	"lateral-movement":        {"pentest", "worker"},
+	"mqtt-iov":                {"pentest", "worker"},
+	"patch-diff":              {"pentest", "worker"},
+	"post-exploit-getshell":   {"pentest", "worker"},
+	"satcom-recon":            {"pentest", "worker"},
+	"third-party-code-review": {"pentest", "worker"},
 }
 
 // syncArtexGodSkillVisibility removes legacy skill visibility bindings once on
@@ -471,9 +476,11 @@ func (d *DB) syncArtexGodSkillVisibility() error {
 	if _, err := d.Exec(`
 DELETE FROM agent_skill_visibility
 WHERE skill_name NOT IN (
-	'ai-key-valuation', 'api-recon', 'artex-auth-rce', 'business-logic-exploit',
-	'deep-penetration', 'iot-protocols', 'lateral-movement', 'mqtt-iov',
-	'playwright-cli', 'post-exploit-getshell', 'satcom-recon', 'scopesentry'
+	'ai-key-valuation', 'api-recon', 'api-security', 'artex-auth-rce',
+	'business-logic-exploit', 'codeaudit', 'deep-penetration', 'ghidra',
+	'iot-protocols', 'lateral-movement', 'mqtt-iov', 'patch-diff',
+	'playwright-cli', 'post-exploit-getshell', 'satcom-recon',
+	'scopesentry', 'third-party-code-review'
 )`); err != nil {
 		return fmt.Errorf("prune legacy skill visibility: %w", err)
 	}

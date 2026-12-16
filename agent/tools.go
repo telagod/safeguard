@@ -1508,6 +1508,10 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			return 0, fmt.Errorf("%s", b.String())
 		}
 	}
+	// Duplicate dispatch: refuse a direction an in-flight intent already covers.
+	if err := t.checkDuplicateIntent(it); err != nil {
+		return 0, err
+	}
 	payload := map[string]any{"summary": it.Summary}
 	if it.NotBefore != "" {
 		payload["not_before"] = it.NotBefore

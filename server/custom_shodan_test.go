@@ -311,3 +311,25 @@ func TestShodanSettingsAndSyncPG(t *testing.T) {
 		t.Fatalf("unexpected shodan sync payload: %s", resp.Body.String())
 	}
 }
+
+func TestShodanResponseTruncationRejected(t *testing.T) {
+	oldMax := shodanMaxBodyBytes
+	shodanMaxBodyBytes = 32
+	t.Cleanup(func() { shodanMaxBodyBytes = oldMax })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"total":1,"matches":[{"data":"` + strings.Repeat("a", 256) + `"}]}`))
+	}))
+	defer srv.Close()
+
+	s := &Server{m: &Manager{shodanEnabled: true, shodanAPIKey: "key"}}
+	var out map[string]any
+	err := s.shodanGetJSON(context.Background(), srv.URL, "/shodan/host/search", nil, "key", nil, &out)
+	if err == nil || !strings.Contains(err.Error(), "exceeded") || !strings.Contains(err.Error(), "minify=true") {
+		t.Fatalf("expected clear truncation error mentioning minify=true, got %v", err)
+	}
+	if strings.Contains(err.Error(), "key\"") {
+		t.Fatalf("API key leaked in truncation error: %v", err)
+	}
+}

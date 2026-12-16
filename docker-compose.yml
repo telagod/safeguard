@@ -97,6 +97,12 @@ services:
       # Agent execution runs in disposable per-task worker containers. The
       # runner is part of this compose file; its token must be set in .env.
       SAFEGUARD_SANDBOX: ${SAFEGUARD_SANDBOX:-required}
+      # Opt-in interactive PTY shell (shell_open/shell_send/...) inside per-task
+      # worker containers; needs tmux in the worker image.
+      ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
+      # Bounded LLM pre-header / stream-idle timeouts (defaults 5m / 3m; Go durations).
+      ARTEX_LLM_RESPONSE_HEADER_TIMEOUT: ${ARTEX_LLM_RESPONSE_HEADER_TIMEOUT:-}
+      ARTEX_LLM_STREAM_IDLE_TIMEOUT: ${ARTEX_LLM_STREAM_IDLE_TIMEOUT:-}
       SAFEGUARD_SCOPE_AI_REVIEW: ${SAFEGUARD_SCOPE_AI_REVIEW:-}
       SAFEGUARD_ARCHIVE_SKIP_LARGE_ARTIFACTS: ${SAFEGUARD_ARCHIVE_SKIP_LARGE_ARTIFACTS:-}
       SAFEGUARD_ARCHIVE_MAX_WORKSPACE_FILE_MB: ${SAFEGUARD_ARCHIVE_MAX_WORKSPACE_FILE_MB:-}
