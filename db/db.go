@@ -450,19 +450,26 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
+	"ai-app-security":         {"pentest", "worker"},
 	"ai-key-valuation":        {"pentest", "worker"},
 	"api-recon":               {"pentest", "worker"},
 	"api-security":            {"pentest", "worker"},
 	"artex-auth-rce":          {"pentest", "worker"},
+	"bbot-recon":              {"pentest", "worker"},
 	"business-logic-exploit":  {"pentest", "worker"},
 	"codeaudit":               {"pentest", "worker"},
 	"deep-penetration":        {"pentest", "worker"},
+	"edr-bypass-re":           {"pentest", "worker"},
+	"finding-evidence":        {"pentest", "worker"},
 	"ghidra":                  {"pentest", "worker"},
+	"gsc-sast":                {"pentest", "worker"},
 	"iot-protocols":           {"pentest", "worker"},
 	"lateral-movement":        {"pentest", "worker"},
 	"mqtt-iov":                {"pentest", "worker"},
+	"nuclei-scan":             {"pentest", "worker"},
 	"patch-diff":              {"pentest", "worker"},
 	"post-exploit-getshell":   {"pentest", "worker"},
+	"rea":                     {"pentest", "worker"},
 	"satcom-recon":            {"pentest", "worker"},
 	"third-party-code-review": {"pentest", "worker"},
 }
@@ -476,11 +483,11 @@ func (d *DB) syncArtexGodSkillVisibility() error {
 	if _, err := d.Exec(`
 DELETE FROM agent_skill_visibility
 WHERE skill_name NOT IN (
-	'ai-key-valuation', 'api-recon', 'api-security', 'artex-auth-rce',
-	'business-logic-exploit', 'codeaudit', 'deep-penetration', 'ghidra',
-	'iot-protocols', 'lateral-movement', 'mqtt-iov', 'patch-diff',
-	'playwright-cli', 'post-exploit-getshell', 'satcom-recon',
-	'scopesentry', 'third-party-code-review'
+	'ai-app-security', 'ai-key-valuation', 'api-recon', 'api-security', 'artex-auth-rce',
+	'bbot-recon', 'business-logic-exploit', 'codeaudit', 'deep-penetration', 'edr-bypass-re',
+	'finding-evidence', 'ghidra', 'gsc-sast', 'iot-protocols', 'lateral-movement',
+	'mqtt-iov', 'nuclei-scan', 'patch-diff', 'playwright-cli', 'post-exploit-getshell',
+	'rea', 'satcom-recon', 'scopesentry', 'third-party-code-review'
 )`); err != nil {
 		return fmt.Errorf("prune legacy skill visibility: %w", err)
 	}

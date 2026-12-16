@@ -53,7 +53,7 @@ var noTargetTools = strSet(
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "traffic_signals",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "traffic_signals", "traffic_ai_surface",
 )
 
 // ExtractTargets returns the network endpoints a tool call declares in its
