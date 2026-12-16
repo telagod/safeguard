@@ -98,7 +98,8 @@ func recordCoverageSchema() map[string]any {
 	return obj(map[string]any{
 		"surface":            bounded("what was examined: a URL, endpoint, parameter, host or feature", db.MaxCoverageSurface),
 		"risk_area":          bounded("canonical risk class (24 allowed keys: ai_key_leak, ai_endpoint_exposure, cloud_iam_leak, credential_exposure, secrets_config_leak, unauth_access, auth_bypass, broken_access_control, idor, rce, sqli, ssrf, xss, csrf, cors, path_traversal, file_upload, xxe, open_redirect, storage_misconfig, info_disclosure, rate_limit_dos, misconfiguration, or route_discovery). Never pass process/wrapup/handoff.", db.MaxCoverageRiskArea),
-		"actor":              str("optional identity, role, or auth state tested (e.g. anon, user_a, admin)"),
+		"vector":             bounded("optional entry vector for the surface (e.g. http, deeplink, exported_activity)", db.MaxCoverageVector),
+		"actor":              bounded("optional caller identity or auth state tested (e.g. anon, user_a, admin, app:com.other.package, shell)", db.MaxCoverageActor),
 		"outcome":            map[string]any{"type": "string", "enum": []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp}, "description": "result for this surface and risk class"},
 		"evidence":           bounded("required for no_issue_found: a fact id, intent id or traffic id that shows the test", db.MaxCoverageEvidence),
 		"reason":             bounded("required for ruled_out and not_applicable: why", db.MaxCoverageReason),
