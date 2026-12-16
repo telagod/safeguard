@@ -1334,11 +1334,12 @@ func (s *Server) upgradePromptsForDeepPenetration() {
 }
 
 // refreshBuiltinDefaultPrompts upgrades any built-in agent whose active prompt is
-// still the untouched system-seeded body (note "built-in default") to the current
-// code default. Prompt edits and explicit restores are never touched. Runs once
-// per flag so DBs seeded by an older image don't stay stale across restarts.
+// still a system-managed default body (note "built-in default" or the system
+// "restore to built-in default" action) to the current code default. Prompt edits
+// are never touched. Runs once per flag so DBs seeded or restored by an older
+// image don't stay stale across restarts.
 func (s *Server) refreshBuiltinDefaultPrompts() {
-	const flag = "builtin_prompt_refresh_v1"
+	const flag = "builtin_prompt_refresh_v2"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -1356,8 +1357,9 @@ func (s *Server) refreshBuiltinDefaultPrompts() {
 		if err != nil || cur == "" || cur == tmpl {
 			continue
 		}
-		if strings.TrimSpace(note) != "built-in default" {
-			continue // user-edited or explicitly restored prompt
+		note = strings.TrimSpace(note)
+		if note != "built-in default" && note != "restore to built-in default" {
+			continue // user-edited prompt
 		}
 		if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
 			log.Printf("[%s] refresh built-in default prompt failed: %v", key, err)

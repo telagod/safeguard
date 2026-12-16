@@ -225,7 +225,7 @@ func TestRefreshBuiltinDefaultPromptsUpgradesStaleBuiltinAndPreservesEdits(t *te
 	}
 	t.Cleanup(func() { _, _ = g.m.pg.SavePrompt(wk.ID, orig, origNote, "test-cleanup") })
 
-	const flag = "builtin_prompt_refresh_v1"
+	const flag = "builtin_prompt_refresh_v2"
 	deleteFlag := func() {
 		if _, err := g.m.pg.Exec(`DELETE FROM settings WHERE key=$1`, flag); err != nil {
 			t.Fatal(err)
