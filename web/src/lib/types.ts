@@ -361,10 +361,12 @@ export type FrontierCellState = "untested" | "running" | "verified_clean" | "vul
 export interface FrontierKey {
   surface: string;
   risk_area: string;
+  vector?: string;
   actor?: string;
 }
 
 export interface FrontierCell extends FrontierKey {
+  requires_device?: boolean;
   state: FrontierCellState | string;
   asset_id?: number;
   intent_id?: number;
@@ -380,6 +382,8 @@ export interface CoverageFrontierReport {
   coverage_risk_classes: string[];
   counts_by_state: Record<string, number>;
   open_count: number;
+  static_open_count?: number;
+  device_open_count?: number;
   total_count: number;
   capped?: boolean;
   top_uncovered: FrontierCell[];
