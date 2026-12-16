@@ -6,6 +6,8 @@ import { usePathname } from "next/navigation";
 
 import { X } from "lucide-react";
 
+import { InstallPwaButton } from "@/components/pwa/install-pwa-button";
+import { OfflineIndicator } from "@/components/pwa/offline-indicator";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
@@ -13,6 +15,7 @@ import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { cn } from "@/lib/utils";
 
+import { shouldShowMobileNav } from "./mobile-bottom-nav";
 import { SearchDialog } from "./sidebar/search-dialog";
 import { TargetGatePostureNotification } from "./target-gate-posture-banner";
 
@@ -95,6 +98,8 @@ export function MainContent({ children }: { children: ReactNode }) {
     );
   }
 
+  const showMobileNav = shouldShowMobileNav(pathname);
+
   return (
     <>
       {isolationBanner}
@@ -105,21 +110,28 @@ export function MainContent({ children }: { children: ReactNode }) {
           "[html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
         )}
       >
-        <div className="flex w-full items-center justify-between gap-2 px-4 lg:px-6">
+        <div className="flex w-full items-center justify-between gap-2 px-3 sm:px-4 lg:px-6">
           <div className="flex min-w-0 items-center gap-1 lg:gap-2">
             <SidebarTrigger className="-ml-1" />
             <Separator
               orientation="vertical"
-              className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"
+              className="mx-1 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center sm:mx-2"
             />
             <SearchDialog />
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <OfflineIndicator />
+            <InstallPwaButton />
             <TargetGatePostureNotification />
           </div>
         </div>
       </header>
-      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 has-data-[viewport-lock=true]:flex has-data-[viewport-lock=true]:flex-col has-data-[viewport-lock=true]:overflow-hidden md:p-6 md:has-data-[content-padding=false]:p-0">
+      <div
+        className={cn(
+          "min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 has-data-[viewport-lock=true]:flex has-data-[viewport-lock=true]:flex-col has-data-[viewport-lock=true]:overflow-hidden md:p-6 md:has-data-[content-padding=false]:p-0",
+          showMobileNav && "pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-6",
+        )}
+      >
         {children}
       </div>
     </>

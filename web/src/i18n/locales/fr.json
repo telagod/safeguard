@@ -3540,5 +3540,11 @@
   "Waive frontier cell": "Lever cette cellule de frontiere",
   "Reason for waiving (required, max 500 chars)": "Motif de la levee (obligatoire, 500 car. max)",
   "Confirm waive": "Confirmer la levee",
-  "Unscoped negative": "Negatif sans portee"
+  "Unscoped negative": "Negatif sans portee",
+  "Install app": "Installer l’application",
+  "Offline": "Hors ligne",
+  "You are offline": "Vous êtes hors ligne",
+  "Back online": "De retour en ligne",
+  "A new version is available": "Une nouvelle version est disponible",
+  "Primary navigation": "Navigation principale"
 }

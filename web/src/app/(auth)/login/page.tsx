@@ -95,7 +95,7 @@ export default function LoginPage() {
   const [agreeBefore, agreeAfter = ""] = t("I have read and agree to {terms}").split("{terms}");
 
   return (
-    <div className="flex h-dvh">
+    <div className="flex min-h-dvh">
       {/* Left panel */}
       <div className="hidden flex-col items-center justify-center bg-primary p-12 text-center lg:flex lg:w-1/3">
         <div className="relative flex items-center justify-center">
@@ -111,9 +111,16 @@ export default function LoginPage() {
       </div>
 
       {/* Right panel */}
-      <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
-          <div className="space-y-4 text-center">
+      <div className="flex min-h-dvh w-full items-center justify-center overflow-y-auto bg-background px-5 py-10 sm:px-8 lg:w-2/3 lg:py-0">
+        <div className="w-full max-w-md space-y-8 py-2 sm:space-y-10 sm:py-8 lg:py-24">
+          <div className="flex flex-col items-center gap-3 lg:hidden">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <picture className="contents">
+              <source srcSet="/logo.webp" type="image/webp" />
+              <img src="/logo.png" alt="SAFEGUARD" width={64} height={64} />
+            </picture>
+          </div>
+          <div className="space-y-3 text-center sm:space-y-4">
             <h2 className="text-2xl font-medium tracking-tight">{t("Sign in")}</h2>
             <p className="mx-auto max-w-xl text-muted-foreground">
               {t("Welcome back — enter your password to continue using SAFEGUARD")}

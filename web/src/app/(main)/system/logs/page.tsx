@@ -172,7 +172,7 @@ export default function LogsPage() {
             placeholder={t("Filter (text / tag)…")}
             value={q}
             onChange={(e) => dispatch({ type: "queryChanged", q: e.target.value })}
-            className="h-8 max-w-xs"
+            className="h-8 w-full sm:max-w-xs"
           />
           <div className="flex gap-1">
             {(["all", "info", "warn", "error"] as const).map((lv) => (
@@ -208,7 +208,7 @@ export default function LogsPage() {
         <ScrollToEndArea
           autoScroll={!paused}
           contentKey={filtered}
-          className="h-[calc(100vh-14rem)] rounded-lg border bg-card"
+          className="h-[calc(100dvh-16rem)] min-h-[22rem] rounded-lg border bg-card md:h-[calc(100vh-14rem)]"
           viewportClassName="p-2 font-mono text-xs leading-relaxed"
         >
           {hasMore && (

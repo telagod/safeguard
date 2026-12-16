@@ -392,12 +392,12 @@ export default function TrafficPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{t("Traffic")}</h1>
           <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
         </div>
-        <div className="flex items-center gap-4 text-sm">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 lg:justify-end lg:gap-4 text-sm">
           <span
             className={cn(
               "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
@@ -409,7 +409,11 @@ export default function TrafficPage() {
             <RadioTowerIcon className="size-3.5" />
             {traffic?.enabled ? t("Recording") : t("Disabled")}
           </span>
-          {traffic?.proxy && <span className="font-mono text-xs text-muted-foreground">{traffic.proxy}</span>}
+          {traffic?.proxy && (
+            <span className="hidden max-w-[16rem] truncate font-mono text-xs text-muted-foreground lg:inline">
+              {traffic.proxy}
+            </span>
+          )}
           <span className="text-xs text-muted-foreground tabular-nums">
             {t("{count} records", { count: traffic?.count ?? 0 })}
           </span>
@@ -448,7 +452,7 @@ export default function TrafficPage() {
         onValueChange={(v) => dispatch({ type: "fieldsChanged", patch: { viewTab: v as "exchanges" | "hooks" } })}
         className="flex min-h-0 flex-1 flex-col gap-4"
       >
-        <TabsList className="w-fit">
+        <TabsList className="w-fit max-w-full overflow-x-auto overflow-y-hidden">
           <TabsTrigger value="exchanges">{t("Exchanges")}</TabsTrigger>
           <TabsTrigger value="hooks">{t("Hooks")}</TabsTrigger>
         </TabsList>

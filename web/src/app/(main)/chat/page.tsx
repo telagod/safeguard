@@ -331,7 +331,7 @@ function Composer({
     onSend();
   }
   return (
-    <div className="bg-background/80 shrink-0 border-t px-2.5 pt-2 pb-2.5 backdrop-blur-xs sm:px-4 sm:py-3">
+    <div className="bg-background/80 shrink-0 border-t px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur-xs sm:px-4 sm:py-3">
       <div className="mx-auto w-full max-w-4xl">
         <div className="border-input bg-card focus-within:border-ring/60 focus-within:ring-ring/20 rounded-xl border shadow-xs transition-colors focus-within:ring-2">
           {atts.length > 0 && (

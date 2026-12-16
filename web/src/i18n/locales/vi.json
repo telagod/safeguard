@@ -3540,5 +3540,11 @@
   "Waive frontier cell": "Mien tru o bien",
   "Reason for waiving (required, max 500 chars)": "Ly do mien tru (bat buoc, toi da 500 ky tu)",
   "Confirm waive": "Xac nhan mien tru",
-  "Unscoped negative": "Ket qua am tinh chua co pham vi"
+  "Unscoped negative": "Ket qua am tinh chua co pham vi",
+  "Install app": "Cài đặt ứng dụng",
+  "Offline": "Ngoại tuyến",
+  "You are offline": "Bạn đang ngoại tuyến",
+  "Back online": "Đã trực tuyến trở lại",
+  "A new version is available": "Đã có phiên bản mới",
+  "Primary navigation": "Điều hướng chính"
 }

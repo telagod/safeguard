@@ -976,15 +976,17 @@ export default function FindingsPage() {
         </div>
       </div>
       <div className="flex flex-1 flex-col gap-4 md:gap-6">
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
+        <div className="grid grid-cols-4 gap-2 sm:gap-4 lg:grid-cols-8">
           {statCards.map((stat) => {
             const StatIcon = stat.icon;
             return (
-              <Card key={stat.label} className="gap-1 py-4">
-                <CardHeader className="px-4">
-                  <CardDescription>{stat.label}</CardDescription>
-                  <CardTitle className={cn("flex items-center gap-2 text-2xl tabular-nums", stat.tone)}>
-                    <StatIcon className="size-5" aria-hidden="true" />
+              <Card key={stat.label} className="gap-0.5 py-3 sm:gap-1 sm:py-4">
+                <CardHeader className="px-2.5 sm:px-4">
+                  <CardDescription className="text-[11px] leading-tight sm:text-sm">{stat.label}</CardDescription>
+                  <CardTitle
+                    className={cn("flex items-center gap-1 text-base tabular-nums sm:gap-2 sm:text-2xl", stat.tone)}
+                  >
+                    <StatIcon className="size-3.5 shrink-0 sm:size-5" aria-hidden="true" />
                     {stat.value}
                   </CardTitle>
                 </CardHeader>

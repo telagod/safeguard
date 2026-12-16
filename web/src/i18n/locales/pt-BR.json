@@ -3540,5 +3540,11 @@
   "Waive frontier cell": "Dispensar celula da fronteira",
   "Reason for waiving (required, max 500 chars)": "Motivo da dispensa (obrigatorio, max. 500 caracteres)",
   "Confirm waive": "Confirmar dispensa",
-  "Unscoped negative": "Negativo sem escopo"
+  "Unscoped negative": "Negativo sem escopo",
+  "Install app": "Instalar aplicativo",
+  "Offline": "Offline",
+  "You are offline": "Você está offline",
+  "Back online": "De volta online",
+  "A new version is available": "Uma nova versão está disponível",
+  "Primary navigation": "Navegação principal"
 }

@@ -1,0 +1,111 @@
+/* SAFEGUARD service worker: app-shell caching for installable PWA / offline fallback.
+ * API responses are never cached; navigation is network-first with cached shell fallback. */
+const VERSION = "v1";
+const STATIC_CACHE = `safeguard-static-${VERSION}`;
+const PAGES_CACHE = `safeguard-pages-${VERSION}`;
+const OFFLINE_URL = "/offline.html";
+const KEEP_CACHES = new Set([STATIC_CACHE, PAGES_CACHE]);
+
+const PRECACHE = [
+  OFFLINE_URL,
+  "/manifest.webmanifest",
+  "/icons/icon-192.png",
+  "/icons/icon-512.png",
+  "/icons/icon-maskable-512.png",
+  "/icons/apple-touch-icon.png",
+  "/logo.svg",
+  "/logo.webp",
+  "/logo.png",
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches
+      .open(STATIC_CACHE)
+      .then((cache) => Promise.allSettled(PRECACHE.map((url) => cache.add(new Request(url, { cache: "reload" }))))),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((key) => !KEEP_CACHES.has(key)).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
+function isStaticAsset(pathname) {
+  return (
+    pathname.startsWith("/_next/static/") ||
+    pathname.startsWith("/icons/") ||
+    pathname.startsWith("/logo") ||
+    pathname === "/manifest.webmanifest" ||
+    pathname === "/favicon.ico" ||
+    /\.(?:css|js|mjs|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|otf|map)$/i.test(pathname)
+  );
+}
+
+async function cacheFirst(request) {
+  const cache = await caches.open(STATIC_CACHE);
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  try {
+    const response = await fetch(request);
+    if (response && response.ok && response.type === "basic") {
+      cache.put(request, response.clone()).catch(() => undefined);
+    }
+    return response;
+  } catch {
+    return new Response("", { status: 504, statusText: "Service Unavailable" });
+  }
+}
+
+async function networkFirstPage(request) {
+  const cache = await caches.open(PAGES_CACHE);
+  const url = new URL(request.url);
+  const pageKey = new Request(url.origin + url.pathname);
+  try {
+    const response = await fetch(request);
+    if (response && response.ok && (response.headers.get("content-type") || "").includes("text/html")) {
+      cache.put(pageKey, response.clone()).catch(() => undefined);
+    }
+    return response;
+  } catch {
+    const cached = await cache.match(pageKey);
+    if (cached) return cached;
+    const offline = await caches.match(OFFLINE_URL);
+    if (offline) return offline;
+    return new Response(
+      "<!doctype html><meta charset='utf-8'><title>Offline</title><body style='font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0'><p>You are offline.</p></body>",
+      {
+        status: 503,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      },
+    );
+  }
+}
+
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/")) return;
+  // Range requests (video/blob streaming) must reach the network unchanged.
+  if (request.headers.has("range")) return;
+
+  if (request.mode === "navigate") {
+    event.respondWith(networkFirstPage(request));
+    return;
+  }
+  if (isStaticAsset(url.pathname)) {
+    event.respondWith(cacheFirst(request));
+  }
+});

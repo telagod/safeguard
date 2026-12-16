@@ -298,13 +298,13 @@ export default function AssetsPage() {
   );
 
   return (
-    <div className="flex h-[calc(100vh-6rem)] min-h-0 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
+    <div className="flex h-[calc(100dvh-8.5rem)] min-h-[26rem] flex-col gap-4 md:h-[calc(100vh-6rem)]">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{t("Assets")}</h1>
         </div>
-        <div className="flex items-center gap-3">
-          <span className="text-sm text-muted-foreground tabular-nums">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+          <span className="text-xs text-muted-foreground tabular-nums sm:text-sm">
             {t("{count} assets in total", { count: totalAssets })}
           </span>
           {selected.size > 0 && (

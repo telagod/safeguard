@@ -89,6 +89,10 @@ func loadAsset(fsys fs.FS, name string) (*assetEntry, error) {
 }
 
 func assetContentType(name string) string {
+	switch path.Ext(name) {
+	case ".webmanifest":
+		return "application/manifest+json"
+	}
 	if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
 		return ct
 	}

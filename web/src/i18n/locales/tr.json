@@ -3540,5 +3540,11 @@
   "Waive frontier cell": "Sinir hucresini muaf tut",
   "Reason for waiving (required, max 500 chars)": "Muafiyet nedeni (zorunlu, en fazla 500 karakter)",
   "Confirm waive": "Muafiyeti onayla",
-  "Unscoped negative": "Kapsamsiz negatif"
+  "Unscoped negative": "Kapsamsiz negatif",
+  "Install app": "Uygulamayı yükle",
+  "Offline": "Çevrimdışı",
+  "You are offline": "Çevrimdışısınız",
+  "Back online": "Tekrar çevrimiçi",
+  "A new version is available": "Yeni bir sürüm mevcut",
+  "Primary navigation": "Ana gezinme"
 }

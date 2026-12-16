@@ -3540,5 +3540,11 @@
   "Waive frontier cell": "豁免前沿单元格",
   "Reason for waiving (required, max 500 chars)": "豁免原因（必填，最多 500 字）",
   "Confirm waive": "确认豁免",
-  "Unscoped negative": "无作用域阴性结论"
+  "Unscoped negative": "无作用域阴性结论",
+  "Install app": "安装应用",
+  "Offline": "离线",
+  "You are offline": "当前处于离线状态",
+  "Back online": "已重新联网",
+  "A new version is available": "有新版本可用",
+  "Primary navigation": "主导航"
 }

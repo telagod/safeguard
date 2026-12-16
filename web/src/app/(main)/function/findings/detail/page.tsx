@@ -240,7 +240,7 @@ function FindingDetailInner() {
             )}
           </div>
         </div>
-        <TabsList>
+        <TabsList className="max-w-full overflow-x-auto overflow-y-hidden">
           <TabsTrigger value="overview">{t("Overview")}</TabsTrigger>
           <TabsTrigger value="lineage">{t("Exploration graph")}</TabsTrigger>
         </TabsList>
