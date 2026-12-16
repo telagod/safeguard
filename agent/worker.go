@@ -670,6 +670,13 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
+	// record_coverage checks the traffic ids its evidence cites against the capture.
+	if c, ok := w.findingRecorder.(TrafficCaptureChecker); ok {
+		tsx.SetTrafficProofChecker(c.TrafficExists)
+	}
+	if c, ok := w.findingRecorder.(TaskTrafficCaptureChecker); ok {
+		tsx.SetTaskTrafficChecker(c.TrafficExistsForTask)
+	}
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))

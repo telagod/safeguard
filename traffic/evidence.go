@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -37,6 +38,45 @@ func (t *Traffic) ExchangeExists(ctx context.Context, id string) (bool, error) {
 	}
 	var one int
 	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=?`, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ExchangeExistsForTask reports whether id is an exchange in this capture store
+// owned by taskID. Zero or negative taskIDs fail closed, and unowned exchanges
+// (empty or zero task_id) are rejected when the capture carries task attribution.
+// A shared capture with no attributed exchanges (all task_id empty, e.g. the
+// panel-level recording proxy) falls back to an existence check: there is no
+// ownership data to distinguish tasks, and rejecting every citation would block
+// clean coverage records.
+func (t *Traffic) ExchangeExistsForTask(ctx context.Context, taskID int64, id string) (bool, error) {
+	if t == nil || t.db == nil {
+		return false, errors.New("traffic recording store unavailable")
+	}
+	if taskID <= 0 {
+		return false, nil
+	}
+	var one int
+	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=? AND task_id=?`, id, strconv.FormatInt(taskID, 10)).Scan(&one)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	var attributed int
+	if err := t.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM exchanges WHERE task_id <> '' AND task_id <> '0'`).Scan(&attributed); err != nil {
+		return false, err
+	}
+	if attributed > 0 {
+		return false, nil
+	}
+	err = t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=?`, id).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

@@ -143,6 +143,9 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	tsx := NewToolSet(ts, "human")
 	tsx.SetFindingRecorder(m.findingRecorder)
 	tsx.SetOnFindingIntelUpdated(m.onFindingIntelUpdated)
+	if c, ok := m.findingRecorder.(TaskTrafficCaptureChecker); ok {
+		tsx.SetTaskTrafficChecker(c.TrafficExistsForTask)
+	}
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
 	}
