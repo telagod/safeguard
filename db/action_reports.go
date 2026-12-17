@@ -597,6 +597,11 @@ func ExtractDeterministicLootLang(findings []*DBFinding, runs map[int64]*Verific
 		}
 		run := runs[f.ID]
 		bs := bindings[f.ID]
+		funnelConfirmed := strings.EqualFold(f.FunnelVerdict, "confirmed") ||
+			strings.EqualFold(f.VerificationStatus, "verified") ||
+			strings.EqualFold(f.Status, FindingConfirmed)
+		runConfirmed := run != nil && (strings.EqualFold(run.Verdict, "confirmed") ||
+			strings.EqualFold(run.Liveness, "live") || strings.EqualFold(run.Liveness, "limited"))
 
 		target := ""
 		var snapIDs []string
@@ -630,9 +635,6 @@ func ExtractDeterministicLootLang(findings []*DBFinding, runs map[int64]*Verific
 		hayForClass := strings.ToLower(strings.Join([]string{rawText, target}, " "))
 		secrets := verifier.ExtractAllSecrets(rawText)
 		poeCount := len(bs)
-		if poeCount == 0 && f.PoELevel >= 3 {
-			poeCount = 1
-		}
 		fid := f.ID
 
 		if len(secrets) > 0 {
@@ -694,8 +696,12 @@ func ExtractDeterministicLootLang(findings []*DBFinding, runs map[int64]*Verific
 					}
 				}
 				// Funnel filter: briefings only report items that reached the usable
-				// stage after deterministic classification/verification.
+				// stage after deterministic classification/verification. Historical
+				// POE alone on a pending/inconclusive finding is not enough.
 				if lootStageForLiveness(lv) != "usable" {
+					continue
+				}
+				if lv == "observed" && !funnelConfirmed && !runConfirmed {
 					continue
 				}
 				// Official-key briefing separation: self-hosted gateway and agent
@@ -759,7 +765,13 @@ func ExtractDeterministicLootLang(findings []*DBFinding, runs map[int64]*Verific
 		if lootStageForLiveness(lv) != "usable" {
 			continue
 		}
+		if !funnelConfirmed && !runConfirmed {
+			continue
+		}
 		cat, prov, origin := ClassifyLootProviderAndCategoryDetailed(f, run, nil, target)
+		if origin == verifier.KeyOriginGateway || origin == verifier.KeyOriginAgentPlatform || origin == verifier.KeyOriginUnknown {
+			continue
+		}
 		verifyStatus := "observed_usable"
 		switch lv {
 		case "live":

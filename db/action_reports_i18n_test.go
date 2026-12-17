@@ -157,6 +157,18 @@ func TestExtractDeterministicLootFiltersDeadAndLocalizesProof(t *testing.T) {
 		Evidence:           "LITELLM_API_KEY=sk-gw-K9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG",
 	}
 
+	gatewayEndpointFinding := &DBFinding{
+		ID: 108, VulnClass: "ai_endpoint_exposure", Name: "Self-hosted AI gateway endpoint",
+		Severity: "medium", Status: FindingConfirmed, FunnelVerdict: "confirmed", VerificationStatus: "verified",
+		ValueTier: "P2", PoELevel: 3, Summary: "Unauthenticated gateway endpoint",
+		Evidence: "http://gateway.example.test:4000",
+	}
+	poeOnlyPendingFinding := &DBFinding{
+		ID: 109, VulnClass: "cloud_iam_leak", Name: "Unverified metadata token note",
+		Severity: "high", Status: FindingPending, FunnelVerdict: "inconclusive", VerificationStatus: "unverified",
+		ValueTier: "P2", PoELevel: 3, Summary: "Historical POE only, not funnel-verified",
+		Evidence: "http://169.254.169.254/computeMetadata/v1/",
+	}
 	runs := map[int64]*VerificationRun{
 		106: {
 			FindingID: &revokedRunFinding.ID,
@@ -166,7 +178,7 @@ func TestExtractDeterministicLootFiltersDeadAndLocalizesProof(t *testing.T) {
 	}
 
 	loot := ExtractDeterministicLootLang(
-		[]*DBFinding{liveFinding, noTrafficFinding, deadTitleFinding, negativeRegister, autoBlocked, revokedRunFinding, gatewayFinding},
+		[]*DBFinding{liveFinding, noTrafficFinding, deadTitleFinding, negativeRegister, autoBlocked, revokedRunFinding, gatewayFinding, gatewayEndpointFinding, poeOnlyPendingFinding},
 		runs,
 		map[int64][]FindingTrafficBinding{},
 		lang.ZhCN,
