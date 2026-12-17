@@ -702,10 +702,11 @@ func isRetryableStreamErrorWithRules(err error, rules []llmerrors.Rule) bool {
 	if isQuotaExhaustedError(err) {
 		return false
 	}
+	if llmerrors.IsContextLengthError(err) {
+		return false
+	}
 	s := strings.ToLower(err.Error())
-	if strings.Contains(s, "too long") || strings.Contains(s, "context length") ||
-		strings.Contains(s, "context_length") || strings.Contains(s, "maximum context") ||
-		strings.Contains(s, "status 413") {
+	if strings.Contains(s, "status 413") {
 		return false
 	}
 	for _, code := range []string{"status 400", "status 401", "status 403", "status 404", "status 422"} {
@@ -892,8 +893,13 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetConstraintInject(s.constraintInjectPlanner) // operation-constraint injection into the planner (configurable, on by default)
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set
 	// (agentsForTask) is exactly what the engine actually drives through the authoritative
-	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction uses Complete to generate the body in one shot.
-	pl.SetCompactor(agent.NewCompactor(plannerRuntime, "task-router"))
+	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction streams when the active profile streams so a reverse proxy does not cut large summaries at its non-streaming timeout.
+	compactor := agent.NewCompactor(plannerRuntime, "task-router")
+	compactor.SetStreaming(func() bool {
+		cfg, ok := plannerRuntime.activeCfg()
+		return ok && cfg.Stream
+	})
+	pl.SetCompactor(compactor)
 	// RSI shadow mode: select evidence-backed lessons for this task. Off by
 	// default; shadow logs what would be shown, inject appends the block.
 	s.wireTaskLessons(t, wk, pl)

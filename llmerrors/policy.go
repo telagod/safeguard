@@ -90,15 +90,48 @@ func Normalize(rules []Rule) ([]Rule, error) {
 	return out, nil
 }
 
+// IsContextLengthError reports whether err clearly says the request exceeded
+// the model's context window. Phrases must stay specific: generic transport
+// messages such as Cloudflare's 524 body ("origin took too long to respond")
+// contain "too long" and must stay retryable instead of being classified as an
+// unrecoverable context overflow.
+func IsContextLengthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if StatusOf(err) == 413 {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	for _, phrase := range []string{
+		"context_length_exceeded",
+		"context length",
+		"maximum context",
+		"context window",
+		"exceeds the context",
+		"prompt is too long",
+		"prompt too long",
+		"input is too long",
+		"input too long",
+		"request is too long",
+		"request too long",
+		"message is too long",
+		"messages is too long",
+		"too many tokens",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 // Decide evaluates rules against err, returning exact matches before family ("Nxx") matches.
 func Decide(rules []Rule, err error) Decision {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return Decision{}
 	}
-	lower := strings.ToLower(err.Error())
-	if strings.Contains(lower, "too long") || strings.Contains(lower, "context length") ||
-		strings.Contains(lower, "context_length") || strings.Contains(lower, "maximum context") ||
-		StatusOf(err) == 413 {
+	if IsContextLengthError(err) {
 		return Decision{Action: ActionReject, Found: true}
 	}
 	code := StatusOf(err)

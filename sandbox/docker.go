@@ -724,6 +724,50 @@ func (b *DockerBackend) localAuditDir(taskID string) string {
 	return filepath.Join(b.cfg.AuditRoot, taskID)
 }
 
+// writeTaskProxyEndpoint records the task proxy's DNS name and task-network IP
+// in the shared audit directory so the panel can treat the platform-owned
+// proxy address as a derived target-gate exemption. Failure is non-fatal: the
+// proxy still works, only the friendly IP exemption is missing.
+func (b *DockerBackend) writeTaskProxyEndpoint(ctx context.Context, taskID, proxyID, netName string) {
+	if strings.TrimSpace(b.cfg.AuditRoot) == "" || proxyID == "" {
+		return
+	}
+	ep := EgressEndpoint{
+		Host:      "safeguard-egress-" + taskID,
+		HTTPPort:  DefaultProxyPort,
+		SocksPort: DefaultSocksPort,
+	}
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(proxyID)+"/json", nil)
+	if err == nil {
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			var info struct {
+				NetworkSettings struct {
+					Networks map[string]struct {
+						IPAddress string `json:"IPAddress"`
+					} `json:"Networks"`
+				} `json:"NetworkSettings"`
+			}
+			if json.NewDecoder(resp.Body).Decode(&info) == nil {
+				if n, ok := info.NetworkSettings.Networks[netName]; ok {
+					ep.IP = n.IPAddress
+				}
+				if ep.IP == "" {
+					for _, n := range info.NetworkSettings.Networks {
+						if n.IPAddress != "" {
+							ep.IP = n.IPAddress
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	if err := WriteEgressEndpoint(b.cfg.AuditRoot, taskID, ep); err != nil {
+		log.Printf("[runner] task %s: write egress endpoint: %v", taskID, err)
+	}
+}
+
 func scopeFingerprint(domains, cidrs []string) string {
 	d := append([]string(nil), domains...)
 	c := append([]string(nil), cidrs...)
@@ -823,6 +867,9 @@ func (b *DockerBackend) ensureTaskStateWithPolicy(ctx context.Context, tc *taskC
 
 	// Fast path: reuse verified live worker & proxy within TTL without Docker HTTP round-trips.
 	if tc.scopeHash == sh && tc.proxyID != "" && tc.workerID != "" && !tc.verifiedAt.IsZero() && time.Since(tc.verifiedAt) < taskVerifyTTL {
+		if _, err := os.Stat(filepath.Join(b.localAuditDir(taskID), EgressEndpointFileName)); err != nil {
+			b.writeTaskProxyEndpoint(ctx, taskID, tc.proxyID, netName)
+		}
 		if tc.syncedProxyGen != curGen {
 			ucfg := b.currentUpstreamProxy()
 			if err := b.syncTaskUpstreamProxyFile(taskID, ucfg); err != nil && normalizeUpstreamProxyMode(ucfg.Mode) != UpstreamProxyModeDirect {
@@ -950,6 +997,7 @@ func (b *DockerBackend) ensureTaskStateWithPolicy(ctx context.Context, tc *taskC
 		tc.proxyID = pid
 		tc.scopeHash = sh
 	}
+	b.writeTaskProxyEndpoint(ctx, taskID, tc.proxyID, netName)
 
 	// Recover does not know the proxy's scope. After reconciling the proxy,
 	// start any tracked worker before reusing it, including workers found stopped

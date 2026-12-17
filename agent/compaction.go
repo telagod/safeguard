@@ -39,6 +39,10 @@ type Compactor struct {
 	n, m     int           // minor / major thresholds (§7 N=20, M=8)
 	cooldown time.Duration // min gap between compactions per task (§7 60s)
 	maxDur   time.Duration // hard cap on one background compaction
+	// streaming reports whether the active LLM profile speaks SSE. Streaming
+	// avoids HTTP gateways' non-streaming origin timeout (Cloudflare 524 at
+	// 120s) on large compaction calls; nil/false keeps the atomic Complete path.
+	streaming func() bool
 
 	mu      sync.Mutex
 	running map[int64]bool
@@ -58,6 +62,16 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 		maxDur:   5 * time.Minute,
 		running:  map[int64]bool{},
 		lastRun:  map[int64]time.Time{},
+	}
+}
+
+// SetStreaming installs the resolver that reports whether the active LLM
+// profile uses streaming responses. When true, compression calls use the
+// provider's SSE path and accumulate the final message, instead of blocking a
+// non-streaming HTTP request that an intermediary may cut at its timeout.
+func (c *Compactor) SetStreaming(fn func() bool) {
+	if c != nil {
+		c.streaming = fn
 	}
 }
 
@@ -559,10 +573,10 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 		MaxTokens: 1500,
 	}
 	callOnce := func(r llm.CompletionRequest) (llm.Message, string, error) {
-		msg, stop, _, err := c.prov.Complete(ctx, r)
+		msg, stop, err := c.completeOnce(ctx, r)
 		if err != nil && isThinkingBetweenToolsError(err) {
 			r.Thinking = "between_tools"
-			msg, stop, _, err = c.prov.Complete(ctx, r)
+			msg, stop, err = c.completeOnce(ctx, r)
 		}
 		return msg, stop, err
 	}
@@ -585,6 +599,23 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 		return "", fmt.Errorf("empty body from model")
 	}
 	return body, nil
+}
+
+// completeOnce runs one compression completion, either through the streaming
+// provider path (when the active profile streams) or the atomic Complete call.
+func (c *Compactor) completeOnce(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, error) {
+	if c.streaming != nil && c.streaming() {
+		acc := llm.NewAccumulator()
+		for ev, err := range c.prov.Stream(ctx, req) {
+			if err != nil {
+				return llm.Message{}, "", err
+			}
+			acc.Add(ev)
+		}
+		return acc.Message(), acc.StopReason, nil
+	}
+	msg, stop, _, err := c.prov.Complete(ctx, req)
+	return msg, stop, err
 }
 
 // compressionSystem is the compactor's full system prompt: the §4 body prompt plus

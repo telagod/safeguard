@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -69,6 +70,41 @@ func saveProfileRequest(s *Server, profile map[string]any) *httptest.ResponseRec
 	rec := httptest.NewRecorder()
 	s.pgSaveProfile(rec, httptest.NewRequest(http.MethodPost, "/api/llm/profiles", bytes.NewReader(body)))
 	return rec
+}
+
+// Transient DNS failures while validating the model endpoint are retried a
+// couple of times before the request is refused.
+func TestModelURLGuardRetriesTransientDNSFailure(t *testing.T) {
+	prev := modelLookupRetryBackoff
+	modelLookupRetryBackoff = time.Millisecond
+	t.Cleanup(func() { modelLookupRetryBackoff = prev })
+
+	var calls atomic.Int64
+	s := &Server{modelLookupIP: func(context.Context, string) ([]netip.Addr, error) {
+		if calls.Add(1) < 3 {
+			return nil, errors.New("temporary DNS failure")
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}}
+	g := newModelURLGuard(s)
+	if _, err := g.validateURL(context.Background(), "https://model.example/v1", "endpoint"); err != nil {
+		t.Fatalf("transient DNS failure was not retried: %v", err)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("lookup calls = %d, want 3", got)
+	}
+
+	calls.Store(0)
+	s.modelLookupIP = func(context.Context, string) ([]netip.Addr, error) {
+		calls.Add(1)
+		return nil, errors.New("DNS still down")
+	}
+	if _, err := g.validateURL(context.Background(), "https://model.example/v1", "endpoint"); err == nil {
+		t.Fatal("persistent DNS failure should still refuse the endpoint")
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("persistent failure lookup calls = %d, want 3", got)
+	}
 }
 
 // A profile whose base_url the connection test refuses (here a loopback

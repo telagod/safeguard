@@ -462,20 +462,6 @@ func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 }
 
 var (
-	// Flags are case-sensitive: curl -x is the proxy, -f fails on HTTP errors
-	// and -D dumps headers; none of them sends a body. --method is wget's.
-	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:-X|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
-	// A short flag takes its value attached or separate (-d@body.json, -d'{}').
-	// --json, curl -T/--upload-file and wget's --post-data/--post-file send a
-	// body too.
-	mutatingBodyFlagRe = regexp.MustCompile(`(?:^|\s)(?:-d|-F|--data[\w-]*|--json|--form[\w-]*|--upload-file|--post-data|--post-file)(?:[\s=@'"{\\]|$)`)
-	// curl also takes the value fully attached, with no separator at all
-	// (-dfoo=1, -Tpage.php, -Ffile=@payload). Among curl's short flags only d, F
-	// and T send a body, and each is the only flag with that letter, so the
-	// letter right after the dash is unambiguous; a value that merely contains a
-	// d, F or T (-Dheaders.txt) is not. Only curl parses these as values: wget's
-	// -T is a timeout, so this stays scoped to a curl invocation.
-	curlAttachedBodyRe   = regexp.MustCompile(`\bcurl\b[^;&|]*\s-[dFT]`)
 	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["']|urlopen\s*\([^)]*data\s*=)`)
 	scriptURLRe          = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
 )
@@ -487,6 +473,258 @@ func isMutatingHTTPMethod(method string) bool {
 	default:
 		return false
 	}
+}
+
+// shellSegments splits a shell command into simple-command token lists while
+// respecting quotes and backslashes. Command substitutions and subshells are
+// split out so a curl/wget inside $(...) is parsed like a top-level command.
+func shellSegments(s string) [][]string {
+	var (
+		segs [][]string
+		cur  []string
+		word strings.Builder
+		has  bool
+	)
+	flushWord := func() {
+		if has {
+			cur = append(cur, word.String())
+			word.Reset()
+			has = false
+		}
+	}
+	flushSeg := func() {
+		flushWord()
+		if len(cur) > 0 {
+			segs = append(segs, cur)
+			cur = nil
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case ' ', '\t', '\r':
+			flushWord()
+		case '\n', ';', '(', ')':
+			flushSeg()
+		case '|', '&':
+			// && and || are separators too; a standalone & (background) splits.
+			// A single & that is part of a redirection (2>&1) is kept as a word
+			// character only when directly after > or < was handled by quoting;
+			// treating it as a separator still leaves the relevant curl command
+			// intact on the left side.
+			if c == '|' && i+1 < len(s) && s[i+1] == '|' {
+				i++
+			} else if c == '&' && i+1 < len(s) && s[i+1] == '&' {
+				i++
+			}
+			flushSeg()
+		case '\'':
+			has = true
+			j := i + 1
+			for ; j < len(s); j++ {
+				if s[j] == '\'' {
+					break
+				}
+				word.WriteByte(s[j])
+			}
+			i = j
+		case '"':
+			has = true
+			for j := i + 1; j < len(s); j++ {
+				if s[j] == '"' {
+					i = j
+					break
+				}
+				if s[j] == '\\' && j+1 < len(s) {
+					j++
+					if s[j] == '"' || s[j] == '\\' || s[j] == '$' || s[j] == '`' {
+						word.WriteByte(s[j])
+					} else {
+						word.WriteByte('\\')
+						word.WriteByte(s[j])
+					}
+					i = j
+					continue
+				}
+				word.WriteByte(s[j])
+				i = j
+			}
+		case '\\':
+			if i+1 < len(s) {
+				i++
+				has = true
+				word.WriteByte(s[i])
+			}
+		default:
+			has = true
+			word.WriteByte(c)
+		}
+	}
+	flushSeg()
+	return segs
+}
+
+type shellHTTPInvocation struct {
+	mutating bool
+	hosts    []string
+}
+
+func hostOfTargetText(s string) []string {
+	var l targetList
+	l.scan(s)
+	out := make([]string, 0, len(l.targets))
+	for _, t := range l.targets {
+		if t.Host != "" {
+			out = append(out, t.Host)
+		}
+	}
+	return out
+}
+
+// parseCurlWget parses one curl or wget invocation's arguments. Only actual
+// request operands become hosts: header values, JSON bodies, cookies, output
+// paths and proxy operands are consumed as option values and never mistaken
+// for destinations. Mutation is decided per invocation (so tr -d, grep -F and
+// a read-only second curl in the same script no longer make a script mutating).
+func parseCurlWget(cmd string, args []string) shellHTTPInvocation {
+	var inv shellHTTPInvocation
+	isCurl := cmd == "curl"
+	addURL := func(v string) {
+		inv.hosts = append(inv.hosts, hostOfTargetText(v)...)
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			for _, rest := range args[i+1:] {
+				addURL(rest)
+			}
+			break
+		}
+		if strings.HasPrefix(a, "--") {
+			name, val, hasVal := strings.Cut(a[2:], "=")
+			name = strings.ToLower(name)
+			needVal := func() string {
+				if hasVal {
+					return val
+				}
+				if i+1 < len(args) {
+					i++
+					return args[i]
+				}
+				return ""
+			}
+			switch name {
+			case "request", "method":
+				if isMutatingHTTPMethod(needVal()) {
+					inv.mutating = true
+				}
+			case "data", "data-raw", "data-binary", "data-urlencode", "data-ascii",
+				"json", "form", "form-string", "upload-file", "post-data", "post-file":
+				inv.mutating = true
+				if !hasVal {
+					_ = needVal()
+				}
+			case "url":
+				addURL(needVal())
+			case "proxy", "proxy-user", "proxy-header",
+				"header", "output", "dump-header", "write-out", "user", "user-agent",
+				"cookie", "cookie-jar", "save-cookies", "connect-timeout", "max-time",
+				"retry", "retry-delay", "retry-max-time", "referer", "resolve", "connect-to",
+				"interface", "cacert", "capath", "cert", "key", "cipher", "tls-max",
+				"local-port", "max-filesize", "range", "time-cond", "output-dir",
+				"oauth2-bearer", "unix-socket", "abstract-unix-socket", "aws-sigv4",
+				"limit-rate", "speed-limit", "speed-time", "dns-servers", "trace",
+				"trace-ascii", "stderr", "input-file", "body-data", "body-file":
+				if !hasVal {
+					_ = needVal()
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			if !isCurl {
+				// wget short options: only ones with values need consuming; none
+				// of wget's short flags send a request body.
+				ch := a[1]
+				if len(a) == 2 && strings.ContainsRune("OoaPtTwUeiBlARDIX", rune(ch)) && i+1 < len(args) {
+					i++
+				}
+				continue
+			}
+			s := a[1:]
+			for j := 0; j < len(s); j++ {
+				ch := s[j]
+				switch ch {
+				case 'd', 'F', 'T':
+					inv.mutating = true
+					if j == len(s)-1 && i+1 < len(args) {
+						i++
+					}
+					j = len(s)
+				case 'X':
+					var method string
+					if j+1 < len(s) {
+						method = s[j+1:]
+					} else if i+1 < len(args) {
+						i++
+						method = args[i]
+					}
+					if isMutatingHTTPMethod(method) {
+						inv.mutating = true
+					}
+					j = len(s)
+				case 'H', 'o', 'D', 'w', 'b', 'c', 'x', 'u', 'A', 'e', 'm', 'K', 'E', 'Q', 'r', 'y', 'Y', 'z', 'C':
+					if j == len(s)-1 && i+1 < len(args) {
+						i++
+					}
+					j = len(s)
+				}
+			}
+			continue
+		}
+		addURL(a)
+	}
+	return inv
+}
+
+func parseShellHTTPInvocations(text string) []shellHTTPInvocation {
+	var invs []shellHTTPInvocation
+	for _, toks := range shellSegments(text) {
+		for i, tok := range toks {
+			base := tok
+			if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
+				base = base[slash+1:]
+			}
+			if base == "curl" || base == "wget" {
+				invs = append(invs, parseCurlWget(base, toks[i+1:]))
+				continue
+			}
+			// A command wrapped in a quoted argument (ssh host 'curl ...',
+			// bash -c 'curl ...', a variable assignment holding a command) is
+			// still parsed, conservatively, when it carries curl/wget.
+			if strings.ContainsAny(tok, " \t\n") && (strings.Contains(tok, "curl") || strings.Contains(tok, "wget")) {
+				invs = append(invs, parseShellHTTPInvocations(tok)...)
+			}
+		}
+	}
+	return invs
+}
+
+func shellActionText(toolName string, input json.RawMessage, renderedText string) string {
+	if renderedText != "" {
+		return renderedText
+	}
+	fields := declaredFields(input)
+	switch toolName {
+	case "Bash", "shell_open", "Monitor":
+		return fields.Command
+	case "shell_send":
+		return fields.Text + "\n" + fields.Paste + "\n" + decodeDeclaredHex(fields.Hex)
+	}
+	if len(input) > 0 {
+		return string(input)
+	}
+	return ""
 }
 
 // ClassifyHTTPAction extracts destination hosts and whether the action performs a
@@ -502,47 +740,72 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 		seen[h] = true
 		hosts = append(hosts, h)
 	}
-
-	if len(input) > 0 {
-		for _, t := range ExtractTargets(toolName, input) {
-			addHost(t.Host)
+	legacyHosts := func() {
+		if len(input) > 0 {
+			for _, t := range ExtractTargets(toolName, input) {
+				addHost(t.Host)
+			}
 		}
-	}
-	if renderedText != "" {
-		var l targetList
-		l.scan(renderedText)
-		for _, t := range l.targets {
-			addHost(t.Host)
-		}
-		for _, raw := range scriptURLRe.FindAllString(renderedText, 16) {
-			if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
-				addHost(u.Hostname())
+		if renderedText != "" {
+			var l targetList
+			l.scan(renderedText)
+			for _, t := range l.targets {
+				addHost(t.Host)
+			}
+			for _, raw := range scriptURLRe.FindAllString(renderedText, 16) {
+				if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+					addHost(u.Hostname())
+				}
 			}
 		}
 	}
 
 	if explicitMethod != "" {
-		mutating = isMutatingHTTPMethod(explicitMethod)
-		return hosts, mutating
+		legacyHosts()
+		return hosts, isMutatingHTTPMethod(explicitMethod)
 	}
-
-	switch toolName {
-	case "WebFetch":
+	if toolName == "WebFetch" {
+		legacyHosts()
 		var in struct {
 			Method string `json:"method"`
 		}
 		_ = json.Unmarshal(input, &in)
-		mutating = isMutatingHTTPMethod(in.Method)
-	default:
-		text := renderedText
-		if text == "" && len(input) > 0 {
-			text = string(input)
-		}
-		mutating = mutatingMethodFlagRe.MatchString(text) ||
-			mutatingBodyFlagRe.MatchString(text) ||
-			curlAttachedBodyRe.MatchString(text) ||
-			mutatingScriptCallRe.MatchString(text)
+		return hosts, isMutatingHTTPMethod(in.Method)
 	}
+	text := shellActionText(toolName, input, renderedText)
+	invs := parseShellHTTPInvocations(text)
+	if len(invs) > 0 {
+		anyMutating := false
+		var mutHosts, allHosts []string
+		for _, inv := range invs {
+			if inv.mutating {
+				anyMutating = true
+				mutHosts = append(mutHosts, inv.hosts...)
+			}
+			allHosts = append(allHosts, inv.hosts...)
+		}
+		if anyMutating {
+			for _, h := range mutHosts {
+				addHost(h)
+			}
+			if len(hosts) == 0 {
+				// Destination came through an unresolved shell variable; fall
+				// back to the broad declaration scan so the guard stays closed.
+				legacyHosts()
+			}
+			return hosts, true
+		}
+		if mutatingScriptCallRe.MatchString(text) {
+			legacyHosts()
+			return hosts, true
+		}
+		for _, h := range allHosts {
+			addHost(h)
+		}
+		return hosts, false
+	}
+	mutating = mutatingScriptCallRe.MatchString(text)
+	legacyHosts()
 	return hosts, mutating
 }
 

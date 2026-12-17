@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -1402,7 +1403,52 @@ func (m *Manager) targetGateEndpoints() []string {
 	if fofaOn {
 		out = append(out, "https://fofa.info", fofaProxy)
 	}
-	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy())
+	return append(append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy()), m.taskEgressProxyEndpoints()...)
+}
+
+// taskEgressProxyEndpoints returns the DNS names and task-network IPs of every
+// active task's sandbox egress proxy. The runner writes these records into the
+// shared audit directory; they are platform infrastructure, so the target gate
+// exempts them like the recording/global proxy instead of treating a Bash
+// command that names its own proxy (for example an SSH ProxyCommand) as an
+// unapproved destination.
+func (m *Manager) taskEgressProxyEndpoints() []string {
+	if m == nil || strings.TrimSpace(m.dir) == "" {
+		return nil
+	}
+	auditRoot := filepath.Join(m.dir, "egress-audit")
+	m.mu.RLock()
+	ids := make([]string, 0, len(m.tasks))
+	for id := range m.tasks {
+		ids = append(ids, id)
+	}
+	m.mu.RUnlock()
+	var out []string
+	add := func(host string, port int, scheme string) {
+		if host == "" || port <= 0 {
+			return
+		}
+		out = append(out, scheme+"://"+net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	for _, id := range ids {
+		if id == "" || strings.ContainsAny(id, `/\`) || id == "." || id == ".." {
+			continue
+		}
+		// The DNS name is deterministic on the per-task Docker network even
+		// before the runner has written the endpoint file.
+		proxyHost := "safeguard-egress-" + id
+		add(proxyHost, sandbox.DefaultProxyPort, "http")
+		add(proxyHost, sandbox.DefaultSocksPort, "socks5")
+		ep, ok := sandbox.ReadEgressEndpoint(auditRoot, id)
+		if !ok {
+			continue
+		}
+		if ep.IP != "" {
+			add(ep.IP, ep.HTTPPort, "http")
+			add(ep.IP, ep.SocksPort, "socks5")
+		}
+	}
+	return out
 }
 
 // UpdateTaskMetadata changes list-only task metadata without interrupting any

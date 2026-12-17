@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -171,6 +172,46 @@ func TestCompactorCompressRejectsTruncatedStopReason(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("truncated summary retry calls = %d, want 2 (initial 1500 + escalation 8192)", calls)
+	}
+}
+
+type streamingCompactionProvider struct {
+	streamCalls   int
+	completeCalls int
+}
+
+func (p *streamingCompactionProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		p.streamCalls++
+		for _, ev := range []llm.StreamEvent{
+			{Type: llm.SEThinkingDelta, Text: "thinking"},
+			{Type: llm.SETextDelta, Text: "Streamed digest (#10,#11)."},
+			{Type: llm.SEMessageDelta, StopReason: "end_turn"},
+			{Type: llm.SEMessageStop},
+		} {
+			if !yield(ev, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (p *streamingCompactionProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.completeCalls++
+	return llm.Message{}, "", llm.Usage{}, context.DeadlineExceeded
+}
+
+func TestCompactorUsesStreamingWhenProfileStreams(t *testing.T) {
+	prov := &streamingCompactionProvider{}
+	c := NewCompactor(prov, "model")
+	c.SetStreaming(func() bool { return true })
+	g, b, nodes := sampleCompactionInputs()
+	got, err := c.compress(context.Background(), g, b, nodes)
+	if err != nil || got != "Streamed digest (#10,#11)." {
+		t.Fatalf("compress streamed = %q, %v", got, err)
+	}
+	if prov.streamCalls != 1 || prov.completeCalls != 0 {
+		t.Fatalf("calls stream=%d complete=%d, want 1/0", prov.streamCalls, prov.completeCalls)
 	}
 }
 

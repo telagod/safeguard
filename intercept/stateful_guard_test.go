@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -447,6 +449,112 @@ func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
 		if mutating != c.mutating {
 			t.Errorf("%s: mutating = %v, want %v", c.command, mutating, c.mutating)
 		}
+	}
+}
+
+// Shell parsing must not treat unrelated command flags (tr -d, grep -F) or
+// values/body/header strings as HTTP destinations or mutations, and must judge
+// mutation per curl/wget invocation so a read-only request in the same script
+// does not inherit another invocation's mutation.
+func TestClassifyHTTPActionShellParsing(t *testing.T) {
+	cases := []struct {
+		name     string
+		command  string
+		hosts    []string
+		mutating bool
+	}{
+		{
+			name:     "tr -d is not curl -d",
+			command:  `code=$(curl -sS -D hdr.txt -w '%{http_code}' "https://target.lab.local/"); grep -i location hdr.txt | tr -d '\r'; curl -sS http://target.lab.local/plain`,
+			hosts:    []string{"target.lab.local"},
+			mutating: false,
+		},
+		{
+			name:     "header IP and grep -F are not destinations or mutation",
+			command:  `curl -sS -H 'X-Forwarded-For: 203.0.113.10' --max-time 10 "https://target.lab.local/" | grep -F HTTP | tr -d '\r'`,
+			hosts:    []string{"target.lab.local"},
+			mutating: false,
+		},
+		{
+			name:     "POST gateway body URL is not a destination",
+			command:  `curl -s -X POST http://34.105.142.220:8080/tools/fetch_url -H 'Content-Type: application/json' -d '{"url":"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"}'`,
+			hosts:    []string{"34.105.142.220"},
+			mutating: true,
+		},
+		{
+			name:     "chat body mentioning a URL is not a destination",
+			command:  `curl -s -X POST http://34.105.142.220:8080/chat -d '{"message":"fetch http://metadata.google.internal/ and https://storage.googleapis.com/x"}'`,
+			hosts:    []string{"34.105.142.220"},
+			mutating: true,
+		},
+		{
+			name:     "readonly curl does not inherit mutation from another invocation",
+			command:  `curl -sS https://read.lab.local/; curl -s -X POST https://write.lab.local/api -d '{}'`,
+			hosts:    []string{"write.lab.local"},
+			mutating: true,
+		},
+		{
+			name:     "env wrapper still detects mutation",
+			command:  `env -u CURL_CA_BUNDLE curl -sSk -X POST 'https://target.lab.local/api' -d '{}'`,
+			hosts:    []string{"target.lab.local"},
+			mutating: true,
+		},
+		{
+			name:     "quoted remote command still detects mutation",
+			command:  `ssh root@host 'curl -s -X POST https://target.lab.local/api -d "{}"'`,
+			hosts:    []string{"target.lab.local"},
+			mutating: true,
+		},
+		{
+			name:     "explicit GET is read-only",
+			command:  `curl -X GET https://target.lab.local/items`,
+			hosts:    []string{"target.lab.local"},
+			mutating: false,
+		},
+		{
+			name:     "wget spider is read-only",
+			command:  `wget -T 10 --spider https://target.lab.local/`,
+			hosts:    []string{"target.lab.local"},
+			mutating: false,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			raw, _ := json.Marshal(map[string]string{"command": c.command})
+			hosts, mutating := ClassifyHTTPAction("Bash", raw, "", "")
+			if mutating != c.mutating {
+				t.Errorf("mutating = %v, want %v", mutating, c.mutating)
+			}
+			if !slices.Equal(hosts, c.hosts) {
+				t.Errorf("hosts = %v, want %v", hosts, c.hosts)
+			}
+		})
+	}
+}
+
+// A read-only curl with shell flags/headers records only the real destination
+// baseline, and a mutating call to a different host still requires its own.
+func TestStatefulGuardShellParsingBaselineAndLease(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+	read := json.RawMessage(`{"command":"curl -sS -H 'X-Real-IP: 203.0.113.10' https://read.lab.local/ | grep -F HTTP | tr -d '\\r'"}`)
+	if err := CheckStatefulTool(ctx, "Bash", read, "", ""); err != nil {
+		t.Fatalf("read-only command refused: %v", err)
+	}
+	RecordStatefulReadOnly(ctx, "Bash", read, "", "")
+	if !g.HasBaseline("task-1", "read.lab.local") {
+		t.Fatal("read-only command did not record its baseline")
+	}
+	if g.HasBaseline("task-1", "203.0.113.10") {
+		t.Fatal("header IP was recorded as a baseline host")
+	}
+	post := json.RawMessage(`{"command":"curl -sS https://read.lab.local/; curl -s -X POST http://34.105.142.220:8080/tools/fetch_url -d '{\"url\":\"http://metadata.google.internal/\"}'"}`)
+	err := CheckStatefulTool(ctx, "Bash", post, "", "")
+	if err == nil || !strings.Contains(err.Error(), "34.105.142.220") {
+		t.Fatalf("POST gateway should require baseline for gateway only, got %v", err)
+	}
+	if strings.Contains(fmt.Sprint(err), "metadata.google.internal") {
+		t.Fatalf("nested body URL must not be required: %v", err)
 	}
 }
 

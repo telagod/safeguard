@@ -2716,7 +2716,7 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 	if !allowPrivate && !(g.s != nil && g.s.allowLoopbackModels) && (normHost == "localhost" || strings.HasSuffix(normHost, ".localhost")) {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("%s URL host is not allowed", role)}
 	}
-	addrs, err := g.s.lookupModelIPs(ctx, normHost)
+	addrs, err := g.resolveModelHost(ctx, normHost)
 	if err != nil || len(addrs) == 0 {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("failed to resolve %s host", role)}
 	}
@@ -2736,6 +2736,46 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 // allowDefaultOllama lets the guard dial the exact host:port of the built-in
 // Ollama default. That URL is code-owned, not caller input: caller-supplied
 // URLs are not relaxed.
+// modelLookupRetryBackoff is the base delay between transient DNS attempts in
+// resolveModelHost; tests lower it so retry paths stay fast.
+var modelLookupRetryBackoff = 100 * time.Millisecond
+
+// resolveModelHost resolves a model endpoint/proxy host with a couple of short
+// retries. guardedModelTransport validates the endpoint before every request,
+// so a single transient resolver failure (common with Docker DNS / upstream
+// resolvers) must not fail the whole LLM call or compaction round.
+func (g *modelURLGuard) resolveModelHost(ctx context.Context, host string) ([]netip.Addr, error) {
+	if g == nil || g.s == nil {
+		return nil, errors.New("no model resolver")
+	}
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		addrs, err := g.s.lookupModelIPs(ctx, host)
+		if err == nil && len(addrs) > 0 {
+			return addrs, nil
+		}
+		if err == nil {
+			err = errors.New("no addresses returned")
+		}
+		lastErr = err
+		if attempt == 2 || ctx.Err() != nil {
+			break
+		}
+		wait := modelLookupRetryBackoff * time.Duration(1<<attempt)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no addresses returned")
+	}
+	return nil, lastErr
+}
+
 func (g *modelURLGuard) allowDefaultOllama() {
 	if du, err := url.Parse(agent.DefaultOllamaBaseURL); err == nil {
 		if addr, err := netip.ParseAddr(du.Hostname()); err == nil {
