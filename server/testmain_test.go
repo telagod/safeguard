@@ -14,6 +14,11 @@ import (
 // server test suite so cross-package DELETE cleanup races with db/agent
 // packages are avoided when running `go test ./...`.
 func TestMain(m *testing.M) {
+	// Ambient HTTP(S)_PROXY values from a developer shell must not leak into tests
+	// that exercise pinned dialers, target-gate approvals, or direct WebFetch.
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+		_ = os.Unsetenv(k)
+	}
 	// The executor tests (execpriv_root_linux_test.go) start this binary as the bash
 	// shim and as the MCP drop shim, the way cmd/safeguard's main does.
 	RunExecShimIfRequested(os.Args)

@@ -415,6 +415,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[taxonomy] sanitized %d finding(s) and %d coverage row(s) into built-in V3 taxonomy", fc, cc)
 		}
 		s.initVerificationFunnel()
+		s.reorganizeLivingBriefingsOnce()
 	}
 	s.restoreTaskRuntimes()
 	go s.reconcileConcurrency()

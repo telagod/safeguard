@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/egress"
 	"github.com/telagod/safeguard/lang"
 	"github.com/telagod/safeguard/traffic"
+	"github.com/telagod/safeguard/verifier"
 )
 
 func TestOutputLanguageSettingsAndOverridesHTTP(t *testing.T) {
@@ -172,21 +172,25 @@ func TestOutputLanguageSettingsAndOverridesHTTP(t *testing.T) {
 	tid, _ := strconv.ParseInt(task.ID, 10, 64)
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM action_reports WHERE task_id=$1`, tid)
+		_, _ = m.pg.Exec(`DELETE FROM verification_runs WHERE task_id=$1`, tid)
 		_, _ = m.pg.DeleteFindingsByTask(tid)
 		_ = m.pg.DeleteTask(tid)
 	})
 
-	rec, err := s.evidenceStore().Record(ctx, db.RecordFindingInput{
-		TaskID:        tid,
-		ExplorationID: task.ExpID,
-		VulnClass:     "api-key-leak",
-		Name:          "t-lang Exposed Key",
-		Severity:      "high",
-		Summary:       "Exposed API key in public JS",
-		Evidence:      "https://api.example.test/app.js -> sk-proj-langtest1234567890abcd",
-		Worker:        "worker-test",
-	}, nil)
+	// Record a funnel-verified official key directly (no live network probe in
+	// this localization test) so the briefing loot section is present.
+	fid, err := m.pg.AddFinding(tid, 0, "api-key-leak", "t-lang Exposed Key", "high",
+		"Exposed API key in public JS",
+		"https://api.example.test/app.js -> sk-proj-V4xK9mP2qR8wN7bZ5cY1nT6hJ3fD0sW", "worker-test", nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.RecordVerificationOutcome(fid, tid, verifier.Outcome{
+		VerifierKey: "openai_key", GateStage: 2, Verdict: verifier.VerdictConfirmed,
+		Liveness: verifier.LivenessLive, ValueTier: "P1", Provider: "openai",
+		Summary:        "Live OpenAI key confirmed",
+		RequestSummary: "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
+	}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -202,7 +206,7 @@ func TestOutputLanguageSettingsAndOverridesHTTP(t *testing.T) {
 	}
 
 	// Findings export (/api/exploration/findings/export) honors global ja and ?lang= override across md-single, md-zip, csv.
-	fidStr := strconv.FormatInt(rec.FindingID, 10)
+	fidStr := strconv.FormatInt(fid, 10)
 	if wExpMD := do(http.MethodGet, "/api/exploration/findings/export?scope=selected&format=md-single&ids="+fidStr, ""); wExpMD.Code != 200 || !strings.Contains(wExpMD.Body.String(), "# 脆弱性検出サマリーレポート") {
 		t.Fatalf("export md-single (ja) unexpected: %d %s", wExpMD.Code, wExpMD.Body.String())
 	}

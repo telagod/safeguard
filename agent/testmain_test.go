@@ -14,6 +14,13 @@ import (
 // agent test suite so cross-package DELETE cleanup races with db/server
 // packages are avoided when running `go test ./...`.
 func TestMain(m *testing.M) {
+	// The host shell may export a proxy (HTTP_PROXY/ALL_PROXY/…) for the developer
+	// environment. WebFetch tests exercise pinned dialers and direct/proxied paths
+	// with explicit config, so ambient proxy variables must not leak into the test
+	// process (norma clones http.DefaultTransport and keeps ProxyFromEnvironment).
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+		_ = os.Unsetenv(k)
+	}
 	// Norma keeps background-task output in os.TempDir()/norma. The tests get a temp
 	// directory of their own, so a session they start never writes the host's
 	// <temp>/norma. It is world-writable and sticky like /tmp: MkdirTemp makes it

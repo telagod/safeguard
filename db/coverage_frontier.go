@@ -579,7 +579,7 @@ func (s *AssetStore) RefreshFrontierFromTaskAssets(taskID int64) (int, bool, err
 		return 0, false, err
 	}
 	rows, err := s.db.Query(`WITH `+covTargetCTE+`
-SELECT id, label FROM target WHERE label <> '' ORDER BY id`, taskID, expID)
+SELECT id, label FROM destination WHERE label <> '' ORDER BY id`, taskID, expID)
 	if err != nil {
 		return 0, false, err
 	}
@@ -629,7 +629,7 @@ func (s *AssetStore) SeedFrontierAssetsInDeclaredScope(taskID int64, assetIDs []
 		return 0, false, err
 	}
 	rows, err := s.db.Query(`WITH `+covTargetCTE+`
-SELECT id, label FROM target WHERE id = ANY($3::bigint[]) AND label <> '' ORDER BY id`, taskID, expID, cleanIDs)
+SELECT id, label FROM destination WHERE id = ANY($3::bigint[]) AND label <> '' ORDER BY id`, taskID, expID, cleanIDs)
 	if err != nil {
 		return 0, false, err
 	}
