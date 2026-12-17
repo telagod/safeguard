@@ -22,7 +22,10 @@ import (
 
 func (s *Server) evidenceStore() *evidence.Store {
 	st := evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
-	if s != nil && s.verifierDispatcher != nil {
+	if s != nil {
+		// Always wire the hook; enqueueFindingVerification initializes/checks the
+		// dispatcher itself so findings recorded before startup completion still
+		// get immediate official-key verification.
 		st.OnFindingRecorded = s.enqueueFindingVerification
 	}
 	return st

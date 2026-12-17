@@ -340,3 +340,184 @@ func TestRecordLootKeyVerificationPerKeyAnnotations(t *testing.T) {
 		t.Fatalf("unexpected item2 annotations: %+v", got2)
 	}
 }
+
+func TestLootFunnelSeparatesOfficialKeysFromSelfHostedGateways(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	tk, err := d.CreateTaskWithOptions("loot origin separation test", "official key vs gateway key", TaskCreateOptions{
+		EngagementMode: ModeHunt,
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM verification_runs WHERE task_id=$1 OR finding_id IN (SELECT id FROM findings WHERE task_id=$1)`, tk.ID)
+		_, _ = d.DeleteFindingsByTask(tk.ID)
+		_ = d.DeleteTask(tk.ID)
+		d.Close()
+	})
+
+	officialKey := "AIzaSyK9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG"
+	gatewayKey := "sk-gw-QSOWKFwbrJWZ9dLiteLLMabc123"
+	ambiguousKey := "sk-K9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sGabc"
+	officialSHA := verifier.SecretSHA16(officialKey)
+	gatewaySHA := verifier.SecretSHA16(gatewayKey)
+
+	fOfficial, err := d.AddFinding(tk.ID, 0, "ai_key_leak", "Official Gemini key", "high", "Live Gemini key", officialKey, "w-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RecordVerificationOutcome(fOfficial, tk.ID, verifier.Outcome{
+		VerifierKey: "gemini_key", GateStage: 2, Verdict: verifier.VerdictConfirmed,
+		Liveness: verifier.LivenessLive, ValueTier: "P0", Provider: "aistudio",
+		Summary: "Live Google AI Studio key", RequestSummary: "GET https://generativelanguage.googleapis.com/v1beta/models",
+		Metadata: map[string]any{"verified_secret_sha16": officialSHA, "quota_note": "38 models · live"},
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	fGateway, err := d.AddFinding(tk.ID, 0, "secrets_config_leak", "LiteLLM gateway key leak", "medium",
+		"LiteLLM 503 leaked LITELLM_API_KEY on http://82.70.72.49:4000", "LITELLM_API_KEY="+gatewayKey+" http://82.70.72.49:4000", "w-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.RecordLootKeyVerificationWithRun(fGateway, KeyVerificationRecord{
+		KeyID: gatewaySHA, Provider: "litellm", Category: FindingCatAILLMEndpoints, Origin: verifier.KeyOriginGateway,
+		Liveness: "live", ValueTier: "P1", ActualRequest: "GET http://82.70.72.49:4000/v1/models -> HTTP 200",
+		ModelsSummary: "7 models", VerifiedBy: "builtin", VerifierKey: "litellm_proxy_key",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fAmbiguous, err := d.AddFinding(tk.ID, 0, "ai_key_leak", "Opaque sk token", "low",
+		"Token in bundle: "+ambiguousKey, ambiguousKey, "w-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RecordVerificationOutcome(fAmbiguous, tk.ID, verifier.Outcome{
+		VerifierKey: "gate1", GateStage: 1, Verdict: verifier.VerdictInconclusive, Liveness: verifier.LivenessUnverified,
+		ValueTier: "P2", Summary: "No matching Stage-2 verifier pack for this finding context",
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := d.BuildLootFunnel(LootFunnelFilter{TaskID: tk.ID, Stage: "all"})
+	if err != nil {
+		t.Fatalf("BuildLootFunnel: %v", err)
+	}
+	bySHA := map[string]LootFunnelItem{}
+	for _, it := range resp.Items {
+		bySHA[it.SecretSHA16] = it
+	}
+	off, ok := bySHA[officialSHA]
+	if !ok {
+		t.Fatalf("official key missing from funnel: %+v", resp.Items)
+	}
+	if off.Category != FindingCatAILLMKeys || off.Provider != "aistudio" || off.Origin != verifier.KeyOriginOfficial || off.Liveness != "live" {
+		t.Fatalf("unexpected official item: %+v", off)
+	}
+	gw, ok := bySHA[gatewaySHA]
+	if !ok {
+		t.Fatalf("gateway key missing from funnel: %+v", resp.Items)
+	}
+	if gw.Category != FindingCatAILLMEndpoints || gw.Provider != "litellm" || gw.Origin != verifier.KeyOriginGateway || gw.Liveness != "live" {
+		t.Fatalf("gateway key must be in ai_llm_endpoints as gateway origin, got %+v", gw)
+	}
+	if amb, ok := bySHA[verifier.SecretSHA16(ambiguousKey)]; ok {
+		if amb.Origin != verifier.KeyOriginUnknown || amb.Category == FindingCatAILLMKeys && amb.Provider == "openai" {
+			t.Fatalf("ambiguous bare sk- token must not be classified as official openai: %+v", amb)
+		}
+	}
+	if resp.Summary.OfficialKeys != 1 || resp.Summary.OfficialLive != 1 || resp.Summary.GatewayKeys != 1 {
+		t.Fatalf("unexpected official/gateway summary counts: %+v", resp.Summary)
+	}
+
+	onlyOfficial, err := d.BuildLootFunnel(LootFunnelFilter{TaskID: tk.ID, Stage: "all", Origin: verifier.KeyOriginOfficial})
+	if err != nil || len(onlyOfficial.Items) != 1 || onlyOfficial.Items[0].SecretSHA16 != officialSHA {
+		t.Fatalf("origin=official filter failed: items=%+v err=%v", onlyOfficial.Items, err)
+	}
+	onlyGateway, err := d.BuildLootFunnel(LootFunnelFilter{TaskID: tk.ID, Stage: "all", Origin: verifier.KeyOriginGateway})
+	if err != nil || len(onlyGateway.Items) != 1 || onlyGateway.Items[0].SecretSHA16 != gatewaySHA {
+		t.Fatalf("origin=gateway filter failed: items=%+v err=%v", onlyGateway.Items, err)
+	}
+}
+
+func TestSanitizeLootBillingTierDropsNoiseAndGatewayBudgets(t *testing.T) {
+	cases := []struct {
+		raw, origin, want string
+	}{
+		{"未知 — 无密钥/无端点，无法观测余额、限流头或可用模型", "unknown", ""},
+		{"无鉴权 · ACLsEnabled=false · ACLDefaultPolicy=allow · 无 token 即全量读写", "", ""},
+		{"无计费(自托管 Ray 2.6.3 Dashboard · API 层零认证)", "infrastructure", ""},
+		{"自建 LiteLLM 网关 · 虚拟 key 有效且无限制（spend=$0.00, max_budget=null）", "gateway", ""},
+		{"Pay-as-you-go · Tier 2 (RPM=500)", "official", "Pay-as-you-go · Tier 2 (RPM=500)"},
+		{"Invalid / Revoked (HTTP 401)", "official", "Invalid / Revoked (HTTP 401)"},
+		{"免费/零额度账户 · 无剩余额度", "official", "Free Tier · Quota exhausted"},
+		{"已轮换失效 / 无余额（官方 invalid_api_key）", "official", "已轮换失效 / 无余额（官方 invalid_api_key）"},
+	}
+	for _, tc := range cases {
+		if got := sanitizeLootBillingTier(tc.raw, tc.origin); got != tc.want {
+			t.Errorf("sanitizeLootBillingTier(%q, %q) = %q, want %q", tc.raw, tc.origin, got, tc.want)
+		}
+	}
+}
+
+func TestLegacyMislabeledGatewayKeyStaysGatewayInFunnelAndBriefing(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	tk, err := d.CreateTaskWithOptions("legacy gateway mislabel test", "gateway key", TaskCreateOptions{EngagementMode: ModeHunt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM verification_runs WHERE task_id=$1 OR finding_id IN (SELECT id FROM findings WHERE task_id=$1)`, tk.ID)
+		_, _ = d.DeleteFindingsByTask(tk.ID)
+		_ = d.DeleteTask(tk.ID)
+		d.Close()
+	})
+	gwKey := "sk-gw-QSOWKFwbrJWZ9dLiteLLMabc123"
+	sha := verifier.SecretSHA16(gwKey)
+	fid, err := d.AddFinding(tk.ID, 0, "credential_exposure",
+		"LiteLLM gateway key leaked in 503 error",
+		"high",
+		"LiteLLM gateway http://82.70.72.51:4000 leaked a virtual key",
+		"LITELLM_API_KEY="+gwKey+" http://82.70.72.51:4000",
+		"w-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a legacy agent annotation that mislabeled the gateway key as official OpenAI.
+	if _, err := d.RecordLootKeyVerification(fid, KeyVerificationRecord{
+		KeyID: sha, Provider: "openai", Category: FindingCatAILLMKeys,
+		Liveness: "revoked", ValueTier: "P3", BillingTier: "Invalid / Revoked (HTTP 401)",
+		ActualRequest: "GET https://api.openai.com/v1/models -> HTTP 401", VerifiedBy: "agent",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := d.BuildLootFunnel(LootFunnelFilter{FindingID: fid, Stage: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Items) != 1 {
+		t.Fatalf("expected 1 funnel item, got %+v", resp.Items)
+	}
+	it := resp.Items[0]
+	if it.Category != FindingCatAILLMEndpoints || it.Provider != "litellm" || it.Origin != verifier.KeyOriginGateway {
+		t.Fatalf("legacy mislabeled gateway key must remain gateway/endpoints, got %+v", it)
+	}
+	if it.Origin == verifier.KeyOriginGateway && it.BillingTier != "" {
+		t.Fatalf("gateway key must not carry an official billing tier, got %q", it.BillingTier)
+	}
+	loot := ExtractDeterministicLootLang([]*DBFinding{{
+		ID: fid, VulnClass: "credential_exposure", Name: "LiteLLM gateway key leaked in 503 error",
+		Severity: "high", Status: FindingConfirmed, FunnelVerdict: "rejected",
+		Summary: "LiteLLM gateway leaked virtual key", Evidence: "LITELLM_API_KEY=" + gwKey,
+	}}, map[int64]*VerificationRun{}, map[int64][]FindingTrafficBinding{}, "zh-CN")
+	if len(loot) != 0 {
+		t.Fatalf("gateway key must not appear in official briefing loot, got %+v", loot)
+	}
+}

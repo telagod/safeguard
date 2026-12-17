@@ -147,6 +147,87 @@ const PROVIDER_DEFS = new Map<string, Omit<LootProviderDef, "key">>([
     },
   ],
 
+  [
+    "fireworks",
+    {
+      label: "Fireworks AI",
+      badgeClass: "border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300",
+      order: 17,
+    },
+  ],
+  [
+    "deepinfra",
+    {
+      label: "DeepInfra",
+      badgeClass: "border-cyan-500/35 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300",
+      order: 17,
+    },
+  ],
+  [
+    "cerebras",
+    {
+      label: "Cerebras",
+      badgeClass: "border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300",
+      order: 17,
+    },
+  ],
+  [
+    "sambanova",
+    {
+      label: "SambaNova",
+      badgeClass: "border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300",
+      order: 17,
+    },
+  ],
+  [
+    "moonshot",
+    {
+      label: "Moonshot / Kimi",
+      badgeClass: "border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-300",
+      order: 18,
+    },
+  ],
+  [
+    "zhipu",
+    {
+      label: "Zhipu AI",
+      badgeClass: "border-indigo-500/35 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300",
+      order: 18,
+    },
+  ],
+  [
+    "siliconflow",
+    {
+      label: "SiliconFlow",
+      badgeClass: "border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300",
+      order: 18,
+    },
+  ],
+  [
+    "volcengine",
+    {
+      label: "Volcengine Ark",
+      badgeClass: "border-blue-500/35 bg-blue-500/10 text-blue-600 dark:text-blue-300",
+      order: 18,
+    },
+  ],
+  [
+    "qianfan",
+    {
+      label: "Baidu Qianfan",
+      badgeClass: "border-blue-500/35 bg-blue-500/10 text-blue-600 dark:text-blue-300",
+      order: 18,
+    },
+  ],
+  [
+    "minimax",
+    {
+      label: "MiniMax",
+      badgeClass: "border-purple-500/35 bg-purple-500/10 text-purple-600 dark:text-purple-300",
+      order: 18,
+    },
+  ],
+
   // ── AI Gateways & Apps ──
   [
     "ollama",
@@ -218,6 +299,102 @@ const PROVIDER_DEFS = new Map<string, Omit<LootProviderDef, "key">>([
       label: "Gradio",
       badgeClass: "border-orange-500/35 bg-orange-500/10 text-orange-600 dark:text-orange-300",
       order: 28,
+    },
+  ],
+  [
+    "new_api",
+    {
+      label: "New-API",
+      badgeClass: "border-blue-500/35 bg-blue-500/10 text-blue-600 dark:text-blue-300",
+      order: 23,
+    },
+  ],
+  [
+    "localai",
+    {
+      label: "LocalAI",
+      badgeClass: "border-violet-500/35 bg-violet-500/10 text-violet-600 dark:text-violet-300",
+      order: 29,
+    },
+  ],
+  [
+    "fastgpt",
+    {
+      label: "FastGPT",
+      badgeClass: "border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-300",
+      order: 29,
+    },
+  ],
+  [
+    "langflow",
+    {
+      label: "Langflow",
+      badgeClass: "border-indigo-500/35 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300",
+      order: 29,
+    },
+  ],
+  [
+    "flowise",
+    {
+      label: "Flowise",
+      badgeClass: "border-orange-500/35 bg-orange-500/10 text-orange-600 dark:text-orange-300",
+      order: 29,
+    },
+  ],
+  [
+    "n8n",
+    {
+      label: "n8n",
+      badgeClass: "border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300",
+      order: 29,
+    },
+  ],
+  [
+    "coze",
+    {
+      label: "Coze",
+      badgeClass: "border-cyan-500/35 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300",
+      order: 29,
+    },
+  ],
+  [
+    "lobechat",
+    {
+      label: "LobeChat",
+      badgeClass: "border-teal-500/35 bg-teal-500/10 text-teal-600 dark:text-teal-300",
+      order: 29,
+    },
+  ],
+  [
+    "librechat",
+    {
+      label: "LibreChat",
+      badgeClass: "border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300",
+      order: 29,
+    },
+  ],
+  [
+    "anythingllm",
+    {
+      label: "AnythingLLM",
+      badgeClass: "border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300",
+      order: 29,
+    },
+  ],
+  [
+    "agentgoat",
+    {
+      label: "AgentGoat",
+      badgeClass: "border-fuchsia-500/35 bg-fuchsia-500/10 text-fuchsia-600 dark:text-fuchsia-300",
+      order: 29,
+    },
+  ],
+  [
+    "chatnio",
+    {
+      label: "ChatNio",
+      badgeClass: "border-purple-500/35 bg-purple-500/10 text-purple-600 dark:text-purple-300",
+      order: 29,
     },
   ],
   [

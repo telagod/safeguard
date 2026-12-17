@@ -3546,5 +3546,16 @@
   "You are offline": "Çevrimdışısınız",
   "Back online": "Tekrar çevrimiçi",
   "A new version is available": "Yeni bir sürüm mevcut",
-  "Primary navigation": "Ana gezinme"
+  "Primary navigation": "Ana gezinme",
+  "Key origin": "Anahtar kökeni",
+  "Official Key": "Resmi Anahtar",
+  "Self-hosted Gateway": "Kendi Barındırılan Ağ Geçidi",
+  "Agent Platform": "Ajan Platformu",
+  "Cloud IAM": "Bulut IAM",
+  "Infrastructure": "Altyapı",
+  "Credential": "Kimlik Bilgisi",
+  "Unclassified": "Sınıflandırılmamış",
+  "{official} official keys · {gateway} gateway/platform keys": "{official} resmi anahtar · {gateway} ağ geçidi/platform anahtarı",
+  "Metric": "Ölçüm",
+  "All Origins": "Tüm kökenler"
 }

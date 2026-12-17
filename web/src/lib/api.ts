@@ -1895,6 +1895,7 @@ export const api = {
     stage?: string;
     category?: string;
     provider?: string;
+    origin?: string;
     q?: string;
   }) => {
     const sp = new URLSearchParams();
@@ -1903,6 +1904,7 @@ export const api = {
     if (params?.stage) sp.set("stage", params.stage);
     if (params?.category && params.category !== "all") sp.set("category", params.category);
     if (params?.provider && params.provider !== "all") sp.set("provider", params.provider);
+    if (params?.origin && params.origin !== "all") sp.set("origin", params.origin);
     if (params?.q) sp.set("q", params.q);
     const qs = sp.toString();
     return get<import("@/lib/types").LootFunnelResponse>(`/loot/funnel${qs ? `?${qs}` : ""}`);

@@ -124,3 +124,17 @@ func TestSanitizeLegacyTaxonomyAndPresets(t *testing.T) {
 		t.Fatalf("want >= %d task categories, got %d", len(BuiltinTaskCategoryPresets), len(cats))
 	}
 }
+
+func TestFindingCategoryDoesNotLeakNegatedAIKeyMentions(t *testing.T) {
+	nacos := "Nacos 39.100.226.85:8848 鉴权关闭致匿名配置枚举与生产明文凭据批量泄露"
+	nacosSummary := "匿名读取 4 份配置正文，明文泄露 MySQL/Redis/SMTP 凭据；4 份正文 grep 未命中官方 LLM key"
+	if got := FindingCategoryForVulnClass(VulnSecretsConfigLeak, nacos, nacosSummary); got != FindingCatSecretsConfigLeak {
+		t.Fatalf("negated AI key mention misclassified as %q, want %q", got, FindingCatSecretsConfigLeak)
+	}
+	if got := FindingCategoryForVulnClass(VulnCredentialExposure, "LiteLLM gateway key leak", "LITELLM_API_KEY=sk-gw-QSOWKFwbrJWZ9dLiteLLMabc123 on http://82.70.72.49:4000"); got != FindingCatAILLMEndpoints {
+		t.Fatalf("gateway key finding category = %q, want %q", got, FindingCatAILLMEndpoints)
+	}
+	if got := FindingCategoryForVulnClass(VulnCredentialExposure, "OpenAI key leak", "OPENAI_API_KEY=sk-proj-K9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG"); got != FindingCatAILLMKeys {
+		t.Fatalf("official key finding category = %q, want %q", got, FindingCatAILLMKeys)
+	}
+}

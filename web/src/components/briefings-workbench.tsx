@@ -38,7 +38,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { findingCategoryMeta, priorityTierClass } from "@/lib/finding-taxonomy-meta";
-import { lootLivenessBadge, normalizeLootTier } from "@/lib/loot-meta";
+import { lootLivenessBadge, lootOriginBadge, normalizeLootTier } from "@/lib/loot-meta";
 import { lootProviderMeta } from "@/lib/loot-providers";
 import type { LootCategoryBucket, LootFunnelItem, LootFunnelResponse, LootProviderBucket, Task } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -85,6 +85,7 @@ export function BriefingsWorkbench() {
   const rawStageParam = searchParams.get("stage") ?? "";
   const rawCategoryParam = searchParams.get("category") ?? "";
   const rawProviderParam = searchParams.get("provider") ?? "";
+  const rawOriginParam = searchParams.get("origin") ?? "";
   const rawQueryParam = searchParams.get("q") ?? "";
   const initFindingId = /^\d+$/.test(rawFindingParam) && Number(rawFindingParam) > 0 ? rawFindingParam : "";
   const initTaskId = /^\d+$/.test(rawTaskParam) ? rawTaskParam : "all";
@@ -101,6 +102,7 @@ export function BriefingsWorkbench() {
   const [stage, setStage] = React.useState<FunnelStage>(initStage);
   const [selectedCategory, setSelectedCategory] = React.useState<string>(rawCategoryParam || "all");
   const [selectedProvider, setSelectedProvider] = React.useState<string>(rawProviderParam || "all");
+  const [selectedOrigin, setSelectedOrigin] = React.useState<string>(rawOriginParam || "all");
   const [searchInput, setSearchInput] = React.useState(rawQueryParam);
   const [debouncedQuery, setDebouncedQuery] = React.useState(rawQueryParam.trim());
   const [loading, setLoading] = React.useState(true);
@@ -125,6 +127,7 @@ export function BriefingsWorkbench() {
     const sRaw = searchParams.get("stage") ?? "";
     const cRaw = searchParams.get("category") ?? "";
     const pRaw = searchParams.get("provider") ?? "";
+    const oRaw = searchParams.get("origin") ?? "";
     const qRaw = searchParams.get("q") ?? "";
     setFindingIdFilter(fNext);
     setTaskIdFilter(tNext);
@@ -137,6 +140,7 @@ export function BriefingsWorkbench() {
     }
     setSelectedCategory(cRaw || "all");
     setSelectedProvider(pRaw || "all");
+    setSelectedOrigin(oRaw || "all");
     setSearchInput(qRaw);
     setDebouncedQuery(qRaw.trim());
   }, [searchKey, searchParams]);
@@ -163,6 +167,7 @@ export function BriefingsWorkbench() {
           stage,
           category: selectedCategory !== "all" ? selectedCategory : undefined,
           provider: selectedProvider !== "all" ? selectedProvider : undefined,
+          origin: selectedOrigin !== "all" ? selectedOrigin : undefined,
           q: debouncedQuery || undefined,
         })
         .then((res) => {
@@ -182,7 +187,7 @@ export function BriefingsWorkbench() {
           if (!silent) setLoading(false);
         });
     },
-    [taskIdFilter, findingIdFilter, stage, selectedCategory, selectedProvider, debouncedQuery],
+    [taskIdFilter, findingIdFilter, stage, selectedCategory, selectedProvider, selectedOrigin, debouncedQuery],
   );
 
   React.useEffect(() => {
@@ -206,6 +211,11 @@ export function BriefingsWorkbench() {
 
   function selectCategory(cat: string) {
     setSelectedCategory(cat);
+    setSelectedProvider("all");
+  }
+
+  function selectOrigin(origin: string) {
+    setSelectedOrigin(origin);
     setSelectedProvider("all");
   }
 
@@ -382,6 +392,7 @@ export function BriefingsWorkbench() {
       const payload = items.map((it) => ({
         category: it.category,
         provider: it.provider,
+        origin: it.origin || undefined,
         value_tier: it.value_tier,
         liveness: it.liveness,
         billing_tier: it.billing_tier || undefined,
@@ -488,6 +499,14 @@ export function BriefingsWorkbench() {
                   "Agent-verified credentials and surfaces tagged with billing tier, concurrency, and real request proofs",
                 )}
           </p>
+          {summary && (
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {t("{official} official keys · {gateway} gateway/platform keys", {
+                official: summary.official_keys ?? 0,
+                gateway: summary.gateway_keys ?? 0,
+              })}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -592,6 +611,32 @@ export function BriefingsWorkbench() {
             <span className="text-[10px] text-muted-foreground">POE {summary?.with_poe}</span>
           )}
         </button>
+      </div>
+
+      {/* Origin Separation: official vendor keys vs self-hosted gateways/platforms */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {["all", "official", "gateway", "agent_platform", "cloud_iam"].map((origin) => {
+          const active = selectedOrigin === origin;
+          const label = origin === "all" ? t("All Origins") : lootOriginBadge(origin).label();
+          const tone =
+            origin === "all"
+              ? active
+                ? "border-primary bg-primary text-primary-foreground"
+                : "border-border bg-card text-muted-foreground hover:bg-muted/60"
+              : active
+                ? `${lootOriginBadge(origin).badgeClass} ring-1 ring-current/30`
+                : "border-border bg-card text-muted-foreground hover:bg-muted/60";
+          return (
+            <button
+              key={origin}
+              type="button"
+              onClick={() => selectOrigin(origin)}
+              className={cn("rounded-md border px-2.5 py-1 text-xs font-medium transition-colors", tone)}
+            >
+              {label}
+            </button>
+          );
+        })}
       </div>
 
       {/* Layer 1: Top-Level Categories */}
@@ -734,6 +779,7 @@ export function BriefingsWorkbench() {
                             const isVerifying = Boolean(it.verifying) || pendingKeys.has(it.dedup_key);
                             const proofExpanded = expandedProofs.has(it.dedup_key);
                             const billingText = it.billing_tier || it.metric;
+                            const billingLabel = it.billing_tier ? t("Billing Tier") : t("Metric");
                             return (
                               <div key={it.dedup_key} className="space-y-1.5 px-3 py-2.5 text-xs">
                                 {/* Line 1: Tier, Liveness, Secret/Target, Actions */}
@@ -751,6 +797,19 @@ export function BriefingsWorkbench() {
                                     <Badge variant="outline" className={cn("shrink-0 text-[10px]", lv.badgeClass)}>
                                       {lv.label()}
                                     </Badge>
+                                    {it.origin &&
+                                      (() => {
+                                        const om = lootOriginBadge(it.origin);
+                                        return (
+                                          <Badge
+                                            variant="outline"
+                                            className={cn("shrink-0 text-[10px]", om.badgeClass)}
+                                            title={t("Key origin")}
+                                          >
+                                            {om.label()}
+                                          </Badge>
+                                        );
+                                      })()}
                                     {it.agent_conv_id && it.agent_conv_id > 0 ? (
                                       <Link
                                         href={`/chat?c=${it.agent_conv_id}`}
@@ -895,7 +954,7 @@ export function BriefingsWorkbench() {
                                 <div className="grid gap-1.5 rounded-md bg-muted/30 px-2.5 py-1.5 text-[11px] lg:grid-cols-3">
                                   <div className="flex min-w-0 items-center gap-1.5">
                                     <WalletIcon className="size-3 shrink-0 text-amber-500" />
-                                    <span className="shrink-0 text-muted-foreground">{t("Billing Tier")}:</span>
+                                    <span className="shrink-0 text-muted-foreground">{billingLabel}:</span>
                                     <span className="truncate font-medium" title={billingText || undefined}>
                                       {billingText || "—"}
                                     </span>

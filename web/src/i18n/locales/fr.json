@@ -3546,5 +3546,16 @@
   "You are offline": "Vous êtes hors ligne",
   "Back online": "De retour en ligne",
   "A new version is available": "Une nouvelle version est disponible",
-  "Primary navigation": "Navigation principale"
+  "Primary navigation": "Navigation principale",
+  "Key origin": "Origine de la clé",
+  "Official Key": "Clé officielle",
+  "Self-hosted Gateway": "Passerelle auto-hébergée",
+  "Agent Platform": "Plateforme d'agent",
+  "Cloud IAM": "IAM cloud",
+  "Infrastructure": "Infrastructure",
+  "Credential": "Identifiant",
+  "Unclassified": "Non classé",
+  "{official} official keys · {gateway} gateway/platform keys": "{official} clés officielles · {gateway} clés de passerelle/plateforme",
+  "Metric": "Métrique",
+  "All Origins": "Toutes les origines"
 }

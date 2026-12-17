@@ -2594,6 +2594,9 @@ export interface AssetCategoriesResponse {
 export interface VerifiedLootItem {
   finding_id?: number;
   source_finding_ids?: number[];
+  category?: string;
+  provider?: string;
+  origin?: string;
   kind: string;
   title: string;
   target: string;
@@ -2789,6 +2792,9 @@ export interface LootFunnelSummary {
   unverified: number;
   rejected_dead: number;
   with_poe: number;
+  official_keys?: number;
+  gateway_keys?: number;
+  official_live?: number;
 }
 
 export interface LootProviderBucket {
@@ -2825,6 +2831,7 @@ export interface LootFunnelItem {
   secret_sha16?: string;
   category: string;
   provider: string;
+  origin?: string;
   vulnclass: string;
   value_tier: string;
   liveness: "live" | "limited" | "observed" | "unverified" | "revoked" | "exhausted" | "unreachable" | string;

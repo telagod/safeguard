@@ -300,6 +300,9 @@ func buildLootVerifierUserPrompt(item db.LootFunnelItem, finding *db.DBFinding) 
 	fmt.Fprintf(&b, "Verify loot item on Finding #%d (secret_sha16=%q).\n", item.FindingID, keyID)
 	fmt.Fprintf(&b, "- Suspected category: %s\n", firstNonEmptyStr(item.Category, "ai_llm_keys"))
 	fmt.Fprintf(&b, "- Suspected provider/type: %s\n", firstNonEmptyStr(item.Provider, item.VulnClass, "unknown"))
+	if strings.TrimSpace(item.Origin) != "" {
+		fmt.Fprintf(&b, "- Key origin: %s (official=first-party vendor; gateway/agent_platform=self-hosted LiteLLM/New-API/One-API/Dify/Open WebUI/etc.)\n", item.Origin)
+	}
 	if strings.TrimSpace(item.Target) != "" {
 		fmt.Fprintf(&b, "- Target URL / Endpoint: %s\n", item.Target)
 	}
@@ -322,8 +325,9 @@ func buildLootVerifierUserPrompt(item db.LootFunnelItem, finding *db.DBFinding) 
 		}
 	}
 	fmt.Fprintf(&b, "\nTasks:\n"+
+		"0) Classify origin first: official vendor keys use provider=openai/anthropic/aistudio/vertex_ai/azure_openai/aws_bedrock/openrouter/deepseek/groq/xai/huggingface/dashscope/mistral/... and category=ai_llm_keys. Self-hosted gateway keys (LiteLLM/One-API/New-API/Ollama/vLLM) use provider=litellm/one_api/new_api/... and category=ai_llm_endpoints; agent-platform keys (Dify/Open WebUI/Langflow/Flowise/n8n/FastGPT/AgentGoat/etc.) use category=ai_llm_endpoints. Never report a gateway/platform key as an official vendor key.\n"+
 		"1) Test liveness and real inference/capability (not just /models).\n"+
-		"2) Identify exact billing_tier from balance/credits/rate-limit headers/unlocked models.\n"+
+		"2) Identify exact billing_tier ONLY from observed balance/credits/quota/rate-limit/metadata; leave billing_tier empty if not observed — never guess paid/free tier.\n"+
 		"3) If live, measure actual_concurrency safely via probe_loot_http (concurrency=3 then up to 5).\n"+
 		"4) Capture exact actual_request, actual_response, and verify_cmd.\n"+
 		"5) Call record_loot_verification with finding_id=%d and secret_sha16=%q.", item.FindingID, keyID)
@@ -378,7 +382,40 @@ func lootToolDefaultAgents(toolKey string) []string {
 
 // seedLootVerifierAgent idempotently seeds the loot toolset and creates the
 // editable loot_verifier agent on first startup.
+// upgradeLootVerifierPromptV2 upgrades the previously seeded built-in loot_verifier
+// prompt to the origin-aware classification prompt without clobbering user edits.
+func (s *Server) upgradeLootVerifierPromptV2() error {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return nil
+	}
+	const flag = "loot_verifier_prompt_origin_v2"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	ag, err := s.m.pg.GetAgentByKey(db.LootVerifierAgentKey)
+	if err != nil || ag == nil {
+		return err
+	}
+	var current string
+	if err := s.m.pg.QueryRow(`SELECT p.template_text FROM agent_prompts p JOIN agents a ON a.current_prompt_id=p.id WHERE a.id=$1`, ag.ID).Scan(&current); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if strings.Contains(current, "Vendor Classification & Liveness Verification") &&
+		!strings.Contains(current, "Official vs Self-Hosted Gateway Classification") {
+		if _, err := s.m.pg.SavePrompt(ag.ID, agent.LootVerifierDefaultPrompt, "upgrade built-in origin-aware classification prompt", "system"); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
 func (s *Server) seedLootVerifierAgent() error {
+	if err := s.upgradeLootVerifierPromptV2(); err != nil {
+		log.Printf("[loot-verifier] prompt upgrade warning: %v", err)
+	}
 	for _, t := range s.lootVerifierTools() {
 		schema, _ := json.Marshal(t.InputSchema())
 		bindings, _ := json.Marshal(lootToolDefaultAgents(t.Name()))
@@ -461,9 +498,13 @@ func lootFunnelItemSummary(it *db.LootFunnelItem, includeSecretPlain bool) map[s
 		"liveness":     it.Liveness,
 		"stage":        it.Stage,
 		"value_tier":   it.ValueTier,
+		"origin":       it.Origin,
 		"target":       it.Target,
 		"poe_count":    it.POECount,
 		"finding_id":   it.FindingID,
+	}
+	if it.Origin == "" {
+		delete(entry, "origin")
 	}
 	if len(it.FindingIDs) > 0 {
 		entry["finding_ids"] = it.FindingIDs
@@ -513,7 +554,8 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				"finding_id":      map[string]any{"type": "integer", "description": "Optional finding ID filter"},
 				"stage":           map[string]any{"type": "string", "enum": []string{"usable", "live", "unverified", "rejected", "all"}, "description": "Funnel stage filter (default usable)"},
 				"category":        strParam("Optional category filter (e.g. ai_llm_keys, ai_llm_endpoints, cloud_iam_vcs, data_infra_unauth, web_app_vuln, network_other)"),
-				"provider":        strParam("Optional provider/vendor filter (e.g. openai, aistudio, claude, aws_bedrock, vertex_ai)"),
+				"provider":        strParam("Optional provider/vendor filter (e.g. openai, aistudio, claude, aws_bedrock, vertex_ai, litellm, new_api, dify)"),
+				"origin":          strParam("Optional key origin filter: official | gateway | agent_platform | cloud_iam | infrastructure | unknown"),
 				"q":               strParam("Optional substring filter across provider, target, secret_sha16, #finding_id, billing_tier, or name"),
 				"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50, max 200)"},
 				"include_secrets": map[string]any{"type": "boolean", "description": "Include plaintext secret_plain in returned items (default false)"},
@@ -525,6 +567,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					Stage          string `json:"stage"`
 					Category       string `json:"category"`
 					Provider       string `json:"provider"`
+					Origin         string `json:"origin"`
 					Query          string `json:"q"`
 					Limit          int    `json:"limit"`
 					IncludeSecrets bool   `json:"include_secrets"`
@@ -553,6 +596,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					Stage:     stage,
 					Category:  strings.TrimSpace(a.Category),
 					Provider:  strings.TrimSpace(a.Provider),
+					Origin:    strings.TrimSpace(a.Origin),
 					Query:     strings.TrimSpace(a.Query),
 				})
 				if err != nil {
@@ -866,7 +910,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 			}),
 
 		wrTool("record_loot_verification",
-			"Persist per-key verification results (provider, category, liveness, value_tier, billing_tier, actual_concurrency, actual_request, actual_response, verify_cmd) onto a finding.",
+			"Persist per-key verification results (provider, origin, category, liveness, value_tier, billing_tier, actual_concurrency, actual_request, actual_response, verify_cmd) onto a finding. Gateway/agent-platform keys must use category=ai_llm_endpoints and their gateway provider; official vendor keys use ai_llm_keys. Billing tier only from observed evidence.",
 			objSchema(map[string]any{
 				"finding_id":         map[string]any{"type": "integer", "description": "Finding ID"},
 				"secret_sha16":       strParam("16-char secret SHA256 prefix, or 'default'"),
@@ -917,10 +961,50 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					a.SecretSHA16 = verifier.SecretSHA16(a.SecretPlain)
 				}
 				convID := intercept.ConvIDFromContext(ctx)
+				existingFinding, _ := s.m.pg.GetFinding(a.FindingID)
+				provider := strings.TrimSpace(a.Provider)
+				category := strings.TrimSpace(a.Category)
+				origin := ""
+				classHay := strings.ToLower(strings.Join([]string{a.TargetScope, a.ActualRequest, a.ActualResponse}, " "))
+				if existingFinding != nil {
+					hay := strings.ToLower(strings.Join([]string{
+						existingFinding.Name, existingFinding.VulnClass, existingFinding.Summary,
+						existingFinding.Evidence, a.TargetScope, a.ActualRequest,
+					}, " "))
+					classHay = hay
+					if strings.TrimSpace(a.SecretPlain) != "" {
+						cls := verifier.ClassifySecret(a.SecretPlain, "", a.TargetScope, hay)
+						if cls.Origin == verifier.KeyOriginGateway || cls.Origin == verifier.KeyOriginAgentPlatform {
+							origin = cls.Origin
+							if cls.Provider != "" {
+								provider = cls.Provider
+							}
+							category = db.FindingCatAILLMEndpoints
+						} else if cls.Origin == verifier.KeyOriginOfficial {
+							origin = verifier.KeyOriginOfficial
+							if provider == "" && cls.Provider != "" {
+								provider = cls.Provider
+							}
+						} else if cls.Origin == verifier.KeyOriginCloudIAM {
+							origin = verifier.KeyOriginCloudIAM
+							if provider == "" && cls.Provider != "" {
+								provider = cls.Provider
+							}
+						}
+					}
+					if origin == "" && (provider == "" || strings.EqualFold(provider, "openai")) {
+						if gp, goOrigin := verifier.DetectGatewayContext(hay); gp != "" {
+							provider = gp
+							origin = goOrigin
+							category = db.FindingCatAILLMEndpoints
+						}
+					}
+				}
 				rec := db.KeyVerificationRecord{
 					KeyID:             firstNonEmptyStr(a.SecretSHA16, "default"),
-					Provider:          strings.TrimSpace(a.Provider),
-					Category:          strings.TrimSpace(a.Category),
+					Provider:          provider,
+					Category:          category,
+					Origin:            origin,
 					Liveness:          strings.ToLower(strings.TrimSpace(a.Liveness)),
 					ValueTier:         strings.ToUpper(strings.TrimSpace(a.ValueTier)),
 					BillingTier:       redactHeaderValues(a.BillingTier, maskVals),
@@ -931,6 +1015,18 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					ModelsSummary:     redactHeaderValues(a.ModelsSummary, maskVals),
 					VerifiedBy:        "agent",
 					ConversationID:    convID,
+				}
+				if nc, np, no := db.NormalizeLootProviderDetailed(rec.Provider, "", "", classHay); np != "" {
+					rec.Provider = np
+					if rec.Origin == "" {
+						rec.Origin = no
+					}
+					if rec.Category == "" {
+						rec.Category = nc
+					}
+				}
+				if rec.Origin == verifier.KeyOriginGateway || rec.Origin == verifier.KeyOriginAgentPlatform {
+					rec.Category = db.FindingCatAILLMEndpoints
 				}
 				updated, err := s.m.pg.RecordLootKeyVerification(a.FindingID, rec)
 				if err != nil {
@@ -950,6 +1046,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					}
 					caps := map[string]any{
 						"provider":           rec.Provider,
+						"origin":             rec.Origin,
 						"billing_tier":       rec.BillingTier,
 						"actual_concurrency": rec.ActualConcurrency,
 						"actual_request":     rec.ActualRequest,
@@ -1016,11 +1113,18 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 						t.Notify()
 					}
 				}
+				if (rec.Origin == verifier.KeyOriginOfficial || rec.Origin == verifier.KeyOriginCloudIAM) &&
+					(rec.Liveness == "live" || rec.Liveness == "limited") && effTaskID > 0 {
+					s.scheduleAutoBriefingSync(effTaskID)
+				}
 				s.onFindingIntelUpdated(effTaskID, a.FindingID)
 				return jsonResult(map[string]any{
 					"saved":              true,
 					"finding_id":         a.FindingID,
 					"secret_sha16":       rec.KeyID,
+					"provider":           rec.Provider,
+					"origin":             rec.Origin,
+					"category":           rec.Category,
 					"liveness":           updated.FunnelVerdict,
 					"value_tier":         updated.ValueTier,
 					"billing_tier":       rec.BillingTier,

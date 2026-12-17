@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/telagod/safeguard/lang"
+	"github.com/telagod/safeguard/verifier"
 )
 
 type VerifiedLootItem struct {
@@ -19,6 +20,7 @@ type VerifiedLootItem struct {
 	SourceFindingIDs []int64        `json:"source_finding_ids,omitempty"`
 	Category         string         `json:"category,omitempty"`
 	Provider         string         `json:"provider,omitempty"`
+	Origin           string         `json:"origin,omitempty"`
 	Kind             string         `json:"kind"`
 	Title            string         `json:"title"`
 	Target           string         `json:"target"`
@@ -538,6 +540,50 @@ func ExtractDeterministicLoot(findings []*DBFinding, runs map[int64]*Verificatio
 func ExtractDeterministicLootLang(findings []*DBFinding, runs map[int64]*VerificationRun, bindings map[int64][]FindingTrafficBinding, langCode string) []VerifiedLootItem {
 	d := actionReportDictFor(langCode)
 	items := []VerifiedLootItem{}
+	// Deduplicate per-secret loot items across findings (same secret -> one item
+	// referencing every source finding), matching the funnel's dedup semantics.
+	indexBySHA := map[string]int{}
+	merge := func(it VerifiedLootItem, sha string) {
+		if sha == "" {
+			items = append(items, it)
+			return
+		}
+		idx, ok := indexBySHA[sha]
+		if !ok {
+			indexBySHA[sha] = len(items)
+			items = append(items, it)
+			return
+		}
+		ex := &items[idx]
+		if it.FindingID != nil {
+			dup := false
+			for _, id := range ex.SourceFindingIDs {
+				if id == *it.FindingID {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				ex.SourceFindingIDs = append(ex.SourceFindingIDs, *it.FindingID)
+			}
+		}
+		if livenessRank(it.Liveness) > livenessRank(ex.Liveness) ||
+			(livenessRank(it.Liveness) == livenessRank(ex.Liveness) && valueTierRank(it.ValueTier) > valueTierRank(ex.ValueTier)) {
+			*ex = it
+		}
+	}
+
+	localizeProof := func(raw string, f *DBFinding) string {
+		proof := localizeVerifyProof(raw, d, langCode)
+		if proof == "" {
+			proof = truncateStr(f.Evidence, 260)
+		}
+		if proof == "" {
+			proof = truncateStr(f.Summary, 200)
+		}
+		return proof
+	}
+
 	for _, f := range findings {
 		if f == nil || strings.EqualFold(strings.TrimSpace(f.FunnelVerdict), "rejected") {
 			continue
@@ -545,92 +591,33 @@ func ExtractDeterministicLootLang(findings []*DBFinding, runs map[int64]*Verific
 		if IsNegativeConclusionFinding(f) {
 			continue
 		}
+		switch strings.ToLower(strings.TrimSpace(f.Status)) {
+		case "false_positive", "ignored", "duplicate", "fixed":
+			continue
+		}
 		run := runs[f.ID]
 		bs := bindings[f.ID]
 
 		target := ""
 		var snapIDs []string
-		verifyCmd := ""
+		boundVerifyCmd := ""
 		for _, b := range bs {
 			snapIDs = append(snapIDs, b.SnapshotID)
 			if target == "" && b.Snapshot.URL != "" {
 				target = b.Snapshot.URL
 			}
-			if verifyCmd == "" && b.Snapshot.URL != "" {
+			if boundVerifyCmd == "" && b.Snapshot.URL != "" {
 				m := strings.ToUpper(strings.TrimSpace(b.Snapshot.Method))
 				if m == "" {
 					m = "GET"
 				}
-				verifyCmd = fmt.Sprintf("curl -isk -X %s %q", m, b.Snapshot.URL)
+				boundVerifyCmd = fmt.Sprintf("curl -isk -X %s %q", m, b.Snapshot.URL)
 			}
 		}
 		if target == "" {
 			if m := urlInTextRe.FindString(f.Evidence + " " + f.Summary); m != "" {
 				target = m
 			}
-		}
-		secretPlain := ""
-		if m := secretTokenRe.FindString(f.Evidence + "\n" + f.Summary); m != "" {
-			secretPlain = m
-		}
-		kind := classifyLootKind(f, secretPlain)
-		liveness := ""
-		tier := strings.ToUpper(strings.TrimSpace(f.ValueTier))
-		verifierKey := f.VerifierKey
-		verifyStatus := "observed_usable"
-		verifyProof := strings.TrimSpace(f.VerificationNote)
-		quotaNote := ""
-		var valuation map[string]any
-
-		if run != nil {
-			liveness = run.Liveness
-			if run.ValueTier != "" {
-				tier = run.ValueTier
-			}
-			if run.VerifierKey != "" {
-				verifierKey = run.VerifierKey
-			}
-			if run.Reason != "" {
-				verifyProof = run.Reason
-			}
-			if len(run.Metadata) > 0 {
-				valuation = run.Metadata
-				if q, ok := run.Metadata["quota_note"].(string); ok {
-					quotaNote = q
-				}
-			}
-			switch strings.ToLower(run.Liveness) {
-			case "live":
-				verifyStatus = "retest_verified"
-			case "limited":
-				verifyStatus = "limited_usable"
-			case "revoked", "exhausted":
-				verifyStatus = "invalid"
-			}
-		} else if f.VerificationStatus == "verified" || strings.EqualFold(f.FunnelVerdict, "confirmed") {
-			verifyStatus = "retest_verified"
-		} else if f.Status == "pending" && f.PoELevel == 0 && len(bs) == 0 {
-			verifyStatus = "unverified"
-		}
-
-		if verifyStatus == "invalid" {
-			continue
-		}
-
-		// Only surface findings that are confirmed/live, have POE traffic, or hold concrete credentials/high-severity impact.
-		if verifyStatus == "unverified" && secretPlain == "" && strings.ToLower(f.Severity) != "critical" && strings.ToLower(f.Severity) != "high" {
-			continue
-		}
-
-		if verifyCmd == "" && target != "" {
-			verifyCmd = fmt.Sprintf("curl -isk %q", target)
-		}
-		verifyProof = localizeVerifyProof(verifyProof, d, langCode)
-		if verifyProof == "" {
-			verifyProof = truncateStr(f.Evidence, 260)
-		}
-		if verifyProof == "" {
-			verifyProof = truncateStr(f.Summary, 200)
 		}
 		title := strings.TrimSpace(f.Name)
 		if title == "" {
@@ -639,28 +626,193 @@ func ExtractDeterministicLootLang(findings []*DBFinding, runs map[int64]*Verific
 		if title == "" {
 			title = fmt.Sprintf(d.FindingFallbackTitle, f.ID)
 		}
+		rawText := strings.Join([]string{f.Name, f.VulnClass, f.Summary, f.Evidence}, "\n")
+		hayForClass := strings.ToLower(strings.Join([]string{rawText, target}, " "))
+		secrets := verifier.ExtractAllSecrets(rawText)
+		poeCount := len(bs)
+		if poeCount == 0 && f.PoELevel >= 3 {
+			poeCount = 1
+		}
 		fid := f.ID
-		lootCat, lootProv := ClassifyLootProviderAndCategory(f, run, nil, target)
-		items = append(items, VerifiedLootItem{
+
+		if len(secrets) > 0 {
+			verifiedSHA := ""
+			if run != nil && run.Metadata != nil {
+				verifiedSHA, _ = run.Metadata["verified_secret_sha16"].(string)
+			}
+			limit := min(12, len(secrets))
+			for idx, sec := range secrets[:limit] {
+				secCopy := sec
+				sha := verifier.SecretSHA16(secCopy.Secret)
+				matchedRun := run != nil && (len(secrets) == 1 ||
+					(verifiedSHA != "" && verifiedSHA == sha) ||
+					(verifiedSHA == "" && strings.EqualFold(run.Verdict, "rejected")) ||
+					(verifiedSHA == "" && idx == 0))
+				unprobedSibling := run != nil && len(secrets) > 1 && !matchedRun
+				var runForItem *VerificationRun
+				if matchedRun {
+					runForItem = run
+				}
+				lv, tier, verifierKey := resolveLootLivenessAndTier(f, runForItem, unprobedSibling, poeCount)
+				cat, prov, origin := ClassifyLootProviderAndCategoryDetailed(f, runForItem, &secCopy, target)
+				vcmd := buildDeterministicVerifyCmd(prov, secCopy.Secret, target, trafficSummaryRow{URL: target})
+				if boundVerifyCmd != "" && vcmd == "" {
+					vcmd = boundVerifyCmd
+				}
+				billingTier, actualReq, actualResp, verifiedBy := fallbackFieldsFromRun(runForItem)
+				metric := ""
+				if runForItem != nil {
+					metric = buildConciseMetric(f, runForItem, poeCount)
+				}
+				quotaNote := ""
+				var valuation map[string]any
+				verifyProof := strings.TrimSpace(f.VerificationNote)
+				if runForItem != nil {
+					if runForItem.Reason != "" {
+						verifyProof = runForItem.Reason
+					}
+					if len(runForItem.Metadata) > 0 {
+						valuation = runForItem.Metadata
+						if q, ok := runForItem.Metadata["quota_note"].(string); ok {
+							quotaNote = q
+						}
+					}
+				}
+				kv := lookupKeyVerification(f.IntelMeta, sha)
+				if kv != nil {
+					cat, prov, origin, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, verifiedBy, _ =
+						applyKeyVerificationOverride(kv, cat, prov, origin, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, hayForClass)
+					billingTier = sanitizeLootBillingTier(billingTier, origin)
+					if strings.TrimSpace(kv.VerifierKey) != "" {
+						verifierKey = strings.TrimSpace(kv.VerifierKey)
+					}
+					if kv.ModelsSummary != "" && quotaNote == "" {
+						quotaNote = kv.ModelsSummary
+					}
+					if verifyProof == "" || verifyProof == "no proof traffic bound" {
+						verifyProof = firstNonEmptyLootStr(kv.ActualResponse, kv.ActualRequest, verifyProof)
+					}
+				}
+				// Funnel filter: briefings only report items that reached the usable
+				// stage after deterministic classification/verification.
+				if lootStageForLiveness(lv) != "usable" {
+					continue
+				}
+				// Official-key briefing separation: self-hosted gateway and agent
+				// platform tokens (LiteLLM/New-API/One-API/Dify/Open WebUI/etc.) are
+				// not reported as official vendor loot, and ambiguous tokens are not
+				// promoted into briefings until classified.
+				if origin == verifier.KeyOriginGateway || origin == verifier.KeyOriginAgentPlatform || origin == verifier.KeyOriginUnknown {
+					continue
+				}
+				verifyStatus := "observed_usable"
+				switch lv {
+				case "live":
+					verifyStatus = "retest_verified"
+				case "limited":
+					verifyStatus = "limited_usable"
+				}
+				if billingTier != "" && metric == "" {
+					metric = billingTier
+				}
+				if quotaNote == "" {
+					quotaNote = metric
+				}
+				if verifierKey == "" {
+					verifierKey = verifiedBy
+				}
+				kind := "api_key"
+				if origin == verifier.KeyOriginCloudIAM {
+					kind = "token"
+				}
+				_ = actualReq
+				_ = actualResp
+				it := VerifiedLootItem{
+					FindingID:        &fid,
+					SourceFindingIDs: []int64{fid},
+					Category:         cat,
+					Provider:         prov,
+					Origin:           origin,
+					Kind:             kind,
+					Title:            title,
+					Target:           target,
+					SecretPlain:      secCopy.Secret,
+					Capability:       truncateStr(f.Summary, 240),
+					QuotaNote:        quotaNote,
+					VerifyCmd:        vcmd,
+					VerifyStatus:     verifyStatus,
+					VerifyProof:      localizeProof(verifyProof, f),
+					Liveness:         lv,
+					ValueTier:        tier,
+					VerifierID:       verifierKey,
+					SnapshotIDs:      snapIDs,
+					Valuation:        valuation,
+				}
+				merge(it, sha)
+			}
+			continue
+		}
+
+		// No extracted secret: only funnel-usable non-key loot (verified/observed
+		// exposure or confirmed finding with POE) reaches the briefing.
+		lv, tier, verifierKey := resolveLootLivenessAndTier(f, run, false, poeCount)
+		if lootStageForLiveness(lv) != "usable" {
+			continue
+		}
+		cat, prov, origin := ClassifyLootProviderAndCategoryDetailed(f, run, nil, target)
+		verifyStatus := "observed_usable"
+		switch lv {
+		case "live":
+			verifyStatus = "retest_verified"
+		case "limited":
+			verifyStatus = "limited_usable"
+		}
+		verifyProof := strings.TrimSpace(f.VerificationNote)
+		quotaNote := ""
+		var valuation map[string]any
+		if run != nil {
+			if run.Reason != "" {
+				verifyProof = run.Reason
+			}
+			if run.ValueTier != "" {
+				tier = run.ValueTier
+			}
+			if run.VerifierKey != "" {
+				verifierKey = run.VerifierKey
+			}
+			if len(run.Metadata) > 0 {
+				valuation = run.Metadata
+				if q, ok := run.Metadata["quota_note"].(string); ok {
+					quotaNote = q
+				}
+			}
+		}
+		vcmd := boundVerifyCmd
+		if vcmd == "" && target != "" {
+			vcmd = fmt.Sprintf("curl -isk %q", target)
+		}
+		kind := classifyLootKind(f, "")
+		it := VerifiedLootItem{
 			FindingID:        &fid,
 			SourceFindingIDs: []int64{fid},
-			Category:         lootCat,
-			Provider:         lootProv,
+			Category:         cat,
+			Provider:         prov,
+			Origin:           origin,
 			Kind:             kind,
 			Title:            title,
 			Target:           target,
-			SecretPlain:      secretPlain,
 			Capability:       truncateStr(f.Summary, 240),
 			QuotaNote:        quotaNote,
-			VerifyCmd:        verifyCmd,
+			VerifyCmd:        vcmd,
 			VerifyStatus:     verifyStatus,
-			VerifyProof:      verifyProof,
-			Liveness:         liveness,
+			VerifyProof:      localizeProof(verifyProof, f),
+			Liveness:         lv,
 			ValueTier:        tier,
 			VerifierID:       verifierKey,
 			SnapshotIDs:      snapIDs,
 			Valuation:        valuation,
-		})
+		}
+		items = append(items, it)
 	}
 	return items
 }

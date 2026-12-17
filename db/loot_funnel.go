@@ -25,6 +25,7 @@ type KeyVerificationRecord struct {
 	KeyID             string `json:"key_id"` // secret_sha16 or "default"
 	Provider          string `json:"provider,omitempty"`
 	Category          string `json:"category,omitempty"`
+	Origin            string `json:"origin,omitempty"`             // official | gateway | agent_platform | cloud_iam | unknown
 	Liveness          string `json:"liveness,omitempty"`           // live | limited | exhausted | revoked | unreachable | unverified
 	ValueTier         string `json:"value_tier,omitempty"`         // P0 | P1 | P2 | P3
 	BillingTier       string `json:"billing_tier,omitempty"`       // e.g. "Pay-as-you-go Tier 2", "Credits $42.50"
@@ -34,8 +35,12 @@ type KeyVerificationRecord struct {
 	VerifyCmd         string `json:"verify_cmd,omitempty"`
 	ModelsSummary     string `json:"models_summary,omitempty"`
 	VerifiedBy        string `json:"verified_by,omitempty"` // agent | builtin
+	VerifierKey       string `json:"verifier_key,omitempty"`
 	ConversationID    int64  `json:"conversation_id,omitempty"`
 	VerifiedAt        string `json:"verified_at,omitempty"`
+	// EvidenceSnapshotID is only used when inserting the audit verification run;
+	// it is not persisted inside intel_meta key_verifications.
+	EvidenceSnapshotID string `json:"-"`
 }
 
 // LootAgentQueueStatus reports live background progress of loot_verifier jobs.
@@ -51,6 +56,7 @@ type LootFunnelFilter struct {
 	Stage     string // usable | live | unverified | rejected | all
 	Category  string
 	Provider  string
+	Origin    string // official | gateway | agent_platform | cloud_iam | infrastructure | unknown
 	Query     string
 }
 
@@ -65,6 +71,9 @@ type LootFunnelSummary struct {
 	Unverified      int `json:"unverified"`
 	RejectedDead    int `json:"rejected_dead"`
 	WithPOE         int `json:"with_poe"`
+	OfficialKeys    int `json:"official_keys"`
+	GatewayKeys     int `json:"gateway_keys"`
+	OfficialLive    int `json:"official_live"`
 }
 
 type LootProviderBucket struct {
@@ -95,6 +104,7 @@ type LootFunnelItem struct {
 	SecretSHA16       string  `json:"secret_sha16,omitempty"`
 	Category          string  `json:"category"`
 	Provider          string  `json:"provider"`
+	Origin            string  `json:"origin,omitempty"`
 	VulnClass         string  `json:"vulnclass"`
 	ValueTier         string  `json:"value_tier"`
 	Liveness          string  `json:"liveness"`
@@ -134,261 +144,535 @@ var lootHostPortRe = regexp.MustCompile(`\b(?:[a-zA-Z0-9\-]+\.)+[a-zA-Z]{2,}(?::
 // NormalizeLootProvider maps raw verifier providers, verifier keys, and secret kinds
 // into canonical UI/funnel provider keys and optional top-level category overrides.
 func NormalizeLootProvider(rawProvider, verifierKey, secretKind, hay string) (categoryOverride, provider string) {
-	norm := strings.ToLower(strings.TrimSpace(rawProvider))
-	if norm == "" {
-		norm = strings.ToLower(strings.TrimSpace(verifierKey))
-	}
-	switch norm {
-	case "aistudio":
-		return FindingCatAILLMKeys, "aistudio"
-	case "gemini", "gemini_key":
-		if (strings.Contains(hay, "vertex") || strings.Contains(hay, "aiplatform")) && !strings.Contains(hay, "generativelanguage") {
-			return FindingCatAILLMKeys, "vertex_ai"
-		}
-		return FindingCatAILLMKeys, "aistudio"
-	case "vertex_ai", "vertex", "vertex_express":
-		return FindingCatAILLMKeys, "vertex_ai"
-	case "claude", "anthropic", "anthropic_key":
-		return FindingCatAILLMKeys, "claude"
-	case "openai", "openai_key":
-		return FindingCatAILLMKeys, "openai"
-	case "azure_openai", "azure_openai_key":
-		return FindingCatAILLMKeys, "azure_openai"
-	case "aws_bedrock", "bedrock":
-		return FindingCatAILLMKeys, "aws_bedrock"
-	case "openrouter", "openrouter_key":
-		return FindingCatAILLMKeys, "openrouter"
-	case "deepseek", "deepseek_key":
-		return FindingCatAILLMKeys, "deepseek"
-	case "groq", "groq_key":
-		return FindingCatAILLMKeys, "groq"
-	case "xai", "xai_key":
-		return FindingCatAILLMKeys, "xai"
-	case "huggingface", "huggingface_token":
-		return FindingCatAILLMKeys, "huggingface"
-	case "dashscope", "dashscope_key":
-		return FindingCatAILLMKeys, "dashscope"
-	case "aws_iam", "aws", "aws_sts_identity", "aws_aksk", "aws_access_key":
-		if strings.Contains(hay, "bedrock") {
-			return FindingCatAILLMKeys, "aws_bedrock"
-		}
-		return FindingCatCloudIAMVCS, "aws_iam"
-	case "gcp_iam", "gcp", "gcp_service_account":
-		if strings.Contains(hay, "vertex") || strings.Contains(hay, "aiplatform") {
-			return FindingCatAILLMKeys, "vertex_ai"
-		}
-		return FindingCatCloudIAMVCS, "gcp_iam"
-	case "google_oauth", "google_oauth_token":
-		if strings.Contains(hay, "vertex") || strings.Contains(hay, "aiplatform") {
-			return FindingCatAILLMKeys, "vertex_ai"
-		}
-		return FindingCatCloudIAMVCS, "google_oauth"
-	case "github", "github_pat":
-		return FindingCatCloudIAMVCS, "github"
-	case "gitlab", "gitlab_pat":
-		return FindingCatCloudIAMVCS, "gitlab"
-	case "stripe", "stripe_key":
-		return FindingCatCloudIAMVCS, "stripe"
-	case "slack", "slack_token", "slack_token_liveness":
-		return FindingCatCloudIAMVCS, "slack"
-	case "litellm", "litellm_proxy":
-		return FindingCatAILLMEndpoints, "litellm"
-	case "ollama_vllm_unauth":
-		if strings.Contains(hay, "vllm") {
-			return FindingCatAILLMEndpoints, "vllm"
-		}
-		return FindingCatAILLMEndpoints, "ollama"
-	case "redis", "redis_unauth":
-		return FindingCatDataInfraUnauth, "redis"
-	case "elasticsearch", "elasticsearch_unauth":
-		return FindingCatDataInfraUnauth, "elasticsearch"
-	case "k8s_kubelet_unauth", "docker_registry_unauth", "k8s_docker":
-		return FindingCatDataInfraUnauth, "k8s_docker"
-	case "prometheus_grafana_unauth", "grafana_prom":
-		return FindingCatDataInfraUnauth, "grafana_prom"
-	}
-
-	// Fall back to secretKind if rawProvider/verifierKey didn't identify a vendor.
-	if secretKind != "" && secretKind != norm {
-		return NormalizeLootProvider(secretKind, "", "", hay)
-	}
-	return "", ""
+	c, p, _ := NormalizeLootProviderDetailed(rawProvider, verifierKey, secretKind, hay)
+	return c, p
 }
 
-// ClassifyLootProviderAndCategory resolves the two-level (category, provider) pair
-// for a finding + optional verification run + optional extracted secret candidate.
+// NormalizeLootProviderDetailed resolves category, provider, and key origin.
+// Origin is one of official | gateway | agent_platform | cloud_iam | infrastructure | unknown.
+func NormalizeLootProviderDetailed(rawProvider, verifierKey, secretKind, hay string) (categoryOverride, provider, origin string) {
+	h := strings.ToLower(hay)
+	try := func(raw string) (string, string, string, bool) {
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if norm == "" {
+			return "", "", "", false
+		}
+		norm = strings.NewReplacer("-", "_", " ", "_").Replace(norm)
+		switch norm {
+		// ---- Official AI vendors ----
+		case "aistudio", "google_ai_studio", "gemini", "gemini_key", "google_gemini":
+			return FindingCatAILLMKeys, "aistudio", verifier.KeyOriginOfficial, true
+		case "vertex_ai", "vertex", "vertex_express", "gcp_vertex", "vertex_ai_key":
+			return FindingCatAILLMKeys, "vertex_ai", verifier.KeyOriginOfficial, true
+		case "claude", "anthropic", "anthropic_key", "claude_key":
+			return FindingCatAILLMKeys, "claude", verifier.KeyOriginOfficial, true
+		case "openai", "openai_key", "openai_project_key":
+			return FindingCatAILLMKeys, "openai", verifier.KeyOriginOfficial, true
+		case "azure_openai", "azure_openai_key":
+			return FindingCatAILLMKeys, "azure_openai", verifier.KeyOriginOfficial, true
+		case "aws_bedrock", "bedrock", "bedrock_key":
+			return FindingCatAILLMKeys, "aws_bedrock", verifier.KeyOriginOfficial, true
+		case "openrouter", "openrouter_key":
+			return FindingCatAILLMKeys, "openrouter", verifier.KeyOriginOfficial, true
+		case "deepseek", "deepseek_key":
+			return FindingCatAILLMKeys, "deepseek", verifier.KeyOriginOfficial, true
+		case "groq", "groq_key":
+			return FindingCatAILLMKeys, "groq", verifier.KeyOriginOfficial, true
+		case "xai", "xai_key":
+			return FindingCatAILLMKeys, "xai", verifier.KeyOriginOfficial, true
+		case "huggingface", "huggingface_token", "hf":
+			return FindingCatAILLMKeys, "huggingface", verifier.KeyOriginOfficial, true
+		case "dashscope", "dashscope_key":
+			return FindingCatAILLMKeys, "dashscope", verifier.KeyOriginOfficial, true
+		case "mistral", "mistral_key":
+			return FindingCatAILLMKeys, "mistral", verifier.KeyOriginOfficial, true
+		case "cohere", "cohere_key":
+			return FindingCatAILLMKeys, "cohere", verifier.KeyOriginOfficial, true
+		case "together", "together_key", "together_ai":
+			return FindingCatAILLMKeys, "together", verifier.KeyOriginOfficial, true
+		case "perplexity", "perplexity_key":
+			return FindingCatAILLMKeys, "perplexity", verifier.KeyOriginOfficial, true
+		case "fireworks", "deepinfra", "cerebras", "sambanova", "moonshot", "zhipu", "siliconflow", "volcengine", "qianfan", "minimax":
+			return FindingCatAILLMKeys, norm, verifier.KeyOriginOfficial, true
+		case "other_llm":
+			return FindingCatAILLMKeys, "other_llm", verifier.KeyOriginUnknown, true
+		// ---- Self-hosted gateways ----
+		case "litellm", "litellm_proxy", "litellm_proxy_key":
+			return FindingCatAILLMEndpoints, "litellm", verifier.KeyOriginGateway, true
+		case "one_api", "oneapi", "one_api_key", "one_api_proxy":
+			return FindingCatAILLMEndpoints, "one_api", verifier.KeyOriginGateway, true
+		case "new_api", "newapi", "new_api_key", "new_api_proxy":
+			return FindingCatAILLMEndpoints, "new_api", verifier.KeyOriginGateway, true
+		case "ai_gateway", "proxy_gateway":
+			return FindingCatAILLMEndpoints, "ai_gateway", verifier.KeyOriginGateway, true
+		case "openai_compatible", "openai_compatible_gateway":
+			return FindingCatAILLMKeys, "other_llm", verifier.KeyOriginUnknown, true
+		case "ollama", "ollama_vllm_unauth", "ollama_key":
+			if strings.Contains(h, "vllm") {
+				return FindingCatAILLMEndpoints, "vllm", verifier.KeyOriginGateway, true
+			}
+			return FindingCatAILLMEndpoints, "ollama", verifier.KeyOriginGateway, true
+		case "vllm", "localai", "lmstudio", "fastchat", "llamacpp":
+			return FindingCatAILLMEndpoints, norm, verifier.KeyOriginGateway, true
+		case "vertex_proxy":
+			return FindingCatAILLMEndpoints, "vertex_proxy", verifier.KeyOriginGateway, true
+		// ---- Agent / workflow platforms ----
+		case "open_webui", "open_webui_key", "openwebui":
+			return FindingCatAILLMEndpoints, "open_webui", verifier.KeyOriginAgentPlatform, true
+		case "dify", "dify_api", "dify_key":
+			return FindingCatAILLMEndpoints, "dify", verifier.KeyOriginAgentPlatform, true
+		case "fastgpt", "langflow", "flowise", "n8n", "coze", "lobechat", "librechat", "anythingllm", "agentgoat", "chatnio", "comfyui", "gradio":
+			return FindingCatAILLMEndpoints, norm, verifier.KeyOriginAgentPlatform, true
+		// ---- Cloud / VCS / IAM ----
+		case "aws_iam", "aws", "aws_access_key", "aws_aksk", "aws_sts_identity", "aws_secret_access_key":
+			if strings.Contains(h, "bedrock") || norm == "aws_bedrock" {
+				return FindingCatAILLMKeys, "aws_bedrock", verifier.KeyOriginOfficial, true
+			}
+			return FindingCatCloudIAMVCS, "aws_iam", verifier.KeyOriginCloudIAM, true
+		case "gcp_iam", "gcp", "gcp_service_account":
+			if strings.Contains(h, "vertex") || strings.Contains(h, "aiplatform") {
+				return FindingCatAILLMKeys, "vertex_ai", verifier.KeyOriginOfficial, true
+			}
+			return FindingCatCloudIAMVCS, "gcp_iam", verifier.KeyOriginCloudIAM, true
+		case "google_oauth", "google_oauth_token":
+			if strings.Contains(h, "vertex") || strings.Contains(h, "aiplatform") {
+				return FindingCatAILLMKeys, "vertex_ai", verifier.KeyOriginOfficial, true
+			}
+			return FindingCatCloudIAMVCS, "google_oauth", verifier.KeyOriginCloudIAM, true
+		case "github", "github_pat":
+			return FindingCatCloudIAMVCS, "github", verifier.KeyOriginCloudIAM, true
+		case "gitlab", "gitlab_pat":
+			return FindingCatCloudIAMVCS, "gitlab", verifier.KeyOriginCloudIAM, true
+		case "stripe", "stripe_key":
+			return FindingCatCloudIAMVCS, "stripe", verifier.KeyOriginCloudIAM, true
+		case "slack", "slack_token", "slack_token_liveness":
+			return FindingCatCloudIAMVCS, "slack", verifier.KeyOriginCloudIAM, true
+		case "twilio", "firebase", "azure_cloud":
+			return FindingCatCloudIAMVCS, norm, verifier.KeyOriginCloudIAM, true
+		case "cloud_other":
+			return FindingCatCloudIAMVCS, "cloud_other", verifier.KeyOriginCloudIAM, true
+		// ---- Data / infra ----
+		case "redis", "redis_unauth":
+			return FindingCatDataInfraUnauth, "redis", verifier.KeyOriginInfrastructure, true
+		case "elasticsearch", "elasticsearch_unauth":
+			return FindingCatDataInfraUnauth, "elasticsearch", verifier.KeyOriginInfrastructure, true
+		case "mongodb", "postgresql", "mysql", "firestore", "minio_s3", "k8s_docker",
+			"k8s_kubelet_unauth", "docker_registry_unauth", "grafana_prom", "prometheus_grafana_unauth", "infra_other":
+			return FindingCatDataInfraUnauth, canonicalInfraProvider(norm), verifier.KeyOriginInfrastructure, true
+		}
+		return "", "", "", false
+	}
+	if c, p, o, ok := try(rawProvider); ok {
+		return c, p, o
+	}
+	if c, p, o, ok := try(verifierKey); ok {
+		return c, p, o
+	}
+	if secretKind != "" {
+		if c, p, o, ok := try(secretKind); ok {
+			return c, p, o
+		}
+	}
+	return "", "", ""
+}
+
+// ResolveLootVerificationClass combines deterministic secret-classification hints
+// with the verifier outcome provider. Self-hosted gateway/agent-platform tokens
+// can never be promoted to official vendor keys.
+func ResolveLootVerificationClass(outProvider, verifierKey, secretKind, hay, originHint, providerHint string) (category, provider, origin string) {
+	originHint = strings.ToLower(strings.TrimSpace(originHint))
+	if originHint == verifier.KeyOriginGateway || originHint == verifier.KeyOriginAgentPlatform {
+		gp := strings.ToLower(strings.TrimSpace(providerHint))
+		if gp == "" || isOfficialLootAIProvider(gp) || gp == "other_llm" {
+			if c, p, o := NormalizeLootProviderDetailed(outProvider, verifierKey, secretKind, hay); p != "" &&
+				(o == originHint || o == verifier.KeyOriginGateway || o == verifier.KeyOriginAgentPlatform) && !isOfficialLootAIProvider(p) {
+				_ = c
+				gp = p
+			}
+		}
+		if gp == "" || isOfficialLootAIProvider(gp) || gp == "other_llm" {
+			if p, _ := verifier.DetectGatewayContext(hay); p != "" {
+				gp = p
+			} else {
+				gp = "ai_gateway"
+			}
+		}
+		return FindingCatAILLMEndpoints, gp, originHint
+	}
+	c, p, o := NormalizeLootProviderDetailed(outProvider, verifierKey, secretKind, hay)
+	if originHint == verifier.KeyOriginOfficial || originHint == verifier.KeyOriginCloudIAM {
+		if p == "" || o == verifier.KeyOriginGateway || o == verifier.KeyOriginAgentPlatform {
+			p = strings.ToLower(strings.TrimSpace(providerHint))
+			o = originHint
+			c = ""
+			if p == "" {
+				p = "other_llm"
+			}
+		}
+	}
+	if p == "" {
+		p = strings.ToLower(strings.TrimSpace(providerHint))
+		if o == "" {
+			o = originHint
+		}
+	}
+	if originHint != "" && o == "" {
+		o = originHint
+	}
+	return normalizeLootOriginCategory(c, p, o, hay)
+}
+
+func canonicalInfraProvider(norm string) string {
+	switch norm {
+	case "k8s_kubelet_unauth", "docker_registry_unauth", "k8s_docker":
+		return "k8s_docker"
+	case "prometheus_grafana_unauth", "grafana_prom":
+		return "grafana_prom"
+	default:
+		return norm
+	}
+}
+
+func isOfficialLootAIProvider(p string) bool {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "aistudio", "vertex_ai", "claude", "openai", "azure_openai", "aws_bedrock", "openrouter", "deepseek",
+		"groq", "xai", "huggingface", "dashscope", "mistral", "cohere", "together", "perplexity",
+		"fireworks", "deepinfra", "cerebras", "sambanova", "moonshot", "zhipu", "siliconflow", "volcengine", "qianfan", "minimax":
+		return true
+	}
+	return false
+}
+
+func isGatewayLootProvider(p string) (origin string) {
+	_, _, o := normalizeLootProviderQuick(p)
+	if o == verifier.KeyOriginGateway || o == verifier.KeyOriginAgentPlatform {
+		return o
+	}
+	return ""
+}
+
+func normalizeLootProviderQuick(p string) (cat, prov, origin string) {
+	return NormalizeLootProviderDetailed(p, "", "", "")
+}
+
+// normalizeLootOriginCategory enforces the separation between official vendor
+// keys (ai_llm_keys), self-hosted gateways / agent platforms (ai_llm_endpoints),
+// and cloud/infra credentials.
+func normalizeLootOriginCategory(cat, prov, origin, hay string) (string, string, string) {
+	prov = strings.ToLower(strings.TrimSpace(prov))
+	origin = strings.ToLower(strings.TrimSpace(origin))
+	if origin == verifier.KeyOriginGateway || origin == verifier.KeyOriginAgentPlatform {
+		cat = FindingCatAILLMEndpoints
+		if prov == "" || isOfficialLootAIProvider(prov) || prov == "other_llm" {
+			if gp, goOrigin := verifier.DetectGatewayContext(hay); gp != "" {
+				prov = gp
+				if origin == "" {
+					origin = goOrigin
+				}
+			}
+			if prov == "" || isOfficialLootAIProvider(prov) || prov == "other_llm" {
+				prov = "ai_gateway"
+			}
+		}
+		if origin == "" {
+			if o := isGatewayLootProvider(prov); o != "" {
+				origin = o
+			} else {
+				origin = verifier.KeyOriginGateway
+			}
+		}
+		return cat, prov, origin
+	}
+	if isOfficialLootAIProvider(prov) {
+		if origin == verifier.KeyOriginCloudIAM && (prov == "vertex_ai" || prov == "aws_bedrock") {
+			origin = verifier.KeyOriginOfficial
+		}
+		if origin == "" {
+			origin = verifier.KeyOriginOfficial
+		}
+		if cat == FindingCatAILLMEndpoints {
+			cat = FindingCatAILLMKeys
+		}
+		if cat == "" {
+			cat = FindingCatAILLMKeys
+		}
+		return cat, prov, origin
+	}
+	if isGatewayOrigin := isGatewayLootProvider(prov); isGatewayOrigin != "" {
+		cat = FindingCatAILLMEndpoints
+		if origin == "" {
+			origin = isGatewayOrigin
+		}
+		return cat, prov, origin
+	}
+	if origin == "" {
+		_, _, o := NormalizeLootProviderDetailed(prov, "", "", hay)
+		origin = o
+	}
+	return cat, prov, origin
+}
+
+// ClassifyLootProviderAndCategory resolves the two-level (category, provider)
+// pair for a finding + optional verification run + optional extracted candidate.
 func ClassifyLootProviderAndCategory(f *DBFinding, latestRun *VerificationRun, sec *verifier.SecretCandidate, target string) (string, string) {
+	c, p, _ := ClassifyLootProviderAndCategoryDetailed(f, latestRun, sec, target)
+	return c, p
+}
+
+func runProviderShouldOverride(cls verifier.SecretClassification, runCat, runProv, runOrigin string, runMatches bool, hay string) bool {
+	if runProv == "" {
+		return false
+	}
+	if cls.Origin == verifier.KeyOriginGateway || cls.Origin == verifier.KeyOriginAgentPlatform {
+		return runOrigin == verifier.KeyOriginGateway || runOrigin == verifier.KeyOriginAgentPlatform || runCat == FindingCatAILLMEndpoints
+	}
+	if runOrigin == verifier.KeyOriginGateway || runOrigin == verifier.KeyOriginAgentPlatform {
+		return cls.Origin == "" || cls.Origin == verifier.KeyOriginUnknown
+	}
+	if runProv == "aws_bedrock" || runProv == "vertex_ai" {
+		return true
+	}
+	if cls.Origin == verifier.KeyOriginOfficial || cls.Origin == verifier.KeyOriginCloudIAM {
+		return runMatches || runOrigin == cls.Origin || runOrigin == verifier.KeyOriginOfficial || runOrigin == verifier.KeyOriginCloudIAM
+	}
+	return runMatches || cls.Origin == "" || cls.Origin == verifier.KeyOriginUnknown
+}
+
+// ClassifyLootProviderAndCategoryDetailed is the origin-aware variant.
+func ClassifyLootProviderAndCategoryDetailed(f *DBFinding, latestRun *VerificationRun, sec *verifier.SecretCandidate, target string) (cat, prov, origin string) {
 	if f == nil {
-		return FindingCatNetworkOther, VulnMisconfiguration
+		return FindingCatNetworkOther, VulnMisconfiguration, ""
 	}
-	hay := strings.ToLower(strings.Join([]string{f.Name, f.VulnClass, f.Summary, target}, " "))
-
-	baseCat := strings.TrimSpace(f.FindingCategory)
+	hay := strings.ToLower(strings.Join([]string{f.Name, f.VulnClass, f.Summary, f.Evidence, target}, " "))
+	// Always derive the base category from the canonical vulnclass/evidence text
+	// so stale keyword-derived categories (e.g. a config finding whose summary
+	// merely says "未命中官方 LLM key") do not leak into ai_llm_keys.
+	baseCat := DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)
 	if !ValidFindingCategory(baseCat) {
-		baseCat = DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)
+		baseCat = strings.TrimSpace(f.FindingCategory)
 	}
-
-	// 1) In multi-secret findings, each extracted secret's own kind determines its vendor bucket
-	// unless latestRun explicitly confirmed that exact secret (or SA JSON -> vertex_ai / AWS -> aws_bedrock).
 	if sec != nil {
-		if latestRun != nil && latestRun.Provider != "" {
-			if (sec.SecretKind == "gcp_service_account" || sec.SecretKind == "google_oauth") && latestRun.Provider == "vertex_ai" {
-				return FindingCatAILLMKeys, "vertex_ai"
+		baseURL := strings.TrimSpace(sec.BaseURL)
+		if baseURL == "" {
+			baseURL = target
+		}
+		cls := verifier.ClassifySecret(sec.Secret, sec.SecretKind, baseURL, hay)
+		// A target URL may be more specific than the candidate's own base URL
+		// (e.g., a gateway endpoint discovered in a finding asset).
+		if target != "" && baseURL != target && cls.Origin != verifier.KeyOriginGateway && cls.Origin != verifier.KeyOriginAgentPlatform {
+			alt := verifier.ClassifySecret(sec.Secret, sec.SecretKind, target, hay)
+			if alt.Origin == verifier.KeyOriginGateway || alt.Origin == verifier.KeyOriginAgentPlatform {
+				cls = alt
 			}
-			if sec.SecretKind == "aws_access_key" && latestRun.Provider == "aws_bedrock" {
-				return FindingCatAILLMKeys, "aws_bedrock"
-			}
+		}
+		if latestRun != nil && strings.TrimSpace(latestRun.Provider) != "" {
 			verifiedSHA, _ := latestRun.Metadata["verified_secret_sha16"].(string)
-			if verifiedSHA != "" && verifiedSHA == verifier.SecretSHA16(sec.Secret) {
-				if c, p := NormalizeLootProvider(latestRun.Provider, latestRun.VerifierKey, sec.SecretKind, hay); p != "" {
-					return c, p
+			sha := verifier.SecretSHA16(sec.Secret)
+			runMatches := verifiedSHA != "" && verifiedSHA == sha
+			cloudKind := sec.SecretKind == "gcp_service_account" || sec.SecretKind == "google_oauth" || sec.SecretKind == "aws_access_key"
+			if runMatches || verifiedSHA == "" || cloudKind {
+				if rc, rp, ro := NormalizeLootProviderDetailed(latestRun.Provider, latestRun.VerifierKey, "", hay); rp != "" {
+					if runProviderShouldOverride(cls, rc, rp, ro, runMatches, hay) {
+						return normalizeLootOriginCategory(rc, rp, ro, hay)
+					}
 				}
 			}
 		}
-		if c, p := NormalizeLootProvider("", "", sec.SecretKind, hay); p != "" {
-			return c, p
+		// Deterministic classification from the candidate's shape/label/host.
+		if cls.Provider != "" || cls.Origin == verifier.KeyOriginGateway || cls.Origin == verifier.KeyOriginAgentPlatform {
+			switch cls.Origin {
+			case verifier.KeyOriginGateway, verifier.KeyOriginAgentPlatform:
+				gp := cls.Provider
+				if gp == "" {
+					gp = "ai_gateway"
+				}
+				return FindingCatAILLMEndpoints, gp, cls.Origin
+			case verifier.KeyOriginOfficial:
+				if cls.Provider == "" {
+					return FindingCatAILLMKeys, "other_llm", verifier.KeyOriginOfficial
+				}
+				cat = FindingCatAILLMKeys
+				if !isOfficialLootAIProvider(cls.Provider) {
+					if c, p, o := NormalizeLootProviderDetailed(cls.Provider, "", "", hay); p != "" {
+						return normalizeLootOriginCategory(c, p, o, hay)
+					}
+				}
+				return cat, cls.Provider, verifier.KeyOriginOfficial
+			case verifier.KeyOriginCloudIAM:
+				if cls.Provider == "vertex_ai" || cls.Provider == "aws_bedrock" {
+					return FindingCatAILLMKeys, cls.Provider, verifier.KeyOriginOfficial
+				}
+				if c, p, o := NormalizeLootProviderDetailed(cls.Provider, "", "", hay); p != "" {
+					return normalizeLootOriginCategory(c, p, o, hay)
+				}
+			case verifier.KeyOriginUnknown:
+				if cls.Provider == "" {
+					return FindingCatAILLMKeys, "other_llm", verifier.KeyOriginUnknown
+				}
+				if c, p, o := NormalizeLootProviderDetailed(cls.Provider, "", "", hay); p != "" {
+					return normalizeLootOriginCategory(c, p, o, hay)
+				}
+			}
+		}
+		if c, p, o := NormalizeLootProviderDetailed("", "", sec.SecretKind, hay); p != "" {
+			return normalizeLootOriginCategory(c, p, o, hay)
 		}
 	}
 
-	// 2) Single-item or verified run classification.
 	if latestRun != nil {
-		if c, p := NormalizeLootProvider(latestRun.Provider, latestRun.VerifierKey, "", hay); p != "" {
-			return c, p
+		if c, p, o := NormalizeLootProviderDetailed(latestRun.Provider, latestRun.VerifierKey, "", hay); p != "" {
+			// Do not let a key-probe verifier run reclassify an unrelated web/auth
+			// finding (e.g. an auth-bypass test that submitted a fake key) into an
+			// AI-key bucket. Cloud/IAM/AI/secret findings may be upgraded by runs
+			// such as aws_sts_identity -> aws_bedrock or gcp_service_account -> vertex_ai.
+			allowRunOverride := c == baseCat ||
+				baseCat == FindingCatAILLMKeys || baseCat == FindingCatAILLMEndpoints ||
+				baseCat == FindingCatCloudIAMVCS || baseCat == FindingCatSecretsConfigLeak ||
+				baseCat == FindingCatDataInfraUnauth || baseCat == FindingCatNetworkOther
+			if allowRunOverride {
+				return normalizeLootOriginCategory(c, p, o, hay)
+			}
 		}
 	}
 	if f.VerifierKey != "" {
-		if c, p := NormalizeLootProvider("", f.VerifierKey, "", hay); p != "" {
-			return c, p
+		if c, p, o := NormalizeLootProviderDetailed("", f.VerifierKey, "", hay); p != "" {
+			return normalizeLootOriginCategory(c, p, o, hay)
 		}
 	}
 
-	// 3) Keyword inference based on finding text & base category.
+	// Keyword inference for findings without an extracted secret.
 	switch {
 	case strings.Contains(hay, "firestore"):
-		return FindingCatDataInfraUnauth, "firestore"
+		return FindingCatDataInfraUnauth, "firestore", verifier.KeyOriginInfrastructure
 	case containsAnySub(hay, "vertex ai", "aiplatform", "vertex express"):
 		if baseCat == FindingCatAILLMEndpoints || containsAnySub(hay, "proxy", "gateway", "cloud run", "endpoint") {
-			return FindingCatAILLMEndpoints, "vertex_proxy"
+			return FindingCatAILLMEndpoints, "vertex_proxy", verifier.KeyOriginGateway
 		}
-		return FindingCatAILLMKeys, "vertex_ai"
+		return FindingCatAILLMKeys, "vertex_ai", verifier.KeyOriginOfficial
 	case containsAnySub(hay, "aws bedrock", "bedrock"):
-		return FindingCatAILLMKeys, "aws_bedrock"
+		return FindingCatAILLMKeys, "aws_bedrock", verifier.KeyOriginOfficial
 	case containsAnySub(hay, "azure openai", "openai.azure.com", "cognitiveservices.azure.com"):
-		return FindingCatAILLMKeys, "azure_openai"
+		return FindingCatAILLMKeys, "azure_openai", verifier.KeyOriginOfficial
 	case containsAnySub(hay, "ai studio", "aistudio", "generativelanguage.googleapis.com", "gemini"):
 		if !containsAnySub(hay, "proxy", "gateway", "endpoint") || baseCat == FindingCatAILLMKeys {
-			return FindingCatAILLMKeys, "aistudio"
+			return FindingCatAILLMKeys, "aistudio", verifier.KeyOriginOfficial
 		}
 	}
 
-	switch baseCat {
-	case FindingCatAILLMKeys:
+	if baseCat == FindingCatAILLMKeys {
 		switch {
 		case containsAnySub(hay, "anthropic", "claude"):
-			return baseCat, "claude"
+			return baseCat, "claude", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "openrouter"):
-			return baseCat, "openrouter"
+			return baseCat, "openrouter", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "openai"):
-			return baseCat, "openai"
+			return baseCat, "openai", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "deepseek"):
-			return baseCat, "deepseek"
+			return baseCat, "deepseek", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "groq"):
-			return baseCat, "groq"
+			return baseCat, "groq", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "xai", "grok"):
-			return baseCat, "xai"
+			return baseCat, "xai", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "huggingface", "hf_"):
-			return baseCat, "huggingface"
+			return baseCat, "huggingface", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "dashscope", "qwen", "bailian"):
-			return baseCat, "dashscope"
+			return baseCat, "dashscope", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "mistral"):
-			return baseCat, "mistral"
+			return baseCat, "mistral", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "cohere"):
-			return baseCat, "cohere"
+			return baseCat, "cohere", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "together"):
-			return baseCat, "together"
+			return baseCat, "together", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "perplexity"):
-			return baseCat, "perplexity"
+			return baseCat, "perplexity", verifier.KeyOriginOfficial
 		default:
-			return baseCat, "other_llm"
+			return baseCat, "other_llm", verifier.KeyOriginUnknown
 		}
-	case FindingCatAILLMEndpoints:
+	}
+	if baseCat == FindingCatAILLMEndpoints {
+		if gp, goOrigin := verifier.DetectGatewayContext(hay); gp != "" {
+			return baseCat, gp, goOrigin
+		}
 		switch {
 		case containsAnySub(hay, "ollama", "11434"):
-			return baseCat, "ollama"
+			return baseCat, "ollama", verifier.KeyOriginGateway
 		case containsAnySub(hay, "vllm"):
-			return baseCat, "vllm"
+			return baseCat, "vllm", verifier.KeyOriginGateway
 		case containsAnySub(hay, "litellm"):
-			return baseCat, "litellm"
-		case containsAnySub(hay, "one-api", "one_api", "new-api"):
-			return baseCat, "one_api"
+			return baseCat, "litellm", verifier.KeyOriginGateway
+		case containsAnySub(hay, "one-api", "one_api", "oneapi"):
+			return baseCat, "one_api", verifier.KeyOriginGateway
+		case containsAnySub(hay, "new-api", "new_api", "newapi"):
+			return baseCat, "new_api", verifier.KeyOriginGateway
 		case containsAnySub(hay, "dify"):
-			return baseCat, "dify"
+			return baseCat, "dify", verifier.KeyOriginAgentPlatform
 		case containsAnySub(hay, "open-webui", "open_webui", "webui"):
-			return baseCat, "open_webui"
+			return baseCat, "open_webui", verifier.KeyOriginAgentPlatform
 		case containsAnySub(hay, "comfyui"):
-			return baseCat, "comfyui"
+			return baseCat, "comfyui", verifier.KeyOriginAgentPlatform
 		case containsAnySub(hay, "gradio"):
-			return baseCat, "gradio"
+			return baseCat, "gradio", verifier.KeyOriginAgentPlatform
 		case containsAnySub(hay, "vertex"):
-			return baseCat, "vertex_proxy"
+			return baseCat, "vertex_proxy", verifier.KeyOriginGateway
 		default:
-			return baseCat, "ai_gateway"
+			return baseCat, "ai_gateway", verifier.KeyOriginGateway
 		}
-	case FindingCatCloudIAMVCS:
+	}
+	if baseCat == FindingCatCloudIAMVCS {
 		switch {
 		case containsAnySub(hay, "oauth", "authorized_user"):
-			return baseCat, "google_oauth"
+			return baseCat, "google_oauth", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "gcp", "service_account", "google cloud"):
-			return baseCat, "gcp_iam"
+			return baseCat, "gcp_iam", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "aws", "iam", "sts", "s3://"):
-			return baseCat, "aws_iam"
+			return baseCat, "aws_iam", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "azure"):
-			return baseCat, "azure_cloud"
+			return baseCat, "azure_cloud", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "github", "ghp_", "gho_"):
-			return baseCat, "github"
+			return baseCat, "github", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "gitlab", "glpat-"):
-			return baseCat, "gitlab"
+			return baseCat, "gitlab", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "stripe"):
-			return baseCat, "stripe"
+			return baseCat, "stripe", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "slack", "xoxb"):
-			return baseCat, "slack"
+			return baseCat, "slack", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "twilio"):
-			return baseCat, "twilio"
+			return baseCat, "twilio", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "firebase"):
-			return baseCat, "firebase"
+			return baseCat, "firebase", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "kubernetes", "k8s", "kubelet", "docker"):
-			return baseCat, "k8s_docker"
+			return baseCat, "k8s_docker", verifier.KeyOriginInfrastructure
 		default:
-			return baseCat, "cloud_other"
+			return baseCat, "cloud_other", verifier.KeyOriginCloudIAM
 		}
-	case FindingCatDataInfraUnauth:
+	}
+	if baseCat == FindingCatDataInfraUnauth {
 		switch {
 		case containsAnySub(hay, "redis", "6379"):
-			return baseCat, "redis"
+			return baseCat, "redis", verifier.KeyOriginInfrastructure
 		case containsAnySub(hay, "elastic", "9200", "kibana"):
-			return baseCat, "elasticsearch"
+			return baseCat, "elasticsearch", verifier.KeyOriginInfrastructure
 		case containsAnySub(hay, "mongo", "27017"):
-			return baseCat, "mongodb"
+			return baseCat, "mongodb", verifier.KeyOriginInfrastructure
 		case containsAnySub(hay, "postgres", "5432"):
-			return baseCat, "postgresql"
+			return baseCat, "postgresql", verifier.KeyOriginInfrastructure
 		case containsAnySub(hay, "mysql", "mariadb", "3306"):
-			return baseCat, "mysql"
+			return baseCat, "mysql", verifier.KeyOriginInfrastructure
 		case containsAnySub(hay, "minio", "s3", "oss"):
-			return baseCat, "minio_s3"
+			return baseCat, "minio_s3", verifier.KeyOriginInfrastructure
 		case containsAnySub(hay, "kubernetes", "k8s", "kubelet", "docker"):
-			return baseCat, "k8s_docker"
+			return baseCat, "k8s_docker", verifier.KeyOriginInfrastructure
 		case containsAnySub(hay, "grafana", "prometheus"):
-			return baseCat, "grafana_prom"
+			return baseCat, "grafana_prom", verifier.KeyOriginInfrastructure
 		default:
-			return baseCat, "infra_other"
+			return baseCat, "infra_other", verifier.KeyOriginInfrastructure
 		}
-	default:
-		canon := DeriveCanonicalVulnClass(f.VulnClass, f.Name, f.Summary)
-		if canon == "" {
-			canon = VulnMisconfiguration
-		}
-		return baseCat, canon
 	}
+	canon := DeriveCanonicalVulnClass(f.VulnClass, f.Name, f.Summary)
+	if canon == "" {
+		canon = VulnMisconfiguration
+	}
+	return baseCat, canon, ""
 }
 
 type trafficSummaryRow struct {
@@ -892,8 +1176,9 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 				secCopy := sec
 				sha16 := verifier.SecretSHA16(secCopy.Secret)
 				target := resolveLootTarget(f, tr, assetURLs, &secCopy)
-				cat, prov := ClassifyLootProviderAndCategory(f, run, &secCopy, target)
+				cat, prov, origin := ClassifyLootProviderAndCategoryDetailed(f, run, &secCopy, target)
 				kv := lookupKeyVerification(f.IntelMeta, sha16)
+				hayForClass := strings.ToLower(strings.Join([]string{f.Name, f.VulnClass, f.Summary, f.Evidence, target}, " "))
 
 				matchedRun := run != nil && (len(secrets) == 1 ||
 					(verifiedSHA != "" && verifiedSHA == sha16) ||
@@ -916,17 +1201,19 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 				var agentConvID int64
 
 				if kv != nil {
-					cat, prov, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, verifiedBy, agentConvID = applyKeyVerificationOverride(
-						kv, cat, prov, lv, tier, billingTier, actualReq, actualResp, vcmd, metric,
+					cat, prov, origin, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, verifiedBy, agentConvID = applyKeyVerificationOverride(
+						kv, cat, prov, origin, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, hayForClass,
 					)
 				}
 
+				billingTier = sanitizeLootBillingTier(billingTier, origin)
 				dedupKey := fmt.Sprintf("sec:%s", sha16)
 				item := LootFunnelItem{
 					DedupKey:          dedupKey,
 					SecretSHA16:       sha16,
 					Category:          cat,
 					Provider:          prov,
+					Origin:            origin,
 					VulnClass:         DeriveCanonicalVulnClass(f.VulnClass, f.Name, f.Summary),
 					ValueTier:         tier,
 					Liveness:          lv,
@@ -956,7 +1243,7 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 		}
 
 		target := resolveLootTarget(f, tr, assetURLs, nil)
-		cat, prov := ClassifyLootProviderAndCategory(f, run, nil, target)
+		cat, prov, origin := ClassifyLootProviderAndCategoryDetailed(f, run, nil, target)
 		lv, tier, vkey := resolveLootLivenessAndTier(f, run, false, poeCount)
 		metric := buildConciseMetric(f, run, poeCount)
 		vcmd := buildDeterministicVerifyCmd(prov, "", target, tr)
@@ -970,15 +1257,18 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 			kv = lookupKeyVerification(f.IntelMeta, dedupKey)
 		}
 		if kv != nil {
-			cat, prov, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, verifiedBy, agentConvID = applyKeyVerificationOverride(
-				kv, cat, prov, lv, tier, billingTier, actualReq, actualResp, vcmd, metric,
+			hayForClass := strings.ToLower(strings.Join([]string{f.Name, f.VulnClass, f.Summary, f.Evidence, target}, " "))
+			cat, prov, origin, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, verifiedBy, agentConvID = applyKeyVerificationOverride(
+				kv, cat, prov, origin, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, hayForClass,
 			)
 		}
 
+		billingTier = sanitizeLootBillingTier(billingTier, origin)
 		item := LootFunnelItem{
 			DedupKey:          dedupKey,
 			Category:          cat,
 			Provider:          prov,
+			Origin:            origin,
 			VulnClass:         canonVuln,
 			ValueTier:         tier,
 			Liveness:          lv,
@@ -1014,7 +1304,7 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 		sort.Slice(it.FindingIDs, func(i, j int) bool { return it.FindingIDs[i] > it.FindingIDs[j] })
 		if queryLower != "" {
 			qParts := []string{
-				it.Category, it.Provider, it.VulnClass, it.Target, it.Metric,
+				it.Category, it.Provider, it.Origin, it.VulnClass, it.Target, it.Metric,
 				it.BillingTier, it.ActualConcurrency, it.ActualRequest,
 				it.FindingName, it.SecretMasked, it.SecretSHA16, it.DedupKey,
 				fmt.Sprintf("#%d", it.FindingID),
@@ -1046,6 +1336,15 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 			summary.RejectedDead++
 		default:
 			summary.Unverified++
+		}
+		if it.Category == FindingCatAILLMKeys && it.Origin == verifier.KeyOriginOfficial {
+			summary.OfficialKeys++
+			if it.Liveness == "live" || it.Liveness == "limited" {
+				summary.OfficialLive++
+			}
+		}
+		if it.Category == FindingCatAILLMEndpoints && (it.Origin == verifier.KeyOriginGateway || it.Origin == verifier.KeyOriginAgentPlatform) {
+			summary.GatewayKeys++
 		}
 
 		cb := catMap[it.Category]
@@ -1089,6 +1388,9 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 			continue
 		}
 		if filter.Provider != "" && filter.Provider != "all" && it.Provider != filter.Provider {
+			continue
+		}
+		if fo := strings.ToLower(strings.TrimSpace(filter.Origin)); fo != "" && fo != "all" && strings.ToLower(it.Origin) != fo {
 			continue
 		}
 		stage := strings.ToLower(strings.TrimSpace(filter.Stage))
@@ -1245,6 +1547,52 @@ func lookupKeyVerification(intelMeta map[string]any, keyID string) *KeyVerificat
 	return &rec
 }
 
+// sanitizeLootBillingTier keeps billing_tier as an actual observed plan/credit
+// label and drops prose like "未知/无计费/无鉴权/自托管..." or self-hosted gateway
+// internal budgets that were previously polluting the paid-tier column.
+func sanitizeLootBillingTier(raw, origin string) string {
+	bt := strings.TrimSpace(raw)
+	if bt == "" {
+		return ""
+	}
+	low := strings.ToLower(bt)
+	if strings.HasPrefix(low, "未知") || containsAnySub(low, "无法观测", "无法观察", "无法查看", "无法确认余额", "n/a", "unknown") {
+		return ""
+	}
+	nonBilling := containsAnySub(low, "无计费", "无鉴权", "无认证", "aclsenabled", "aclsenabled", "自托管", "无 token", "无密钥", "无端点", "无速率限制头", "无余额概念")
+	if nonBilling {
+		// Keep only if the same annotation still states an explicit paid/free tier.
+		if !containsAnySub(low, "pay-as-you-go", "tier", "credit", "free tier", "quota", "exhausted", "budget", "余额", "额度") {
+			return ""
+		}
+	}
+	if origin == verifier.KeyOriginGateway || origin == verifier.KeyOriginAgentPlatform {
+		// Self-hosted gateway/platform keys do not have an official vendor billing tier.
+		return ""
+	}
+	exhausted := containsAnySub(low, "无剩余额度", "额度为 0", "余额为 0", "quota exhausted", "insufficient_quota", "credit_balance_exhausted", "credit balance is too low")
+	freeTier := strings.Contains(low, "free tier") || strings.Contains(low, "免费")
+	switch {
+	case freeTier && exhausted:
+		return "Free Tier · Quota exhausted"
+	case exhausted:
+		return "Quota/credit exhausted"
+	case freeTier:
+		return "Free Tier"
+	}
+	if strings.Contains(low, "pay-as-you-go") || strings.Contains(low, "按量") {
+		// Keep concise observed detail (e.g. tier/credit) if not overly long.
+		if r := []rune(bt); len(r) > 96 {
+			return string(r[:96]) + "…"
+		}
+		return bt
+	}
+	if r := []rune(bt); len(r) > 96 {
+		return string(r[:96]) + "…"
+	}
+	return bt
+}
+
 func fallbackFieldsFromRun(run *VerificationRun) (billingTier, actualReq, actualResp, verifiedBy string) {
 	if run == nil {
 		return "", "", "", ""
@@ -1253,14 +1601,10 @@ func fallbackFieldsFromRun(run *VerificationRun) (billingTier, actualReq, actual
 	if vb, ok := run.Metadata["verified_by"].(string); ok && strings.TrimSpace(vb) != "" {
 		verifiedBy = strings.TrimSpace(vb)
 	}
+	// Billing tier is only surfaced when a verifier explicitly observed it.
+	// Generic model counts / balances belong in metric/quota_note, not billing_tier.
 	if bt, ok := run.Metadata["billing_tier"].(string); ok && strings.TrimSpace(bt) != "" {
 		billingTier = strings.TrimSpace(bt)
-	} else if q, ok := run.Metadata["quota_note"].(string); ok && strings.TrimSpace(q) != "" {
-		billingTier = strings.TrimSpace(q)
-	} else if bal, ok := run.Metadata["balance"].(string); ok && strings.TrimSpace(bal) != "" {
-		billingTier = strings.TrimSpace(bal)
-	} else if ft, ok := run.Metadata["free_tier"].(bool); ok && ft {
-		billingTier = "Free tier"
 	}
 	if ar, ok := run.Metadata["actual_request"].(string); ok && strings.TrimSpace(ar) != "" {
 		actualReq = strings.TrimSpace(ar)
@@ -1276,25 +1620,65 @@ func fallbackFieldsFromRun(run *VerificationRun) (billingTier, actualReq, actual
 
 func applyKeyVerificationOverride(
 	kv *KeyVerificationRecord,
-	cat, prov, lv, tier, billingTier, actualReq, actualResp, vcmd, metric string,
-) (outCat, outProv, outLv, outTier, outBilling, outReq, outResp, outCmd, outMetric, outVerifiedBy string, outConvID int64) {
-	outCat, outProv, outLv, outTier = cat, prov, lv, tier
+	cat, prov, origin, lv, tier, billingTier, actualReq, actualResp, vcmd, metric, hay string,
+) (outCat, outProv, outOrigin, outLv, outTier, outBilling, outReq, outResp, outCmd, outMetric, outVerifiedBy string, outConvID int64) {
+	outCat, outProv, outOrigin, outLv, outTier = cat, prov, origin, lv, tier
 	outBilling, outReq, outResp, outCmd, outMetric = billingTier, actualReq, actualResp, vcmd, metric
 
+	mismatchOrigin := false
+	providerRecognized := strings.TrimSpace(kv.Provider) == ""
 	if strings.TrimSpace(kv.Provider) != "" {
-		nc, np := NormalizeLootProvider(kv.Provider, "", "", strings.ToLower(kv.Provider+" "+kv.Category))
-		if np != "" {
-			outProv = np
-			if nc != "" {
-				outCat = nc
+		nc, np, no := NormalizeLootProviderDetailed(kv.Provider, kv.VerifierKey, "", hay)
+		providerRecognized = np != ""
+		kvOrigin := strings.ToLower(strings.TrimSpace(kv.Origin))
+		if no != "" && kvOrigin == "" {
+			kvOrigin = no
+		}
+		existingOrigin := strings.ToLower(strings.TrimSpace(outOrigin))
+		// Never let a stale/incorrect per-key record move a self-hosted gateway
+		// key into official vendor keys (or vice versa) when deterministic
+		// secret/host classification already identified the origin.
+		if (existingOrigin == verifier.KeyOriginGateway || existingOrigin == verifier.KeyOriginAgentPlatform) &&
+			(kvOrigin == verifier.KeyOriginOfficial || kvOrigin == verifier.KeyOriginCloudIAM) {
+			mismatchOrigin = true
+		}
+		if existingOrigin == verifier.KeyOriginOfficial &&
+			(kvOrigin == verifier.KeyOriginGateway || kvOrigin == verifier.KeyOriginAgentPlatform) {
+			mismatchOrigin = true
+		}
+		if !mismatchOrigin {
+			if np != "" {
+				outProv = np
+				if no != "" {
+					outOrigin = no
+				}
+				if nc != "" {
+					outCat = nc
+				}
+			} else {
+				outProv = strings.ToLower(strings.TrimSpace(kv.Provider))
 			}
-		} else {
-			outProv = strings.ToLower(strings.TrimSpace(kv.Provider))
+			if kvOrigin != "" {
+				outOrigin = kvOrigin
+			}
 		}
 	}
-	if ValidFindingCategory(kv.Category) {
+	if !mismatchOrigin && strings.TrimSpace(kv.Origin) != "" {
+		outOrigin = strings.ToLower(strings.TrimSpace(kv.Origin))
+	}
+	if !mismatchOrigin && ValidFindingCategory(kv.Category) && (providerRecognized || !ValidFindingCategory(outCat)) {
 		outCat = strings.ToLower(strings.TrimSpace(kv.Category))
 	}
+	// If the finding text clearly points at a self-hosted gateway, never let a
+	// mislabeled official provider/category smuggle a gateway key into official AI keys.
+	if outOrigin == "" && outProv != "" {
+		if o := isGatewayLootProvider(outProv); o != "" {
+			outOrigin = o
+		} else if _, _, o := NormalizeLootProviderDetailed(outProv, "", "", hay); o != "" {
+			outOrigin = o
+		}
+	}
+	outCat, outProv, outOrigin = normalizeLootOriginCategory(outCat, outProv, outOrigin, hay)
 	if nl := strings.TrimSpace(kv.Liveness); nl != "" {
 		outLv = normalizeAgentLiveness(nl)
 	}
@@ -1302,7 +1686,7 @@ func applyKeyVerificationOverride(
 		outTier = nt
 	}
 	if bt := strings.TrimSpace(kv.BillingTier); bt != "" {
-		outBilling = bt
+		outBilling = sanitizeLootBillingTier(bt, outOrigin)
 	}
 	if ar := strings.TrimSpace(kv.ActualRequest); ar != "" {
 		outReq = ar
@@ -1323,40 +1707,51 @@ func applyKeyVerificationOverride(
 
 var httpStatusCodeRe = regexp.MustCompile(`\bHTTP\s+(\d{3})\b`)
 
-// RecordLootKeyVerification atomically persists per-key agent verification metadata
-// (billing_tier, actual_concurrency, actual_request, actual_response, verify_cmd) into
-// findings.intel_meta["key_verifications"][rec.KeyID], reconciles overall finding state
-// across sibling keys, and records a matching audit row in verification_runs.
+// RecordLootKeyVerification atomically persists per-key verification metadata
+// into findings.intel_meta["key_verifications"][rec.KeyID], reconciles overall
+// finding state across sibling keys, and records a matching audit row in
+// verification_runs.
 func (d *DB) RecordLootKeyVerification(findingID int64, rec KeyVerificationRecord) (*DBFinding, error) {
+	f, _, err := d.recordLootKeyVerification(findingID, rec)
+	return f, err
+}
+
+// RecordLootKeyVerificationWithRun is RecordLootKeyVerification returning the
+// inserted verification run (used by automatic Stage-2 verification).
+func (d *DB) RecordLootKeyVerificationWithRun(findingID int64, rec KeyVerificationRecord) (*DBFinding, *VerificationRun, error) {
+	return d.recordLootKeyVerification(findingID, rec)
+}
+
+func (d *DB) recordLootKeyVerification(findingID int64, rec KeyVerificationRecord) (*DBFinding, *VerificationRun, error) {
 	if d == nil || d.DB == nil || findingID <= 0 {
-		return nil, ErrFindingNotFound
+		return nil, nil, ErrFindingNotFound
 	}
 	tx, err := d.Begin()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tx.Rollback()
 
 	var (
-		curMetaRaw, curCat, curVuln, curName, curSummary string
-		curStatus, curVerStatus, curVerdict, curTier     string
-		curVerifierKey                                   string
-		taskID                                           sql.NullInt64
+		curMetaRaw, curCat, curVuln, curName, curSummary, curEvidence string
+		curStatus, curVerStatus, curVerdict, curTier                  string
+		curVerifierKey                                                string
+		taskID                                                        sql.NullInt64
 	)
 	if err := tx.QueryRow(`
 SELECT COALESCE(intel_meta,'{}'::jsonb)::text, COALESCE(finding_category,''),
-       COALESCE(vulnclass,''), COALESCE(name,''), COALESCE(summary,''),
+       COALESCE(vulnclass,''), COALESCE(name,''), COALESCE(summary,''), COALESCE(evidence,''),
        COALESCE(status,'pending'), COALESCE(verification_status,'unverified'),
        COALESCE(funnel_verdict,'unverified'), COALESCE(value_tier,''),
        COALESCE(verifier_key,''), task_id
 FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
-		&curMetaRaw, &curCat, &curVuln, &curName, &curSummary,
+		&curMetaRaw, &curCat, &curVuln, &curName, &curSummary, &curEvidence,
 		&curStatus, &curVerStatus, &curVerdict, &curTier, &curVerifierKey, &taskID,
 	); err != nil {
 		if err == sql.ErrNoRows {
-			return nil, ErrFindingNotFound
+			return nil, nil, ErrFindingNotFound
 		}
-		return nil, err
+		return nil, nil, err
 	}
 
 	rec.KeyID = firstNonEmptyLootStr(rec.KeyID, "default")
@@ -1372,10 +1767,15 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 			rec.ValueTier = firstNonEmptyLootStr(curTier, "P2")
 		}
 	}
+	hay := strings.ToLower(strings.Join([]string{curCat, curVuln, curName, curSummary, curEvidence, rec.ActualRequest, rec.ModelsSummary}, " "))
+	rec.Origin = strings.ToLower(strings.TrimSpace(rec.Origin))
 	if rec.Provider != "" {
-		normCat, normProv := NormalizeLootProvider(rec.Provider, "", "", strings.ToLower(rec.Provider+" "+rec.Category+" "+curName))
+		normCat, normProv, normOrigin := NormalizeLootProviderDetailed(rec.Provider, rec.VerifierKey, "", hay)
 		if normProv != "" {
 			rec.Provider = normProv
+			if rec.Origin == "" && normOrigin != "" {
+				rec.Origin = normOrigin
+			}
 			if rec.Category == "" && normCat != "" {
 				rec.Category = normCat
 			}
@@ -1383,16 +1783,28 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 			rec.Provider = strings.ToLower(strings.TrimSpace(rec.Provider))
 		}
 	}
+	if rec.Origin == "" && rec.Provider != "" {
+		if o := isGatewayLootProvider(rec.Provider); o != "" {
+			rec.Origin = o
+		} else if _, _, o := NormalizeLootProviderDetailed(rec.Provider, "", "", hay); o != "" {
+			rec.Origin = o
+		}
+	}
 	if !ValidFindingCategory(rec.Category) {
 		rec.Category = firstNonEmptyLootStr(curCat, DeriveFindingCategory(curVuln, curName, curSummary))
 	}
-	rec.BillingTier = truncateStr(strings.TrimSpace(rec.BillingTier), 140)
+	rec.Category, rec.Provider, rec.Origin = normalizeLootOriginCategory(rec.Category, rec.Provider, rec.Origin, hay)
+	if (rec.Origin == verifier.KeyOriginGateway || rec.Origin == verifier.KeyOriginAgentPlatform) && strings.TrimSpace(rec.ModelsSummary) == "" && strings.TrimSpace(rec.BillingTier) != "" {
+		rec.ModelsSummary = truncateStr(strings.TrimSpace(rec.BillingTier), 140)
+	}
+	rec.BillingTier = sanitizeLootBillingTier(rec.BillingTier, rec.Origin)
 	rec.ActualConcurrency = truncateStr(strings.TrimSpace(rec.ActualConcurrency), 140)
 	rec.ActualRequest = truncateStr(strings.TrimSpace(rec.ActualRequest), 240)
 	rec.ActualResponse = truncateStr(strings.TrimSpace(rec.ActualResponse), 320)
 	rec.VerifyCmd = strings.TrimSpace(rec.VerifyCmd)
 	rec.ModelsSummary = truncateStr(strings.TrimSpace(rec.ModelsSummary), 140)
 	rec.VerifiedBy = firstNonEmptyLootStr(rec.VerifiedBy, "agent")
+	rec.VerifierKey = strings.TrimSpace(rec.VerifierKey)
 	rec.VerifiedAt = time.Now().UTC().Format(time.RFC3339)
 
 	meta := map[string]any{}
@@ -1468,7 +1880,14 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 	}
 	nextVerifier := curVerifierKey
 	if bp := firstNonEmptyLootStr(best.Provider, rec.Provider); bp != "" {
-		nextVerifier = "agent:" + bp
+		switch {
+		case strings.TrimSpace(best.VerifierKey) != "" && (strings.EqualFold(best.VerifiedBy, "builtin") || !strings.Contains(strings.ToLower(best.VerifierKey), "agent:")):
+			nextVerifier = strings.TrimSpace(best.VerifierKey)
+		case strings.TrimSpace(best.VerifierKey) != "":
+			nextVerifier = strings.TrimSpace(best.VerifierKey)
+		default:
+			nextVerifier = "agent:" + bp
+		}
 	}
 
 	nextFunnelVerdict := curVerdict
@@ -1512,7 +1931,7 @@ WHERE id = $1`,
 		firstNonEmptyLootStr(best.ModelsSummary, best.BillingTier, best.ActualRequest),
 		nextVerifier, nextTier, nextVerStatus, nextStatus,
 	); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var tidPtr *int64
@@ -1532,29 +1951,56 @@ WHERE id = $1`,
 		"verified_by":           rec.VerifiedBy,
 		"verified_secret_sha16": rec.KeyID,
 		"conversation_id":       rec.ConversationID,
+		"origin":                rec.Origin,
+		"verifier_key":          rec.VerifierKey,
 	})
 	reasonSummary := firstNonEmptyLootStr(
 		strings.Trim(strings.Join([]string{rec.BillingTier, rec.ActualConcurrency, rec.ModelsSummary}, " · "), " ·"),
 		rec.ActualRequest,
-		"agent verified",
+		firstNonEmptyLootStr(rec.VerifiedBy, "agent")+" verified",
 	)
-	if _, err := tx.Exec(`
+	runVerifierKey := firstNonEmptyLootStr(rec.VerifierKey, "agent:"+firstNonEmptyLootStr(rec.Provider, "loot"))
+	var snapArg *string
+	if strings.TrimSpace(rec.EvidenceSnapshotID) != "" {
+		v := strings.TrimSpace(rec.EvidenceSnapshotID)
+		snapArg = &v
+	}
+	var (
+		run     VerificationRun
+		rawMeta []byte
+	)
+	if err := tx.QueryRow(`
 INSERT INTO verification_runs(
     finding_id, task_id, verifier_key, gate_stage, verdict, liveness, value_tier,
     provider, reason, request_summary, response_status, response_excerpt,
-    duration_ms, metadata
-) VALUES ($1,$2,$3,2,$4,$5,$6,$7,$8,$9,$10,$11,0,$12::jsonb)`,
-		findingID, tidPtr, "agent:"+firstNonEmptyLootStr(rec.Provider, "loot"),
+    evidence_snapshot_id, duration_ms, metadata
+) VALUES ($1,$2,$3,2,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13::jsonb)
+RETURNING id, finding_id, task_id, verifier_key, gate_stage, verdict, liveness, value_tier,
+          provider, reason, request_summary, response_status, response_excerpt,
+          evidence_snapshot_id, duration_ms, metadata, created_at`,
+		findingID, tidPtr, runVerifierKey,
 		verdictForLootLiveness(rec.Liveness), rec.Liveness, rec.ValueTier,
 		rec.Provider, truncateStr(reasonSummary, 220), rec.ActualRequest,
-		respStatus, rec.ActualResponse, string(runMeta),
+		respStatus, rec.ActualResponse, snapArg, string(runMeta),
+	).Scan(
+		&run.ID, &run.FindingID, &run.TaskID, &run.VerifierKey, &run.GateStage, &run.Verdict,
+		&run.Liveness, &run.ValueTier, &run.Provider, &run.Reason, &run.RequestSummary,
+		&run.ResponseStatus, &run.ResponseExcerpt, &run.EvidenceSnapshotID, &run.DurationMS,
+		&rawMeta, &run.CreatedAt,
 	); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if len(rawMeta) > 0 {
+		_ = json.Unmarshal(rawMeta, &run.Metadata)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	d.InvalidateLootFunnelCache()
-	return d.GetFinding(findingID)
+	updated, err := d.GetFinding(findingID)
+	if err != nil {
+		return nil, &run, err
+	}
+	return updated, &run, nil
 }

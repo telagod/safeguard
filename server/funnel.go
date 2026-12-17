@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -157,40 +161,376 @@ func gate1FailureOutcome(dec verifier.Gate1Decision) verifier.Outcome {
 	}
 }
 
+func (s *Server) bindSyntheticProof(findingID int64, out verifier.Outcome) string {
+	if s == nil || s.m == nil || s.m.dir == "" || out.Verdict != verifier.VerdictConfirmed || out.Proof == nil {
+		return ""
+	}
+	// Instantiate directly without OnFindingRecorded to avoid re-entering enqueue.
+	st := evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
+	id, err := st.BindSyntheticProof(
+		context.Background(),
+		findingID,
+		"verification",
+		fmt.Sprintf("V2 verification (%s): %s", out.VerifierKey, out.Summary),
+		"funnel:"+out.VerifierKey,
+		out.Proof.URL,
+		out.Proof.Method,
+		out.Proof.ContentType,
+		out.Proof.ReqHead,
+		out.Proof.RespHead,
+		out.Proof.Status,
+		out.Proof.ReqBody,
+		out.Proof.RespBody,
+	)
+	if err != nil {
+		log.Printf("[funnel] bind synthetic proof finding=%d: %v", findingID, err)
+		return ""
+	}
+	return id
+}
+
 func (s *Server) persistVerificationOutcome(findingID, taskID int64, out verifier.Outcome) (*db.VerificationRun, error) {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return nil, fmt.Errorf("database unavailable")
 	}
-	var snapID string
-	if out.Verdict == verifier.VerdictConfirmed && out.Proof != nil && s.m.dir != "" {
-		// Instantiate directly without OnFindingRecorded to avoid re-entering enqueue.
-		st := evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
-		id, err := st.BindSyntheticProof(
-			context.Background(),
-			findingID,
-			"verification",
-			fmt.Sprintf("V2 verification (%s): %s", out.VerifierKey, out.Summary),
-			"funnel:"+out.VerifierKey,
-			out.Proof.URL,
-			out.Proof.Method,
-			out.Proof.ContentType,
-			out.Proof.ReqHead,
-			out.Proof.RespHead,
-			out.Proof.Status,
-			out.Proof.ReqBody,
-			out.Proof.RespBody,
-		)
-		if err != nil {
-			log.Printf("[funnel] bind synthetic proof finding=%d: %v", findingID, err)
-		} else {
-			snapID = id
-		}
-	}
+	s.verifyPersistMu.Lock()
+	snapID := s.bindSyntheticProof(findingID, out)
 	run, err := s.m.pg.RecordVerificationOutcome(findingID, taskID, out, snapID)
+	s.verifyPersistMu.Unlock()
 	if err == nil && run != nil {
 		s.onFunnelOutcomePersisted(findingID, taskID, out)
 	}
 	return run, err
+}
+
+type lootVerificationCandidate struct {
+	ctx    verifier.CandidateContext
+	cls    verifier.SecretClassification
+	sha    string
+	origin string
+}
+
+var gatewayURLRe = regexp.MustCompile(`https?://[^\s"'<>)\]]+`)
+
+// gatewayBaseURLFromText finds the most plausible self-hosted gateway endpoint
+// in a finding body (private IP/custom port/gateway host markers) so gateway
+// keys are verified against their actual endpoint rather than an official API.
+func gatewayBaseURLFromText(rawText string) string {
+	low := strings.ToLower(rawText)
+	best := ""
+	bestScore := -1
+	for _, m := range gatewayURLRe.FindAllString(rawText, -1) {
+		clean := strings.TrimRight(m, ".,;\"')]")
+		u, err := url.Parse(clean)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		host := strings.ToLower(u.Hostname())
+		score := 0
+		for _, marker := range []string{"litellm", "new-api", "newapi", "one-api", "oneapi", "open-webui", "openwebui", "dify", "fastgpt", "langflow", "flowise", "n8n", "ollama", "vllm", "localai", "agentgoat"} {
+			if strings.Contains(host, marker) {
+				score += 5
+			}
+		}
+		if host == "localhost" || host == "127.0.0.1" {
+			score += 4
+		} else if ip := net.ParseIP(host); ip != nil {
+			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+				score += 3
+			} else {
+				score += 2
+			}
+		}
+		if strings.Contains(clean, ":4000") || strings.Contains(clean, ":11434") || strings.Contains(clean, ":3000") {
+			score += 2
+		}
+		p := strings.ToLower(u.Path)
+		if strings.Contains(p, "/v1") || strings.Contains(p, "/key/info") {
+			score += 1
+		}
+		if strings.Contains(low, "litellm") && strings.Contains(low, host) {
+			score += 1
+		}
+		if score > bestScore && score > 0 {
+			bestScore = score
+			best = u.Scheme + "://" + u.Host
+		}
+	}
+	return best
+}
+
+func buildLootVerificationCandidates(f *db.DBFinding, dec verifier.Gate1Decision) []lootVerificationCandidate {
+	if f == nil {
+		return nil
+	}
+	type rawSecret struct {
+		secret, kind, secondary, baseURL string
+	}
+	rawText := dec.Context.RawText
+	if strings.TrimSpace(rawText) == "" {
+		rawText = strings.Join([]string{f.Name, f.VulnClass, f.Summary, f.Evidence}, "\n")
+	}
+	var raws []rawSecret
+	seen := map[string]bool{}
+	addRaw := func(secret, kind, secondary, baseURL string) {
+		secret = strings.TrimSpace(secret)
+		if secret == "" || seen[secret] || len(raws) >= 12 {
+			return
+		}
+		seen[secret] = true
+		raws = append(raws, rawSecret{secret: secret, kind: kind, secondary: secondary, baseURL: baseURL})
+	}
+	if strings.TrimSpace(dec.Context.Secret) != "" {
+		addRaw(dec.Context.Secret, dec.Context.SecretKind, dec.Context.Secondary, "")
+	}
+	for _, ex := range dec.Context.ExtraSecrets {
+		addRaw(ex.Secret, ex.SecretKind, ex.Secondary, ex.BaseURL)
+	}
+	out := make([]lootVerificationCandidate, 0, len(raws))
+	for _, raw := range raws {
+		baseURL := strings.TrimSpace(raw.baseURL)
+		if baseURL == "" {
+			baseURL = strings.TrimSpace(dec.Context.BaseURL)
+		}
+		cls := verifier.ClassifySecret(raw.secret, raw.kind, baseURL, rawText)
+		if cls.Origin == verifier.KeyOriginGateway || cls.Origin == verifier.KeyOriginAgentPlatform {
+			if gw := gatewayBaseURLFromText(rawText); gw != "" {
+				baseURL = gw
+				recls := verifier.ClassifySecret(raw.secret, raw.kind, baseURL, rawText)
+				if recls.Origin == verifier.KeyOriginGateway || recls.Origin == verifier.KeyOriginAgentPlatform {
+					cls = recls
+				}
+			}
+		}
+		ctx := dec.Context
+		ctx.Secret = raw.secret
+		ctx.SecretKind = cls.Kind
+		if ctx.SecretKind == "" {
+			ctx.SecretKind = raw.kind
+		}
+		ctx.Provider = cls.Provider
+		ctx.Origin = cls.Origin
+		ctx.Secondary = raw.secondary
+		ctx.BaseURL = baseURL
+		ctx.ExtraSecrets = nil
+		ctx.RawText = rawText
+		out = append(out, lootVerificationCandidate{
+			ctx:    ctx,
+			cls:    cls,
+			sha:    verifier.SecretSHA16(raw.secret),
+			origin: cls.Origin,
+		})
+	}
+	originRank := func(o string) int {
+		switch o {
+		case verifier.KeyOriginOfficial:
+			return 0
+		case verifier.KeyOriginCloudIAM:
+			return 1
+		case verifier.KeyOriginGateway:
+			return 2
+		case verifier.KeyOriginAgentPlatform:
+			return 3
+		case verifier.KeyOriginUnknown:
+			return 4
+		default:
+			return 5
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return originRank(out[i].origin) < originRank(out[j].origin) })
+	return out
+}
+
+// persistCandidateVerification records one per-key builtin verification result,
+// preserving per-key funnel state across sibling keys and updating the briefing
+// when an official key is confirmed live/limited.
+func (s *Server) persistCandidateVerification(f *db.DBFinding, taskID int64, c lootVerificationCandidate, out verifier.Outcome) (*db.VerificationRun, error) {
+	if s == nil || s.m == nil || s.m.pg == nil || f == nil {
+		return nil, errors.New("database unavailable")
+	}
+	s.verifyPersistMu.Lock()
+	snapID := s.bindSyntheticProof(f.ID, out)
+	hay := strings.ToLower(strings.Join([]string{f.Name, f.VulnClass, f.Summary, f.Evidence, c.ctx.BaseURL, out.RequestSummary}, " "))
+	cat, prov, origin := db.ResolveLootVerificationClass(out.Provider, out.VerifierKey, c.cls.Kind, hay, c.cls.Origin, c.cls.Provider)
+	lv := strings.ToLower(strings.TrimSpace(string(out.Liveness)))
+	if lv == "" {
+		switch out.Verdict {
+		case verifier.VerdictConfirmed:
+			lv = "live"
+		case verifier.VerdictRejected:
+			lv = "revoked"
+		case verifier.VerdictError:
+			lv = "unreachable"
+		default:
+			lv = "unverified"
+		}
+	}
+	tier := strings.ToUpper(strings.TrimSpace(out.ValueTier))
+	if tier == "" {
+		switch lv {
+		case "live":
+			tier = "P1"
+		case "limited":
+			tier = "P2"
+		case "revoked", "exhausted":
+			tier = "P3"
+		default:
+			tier = "P2"
+		}
+	}
+	billingTier := ""
+	modelsSummary := ""
+	actualConcurrency := ""
+	if out.Metadata != nil {
+		if bt, ok := out.Metadata["billing_tier"].(string); ok {
+			billingTier = strings.TrimSpace(bt)
+		}
+		if q, ok := out.Metadata["quota_note"].(string); ok {
+			modelsSummary = strings.TrimSpace(q)
+		}
+		if ac, ok := out.Metadata["actual_concurrency"].(string); ok {
+			actualConcurrency = strings.TrimSpace(ac)
+		}
+		if modelsSummary == "" {
+			if mc, ok := out.Metadata["model_count"].(float64); ok && mc > 0 {
+				modelsSummary = fmt.Sprintf("%d models", int(mc))
+			}
+		}
+	}
+	rec := db.KeyVerificationRecord{
+		KeyID:              c.sha,
+		Provider:           prov,
+		Category:           cat,
+		Origin:             origin,
+		Liveness:           lv,
+		ValueTier:          tier,
+		BillingTier:        billingTier,
+		ActualConcurrency:  actualConcurrency,
+		ActualRequest:      strings.TrimSpace(out.RequestSummary),
+		ActualResponse:     strings.TrimSpace(out.ResponseExcerpt),
+		ModelsSummary:      modelsSummary,
+		VerifiedBy:         "builtin",
+		VerifierKey:        strings.TrimSpace(out.VerifierKey),
+		EvidenceSnapshotID: snapID,
+	}
+	updated, run, err := s.m.pg.RecordLootKeyVerificationWithRun(f.ID, rec)
+	s.verifyPersistMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if updated != nil {
+		s.onCandidateOutcomePersisted(updated, taskID, c, out, rec)
+	}
+	return run, nil
+}
+
+func (s *Server) onCandidateOutcomePersisted(f *db.DBFinding, taskID int64, c lootVerificationCandidate, out verifier.Outcome, rec db.KeyVerificationRecord) {
+	if s == nil || s.m == nil || s.m.pg == nil || f == nil {
+		return
+	}
+	effTaskID := taskID
+	if effTaskID <= 0 && f.TaskID != nil {
+		effTaskID = *f.TaskID
+	}
+	targetURL := s.resolveFindingTargetURL(f)
+	if strings.TrimSpace(targetURL) == "" {
+		targetURL = c.ctx.BaseURL
+	}
+	lv := strings.ToLower(strings.TrimSpace(rec.Liveness))
+	if f.FunnelVerdict == "confirmed" && (lv == "live" || lv == "limited" || lv == "observed") {
+		var handleIDPtr *int64
+		if strings.TrimSpace(c.ctx.Secret) != "" || strings.TrimSpace(targetURL) != "" || strings.TrimSpace(c.ctx.BaseURL) != "" {
+			var tidPtr *int64
+			if effTaskID > 0 {
+				tid := effTaskID
+				tidPtr = &tid
+			}
+			handleLiveness := "verified_live"
+			if lv == "limited" {
+				handleLiveness = "quota_limited"
+			} else if lv == "observed" {
+				handleLiveness = "observed_usable"
+			}
+			caps := map[string]any{
+				"verifier_key": out.VerifierKey,
+				"value_tier":   rec.ValueTier,
+				"provider":     rec.Provider,
+				"origin":       rec.Origin,
+			}
+			if rec.BillingTier != "" {
+				caps["billing_tier"] = rec.BillingTier
+			}
+			if rec.ModelsSummary != "" {
+				caps["models_summary"] = rec.ModelsSummary
+			}
+			if rec.ActualConcurrency != "" {
+				caps["actual_concurrency"] = rec.ActualConcurrency
+			}
+			if h, herr := s.m.pg.UpsertCapabilityHandle(db.CapabilityHandleInput{
+				TaskID:          tidPtr,
+				SourceFindingID: &f.ID,
+				Kind:            "api_key",
+				Label:           firstNonEmptyStr(f.Name, f.VulnClass, out.VerifierKey),
+				TargetScope:     firstNonEmptyStr(c.ctx.BaseURL, targetURL, f.Name),
+				SecretPlain:     c.ctx.Secret,
+				Capabilities:    caps,
+				Liveness:        handleLiveness,
+			}); herr == nil && h != nil {
+				hid := h.ID
+				handleIDPtr = &hid
+			}
+		}
+		if effTaskID > 0 {
+			if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
+				originLabel := rec.Origin
+				if originLabel == "" {
+					originLabel = verifier.KeyOriginOfficial
+				}
+				if mode := db.NormalizeEngagementMode(t.EngagementMode); mode == db.ModeHunt || mode == db.ModeDeepen {
+					var assetPtr *int64
+					if len(f.AssetIDs) > 0 && f.AssetIDs[0] > 0 {
+						aid := f.AssetIDs[0]
+						assetPtr = &aid
+					}
+					evScore := 92
+					if strings.EqualFold(rec.ValueTier, "P0") {
+						evScore = 96
+					} else if rec.Origin == verifier.KeyOriginGateway || rec.Origin == verifier.KeyOriginAgentPlatform {
+						evScore = 70
+					}
+					_, _ = s.m.pg.InsertExplorationLead(db.ExplorationLeadInput{
+						TaskID:         effTaskID,
+						AssetID:        assetPtr,
+						TargetURL:      firstNonEmptyStr(c.ctx.BaseURL, targetURL, f.Name),
+						VulnClass:      db.CanonicalVulnClassOrLower(f.VulnClass),
+						Hypothesis:     fmt.Sprintf("Funnel confirmed %s key [%s/%s] on finding #%d: pivot to billing/admin APIs, upstream models, or sibling tenant surfaces", originLabel, rec.Provider, rec.ValueTier, f.ID),
+						EVScore:        evScore,
+						UnlockHandleID: handleIDPtr,
+					})
+				}
+				t.NotifyFinding(0, fmt.Sprintf("[Funnel Confirmed %s · %s/%s] finding #%d (%s): %s", rec.ValueTier, originLabel, rec.Provider, f.ID, out.VerifierKey, out.Summary))
+			}
+			// Any live/limited official key immediately refreshes the task briefing.
+			if rec.Origin == verifier.KeyOriginOfficial || rec.Origin == verifier.KeyOriginCloudIAM {
+				s.scheduleAutoBriefingSync(effTaskID)
+			}
+			if strings.TrimSpace(f.Report) == "" && (s.lootVerify == nil || s.lootVerify.ActiveCountForFinding(f.ID) == 0) {
+				s.triggerReporterForFinding(f.ID, effTaskID, "loot_verified")
+			}
+			s.onFindingIntelUpdated(effTaskID, f.ID)
+		}
+		return
+	}
+	if f.FunnelVerdict == "rejected" && effTaskID > 0 {
+		surface := firstNonEmptyStr(targetURL, c.ctx.BaseURL, f.Name)
+		if surface != "" {
+			_, _ = s.m.pg.RecordDeadEndStrike(effTaskID, surface, f.VulnClass, "funnel_rejected", out.Summary, "")
+			_ = s.m.pg.DismissLeadsForSurface(effTaskID, surface, f.VulnClass)
+		}
+		if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
+			t.Notify()
+		}
+	}
 }
 
 func (s *Server) onFunnelOutcomePersisted(findingID, taskID int64, out verifier.Outcome) {
@@ -349,14 +689,24 @@ func (s *Server) maybeAutoEscalateLootVerifier(f *db.DBFinding, out verifier.Out
 		if it.VerifiedBy == "agent" {
 			continue
 		}
+		// Self-hosted gateway and agent-platform tokens are never auto-escalated
+		// into official-key verification sessions.
+		if it.Origin == verifier.KeyOriginGateway || it.Origin == verifier.KeyOriginAgentPlatform {
+			continue
+		}
 		shouldEscalate := false
 		switch out.Verdict {
 		case verifier.VerdictConfirmed:
+			// Deterministic builtin verification already proved liveness for this
+			// key; only escalate unverified/agent-less loot that still lacks proof.
+			if it.VerifiedBy == "builtin" && (it.Liveness == "live" || it.Liveness == "limited") {
+				continue
+			}
 			if isSecretOrEndpointCat(it.Category) && (len(resp.Items) >= 2 || strings.TrimSpace(it.BillingTier) == "" || strings.TrimSpace(it.ActualConcurrency) == "") {
 				shouldEscalate = true
 			}
 		case verifier.VerdictInconclusive:
-			if strings.TrimSpace(it.SecretPlain) != "" || strings.TrimSpace(it.SecretSHA16) != "" {
+			if it.Origin != verifier.KeyOriginUnknown && (strings.TrimSpace(it.SecretPlain) != "" || strings.TrimSpace(it.SecretSHA16) != "") {
 				shouldEscalate = true
 			}
 		}
@@ -488,7 +838,13 @@ func (s *Server) triggerReporterForFinding(findingID, taskID int64, triggerReaso
 }
 
 func (s *Server) enqueueFindingVerification(findingID int64) {
-	if s == nil || s.verifierDispatcher == nil || findingID <= 0 {
+	if s == nil || s.m == nil || s.m.pg == nil || findingID <= 0 {
+		return
+	}
+	if s.verifierDispatcher == nil {
+		s.initVerificationFunnel()
+	}
+	if s.verifierDispatcher == nil {
 		return
 	}
 	go func() {
@@ -500,15 +856,78 @@ func (s *Server) enqueueFindingVerification(findingID int64) {
 			_, _ = s.persistVerificationOutcome(f.ID, taskID, gate1FailureOutcome(dec))
 			return
 		}
-		s.verifierDispatcher.EnqueueLive(verifier.Job{
-			Candidate:  dec.Context,
-			YAMLSpecs:  yamlSpecs,
-			BuiltinMap: enabledBuiltins,
-			OnCompleted: func(out verifier.Outcome) {
-				_, _ = s.persistVerificationOutcome(f.ID, taskID, out)
-			},
-		})
+		cands := buildLootVerificationCandidates(f, dec)
+		if len(cands) == 0 {
+			s.verifierDispatcher.EnqueueLive(verifier.Job{
+				Candidate:  dec.Context,
+				YAMLSpecs:  yamlSpecs,
+				BuiltinMap: enabledBuiltins,
+				OnCompleted: func(out verifier.Outcome) {
+					_, _ = s.persistVerificationOutcome(f.ID, taskID, out)
+				},
+			})
+			return
+		}
+		for _, c := range cands {
+			c := c
+			job := verifier.Job{
+				Candidate:  c.ctx,
+				YAMLSpecs:  yamlSpecs,
+				BuiltinMap: enabledBuiltins,
+				OnCompleted: func(out verifier.Outcome) {
+					// Ambiguous unclassified tokens that match no verifier are not
+					// written as funnel noise; classified official/gateway keys are
+					// always recorded (including rejected/exhausted outcomes).
+					if c.cls.Origin == verifier.KeyOriginUnknown && !out.Matched {
+						return
+					}
+					_, _ = s.persistCandidateVerification(f, taskID, c, out)
+				},
+			}
+			if s.verifierDispatcher.EnqueueLive(job) {
+				continue
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				out := s.verifierDispatcher.VerifyNow(ctx, c.ctx, "", yamlSpecs, enabledBuiltins)
+				if c.cls.Origin == verifier.KeyOriginUnknown && !out.Matched {
+					return
+				}
+				_, _ = s.persistCandidateVerification(f, taskID, c, out)
+			}()
+		}
 	}()
+}
+
+func verificationOutcomeRank(out verifier.Outcome) int {
+	lr := 0
+	switch strings.ToLower(string(out.Liveness)) {
+	case "live":
+		lr = 6
+	case "limited":
+		lr = 5
+	case "observed":
+		lr = 4
+	case "unverified":
+		lr = 3
+	case "unreachable":
+		lr = 2
+	case "exhausted":
+		lr = 1
+	}
+	tr := 0
+	switch strings.ToLower(strings.TrimSpace(out.ValueTier)) {
+	case "p0":
+		tr = 4
+	case "p1":
+		tr = 3
+	case "p2":
+		tr = 2
+	default:
+		tr = 1
+	}
+	return lr*10 + tr
 }
 
 func (s *Server) verifyFindingByID(ctx context.Context, findingID int64, forceKey string) (*db.VerificationRun, *db.DBFinding, error) {
@@ -523,12 +942,50 @@ func (s *Server) verifyFindingByID(ctx context.Context, findingID int64, forceKe
 		return nil, nil, err
 	}
 	forceKey = strings.TrimSpace(forceKey)
-	var out verifier.Outcome
 	if !dec.Pass && forceKey == "" {
-		out = gate1FailureOutcome(dec)
-	} else {
-		out = s.verifierDispatcher.VerifyNow(ctx, dec.Context, forceKey, yamlSpecs, enabledBuiltins)
+		out := gate1FailureOutcome(dec)
+		run, err := s.persistVerificationOutcome(f.ID, taskID, out)
+		if err != nil {
+			return nil, nil, err
+		}
+		updated, err := s.m.pg.GetFinding(findingID)
+		if err != nil {
+			return run, f, nil
+		}
+		return run, updated, nil
 	}
+	if forceKey == "" {
+		if cands := buildLootVerificationCandidates(f, dec); len(cands) > 0 {
+			var bestRun *db.VerificationRun
+			bestRank := -1
+			var lastErr error
+			for _, c := range cands {
+				out := s.verifierDispatcher.VerifyNow(ctx, c.ctx, "", yamlSpecs, enabledBuiltins)
+				run, perr := s.persistCandidateVerification(f, taskID, c, out)
+				if perr != nil {
+					lastErr = perr
+					continue
+				}
+				if run != nil {
+					if r := verificationOutcomeRank(out); r > bestRank {
+						bestRank = r
+						bestRun = run
+					}
+				}
+			}
+			if bestRun != nil {
+				updated, gerr := s.m.pg.GetFinding(findingID)
+				if gerr != nil {
+					return bestRun, f, nil
+				}
+				return bestRun, updated, nil
+			}
+			if lastErr != nil {
+				return nil, nil, lastErr
+			}
+		}
+	}
+	out := s.verifierDispatcher.VerifyNow(ctx, dec.Context, forceKey, yamlSpecs, enabledBuiltins)
 	run, err := s.persistVerificationOutcome(f.ID, taskID, out)
 	if err != nil {
 		return nil, nil, err

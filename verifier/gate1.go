@@ -38,6 +38,15 @@ var secretPatterns = []secretPattern{
 	{kind: "slack_token", category: "cloud-iam", re: regexp.MustCompile(`xox[baprs]-[0-9A-Za-z\-]{16,}`)},
 	{kind: "stripe_key", category: "cloud-iam", re: regexp.MustCompile(`(?:sk_live|rk_live)_[0-9A-Za-z]{20,}`)},
 	{kind: "aws_access_key", category: "cloud-iam", re: regexp.MustCompile(`(?:AKIA|ASIA)[0-9A-Z]{16}`)},
+	{kind: "perplexity", category: "ai-llm", re: regexp.MustCompile(`\bpplx-[A-Za-z0-9]{20,}`)},
+	{kind: "mistral", category: "ai-llm", re: regexp.MustCompile(`(?i)\bMISTRAL_API_KEY\s*[:=]\s*['"]?([A-Za-z0-9]{20,})`)},
+	{kind: "cohere", category: "ai-llm", re: regexp.MustCompile(`(?i)\bCOHERE_API_KEY\s*[:=]\s*['"]?([A-Za-z0-9_-]{20,})`)},
+	{kind: "together", category: "ai-llm", re: regexp.MustCompile(`(?i)\bTOGETHER_API_KEY\s*[:=]\s*['"]?([A-Za-z0-9_-]{20,})`)},
+	{kind: "fireworks", category: "ai-llm", re: regexp.MustCompile(`(?i)\bFIREWORKS_API_KEY\s*[:=]\s*['"]?([A-Za-z0-9_-]{20,})`)},
+	{kind: "deepinfra", category: "ai-llm", re: regexp.MustCompile(`(?i)\bDEEPINFRA_API_KEY\s*[:=]\s*['"]?([A-Za-z0-9_-]{20,})`)},
+	{kind: "cerebras", category: "ai-llm", re: regexp.MustCompile(`(?i)\bCEREBRAS_API_KEY\s*[:=]\s*['"]?([A-Za-z0-9_-]{20,})`)},
+	{kind: "sambanova", category: "ai-llm", re: regexp.MustCompile(`(?i)\bSAMBANOVA_API_KEY\s*[:=]\s*['"]?([A-Za-z0-9_-]{20,})`)},
+	{kind: "dify", category: "ai-llm", re: regexp.MustCompile(`(?i)\bDIFY_(?:API_|APP_)?KEY\s*[:=]\s*['"]?(app-[A-Za-z0-9]{16,})`)},
 }
 
 var (
@@ -100,9 +109,15 @@ func IsPlaceholderSecret(secret string) bool {
 // InferCategory maps finding metadata and secret kind into one of the verifier categories.
 func InferCategory(title, vulnType, summary, secretKind string) string {
 	switch secretKind {
-	case "gcp_service_account", "google_oauth", "github_pat", "gitlab_pat", "slack_token", "stripe_key", "aws_access_key":
+	case "gcp_service_account", "google_oauth", "github_pat", "gitlab_pat", "slack_token", "stripe_key", "aws_access_key",
+		"github", "gitlab", "stripe", "slack", "aws_iam", "gcp_iam":
 		return "cloud-iam"
-	case "anthropic", "openrouter", "openai", "azure_openai", "deepseek", "groq", "xai", "huggingface", "dashscope", "vertex_express", "gemini":
+	case "anthropic", "claude", "openrouter", "openai", "azure_openai", "deepseek", "groq", "xai", "huggingface",
+		"dashscope", "vertex_express", "vertex_ai", "gemini", "aistudio", "mistral", "cohere", "together", "perplexity",
+		"fireworks", "deepinfra", "cerebras", "sambanova", "moonshot", "zhipu", "siliconflow", "volcengine", "qianfan", "minimax",
+		"openai_compatible", "litellm", "litellm_proxy", "new_api", "one_api", "dify", "open_webui", "fastgpt",
+		"langflow", "flowise", "n8n", "lobechat", "librechat", "anythingllm", "agentgoat", "coze", "comfyui", "gradio",
+		"ollama", "vllm", "localai", "ai_gateway", "aws_bedrock":
 		return "ai-llm"
 	}
 	hay := strings.ToLower(title + " " + vulnType + " " + summary)
@@ -155,14 +170,18 @@ func extractSecretsDetailed(rawText string) ([]SecretCandidate, bool) {
 	if reGCPPrivate.MatchString(rawText) && strings.Contains(rawText, "PRIVATE KEY") {
 		for _, obj := range extractAllJSONObjectsContaining(rawText, `"service_account"`) {
 			if strings.Contains(obj, "PRIVATE KEY") {
-				addCand(SecretCandidate{Secret: obj, SecretKind: "gcp_service_account"})
+				cand := SecretCandidate{Secret: obj, SecretKind: "gcp_service_account"}
+				ApplyClassification(&cand, ClassifySecret(cand.Secret, cand.SecretKind, "", rawText))
+				addCand(cand)
 			}
 		}
 	}
 	if reGoogleOAuth.MatchString(rawText) && strings.Contains(rawText, "refresh_token") && strings.Contains(rawText, "client_id") {
 		for _, obj := range extractAllJSONObjectsContaining(rawText, `"authorized_user"`) {
 			if strings.Contains(obj, "refresh_token") && strings.Contains(obj, "client_id") {
-				addCand(SecretCandidate{Secret: obj, SecretKind: "google_oauth"})
+				cand := SecretCandidate{Secret: obj, SecretKind: "google_oauth"}
+				ApplyClassification(&cand, ClassifySecret(cand.Secret, cand.SecretKind, "", rawText))
+				addCand(cand)
 			}
 		}
 	}
@@ -190,7 +209,9 @@ func extractSecretsDetailed(rawText string) ([]SecretCandidate, bool) {
 					kind = "dashscope"
 				}
 			}
-			addCand(SecretCandidate{Secret: cand, SecretKind: kind})
+			c := SecretCandidate{Secret: cand, SecretKind: kind}
+			ApplyClassification(&c, ClassifySecret(c.Secret, c.SecretKind, "", rawText))
+			addCand(c)
 		}
 	}
 
@@ -201,7 +222,9 @@ func extractSecretsDetailed(rawText string) ([]SecretCandidate, bool) {
 				sawPlaceholder = true
 				continue
 			}
-			addCand(SecretCandidate{Secret: m[1], SecretKind: "azure_openai", BaseURL: azureBase})
+			c := SecretCandidate{Secret: m[1], SecretKind: "azure_openai", BaseURL: azureBase}
+			ApplyClassification(&c, ClassifySecret(c.Secret, c.SecretKind, c.BaseURL, rawText))
+			addCand(c)
 		}
 	}
 	if azureBase != "" || strings.Contains(low, "azure_openai") || strings.Contains(low, "azure openai") {
@@ -211,7 +234,9 @@ func extractSecretsDetailed(rawText string) ([]SecretCandidate, bool) {
 					sawPlaceholder = true
 					continue
 				}
-				addCand(SecretCandidate{Secret: m[1], SecretKind: "azure_openai", BaseURL: azureBase})
+				c := SecretCandidate{Secret: m[1], SecretKind: "azure_openai", BaseURL: azureBase}
+				ApplyClassification(&c, ClassifySecret(c.Secret, c.SecretKind, c.BaseURL, rawText))
+				addCand(c)
 			}
 		}
 	}
@@ -319,6 +344,30 @@ func EvaluateGate1(findingID, taskID, assetID int64, vulnType, title, summary, e
 
 	if ctx.Secret == "" && ctx.BaseURL != "" && rePlaceholderD.MatchString(ctx.BaseURL) {
 		return Gate1Decision{Pass: false, Code: "placeholder_target", Reason: "Gate 1 rejected: documentation/example destination domain", Context: ctx}
+	}
+
+	// Reclassify every extracted candidate now that the target/base URL is known.
+	// This is what keeps bare sk-* gateway keys from being probed as official
+	// OpenAI keys while still identifying official vendor keys by label/host.
+	baseForClass := ctx.BaseURL
+	if baseForClass == "" {
+		baseForClass = uStr
+	}
+	for i := range ctx.ExtraSecrets {
+		b := ctx.ExtraSecrets[i].BaseURL
+		if b == "" {
+			b = baseForClass
+		}
+		cls := ClassifySecret(ctx.ExtraSecrets[i].Secret, ctx.ExtraSecrets[i].SecretKind, b, rawText)
+		ApplyClassification(&ctx.ExtraSecrets[i], cls)
+	}
+	if ctx.Secret != "" {
+		cls := ClassifySecret(ctx.Secret, ctx.SecretKind, baseForClass, rawText)
+		if cls.Kind != "" {
+			ctx.SecretKind = cls.Kind
+		}
+		ctx.Provider = cls.Provider
+		ctx.Origin = cls.Origin
 	}
 
 	ctx.Domain = InferCategory(title, vulnType, summary, ctx.SecretKind)

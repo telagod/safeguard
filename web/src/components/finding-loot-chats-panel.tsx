@@ -28,7 +28,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { priorityTierClass } from "@/lib/finding-taxonomy-meta";
-import { lootLivenessBadge, normalizeLootTier } from "@/lib/loot-meta";
+import { lootLivenessBadge, lootOriginBadge, normalizeLootTier } from "@/lib/loot-meta";
 import { lootProviderMeta } from "@/lib/loot-providers";
 import type { Conversation, LootFunnelItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -233,6 +233,19 @@ export function FindingLootChatsPanel({
                       <Badge variant="outline" className={cn("text-[10px]", pmeta.badgeClass)}>
                         {pmeta.label}
                       </Badge>
+                      {it.origin &&
+                        (() => {
+                          const om = lootOriginBadge(it.origin);
+                          return (
+                            <Badge
+                              variant="outline"
+                              className={cn("text-[10px]", om.badgeClass)}
+                              title={t("Key origin")}
+                            >
+                              {om.label()}
+                            </Badge>
+                          );
+                        })()}
                       {it.agent_conv_id && it.agent_conv_id > 0 && (
                         <Link
                           href={`/chat?c=${it.agent_conv_id}`}

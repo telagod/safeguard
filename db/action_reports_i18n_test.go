@@ -88,7 +88,7 @@ func TestExtractDeterministicLootFiltersDeadAndLocalizesProof(t *testing.T) {
 		VerificationStatus: "verified",
 		ValueTier:          "P1",
 		Summary:            "Live free-tier Gemini key https://generativelanguage.googleapis.com/v1beta/models",
-		Evidence:           "AIzaSyTestLiveKey1234567890abcdefghijk",
+		Evidence:           "AIzaSyK9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG",
 		VerificationNote:   "Live Google Gemini API key confirmed",
 		PoELevel:           3,
 	}
@@ -142,6 +142,20 @@ func TestExtractDeterministicLootFiltersDeadAndLocalizesProof(t *testing.T) {
 		Status:        FindingPending,
 		FunnelVerdict: "inconclusive",
 	}
+	// Self-hosted gateway key must NEVER be reported as official briefing loot,
+	// even when the underlying finding is confirmed/live.
+	gatewayFinding := &DBFinding{
+		ID:                 107,
+		VulnClass:          "ai_key_leak",
+		Name:               "LiteLLM gateway virtual key",
+		Severity:           "high",
+		Status:             FindingConfirmed,
+		FunnelVerdict:      "confirmed",
+		VerificationStatus: "verified",
+		ValueTier:          "P1",
+		Summary:            "LiteLLM gateway key at http://82.70.72.49:4000",
+		Evidence:           "LITELLM_API_KEY=sk-gw-K9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG",
+	}
 
 	runs := map[int64]*VerificationRun{
 		106: {
@@ -152,19 +166,19 @@ func TestExtractDeterministicLootFiltersDeadAndLocalizesProof(t *testing.T) {
 	}
 
 	loot := ExtractDeterministicLootLang(
-		[]*DBFinding{liveFinding, noTrafficFinding, deadTitleFinding, negativeRegister, autoBlocked, revokedRunFinding},
+		[]*DBFinding{liveFinding, noTrafficFinding, deadTitleFinding, negativeRegister, autoBlocked, revokedRunFinding, gatewayFinding},
 		runs,
 		map[int64][]FindingTrafficBinding{},
 		lang.ZhCN,
 	)
-	if len(loot) != 2 {
-		t.Fatalf("expected exactly 2 usable loot items (liveFinding + noTrafficFinding), got %d: %+v", len(loot), loot)
+	if len(loot) != 1 {
+		t.Fatalf("expected exactly 1 funnel-verified official loot item (liveFinding only), got %d: %+v", len(loot), loot)
 	}
 	if loot[0].VerifyProof != "已实测确认有效：Google Gemini API key" {
 		t.Fatalf("expected localized live verify proof, got %q", loot[0].VerifyProof)
 	}
-	if loot[1].VerifyProof != "未绑定流量证据" {
-		t.Fatalf("expected localized no-traffic proof, got %q", loot[1].VerifyProof)
+	if loot[0].Origin != "official" || loot[0].Category != FindingCatAILLMKeys || loot[0].Provider != "aistudio" || loot[0].SecretPlain == "" {
+		t.Fatalf("expected official aistudio loot with plaintext secret, got %+v", loot[0])
 	}
 
 	rep := BuildDeterministicLivingBriefingLang(&BriefingInputs{

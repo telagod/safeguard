@@ -3546,5 +3546,16 @@
   "You are offline": "Bạn đang ngoại tuyến",
   "Back online": "Đã trực tuyến trở lại",
   "A new version is available": "Đã có phiên bản mới",
-  "Primary navigation": "Điều hướng chính"
+  "Primary navigation": "Điều hướng chính",
+  "Key origin": "Nguồn khóa",
+  "Official Key": "Khóa chính thức",
+  "Self-hosted Gateway": "Cổng tự triển khai",
+  "Agent Platform": "Nền tảng Agent",
+  "Cloud IAM": "IAM đám mây",
+  "Infrastructure": "Hạ tầng",
+  "Credential": "Thông tin xác thực",
+  "Unclassified": "Chưa phân loại",
+  "{official} official keys · {gateway} gateway/platform keys": "{official} khóa chính thức · {gateway} khóa cổng/nền tảng",
+  "Metric": "Chỉ số",
+  "All Origins": "Tất cả nguồn gốc"
 }

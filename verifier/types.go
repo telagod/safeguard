@@ -36,6 +36,8 @@ type SecretCandidate struct {
 	SecretKind string `json:"secret_kind"`
 	Secondary  string `json:"-"`
 	BaseURL    string `json:"base_url,omitempty"`
+	Provider   string `json:"provider,omitempty"` // canonical provider id
+	Origin     string `json:"origin,omitempty"`   // official | gateway | agent_platform | cloud_iam | unknown
 }
 
 // CandidateContext holds Gate 1 extracted attributes ready for Stage 2 probing.
@@ -49,6 +51,8 @@ type CandidateContext struct {
 	Summary      string            `json:"summary"`
 	Secret       string            `json:"-"`
 	SecretKind   string            `json:"secret_kind,omitempty"`
+	Provider     string            `json:"provider,omitempty"`
+	Origin       string            `json:"origin,omitempty"`
 	Secondary    string            `json:"-"` // e.g., AWS SecretAccessKey
 	BaseURL      string            `json:"base_url,omitempty"`
 	TargetHost   string            `json:"target_host,omitempty"`

@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -389,6 +390,24 @@ func inferCanonicalVulnFromText(hay string) string {
 	}
 }
 
+var (
+	concreteAIKeyEvidenceRe    = regexp.MustCompile(`(?i)(sk-[a-z0-9_-]{12,}|aizasy[a-z0-9_-]{12,}|aq\.[a-z0-9_-]{12,}|gsk_[a-z0-9]{12,}|hf_[a-z0-9]{12,}|xai-[a-z0-9_-]{12,}|sk-or-v1-[a-z0-9]{12,})`)
+	concreteCloudKeyEvidenceRe = regexp.MustCompile(`(?i)(akia[0-9a-z]{12,}|asia[0-9a-z]{12,}|ghp_[a-z0-9]{12,}|github_pat_[a-z0-9_]{12,}|gho_[a-z0-9]{12,}|glpat-[a-z0-9_-]{12,}|xox[baprs]-[a-z0-9-]{12,}|sk_live_[a-z0-9]{12,}|rk_live_[a-z0-9]{12,})`)
+	negatedAIKeyEvidenceRe     = regexp.MustCompile(`(?i)(未命中|未发现|未找到|无|没有|不含|不存在|排除|not\s+found|no\s+|none|zero|without)[^。\n]{0,24}(ai|llm|openai|gemini|claude|anthropic|api[_ -]?key)`)
+)
+
+func hasConcreteAIKeyEvidence(hay string) bool {
+	return concreteAIKeyEvidenceRe.MatchString(hay)
+}
+
+func hasConcreteCloudKeyEvidence(hay string) bool {
+	return concreteCloudKeyEvidenceRe.MatchString(hay)
+}
+
+func negatedAIKeyEvidence(hay string) bool {
+	return negatedAIKeyEvidenceRe.MatchString(hay)
+}
+
 // FindingCategoryForVulnClass maps a canonical vulnclass (and optional text context)
 // deterministically to one of the 8 built-in finding categories.
 func FindingCategoryForVulnClass(vulnclass, name, summary string) string {
@@ -413,9 +432,24 @@ func FindingCategoryForVulnClass(vulnclass, name, summary string) string {
 	case VulnSQLi, VulnSSRF, VulnXSS, VulnCSRF, VulnCORS, VulnPathTraversal, VulnFileUpload, VulnXXE, VulnOpenRedirect, VulnIDOR, VulnInfoDisclosure, VulnRateLimitDoS:
 		return FindingCatWebAPIVulns
 	case VulnSecretsConfigLeak, VulnCredentialExposure:
-		if inferred := inferCanonicalVulnFromText(name + " " + summary); inferred == VulnAIKeyLeak {
+		hay := strings.ToLower(name + " " + summary)
+		// Classify by concrete credential evidence rather than incidental prose
+		// mentions ("未命中官方 LLM key", "no LLM key found"). Self-hosted gateway
+		// tokens belong to ai_llm_endpoints, never the official ai_llm_keys bucket.
+		if hasConcreteAIKeyEvidence(hay) {
+			if containsAnySub(hay, "litellm", "new-api", "new_api", "newapi", "one-api", "one_api", "oneapi", "open-webui", "open_webui", "open webui", "dify", "fastgpt", "langflow", "flowise", "agentgoat") {
+				return FindingCatAILLMEndpoints
+			}
+			if !negatedAIKeyEvidence(hay) {
+				return FindingCatAILLMKeys
+			}
+		}
+		if hasConcreteCloudKeyEvidence(hay) {
+			return FindingCatCloudIAMVCS
+		}
+		if inferred := inferCanonicalVulnFromText(name + " " + summary); inferred == VulnAIKeyLeak && !negatedAIKeyEvidence(hay) && hasConcreteAIKeyEvidence(hay) {
 			return FindingCatAILLMKeys
-		} else if inferred == VulnCloudIAMLeak {
+		} else if inferred == VulnCloudIAMLeak && hasConcreteCloudKeyEvidence(hay) {
 			return FindingCatCloudIAMVCS
 		}
 		return FindingCatSecretsConfigLeak
@@ -649,11 +683,16 @@ ORDER BY id ASC`)
 		} else {
 			canonVC = strings.ToLower(strings.TrimSpace(r.vulnclass))
 		}
-		canonCat := r.findingCat
+		// Always recompute the category from the canonical vulnclass + evidence
+		// wording so stale keyword-derived buckets (gateway keys under official
+		// ai_llm_keys, negated "未命中 LLM key" config findings, etc.) self-heal.
+		canonCat := DeriveFindingCategory(canonVC, r.name, r.summary)
 		if !ValidFindingCategory(canonCat) {
-			canonCat = DeriveFindingCategory(canonVC, r.name, r.summary)
-		} else {
-			canonCat = strings.ToLower(strings.TrimSpace(canonCat))
+			if ValidFindingCategory(r.findingCat) {
+				canonCat = strings.ToLower(strings.TrimSpace(r.findingCat))
+			} else {
+				canonCat = DeriveFindingCategory(canonVC, r.name, r.summary)
+			}
 		}
 		nextStatus := r.status
 		if r.status == FindingPending {

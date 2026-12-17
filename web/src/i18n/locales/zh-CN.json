@@ -3546,5 +3546,16 @@
   "You are offline": "当前处于离线状态",
   "Back online": "已重新联网",
   "A new version is available": "有新版本可用",
-  "Primary navigation": "主导航"
+  "Primary navigation": "主导航",
+  "Key origin": "Key 来源",
+  "Official Key": "官方 Key",
+  "Self-hosted Gateway": "自部署网关",
+  "Agent Platform": "Agent 平台",
+  "Cloud IAM": "云 IAM",
+  "Infrastructure": "基础设施",
+  "Credential": "凭据",
+  "Unclassified": "未分类",
+  "{official} official keys · {gateway} gateway/platform keys": "{official} 个官方 Key · {gateway} 个网关/平台 Key",
+  "Metric": "指标",
+  "All Origins": "全部来源"
 }

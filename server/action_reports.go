@@ -292,16 +292,18 @@ func livingBriefingSystemPrompt(langCode string) string {
 	label := lang.PromptName(langCode)
 	return `You are the "Safeguard Practical Loot & Plain-Language Briefing Officer". The user has just completed or retested a security assessment round, and you must report [Usable Loot + Plain-Language Conclusions] directly.
 Strict rules:
-1. Lead with usable loot! Put all retest-verified or high-confidence live/usable loot items into the loot_items array, sorted from highest to lowest exploitability value; do not pad loot_items with revoked/exhausted keys, dead candidates, invalid candidates, or pure negative conclusions.
-2. Preserve EVERY character of plaintext credentials, API keys, tokens, username/password pairs, connection strings, injection parameters, and target URLs from the input evidence — NEVER mask, redact, or truncate them!
-3. Be direct, practical, and non-repetitive (focus on outcomes rather than tool-by-tool process):
-   - what_is_it: summarize asset coverage and live/limited loot counts
+1. Lead with funnel-verified official loot ONLY. The input det_loot already passed classification/verification; keep exactly those loot items (never add items, never include self-hosted gateway / agent-platform keys such as LiteLLM, One-API, New-API, Dify, Open WebUI, Ollama, vLLM, Flowise, n8n, Langflow, AgentGoat, or other relay/agent platforms), revoked/exhausted keys, dead candidates, invalid candidates, or pure negative conclusions.
+2. Official vendor keys (OpenAI/Anthropic/Gemini/Vertex/Azure OpenAI/Bedrock/OpenRouter/DeepSeek/Groq/xAI/HuggingFace/DashScope/Mistral/Cohere/Together/Perplexity) are the highest priority. Preserve their origin field and provider/category exactly from det_loot.
+3. Preserve EVERY character of plaintext credentials, API keys, tokens, username/password pairs, connection strings, injection parameters, and target URLs from the input evidence — NEVER mask, redact, or truncate them!
+4. Billing tier must come only from observed evidence (balance/credits/quota/rate-limit/metadata); never invent or guess a paid/free tier. Leave quota_note empty when unknown.
+5. Be direct, practical, and non-repetitive (focus on outcomes rather than tool-by-tool process):
+   - what_is_it: summarize asset coverage and live/limited official loot counts
    - what_can_it_do: explain direct security/business impact and quota exposure
    - how_to_use: give actionable verification/retest commands or usage guidance
    - next_steps: give a prioritized actionable checklist
-4. Write ALL natural-language text values (title, loot_items[].title, loot_items[].capability, loot_items[].quota_note, loot_items[].verify_proof, what_is_it, what_can_it_do, how_to_use, next_steps) strictly in ` + label + `. Even when the input findings, default_title, or det_loot are written in English or another language, you MUST translate and rewrite every natural-language description, capability explanation, and proof summary into ` + label + ` — never copy untranslated English prose when the target language is not English. Keep JSON keys, enum values (risk_level, kind, verify_status), target URLs, secret_plain, and verify_cmd verbatim.
-5. Return ONLY a single valid JSON object (no markdown fences, no thinking tags, and no extra prose outside the JSON):
-{"title":"...","risk_level":"critical|high|medium|low","loot_items":[{"finding_id":123,"kind":"api_key|credential|token|endpoint|database|admin_access","title":"short loot title","target":"endpoint or target","secret_plain":"full plaintext secret","capability":"what access or capability this grants","verify_cmd":"full verification command","verify_status":"retest_verified|limited_usable|observed_usable|unverified","verify_proof":"observed verification proof"}],"what_is_it":"...","what_can_it_do":"...","how_to_use":"...","next_steps":"..."}`
+6. Write ALL natural-language text values (title, loot_items[].title, loot_items[].capability, loot_items[].quota_note, loot_items[].verify_proof, what_is_it, what_can_it_do, how_to_use, next_steps) strictly in ` + label + `. Even when the input findings, default_title, or det_loot are written in English or another language, you MUST translate and rewrite every natural-language description, capability explanation, and proof summary into ` + label + ` — never copy untranslated English prose when the target language is not English. Keep JSON keys, enum values (risk_level, kind, verify_status, origin), target URLs, secret_plain, and verify_cmd verbatim.
+7. Return ONLY a single valid JSON object (no markdown fences, no thinking tags, and no extra prose outside the JSON):
+{"title":"...","risk_level":"critical|high|medium|low","loot_items":[{"finding_id":123,"kind":"api_key|credential|token|endpoint|database|admin_access","origin":"official|cloud_iam|gateway|agent_platform|unknown","category":"ai_llm_keys","provider":"openai","title":"short loot title","target":"endpoint or target","secret_plain":"full plaintext secret","capability":"what access or capability this grants","verify_cmd":"full verification command","verify_status":"retest_verified|limited_usable|observed_usable","verify_proof":"observed verification proof"}],"what_is_it":"...","what_can_it_do":"...","how_to_use":"...","next_steps":"..."}`
 }
 
 func findingActionReportSystemPrompt(langCode string) string {
@@ -525,15 +527,16 @@ func buildBriefingLLMPayload(in *db.BriefingInputs, det *db.ActionReport, langCo
 			break
 		}
 		findingBriefs = append(findingBriefs, map[string]any{
-			"id":             f.ID,
-			"name":           f.Name,
-			"vuln_class":     f.VulnClass,
-			"severity":       f.Severity,
-			"status":         f.Status,
-			"funnel_verdict": f.FunnelVerdict,
-			"value_tier":     f.ValueTier,
-			"summary":        truncateBriefingStr(f.Summary, maxTextRunes),
-			"evidence":       truncateBriefingStr(f.Evidence, maxTextRunes),
+			"id":               f.ID,
+			"name":             f.Name,
+			"vuln_class":       f.VulnClass,
+			"finding_category": f.FindingCategory,
+			"severity":         f.Severity,
+			"status":           f.Status,
+			"funnel_verdict":   f.FunnelVerdict,
+			"value_tier":       f.ValueTier,
+			"summary":          truncateBriefingStr(f.Summary, maxTextRunes),
+			"evidence":         truncateBriefingStr(f.Evidence, maxTextRunes),
 		})
 	}
 	payload := map[string]any{
@@ -553,79 +556,51 @@ func buildBriefingLLMPayload(in *db.BriefingInputs, det *db.ActionReport, langCo
 	return b
 }
 
-func restoreBriefingLootFromDeterministic(items []db.VerifiedLootItem, detLoot []db.VerifiedLootItem) {
-	detByFID := map[int64]db.VerifiedLootItem{}
-	detBySecret := map[string]db.VerifiedLootItem{}
-	detByTarget := map[string]db.VerifiedLootItem{}
+// mergeBriefingLootWithDeterministic keeps the briefing loot list strictly
+// funnel-filtered: every deterministic (verified, official, non-gateway) loot
+// item is preserved, while LLM output can only localize its prose fields. Items
+// invented by the model or belonging to unverified/gateway keys are dropped.
+func mergeBriefingLootWithDeterministic(items []db.VerifiedLootItem, detLoot []db.VerifiedLootItem) []db.VerifiedLootItem {
+	out := make([]db.VerifiedLootItem, 0, len(detLoot))
 	for _, dl := range detLoot {
-		if dl.FindingID != nil {
-			detByFID[*dl.FindingID] = dl
-		}
-		if sec := strings.TrimSpace(dl.SecretPlain); sec != "" {
-			if _, exists := detBySecret[sec]; !exists {
-				detBySecret[sec] = dl
+		it := dl
+		var match *db.VerifiedLootItem
+		for i := range items {
+			li := &items[i]
+			if sec := strings.TrimSpace(dl.SecretPlain); sec != "" && strings.TrimSpace(li.SecretPlain) == sec {
+				match = li
+				break
+			}
+			if dl.FindingID != nil && li.FindingID != nil && *li.FindingID == *dl.FindingID &&
+				(strings.TrimSpace(li.Target) == "" || strings.TrimSpace(dl.Target) == "" || strings.TrimSpace(li.Target) == strings.TrimSpace(dl.Target)) {
+				match = li
+				break
+			}
+			if tgt := strings.TrimSpace(dl.Target); tgt != "" && strings.TrimSpace(li.Target) == tgt {
+				match = li
+				break
 			}
 		}
-		if tgt := strings.TrimSpace(dl.Target); tgt != "" {
-			if _, exists := detByTarget[tgt]; !exists {
-				detByTarget[tgt] = dl
+		if match != nil {
+			if v := strings.TrimSpace(match.Title); v != "" {
+				it.Title = v
+			}
+			if v := strings.TrimSpace(match.Capability); v != "" {
+				it.Capability = v
+			}
+			if v := strings.TrimSpace(match.QuotaNote); v != "" {
+				it.QuotaNote = v
+			}
+			if v := strings.TrimSpace(match.VerifyProof); v != "" {
+				it.VerifyProof = v
+			}
+			if v := strings.TrimSpace(match.VerifyCmd); v != "" && !strings.Contains(v, "****") {
+				it.VerifyCmd = v
 			}
 		}
+		out = append(out, it)
 	}
-	for i := range items {
-		it := &items[i]
-		var (
-			dl    db.VerifiedLootItem
-			found bool
-		)
-		if it.FindingID != nil {
-			dl, found = detByFID[*it.FindingID]
-		}
-		if !found {
-			if sec := strings.TrimSpace(it.SecretPlain); sec != "" && !strings.Contains(sec, "****") {
-				dl, found = detBySecret[sec]
-			}
-		}
-		if !found {
-			if tgt := strings.TrimSpace(it.Target); tgt != "" {
-				dl, found = detByTarget[tgt]
-			}
-		}
-		if !found {
-			continue
-		}
-		if it.FindingID == nil && dl.FindingID != nil {
-			fid := *dl.FindingID
-			it.FindingID = &fid
-		}
-		if len(it.SourceFindingIDs) == 0 && len(dl.SourceFindingIDs) > 0 {
-			it.SourceFindingIDs = append([]int64(nil), dl.SourceFindingIDs...)
-		}
-		if (strings.TrimSpace(it.SecretPlain) == "" || strings.Contains(it.SecretPlain, "****")) && dl.SecretPlain != "" {
-			it.SecretPlain = dl.SecretPlain
-		}
-		if (strings.TrimSpace(it.VerifyCmd) == "" || strings.Contains(it.VerifyCmd, "****")) && dl.VerifyCmd != "" {
-			it.VerifyCmd = dl.VerifyCmd
-		}
-		if strings.TrimSpace(it.Target) == "" && dl.Target != "" {
-			it.Target = dl.Target
-		}
-		if it.Liveness == "" {
-			it.Liveness = dl.Liveness
-		}
-		if it.ValueTier == "" {
-			it.ValueTier = dl.ValueTier
-		}
-		if it.VerifierID == "" {
-			it.VerifierID = dl.VerifierID
-		}
-		if len(it.SnapshotIDs) == 0 {
-			it.SnapshotIDs = dl.SnapshotIDs
-		}
-		if len(it.Valuation) == 0 {
-			it.Valuation = dl.Valuation
-		}
-	}
+	return out
 }
 
 func (s *Server) synthesizeBriefingWithLLM(ctx context.Context, realProv llm.Provider, cfg agent.Config, in *db.BriefingInputs, det *db.ActionReport, langCode string) (*db.ActionReport, error) {
@@ -695,9 +670,7 @@ func (s *Server) synthesizeBriefingWithLLM(ctx context.Context, realProv llm.Pro
 		out.Severity = rk
 	}
 	if parsed.LootItems != nil {
-		items := *parsed.LootItems
-		restoreBriefingLootFromDeterministic(items, det.LootItems)
-		out.LootItems = items
+		out.LootItems = mergeBriefingLootWithDeterministic(*parsed.LootItems, det.LootItems)
 	}
 	if strings.TrimSpace(parsed.WhatIsIt) != "" {
 		out.WhatIsIt = strings.TrimSpace(parsed.WhatIsIt)

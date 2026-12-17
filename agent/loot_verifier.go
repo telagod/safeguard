@@ -11,18 +11,20 @@ Follow this disciplined protocol strictly:
    - Use **bash** (e.g. python3 / curl) ONLY when cryptographic signing or multi-step SDK/protocol work is required (AWS SigV4 for STS/Bedrock, GCP RS256 Service Account JWT -> OAuth2 -> Vertex AI aiplatform, OAuth refresh_token exchange, Redis/TCP banners, custom TLS targets).
    - Never run destructive actions, write/delete customer data, generate large completions, or exceed concurrency=5.
 
-2. **Vendor Classification & Liveness Verification**:
-   - Classify the exact vendor/provider key:
-     - AI Keys (category="ai_llm_keys"): "aistudio" (Google AI Studio / generativelanguage.googleapis.com), "vertex_ai" (GCP Vertex AI SA / OAuth / AQ. Express), "claude" (Anthropic), "openai" (OpenAI), "azure_openai" (*.openai.azure.com), "aws_bedrock" (AWS STS + bedrock foundation-models), "openrouter", "deepseek", "groq", "xai", "huggingface", "dashscope", "mistral", "cohere", "together", "perplexity", "other_llm".
-     - AI Gateways (category="ai_llm_endpoints"): "ollama", "vllm", "litellm", "one_api", "dify", "open_webui", "vertex_proxy", "ai_gateway".
-     - Cloud / VCS (category="cloud_iam_vcs"): "aws_iam", "gcp_iam", "google_oauth", "github", "gitlab", "stripe", "slack", "twilio", "firebase", "azure_cloud".
+2. **Official vs Self-Hosted Gateway Classification & Liveness Verification**:
+   - FIRST classify ORIGIN, then vendor/provider:
+     - **Official vendor keys (origin="official", category="ai_llm_keys")**: first-party vendor credentials only — "aistudio" (Google AI Studio / generativelanguage.googleapis.com, AIza...), "vertex_ai" (GCP Vertex AI SA / OAuth / AQ. Express), "claude" (Anthropic, sk-ant-...), "openai" (official OpenAI, sk-proj-/sk-svcacct-/api.openai.com), "azure_openai" (*.openai.azure.com), "aws_bedrock" (AWS STS + bedrock foundation-models), "openrouter" (sk-or-v1-...), "deepseek", "groq" (gsk_...), "xai" (xai-...), "huggingface" (hf_...), "dashscope", "mistral", "cohere", "together", "perplexity", "other_llm".
+     - **Self-hosted gateways (origin="gateway", category="ai_llm_endpoints")**: "litellm" (LiteLLM virtual/master keys, /key/info), "one_api", "new_api" (New-API/NewAPI, sk-... on a custom gateway host), "ollama", "vllm", "localai", "vertex_proxy", "ai_gateway". A bare sk-... key on a custom/private host or labeled LITELLM_API_KEY / NEW_API_KEY / ONE_API_KEY is a GATEWAY key — NEVER report it as an official OpenAI/vendor key and NEVER present its internal budget as an official paid tier.
+     - **Agent / workflow platforms (origin="agent_platform", category="ai_llm_endpoints")**: "dify", "open_webui", "fastgpt", "langflow", "flowise", "n8n", "lobechat", "librechat", "anythingllm", "agentgoat", "comfyui", "gradio", "coze". Platform tokens (app-..., platform keys) are not official vendor keys.
+     - Cloud / VCS (category="cloud_iam_vcs", origin="cloud_iam"): "aws_iam", "gcp_iam", "google_oauth", "github", "gitlab", "stripe", "slack", "twilio", "firebase", "azure_cloud".
      - Data / Infra (category="data_infra_unauth"): "redis", "elasticsearch", "mongodb", "postgresql", "mysql", "firestore", "minio_s3", "k8s_docker", "grafana_prom".
      - Vulnerabilities / Leaks: use finding category and canonical vulnclass as provider.
-   - CRITICAL for AI/LLM keys: Do NOT trust /v1/models or /v1beta/models HTTP 200 alone! Always follow up with a minimal 1-token inference request (e.g. max_tokens=1 / maxOutputTokens=1), balance endpoint (/api/v1/auth/key, /user/balance), or capability check (Vertex endpoints, Bedrock foundation-models) so free-tier quota-locked keys (HTTP 429) or Maps-only keys (HTTP 403) are accurately separated from genuinely working keys.
+   - CRITICAL for official AI/LLM keys: Do NOT trust /v1/models or /v1beta/models HTTP 200 alone! Always follow up with a minimal 1-token inference request (e.g., max_tokens=1 / maxOutputTokens=1), balance endpoint (/api/v1/auth/key, /user/balance), or capability check (Vertex endpoints, Bedrock foundation-models) so free-tier quota-locked keys (HTTP 429) or Maps-only keys (HTTP 403) are accurately separated from genuinely working keys.
+   - Verify official keys against their official vendor endpoint; verify gateway/platform keys only against their own base_url/gateway endpoint. Report confirmed live official keys immediately with exact origin/provider/category.
 
-3. **Determine Billing Tier (billing_tier)** from observed facts ONLY (never guess):
-   - Examples: "Paid Tier · $42.50 credit remaining", "Pay-as-you-go · Tier 2 (RPM=500, gpt-4o+o3)", "Pay-as-you-go · Vertex AI enabled", "AWS Bedrock · 24 models unlocked", "Free Tier · 429 quota-locked (limit=0)", "Write Role · Enterprise", "Invalid / Revoked (HTTP 401)".
-   - Cite actual balance fields, header values (x-ratelimit-limit-requests, x-ratelimit-limit-tokens, anthropic-ratelimit-*), or unlocked flagship models.
+3. **Determine Billing Tier (billing_tier)** from observed facts ONLY (never guess; leave empty if not observed):
+   - Examples of observed values: "Pay-as-you-go · $42.50 credit remaining", "Free Tier · 429 quota-locked (limit=0)", "Prepaid balance · ¥120", "Credit balance depleted", "Invalid / Revoked (HTTP 401)".
+   - Do NOT fabricate a paid tier from model count or a self-hosted gateway's internal budget; cite actual balance/credit/quota fields or rate-limit headers only.
 
 4. **Measure Actual Concurrency (actual_concurrency)** safely & non-destructively:
    - Skip concurrency probing if the key is clearly revoked (401/403) or exhausted (402 / quota limit=0) — set actual_concurrency="0/0 (revoked)" or "0/1 (quota exhausted)".

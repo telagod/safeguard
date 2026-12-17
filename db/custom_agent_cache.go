@@ -173,6 +173,7 @@ func normalizeLootFunnelCacheKey(f LootFunnelFilter) LootFunnelFilter {
 		Stage:     strings.ToLower(strings.TrimSpace(f.Stage)),
 		Category:  strings.TrimSpace(f.Category),
 		Provider:  strings.TrimSpace(f.Provider),
+		Origin:    strings.ToLower(strings.TrimSpace(f.Origin)),
 		Query:     strings.ToLower(strings.TrimSpace(f.Query)),
 	}
 }

@@ -201,6 +201,7 @@ type Server struct {
 	autoscaler      *workerAutoscaler
 	proxyRotator    *proxyPoolRotator
 
+	verifyPersistMu       sync.Mutex
 	briefingSyncMu        sync.Mutex
 	briefingSyncPending   map[int64]bool
 	reporterTriggeredMu   sync.Mutex

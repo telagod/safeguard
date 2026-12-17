@@ -70,6 +70,7 @@ func (s *Server) lootFunnelHandler(w http.ResponseWriter, r *http.Request) {
 		Stage:     strings.TrimSpace(q.Get("stage")),
 		Category:  strings.TrimSpace(q.Get("category")),
 		Provider:  strings.TrimSpace(q.Get("provider")),
+		Origin:    strings.TrimSpace(q.Get("origin")),
 		Query:     strings.TrimSpace(q.Get("q")),
 	})
 	if err != nil {
