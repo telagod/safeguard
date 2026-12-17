@@ -701,7 +701,9 @@ func ExtractDeterministicLootLang(findings []*DBFinding, runs map[int64]*Verific
 				if lootStageForLiveness(lv) != "usable" {
 					continue
 				}
-				if lv == "observed" && !funnelConfirmed && !runConfirmed {
+				// Official/cloud keys in briefings must be verified live or quota-limited;
+				// observed-only (POE but no liveness verification) keys are not reported.
+				if lv != "live" && lv != "limited" {
 					continue
 				}
 				// Official-key briefing separation: self-hosted gateway and agent

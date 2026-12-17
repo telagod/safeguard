@@ -46,6 +46,9 @@ func ReconcileBriefingLootItems(items []VerifiedLootItem, langCode string) []Ver
 		hay := strings.ToLower(strings.Join([]string{it.Title, it.Capability, it.Target, it.QuotaNote, it.Provider, it.VerifyProof}, " "))
 		var cat, prov, origin string
 		if secret != "" {
+			if lv != "live" && lv != "limited" {
+				continue
+			}
 			sec := &verifier.SecretCandidate{Secret: secret}
 			f := &DBFinding{
 				Name:            it.Title,

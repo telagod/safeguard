@@ -20,7 +20,7 @@ func (s *Server) reorganizeLivingBriefingsOnce() {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return
 	}
-	const flag = "living_briefings_reorg_v2"
+	const flag = "living_briefings_reorg_v3"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
