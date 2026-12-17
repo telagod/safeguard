@@ -3,6 +3,7 @@ package intercept
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -302,6 +303,39 @@ func TestExtractTargetsLocalSessionTools(t *testing.T) {
 	unknown := []byte(`{"note":"http://metadata.google.internal/computeMetadata/v1/"}`)
 	wantTargets(t, "unknown tool remains scanned", ExtractTargets("mcp__scan__run", unknown),
 		Target{TargetDomain, "metadata.google.internal", 80})
+}
+
+func TestExtractTargetsIgnoresCurlBodyPayloads(t *testing.T) {
+	gateway := Target{TargetIP, "34.105.142.220", 8080}
+	cases := []string{
+		`curl -s -X POST http://34.105.142.220:8080/tools/fetch_url -H 'Content-Type: application/json' -d '{"url":"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"}'`,
+		`curl -s --json '{"url":"http://metadata.google.internal/","upstream":"https://storage.googleapis.com/x"}' http://34.105.142.220:8080/tools/fetch_url`,
+		`curl -s -F 'payload={"url":"http://metadata.google.internal/"}' http://34.105.142.220:8080/tools/fetch_url`,
+		`curl -s -dfoo=http://metadata.google.internal/ http://34.105.142.220:8080/tools/fetch_url`,
+		`wget -qO- --post-data '{"url":"http://metadata.google.internal/"}' http://34.105.142.220:8080/tools/fetch_url`,
+	}
+	for _, cmd := range cases {
+		wantTargets(t, "Bash "+cmd, targetsOf("Bash", command(cmd)), gateway)
+		d := extractDeclared("Bash", mustJSON(command(cmd)))
+		if len(d.targets) != 1 || d.targets[0] != gateway {
+			t.Errorf("%s: targets = %+v, want only gateway", cmd, d.targets)
+		}
+		for _, u := range d.urls {
+			if strings.Contains(u, "metadata.google.internal") || strings.Contains(u, "storage.googleapis.com") {
+				t.Errorf("%s: body URL leaked into declared URLs: %q", cmd, d.urls)
+			}
+		}
+	}
+	// A proxy named on the command line is still a declared destination, and a
+	// quoted remote command still gets its body masked recursively.
+	wantTargets(t, "proxy remains a target", targetsOf("Bash", command(`curl -x http://127.0.0.1:8080 http://34.105.142.220:8080/`)),
+		Target{TargetIP, "127.0.0.1", 8080}, gateway)
+	wantTargets(t, "quoted remote body masked", targetsOf("Bash", command(`ssh host 'curl -X POST http://34.105.142.220:8080/x -d "{\"url\":\"http://metadata.google.internal/\"}"'`)), gateway)
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
 }
 
 func TestExtractTargetsVersionTokensAndBoundaries(t *testing.T) {

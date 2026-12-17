@@ -114,13 +114,13 @@ func extractDeclared(toolName string, input []byte) targetList {
 			out.urls = append(out.urls, strings.TrimSpace(u))
 		}
 	case "Bash", "shell_open", "Monitor":
-		out.scan(declaredFields(input).Command)
+		scanShellDeclaredTargets(&out, declaredFields(input).Command)
 	case "shell_send":
 		f := declaredFields(input)
-		out.scan(f.Text)
-		out.scan(f.Paste)
+		scanShellDeclaredTargets(&out, f.Text)
+		scanShellDeclaredTargets(&out, f.Paste)
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
-			out.scan(decoded)
+			scanShellDeclaredTargets(&out, decoded)
 		}
 	default:
 		out.scanStrings(input)
@@ -135,6 +135,241 @@ type declaredInput struct {
 	Text    string   `json:"text"`
 	Paste   string   `json:"paste"`
 	Hex     []string `json:"hex"`
+}
+
+// rawShellWord keeps both the unquoted value and the exact source slice of a
+// shell word, so ambiguous URLs (quotes, backslashes, shell metacharacters)
+// still go through targetList.scan with their original spelling.
+type rawShellWord struct {
+	raw   string
+	val   string
+	start int
+	end   int
+}
+
+type rawShellSegment struct {
+	start   int
+	end     int
+	words   []rawShellWord
+	hasCurl bool
+}
+
+// rawShellSegments splits a command into simple-command segments while keeping
+// each word's original bytes and unquoted value. It mirrors the quoting rules
+// needed by the target gate: option payloads are skipped while destination
+// operands keep their exact spelling.
+func rawShellSegments(s string) []rawShellSegment {
+	var segs []rawShellSegment
+	var cur rawShellSegment
+	var val strings.Builder
+	wordStart := -1
+	hasWord := false
+	flushWord := func(end int) {
+		if !hasWord {
+			return
+		}
+		cur.words = append(cur.words, rawShellWord{raw: s[wordStart:end], val: val.String(), start: wordStart, end: end})
+		val.Reset()
+		wordStart = -1
+		hasWord = false
+	}
+	flushSeg := func(sepPos int) {
+		flushWord(sepPos)
+		if len(cur.words) > 0 {
+			cur.end = sepPos
+			segs = append(segs, cur)
+		}
+		cur = rawShellSegment{start: sepPos + 1}
+	}
+	cur.start = 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case ' ', '\t', '\r':
+			flushWord(i)
+			if len(cur.words) == 0 {
+				cur.start = i + 1
+			}
+		case '\n', ';', '(', ')':
+			flushSeg(i)
+		case '|', '&':
+			if (c == '|' && i+1 < len(s) && s[i+1] == '|') || (c == '&' && i+1 < len(s) && s[i+1] == '&') {
+				i++
+			}
+			flushSeg(i)
+		case '\'', '"':
+			quote := c
+			if wordStart < 0 {
+				wordStart = i
+			}
+			hasWord = true
+			for j := i + 1; j < len(s); j++ {
+				if s[j] == quote {
+					i = j
+					break
+				}
+				if quote == '"' && s[j] == '\\' && j+1 < len(s) {
+					j++
+					val.WriteByte(s[j])
+					i = j
+					continue
+				}
+				val.WriteByte(s[j])
+				i = j
+			}
+		case '\\':
+			if wordStart < 0 {
+				wordStart = i
+			}
+			hasWord = true
+			if i+1 < len(s) {
+				i++
+				val.WriteByte(s[i])
+			}
+		default:
+			if wordStart < 0 {
+				wordStart = i
+			}
+			hasWord = true
+			val.WriteByte(c)
+		}
+	}
+	flushSeg(len(s))
+	for i := range segs {
+		if segs[i].start < 0 {
+			segs[i].start = 0
+		}
+		for _, w := range segs[i].words {
+			base := w.val
+			if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
+				base = base[slash+1:]
+			}
+			if base == "curl" || base == "wget" {
+				segs[i].hasCurl = true
+				break
+			}
+			if strings.ContainsAny(w.val, " \t\n") && (strings.Contains(w.val, "curl") || strings.Contains(w.val, "wget")) {
+				segs[i].hasCurl = true
+				break
+			}
+		}
+	}
+	return segs
+}
+
+// scanShellDeclaredTargets scans a shell command for declared network targets.
+// Whole segments without curl/wget keep the broad scanner (sh/ssh/nmap/python
+// and similar commands). For curl/wget invocations, request bodies/payloads
+// are not destinations and are blanked before scanning: a JSON body naming
+// http://metadata... must not open destination approvals or URL-rule blocks.
+// Header and operand tokens keep the original conservative scan (an address
+// written in a request option still counts as declared).
+func scanShellDeclaredTargets(out *targetList, command string) {
+	if command == "" {
+		return
+	}
+	segs := rawShellSegments(command)
+	if len(segs) == 0 {
+		out.scan(command)
+		return
+	}
+	for _, seg := range segs {
+		if !seg.hasCurl {
+			out.scan(command[seg.start:seg.end])
+			continue
+		}
+		skip := make([]bool, len(seg.words))
+		for i, w := range seg.words {
+			base := w.val
+			if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
+				base = base[slash+1:]
+			}
+			if base != "curl" && base != "wget" {
+				// Quoted remote command (ssh host 'curl ...'): recurse into the
+				// word so its body payload options are likewise blanked.
+				if strings.ContainsAny(w.val, " \t\n") && (strings.Contains(w.val, "curl") || strings.Contains(w.val, "wget")) {
+					scanShellDeclaredTargets(out, w.val)
+					skip[i] = true
+				}
+				continue
+			}
+			isCurl := base == "curl"
+			markSkip := func(idx int) {
+				if idx >= 0 && idx < len(skip) {
+					skip[idx] = true
+				}
+			}
+			for j := i + 1; j < len(seg.words); j++ {
+				a := seg.words[j].val
+				if a == "--" {
+					break
+				}
+				if strings.HasPrefix(a, "--") {
+					name, _, hasVal := strings.Cut(a[2:], "=")
+					name = strings.ToLower(name)
+					switch name {
+					case "data", "data-raw", "data-binary", "data-urlencode", "data-ascii",
+						"json", "form", "form-string", "upload-file", "post-data", "post-file",
+						"body-data", "body-file":
+						if hasVal {
+							markSkip(j)
+						} else if j+1 < len(seg.words) {
+							markSkip(j + 1)
+							j++
+						}
+					case "request", "method":
+						if !hasVal && j+1 < len(seg.words) {
+							markSkip(j + 1)
+							j++
+						} else {
+							markSkip(j)
+						}
+					}
+					// --proxy, --url, headers, output options and other operands
+					// stay scanned, preserving the gate's conservative readings.
+					continue
+				}
+				if strings.HasPrefix(a, "-") && a != "-" {
+					if !isCurl {
+						continue
+					}
+					s := a[1:]
+					for k := 0; k < len(s); k++ {
+						ch := s[k]
+						switch ch {
+						case 'd', 'F', 'T', 'X':
+							markSkip(j)
+							if k == len(s)-1 && j+1 < len(seg.words) {
+								markSkip(j + 1)
+								j++
+							}
+							k = len(s)
+						}
+					}
+					continue
+				}
+			}
+		}
+		raw := []byte(command[seg.start:seg.end])
+		for i, w := range seg.words {
+			if !skip[i] {
+				continue
+			}
+			from, to := w.start-seg.start, w.end-seg.start
+			if from < 0 {
+				from = 0
+			}
+			if to > len(raw) {
+				to = len(raw)
+			}
+			for k := from; k < to; k++ {
+				if raw[k] != '\n' {
+					raw[k] = ' '
+				}
+			}
+		}
+		out.scan(string(raw))
+	}
 }
 
 func decodeDeclaredHex(hexArgs []string) string {
