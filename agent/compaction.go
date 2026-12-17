@@ -567,7 +567,10 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 		return msg, stop, err
 	}
 	msg, stop, err := callOnce(req)
-	if err == nil && (stop == "max_tokens" || stop == "length") && strings.TrimSpace(msg.Text()) == "" {
+	if err == nil && (stop == "max_tokens" || stop == "length") {
+		// Reasoning models can spend the output cap before writing the body (or
+		// cut a partial body off): retry once with enough room for a complete
+		// digest instead of failing the same block on every compaction round.
 		req.MaxTokens = 8192
 		msg, stop, err = callOnce(req)
 	}

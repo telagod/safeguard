@@ -146,7 +146,9 @@ func TestCompactorCompressRetriesWithBetweenToolsOnAnthropic400(t *testing.T) {
 }
 
 func TestCompactorCompressRejectsTruncatedStopReason(t *testing.T) {
+	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"msg_3","type":"message","role":"assistant","content":[{"type":"text","text":"Partial digest cut off mid-"}],"stop_reason":"max_tokens","usage":{"input_tokens":10,"output_tokens":1500}}`))
 	}))
@@ -166,6 +168,53 @@ func TestCompactorCompressRejectsTruncatedStopReason(t *testing.T) {
 	g, b, nodes := sampleCompactionInputs()
 	if _, err := c.compress(context.Background(), g, b, nodes); err == nil {
 		t.Fatal("expected error when compaction reply stops with max_tokens, got nil")
+	}
+	if calls != 2 {
+		t.Fatalf("truncated summary retry calls = %d, want 2 (initial 1500 + escalation 8192)", calls)
+	}
+}
+
+func TestCompactorCompressRetriesPartialTruncationWithLargerCap(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		maxTokens []int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		mt := int(m["max_tokens"].(float64))
+		mu.Lock()
+		maxTokens = append(maxTokens, mt)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if mt <= 1500 {
+			_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"Partial cut off"}],"stop_reason":"max_tokens","usage":{"input_tokens":10,"output_tokens":1500}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"msg_2","type":"message","role":"assistant","content":[{"type":"text","text":"Complete digest (#10,#11)."}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":40}}`))
+	}))
+	defer srv.Close()
+
+	prov, err := llm.NewProvider(llm.Config{
+		Format:  llm.FormatAnthropic,
+		BaseURL: srv.URL,
+		APIKey:  "test-key",
+		Model:   "claude-opus-4-8",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewCompactor(prov, "claude-opus-4-8")
+	g, b, nodes := sampleCompactionInputs()
+	got, err := c.compress(context.Background(), g, b, nodes)
+	if err != nil || got != "Complete digest (#10,#11)." {
+		t.Fatalf("compress = %q, %v", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(maxTokens) != 2 || maxTokens[0] != 1500 || maxTokens[1] != 8192 {
+		t.Fatalf("max_tokens sequence = %v, want [1500 8192]", maxTokens)
 	}
 }
 

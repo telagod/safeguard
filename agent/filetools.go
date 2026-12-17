@@ -49,7 +49,7 @@ func defaultTools(base string) []actool.CoreTool {
 	out := make([]actool.CoreTool, 0, len(all))
 	for _, t := range all {
 		if run, ok := confinedFileToolNames[t.Name()]; ok {
-			t = &confinedFileTool{CoreTool: t, base: base, run: run}
+			t = &confinedFileTool{CoreTool: t, base: base, run: run, readOnly: isReadOnlyFileTool(t.Name())}
 		} else if t.Name() == "Bash" {
 			t = &sandboxBashTool{CoreTool: t}
 		}
@@ -62,14 +62,129 @@ func defaultTools(base string) []actool.CoreTool {
 // replaces only Call.
 type confinedFileTool struct {
 	actool.CoreTool
-	base string
-	run  func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
+	base     string
+	run      func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
+	readOnly bool
 }
 
-func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+func isReadOnlyFileTool(name string) bool {
+	switch name {
+	case "Read", "LS", "Glob", "Grep":
+		return true
+	}
+	return false
+}
+
+// sandboxFilePathInput fields carry a path in the confined file tools.
+func rewriteConfinedFilePath(in json.RawMessage, rewrite func(string) (string, bool)) (json.RawMessage, bool) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(in, &obj); err != nil {
+		return in, false
+	}
+	changed, spill := false, false
+	for k, raw := range obj {
+		lk := strings.ToLower(k)
+		if lk != "file_path" && lk != "path" {
+			continue
+		}
+		var p string
+		if json.Unmarshal(raw, &p) != nil {
+			continue
+		}
+		np, isSpill := rewrite(p)
+		if isSpill {
+			spill = true
+		}
+		if np == p {
+			continue
+		}
+		b, err := json.Marshal(np)
+		if err != nil {
+			continue
+		}
+		obj[k] = b
+		changed = true
+	}
+	if !changed {
+		return in, spill
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return in, spill
+	}
+	return out, spill
+}
+
+func pathInsideDir(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && (rel == "." || filepath.IsLocal(rel))
+}
+
+// mapSandboxFileInput translates paths the model saw inside the sandbox worker
+// to paths on the panel, and lets read-only file tools read this task's own
+// output spill files. The workspace path is mounted at /workspace in the
+// worker while the panel file tools are rooted at the host run directory.
+func mapSandboxFileInput(ctx context.Context, base, workDir string, readOnly bool, in json.RawMessage) (json.RawMessage, bool) {
+	if !SandboxRequired() {
+		return in, false
+	}
+	info, ok := SandboxRunInfoFromContext(ctx)
+	if !ok || info.TaskID == "" || info.TaskDir == "" {
+		return in, false
+	}
+	var spillAbs string
+	if readOnly && filepath.Base(info.TaskID) == info.TaskID && info.TaskID != "." && info.TaskID != ".." {
+		if abs, err := filepath.Abs(TaskSpillDir(base, info.TaskID)); err == nil {
+			spillAbs = abs
+		}
+	}
+	translated, spill := rewriteConfinedFilePath(in, func(p string) (string, bool) {
+		if p == "/workspace" || strings.HasPrefix(p, "/workspace/") {
+			rel := strings.TrimPrefix(strings.TrimPrefix(p, "/workspace"), "/")
+			if rel == "" {
+				p = filepath.Clean(info.TaskDir)
+			} else {
+				p = filepath.Join(info.TaskDir, filepath.FromSlash(rel))
+			}
+		}
+		if spillAbs == "" {
+			return p, false
+		}
+		abs := p
+		if !filepath.IsAbs(abs) {
+			if workDir == "" {
+				return p, false
+			}
+			abs = filepath.Join(workDir, abs)
+		}
+		abs = filepath.Clean(abs)
+		if !pathInsideDir(spillAbs, abs) {
+			return p, false
+		}
+		rel, err := filepath.Rel(spillAbs, abs)
+		if err != nil {
+			return p, false
+		}
+		return rel, true
+	})
+	return translated, spill
+}
+
+func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	dir := ""
 	if tc != nil {
 		dir = tc.WorkingDir
+	}
+	rootDir := dir
+	input, spillRoot := mapSandboxFileInput(ctx, t.base, dir, t.readOnly, in)
+	if spillRoot {
+		info, ok := SandboxRunInfoFromContext(ctx)
+		if ok && info.TaskID != "" && filepath.Base(info.TaskID) == info.TaskID && info.TaskID != "." && info.TaskID != ".." {
+			rootDir = TaskSpillDir(t.base, info.TaskID)
+			in = input
+		}
+	} else {
+		in = input
 	}
 	var (
 		res     actool.Result
@@ -79,7 +194,7 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 	// Every file system access of the call, from opening the working directory on,
 	// runs as the executor when the privilege drop is active (filetools_identity.go).
 	idErr := RunAsFileToolIdentity(func() {
-		w, oerr := openWorkRoot(t.base, dir)
+		w, oerr := openWorkRoot(t.base, rootDir)
 		if oerr != nil {
 			res = actool.Errorf(fmt.Sprintf("Error: %s cannot run: %v", t.Name(), oerr))
 			return

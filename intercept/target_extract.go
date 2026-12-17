@@ -23,6 +23,9 @@ var noTargetTools = strSet(
 	"network_access", // explicit intent/approval request; never performs a connection
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 	"TodoWrite", "sleep", "TaskOutput", "TaskStop", "TaskList",
+	// in-session tools whose input is local prose or an identifier, never a
+	// destination: Compress summaries quote old hosts/IPs from the transcript
+	"Compress", "Skill",
 	// exploration graph, assets, findings, goals (agent.ToolSet)
 	"report_planning_wait", "list_planning_continuations", "get_intent_context",
 	"graph_overview", "lease_status", "wait_for_lease", "task_brief", "list_findings", "list_facts", "node_detail", "expand_digest",

@@ -282,6 +282,28 @@ func TestExtractTargets(t *testing.T) {
 	}
 }
 
+func TestExtractTargetsLocalSessionTools(t *testing.T) {
+	// Compress summaries quote old hosts/IPs from the transcript, and Skill
+	// loads a local skill by name: neither input declares a destination.
+	for _, tool := range []string{"Compress", "Skill"} {
+		input, _ := json.Marshal(map[string]any{
+			"content": []map[string]string{{
+				"topic":   "history",
+				"summary": "先前请求 http://metadata.google.internal/computeMetadata/v1/ 与 172.23.0.2:3128，127.0.0.1:8001 已关闭",
+			}},
+			"name": "some-skill",
+		})
+		wantTargets(t, tool, ExtractTargets(tool, input))
+		if got := extractDeclared(tool, input); len(got.urls) != 0 {
+			t.Fatalf("%s: urls = %v, want none", tool, got.urls)
+		}
+	}
+	// A tool that is not allowlisted is still scanned.
+	unknown := []byte(`{"note":"http://metadata.google.internal/computeMetadata/v1/"}`)
+	wantTargets(t, "unknown tool remains scanned", ExtractTargets("mcp__scan__run", unknown),
+		Target{TargetDomain, "metadata.google.internal", 80})
+}
+
 func TestExtractTargetsVersionTokensAndBoundaries(t *testing.T) {
 	app := Target{TargetDomain, "app.example.com", 443}
 	cases := []struct {

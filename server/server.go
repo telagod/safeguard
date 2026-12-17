@@ -372,6 +372,22 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		} else if expired > 0 {
 			log.Printf("[intercept] expired %d stale pending approval(s) older than 30m", expired)
 		}
+		go func() {
+			ticker := time.NewTicker(10 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-s.ctx.Done():
+					return
+				case <-ticker.C:
+					if expired, err := m.pg.ExpireStalePendingIntercepts(30 * time.Minute); err != nil {
+						log.Printf("[intercept] periodic expire stale pending approvals failed: %v", err)
+					} else if expired > 0 {
+						log.Printf("[intercept] expired %d stale pending approval(s) older than 30m", expired)
+					}
+				}
+			}
+		}()
 		if m.interceptor != nil {
 			go s.runChatBridgeApprovals(s.ctx) // approval requests pushed with Allow/Block buttons
 		}

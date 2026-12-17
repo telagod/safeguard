@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 const confinedSecret = "TOPSECRET-confined-tools"
@@ -343,5 +344,79 @@ func TestConfinedFileToolsKeepSDKContract(t *testing.T) {
 			tl.IsReadOnly(json.RawMessage(`{}`)) != want.IsReadOnly(json.RawMessage(`{}`)) {
 			t.Errorf("%s: metadata differs from the SDK tool", tl.Name())
 		}
+	}
+}
+
+func TestConfinedFileToolsSandboxWorkspaceAndSpillPaths(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+	base := t.TempDir()
+	taskDir := filepath.Join(base, "tasks", "7")
+	runDir := filepath.Join(taskDir, "i5")
+	spillDir := filepath.Join(base, "spill", "tasks", "7")
+	otherSpill := filepath.Join(base, "spill", "tasks", "8")
+	keys := filepath.Join(base, "keys")
+	for _, d := range []string{runDir, spillDir, otherSpill, keys} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "out.tsv"), []byte("workspace-file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spillDir, "output-1.txt"), []byte("spilled-output\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherSpill, "output-2.txt"), []byte("other-task\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keys, "jwt.key"), []byte(confinedSecret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "7", TaskDir: taskDir})
+	tools := map[string]actool.CoreTool{}
+	for _, tl := range defaultTools(base) {
+		tools[tl.Name()] = tl
+	}
+	tc := &actool.ToolContext{WorkingDir: runDir}
+	call := func(tool string, in map[string]any) actool.Result {
+		t.Helper()
+		raw, _ := json.Marshal(in)
+		res, err := tools[tool].Call(ctx, raw, tc)
+		if err != nil {
+			t.Fatalf("%s(%s): %v", tool, raw, err)
+		}
+		return res
+	}
+
+	// A path the model saw from Bash's container cwd (/workspace/i5/...) maps to
+	// the panel run dir for Read/Write instead of being refused as outside.
+	if res := call("Read", map[string]any{"file_path": "/workspace/i5/out.tsv"}); res.IsError || !strings.Contains(res.Flatten(), "workspace-file") {
+		t.Fatalf("Read /workspace path = %q (error %v), want the run file", res.Flatten(), res.IsError)
+	}
+	if res := call("Write", map[string]any{"file_path": "/workspace/i5/written.txt", "content": "via-container-path\n"}); res.IsError {
+		t.Fatalf("Write /workspace path = %q, want success", res.Flatten())
+	}
+	if b, err := os.ReadFile(filepath.Join(runDir, "written.txt")); err != nil || string(b) != "via-container-path\n" {
+		t.Fatalf("container-path Write did not land in run dir: %q %v", b, err)
+	}
+	if res := call("Read", map[string]any{"file_path": "/workspace/../keys/jwt.key"}); !res.IsError || strings.Contains(res.Flatten(), confinedSecret) {
+		t.Fatalf("workspace traversal was not refused: %q", res.Flatten())
+	}
+
+	// The spill notice names <data>/spill/tasks/<id>/output-*.txt. Read/LS can
+	// read this task's spill files; writes and other tasks remain refused.
+	if res := call("Read", map[string]any{"file_path": filepath.Join(spillDir, "output-1.txt")}); res.IsError || !strings.Contains(res.Flatten(), "spilled-output") {
+		t.Fatalf("Read own task spill = %q (error %v)", res.Flatten(), res.IsError)
+	}
+	if res := call("LS", map[string]any{"path": spillDir}); res.IsError || !strings.Contains(res.Flatten(), "output-1.txt") {
+		t.Fatalf("LS own task spill dir = %q (error %v)", res.Flatten(), res.IsError)
+	}
+	if res := call("Read", map[string]any{"file_path": filepath.Join(otherSpill, "output-2.txt")}); !res.IsError || strings.Contains(res.Flatten(), "other-task") {
+		t.Fatalf("Read another task's spill was not refused: %q", res.Flatten())
+	}
+	if res := call("Write", map[string]any{"file_path": filepath.Join(spillDir, "new.txt"), "content": "pwned"}); !res.IsError {
+		t.Fatalf("Write into spill dir was not refused: %q", res.Flatten())
 	}
 }

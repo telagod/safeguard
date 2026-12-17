@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/url"
+	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/egress"
@@ -40,7 +42,23 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 			}
 			return SandboxEgressPolicy(ctx)
 		}
-		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, dialer)
+		baseDialer := dialer
+		sandboxDialer := sandboxScopeDialContextDynamic("WebFetch", policyFn, baseDialer)
+		if proxyTarget := proxyDialTarget(proxy); proxyTarget != "" {
+			// The configured recording/global proxy is platform infrastructure,
+			// not a destination: it is often loopback (127.0.0.1:8788) and
+			// tasks do not grant loopback scope. Destination policy is still
+			// enforced on the URL before the call and on every redirect hop;
+			// the proxy hop itself keeps the target-gate pinned dialer.
+			dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if dialAddrKey(addr) == proxyTarget {
+					return baseDialer(ctx, network, addr)
+				}
+				return sandboxDialer(ctx, network, addr)
+			}
+		} else {
+			dialer = sandboxDialer
+		}
 		checkRedirect = sandboxRedirectCheckDynamic(policyFn, checkRedirect)
 		disableDirect = true
 	}
@@ -66,6 +84,42 @@ var egressGovernor = egress.Current
 // 429/503 is not retried.
 type governedFetch struct {
 	actool.CoreTool
+}
+
+// proxyDialTarget returns the canonical host:port of a configured HTTP proxy,
+// or "" when proxy is empty or not a usable URL. It is compared against the
+// address net/http asks the dialer to connect to.
+func proxyDialTarget(proxy string) string {
+	proxy = strings.TrimSpace(proxy)
+	if proxy == "" {
+		return ""
+	}
+	u, err := url.Parse(proxy)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			port = "443"
+		default:
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func dialAddrKey(addr string) string {
+	h, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return strings.ToLower(addr)
+	}
+	return net.JoinHostPort(strings.ToLower(strings.TrimSuffix(h, ".")), p)
 }
 
 func (f governedFetch) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {

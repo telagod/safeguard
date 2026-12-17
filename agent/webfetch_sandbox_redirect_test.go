@@ -113,6 +113,42 @@ func TestSandboxWebFetchProxyRedirectChecksEgressPolicy(t *testing.T) {
 	})
 }
 
+// The recording/global proxy is platform infrastructure, usually loopback. A
+// task scope does not grant loopback, and WebFetch through the proxy must
+// still work while destination policy remains enforced on the URL and hops.
+func TestSandboxWebFetchProxyReachableWithoutLoopbackScope(t *testing.T) {
+	pinNoiseOff(t)
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+		TaskID:       "wf-proxy-no-loopback",
+		ScopeDomains: []string{"allowed.example"},
+	})
+	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{
+		"allowed.example":     "203.0.113.10",
+		"www.allowed.example": "203.0.113.11",
+	}))
+
+	const first = "http://allowed.example/start"
+	const next = "http://www.allowed.example/next"
+	proxy, seen := redirectProxy(t, first, next)
+	text, isErr := callWebFetch(t, ctx, proxy.URL, first)
+	if got := seen(); len(got) != 2 || got[0] != first || got[1] != next {
+		t.Fatalf("proxy log = %q, want %s then %s", got, first, next)
+	}
+	if isErr || !strings.Contains(text, "PROXIED_BODY") {
+		t.Fatalf("want proxied WebFetch through platform proxy, got isError=%v text=%q", isErr, text)
+	}
+
+	// A loopback destination in the requested URL is still refused before the
+	// platform proxy is contacted.
+	text, isErr = callWebFetch(t, ctx, proxy.URL, "http://127.0.0.1:8080/")
+	if !isErr || !strings.Contains(text, "sandbox WebFetch blocked") {
+		t.Fatalf("loopback destination should be blocked by policy, got isError=%v text=%q", isErr, text)
+	}
+}
+
 // Outside SAFEGUARD_SANDBOX=required mode the WebFetch redirect handling is
 // unchanged: no egress policy applies, so the proxy is asked for the hop.
 func TestWebFetchProxyRedirectSandboxOffUnchanged(t *testing.T) {
