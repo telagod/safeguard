@@ -202,7 +202,7 @@ update_docker(){
   # risks compatibility). The worker and proxy images are built locally because the
   # runner creates one container of each per task.
   info "Building the panel and the sandbox images from this checkout…"
-  "${COMPOSE_CMD[@]}" build safeguard safeguard-runner
+  "${COMPOSE_CMD[@]}" build safeguard safeguard-runner safeguard-egress-router
   "${COMPOSE_CMD[@]}" --profile build-only build safeguard-worker safeguard-egress-proxy
   info "Recreating safeguard and safeguard-runner (schema migrates automatically on restart)…"
   "${COMPOSE_CMD[@]}" up -d safeguard safeguard-runner

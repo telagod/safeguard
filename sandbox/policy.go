@@ -63,6 +63,10 @@ type EgressLogEntry struct {
 	Protocol   string `json:"protocol"`
 	Decision   string `json:"decision"`
 	Bytes      int64  `json:"bytes"`
+	UpstreamID string `json:"upstream_id,omitempty"`
+	ErrorCode  string `json:"error_code,omitempty"`
+	Attempts   int    `json:"attempts,omitempty"`
+	StatusCode int    `json:"status_code,omitempty"`
 }
 
 const defaultEgressLogMaxMB = 10
@@ -794,6 +798,16 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 		p.logDecision(host, port, ipStr, protocol, "deny", 0)
 		return nil, addr, err
 	}
+	conn, err := p.DialResolved(ctx, host, port, addr, protocol)
+	if err != nil {
+		return nil, addr, err
+	}
+	return conn, addr, nil
+}
+
+// DialResolved dials an address that a preceding ResolveAndCheck approved for
+// host, without resolving again. It logs a failed connection as an error.
+func (p *EgressPolicy) DialResolved(ctx context.Context, host string, port int, addr netip.Addr, protocol string) (net.Conn, error) {
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 	dialFn := p.Dialer
 	if dialFn == nil {
@@ -803,12 +817,16 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
 		p.logDecision(host, port, addr.String(), protocol, "error", 0)
-		return nil, addr, err
+		return nil, err
 	}
-	return conn, addr, nil
+	return conn, nil
 }
 
 func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {
+	p.logDecisionMeta(host, port, ip, protocol, decision, n, UpstreamMeta{})
+}
+
+func (p *EgressPolicy) logDecisionMeta(host string, port int, ip, protocol, decision string, n int64, meta UpstreamMeta) {
 	if p.Logger != nil {
 		p.Logger.Log(EgressLogEntry{
 			TaskID:     p.TaskID,
@@ -818,6 +836,10 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 			Protocol:   protocol,
 			Decision:   decision,
 			Bytes:      n,
+			UpstreamID: meta.ProxyID,
+			ErrorCode:  meta.ErrorCode,
+			Attempts:   meta.Attempts,
+			StatusCode: meta.StatusCode,
 		})
 	}
 }

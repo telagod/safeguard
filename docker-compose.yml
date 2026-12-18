@@ -132,6 +132,9 @@ services:
     image: safeguard-runner:local
     networks:
       - runner-net
+    depends_on:
+      safeguard-egress-router:
+        condition: service_started
     volumes:
       # Only the host side of the engine socket is configurable (rootless Podman
       # exposes it under XDG_RUNTIME_DIR, issue #742). The in-container path stays
@@ -139,6 +142,7 @@ services:
       - ${SAFEGUARD_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - ./data/tasks:/app/data/tasks
       - ./data/egress-audit:/app/data/egress-audit
+      - ./data/egress-router:/app/data/egress-router
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_RUNNER_TOKEN:?Please set SAFEGUARD_RUNNER_TOKEN in .env}
@@ -153,8 +157,12 @@ services:
       SAFEGUARD_AUDIT_ROOT: /app/data/egress-audit
       SAFEGUARD_HOST_AUDIT_ROOT: ${SAFEGUARD_HOST_AUDIT_ROOT:-./data/egress-audit}
       SAFEGUARD_TASK_NET_PREFIX: ${SAFEGUARD_TASK_NET_PREFIX:-safeguard-task-}
+      SAFEGUARD_TASK_NET_POOL: ${SAFEGUARD_TASK_NET_POOL:-100.64.0.0/10}
       SAFEGUARD_EGRESS_NET: ${SAFEGUARD_EGRESS_NET:-egress-net}
       SAFEGUARD_TASK_DNS: ${SAFEGUARD_TASK_DNS:-}
+      SAFEGUARD_EGRESS_ROUTER_URL: ${SAFEGUARD_EGRESS_ROUTER_URL:-http://safeguard-egress-router:8790}
+      SAFEGUARD_EGRESS_ROUTER_PRIVATE_URL: ${SAFEGUARD_EGRESS_ROUTER_PRIVATE_URL:-http://safeguard-egress-router:8791}
+      SAFEGUARD_EGRESS_ROUTER_TOKEN: ${SAFEGUARD_EGRESS_ROUTER_TOKEN:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$SAFEGUARD_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
       interval: 5s
@@ -176,6 +184,24 @@ services:
       dockerfile: Dockerfile.egress-proxy
     image: safeguard-egress-proxy:local
     profiles: ["build-only"]
+
+  safeguard-egress-router:
+    build:
+      context: .
+      dockerfile: Dockerfile.egress-router
+    image: safeguard-egress-router:local
+    networks:
+      - egress-net
+    volumes:
+      - ./data/egress-audit:/app/data/egress-audit:ro
+      - ./data/egress-router:/app/data/egress-router
+    environment:
+      SAFEGUARD_EGRESS_ROUTER_PUBLIC_CONFIG: /app/data/egress-audit/_router_public.json
+      SAFEGUARD_EGRESS_ROUTER_PRIVATE_CONFIG: /app/data/egress-audit/_router_private.json
+      SAFEGUARD_EGRESS_ROUTER_TOKEN: ${SAFEGUARD_EGRESS_ROUTER_TOKEN:-}
+      SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_RUNNER_TOKEN:?Please set SAFEGUARD_RUNNER_TOKEN in .env}
+    logging: *default-logging
+    restart: unless-stopped
 
 networks:
   runner-net:

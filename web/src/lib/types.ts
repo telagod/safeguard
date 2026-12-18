@@ -1210,6 +1210,8 @@ export interface Settings {
   global_proxy?: string;
   global_proxy_set?: boolean;
   global_proxy_pool_entry?: { id: number; label: string } | null;
+  private_egress_proxy?: string;
+  private_egress_proxy_set?: boolean;
   proxy_pool_rotate_mode?: ProxyPoolRotateMode;
   proxy_pool_rotate_interval_sec?: number;
   proxy_pool_skip_unhealthy?: boolean;
@@ -1252,7 +1254,7 @@ export interface Settings {
   effective_report_language?: import("./output-languages").OutputLanguageCode;
 }
 
-export type ProxyPoolRotateMode = "off" | "interval" | "per_request";
+export type ProxyPoolRotateMode = "off" | "interval" | "per_request" | "sticky";
 
 export type ProxyIsolationStatus = "direct" | "healthy" | "unverified" | "unavailable";
 

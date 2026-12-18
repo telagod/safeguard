@@ -292,7 +292,7 @@ install_docker(){
   ensure_runner_token
   persist_docker_sock
   info "building the panel and the sandbox images from this checkout..."
-  "${COMPOSE_CMD[@]}" build safeguard safeguard-runner
+  "${COMPOSE_CMD[@]}" build safeguard safeguard-runner safeguard-egress-router
   "${COMPOSE_CMD[@]}" --profile build-only build safeguard-worker safeguard-egress-proxy
   info "starting..."
   "${COMPOSE_CMD[@]}" up -d
