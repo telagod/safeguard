@@ -170,9 +170,13 @@ services:
 networks:
   runner-net:
     internal: true
+  # Created by the runner/install scripts (or pre-created by the operator) and
+  # shared by every per-task egress proxy and the shared egress router. Mark it
+  # external so Compose attaches to the existing bridge without demanding a
+  # Compose ownership label the runner-created network does not carry.
   egress-net:
+    external: true
     name: ${SAFEGUARD_EGRESS_NET:-egress-net}
-    driver: bridge
 
 volumes:
   pgdata:

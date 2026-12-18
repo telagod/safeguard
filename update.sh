@@ -204,8 +204,11 @@ update_docker(){
   info "Building the panel and the sandbox images from this checkout…"
   "${COMPOSE_CMD[@]}" build safeguard safeguard-runner safeguard-egress-router
   "${COMPOSE_CMD[@]}" --profile build-only build safeguard-worker safeguard-egress-proxy
-  info "Recreating safeguard and safeguard-runner (schema migrates automatically on restart)…"
-  "${COMPOSE_CMD[@]}" up -d safeguard safeguard-runner
+  egress_net="$(grep -E '^SAFEGUARD_EGRESS_NET=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '"' )"
+  [ -n "$egress_net" ] || egress_net="egress-net"
+  docker network inspect "$egress_net" >/dev/null 2>&1 || docker network create "$egress_net" >/dev/null
+  info "Recreating safeguard, safeguard-runner and safeguard-egress-router (schema migrates automatically on restart)…"
+  "${COMPOSE_CMD[@]}" up -d safeguard safeguard-runner safeguard-egress-router
   ok "Update complete → http://localhost:8787"
   info "View logs: ${COMPOSE_CMD[*]} logs -f safeguard"
   info "Clean up old images (optional): docker image prune -f"
