@@ -357,9 +357,10 @@ const (
 	// settingGlobalProxy is the global egress proxy for all destination traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
-	settingGlobalProxy = pgdb.GlobalProxySetting
-	settingWorkers     = "workers"
-	settingLLMRecord   = "llm_record"
+	settingGlobalProxy        = pgdb.GlobalProxySetting
+	settingPrivateEgressProxy = "private_egress_proxy"
+	settingWorkers            = "workers"
+	settingLLMRecord          = "llm_record"
 	// LLM failover (round-robin). Off by default — when on, an agent on the "globally
 	// active profile" switches to the next profile automatically when the current one is
 	// unavailable (out of credit/dead key/rate limit/service error).
@@ -1175,6 +1176,27 @@ func (m *Manager) GlobalProxy() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.globalProxy
+}
+
+// PrivateEgressProxy returns the operator-configured private/VPC egress proxy
+// URL (empty = no private route). Invalid stored values are ignored rather than
+// sent to runners; the setting API validates writes.
+func (m *Manager) PrivateEgressProxy() string {
+	if m == nil || m.pg == nil {
+		return ""
+	}
+	v, ok, err := m.pg.GetSettingCached(settingPrivateEgressProxy, 3*time.Second)
+	if err != nil || !ok {
+		return ""
+	}
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if _, err := traffic.ValidateProxyURL(v); err != nil {
+		return ""
+	}
+	return v
 }
 
 // IsProxyIsolationActive reports whether a global egress proxy or proxy pool

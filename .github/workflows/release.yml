@@ -152,7 +152,7 @@ jobs:
           generate_release_notes: false
           body_path: ${{ runner.temp }}/release-body.md
 
-  # ④ Sandbox images: the runner, the per-task worker and the egress proxy.
+  # ④ Sandbox images: the runner, the per-task worker, the egress proxy and the shared egress router.
   # The panel image above is useless for agent execution without them when
   # SAFEGUARD_SANDBOX=required, so they are published from the same tag.
   sandbox-images:
@@ -166,6 +166,7 @@ jobs:
           - { name: runner, dockerfile: Dockerfile.runner }
           - { name: worker, dockerfile: Dockerfile.worker }
           - { name: egress-proxy, dockerfile: Dockerfile.egress-proxy }
+          - { name: egress-router, dockerfile: Dockerfile.egress-router }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0

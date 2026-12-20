@@ -4314,6 +4314,7 @@ func (s *Server) settingsPayload() map[string]any {
 	shodanOn, shodanKey, shodanProxy := s.m.Shodan()
 	fofaOn, fofaEmail, fofaKey, fofaProxy := s.m.Fofa()
 	globalProxy, poolEntry := s.globalProxyView()
+	privateEgressProxy := s.m.PrivateEgressProxy()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
 	concOn, concLimit := s.m.ConcurrencyLimit()
 	if concLimit == 0 {
@@ -4352,7 +4353,9 @@ func (s *Server) settingsPayload() map[string]any {
 		"fofa_proxy_set":                 strings.TrimSpace(fofaProxy) != "",
 		"global_proxy":                   maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
 		"global_proxy_set":               globalProxy != "",
-		"global_proxy_pool_entry":        poolEntry, // {id,label} of the active pool entry, null when set by hand or direct
+		"global_proxy_pool_entry":        poolEntry,                        // {id,label} of the active pool entry, null when set by hand or direct
+		"private_egress_proxy":           maskedSecret(privateEgressProxy), // private/VPC egress route proxy, masked when set
+		"private_egress_proxy_set":       privateEgressProxy != "",
 		"proxy_pool_rotate_mode":         rotCfg.Mode,
 		"proxy_pool_rotate_interval_sec": rotCfg.IntervalSec,
 		"proxy_pool_skip_unhealthy":      rotCfg.SkipUnhealthy,
@@ -4452,7 +4455,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		FofaEmail                  *string `json:"fofa_email"`
 		FofaAPIKey                 *string `json:"fofa_api_key"`
 		FofaProxy                  *string `json:"fofa_proxy"`
-		GlobalProxy                *string `json:"global_proxy"` // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
+		GlobalProxy                *string `json:"global_proxy"`         // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
+		PrivateEgressProxy         *string `json:"private_egress_proxy"` // private/VPC egress route proxy (http/https/socks5); null = keep, "" = clear
 		ProxyPoolRotateMode        *string `json:"proxy_pool_rotate_mode"`
 		ProxyPoolRotateIntervalSec *int    `json:"proxy_pool_rotate_interval_sec"`
 		ProxyPoolSkipUnhealthy     *bool   `json:"proxy_pool_skip_unhealthy"`
@@ -4511,6 +4515,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.FofaProxy != nil {
 		if v := strings.TrimSpace(*req.FofaProxy); v != "" && !isMaskedSecret(v) {
+			if _, err := traffic.ValidateProxyURL(v); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
+	}
+	if req.PrivateEgressProxy != nil {
+		if v := strings.TrimSpace(*req.PrivateEgressProxy); v != "" && !isMaskedSecret(v) {
 			if _, err := traffic.ValidateProxyURL(v); err != nil {
 				writeErr(w, 400, err.Error())
 				return
@@ -4621,6 +4633,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
 	req.WebSearchProxy, req.GlobalProxy = keepIfMasked(req.WebSearchProxy), keepIfMasked(req.GlobalProxy)
+	req.PrivateEgressProxy = keepIfMasked(req.PrivateEgressProxy)
 	if req.ConstraintsInjectPlanner != nil {
 		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
 			writeErr(w, 500, err.Error())
@@ -4827,6 +4840,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		s.syncCustomProxyRotation()
 		changed = true // capture-off egress is baked into agents at build time → rebuild
+	}
+	if req.PrivateEgressProxy != nil {
+		if err := s.m.pg.SetSetting(settingPrivateEgressProxy, strings.TrimSpace(*req.PrivateEgressProxy)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		s.syncCustomProxyRotation()
 	}
 	if nextRotCfg != nil {
 		if err := s.m.SetProxyPoolRotationConfig(*nextRotCfg); err != nil {
