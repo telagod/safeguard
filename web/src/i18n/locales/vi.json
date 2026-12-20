@@ -3557,5 +3557,15 @@
   "Unclassified": "Chưa phân loại",
   "{official} official keys · {gateway} gateway/platform keys": "{official} khóa chính thức · {gateway} khóa cổng/nền tảng",
   "Metric": "Chỉ số",
-  "All Origins": "Tất cả nguồn gốc"
+  "All Origins": "Tất cả nguồn gốc",
+  "Sticky per-target rotation": "Xoay vòng gắn đích",
+  "Sticky per-target rotation (rotate on failure)": "Xoay vòng gắn đích (đổi khi lỗi)",
+  "Private egress route": "Tuyến ra mạng riêng",
+  "Private / VPC egress proxy": "Proxy ra mạng riêng / VPC",
+  "Optional HTTP/HTTPS/SOCKS5 proxy inside the target VPC or a private connector. Only operator-approved private destinations use this route; public pool traffic stays on the public pool and private targets never fall back to direct connections.": "Proxy HTTP/HTTPS/SOCKS5 tùy chọn trong VPC đích hoặc trình kết nối riêng. Chỉ các đích riêng do người vận hành phê duyệt mới dùng tuyến này; lưu lượng công cộng vẫn đi qua bể công cộng và đích riêng không bao giờ quay về kết nối trực tiếp.",
+  "http://vpc-connector:3128 or socks5://host:1080 (empty = no private route)": "http://vpc-connector:3128 hoặc socks5://host:1080 (trống = không có tuyến riêng)",
+  "Saved private egress route": "Đã lưu tuyến ra mạng riêng",
+  "Cleared private egress route": "Đã xóa tuyến ra mạng riêng",
+  "A private egress route is configured. The stored address is encrypted and masked in this form.": "Đã cấu hình tuyến ra mạng riêng. Địa chỉ đã lưu được mã hóa và che trong biểu mẫu này.",
+  "No private egress route configured. Private destinations remain policy-blocked unless an operator adds a route.": "Chưa cấu hình tuyến ra mạng riêng. Các đích riêng vẫn bị chính sách chặn trừ khi người vận hành thêm tuyến."
 }

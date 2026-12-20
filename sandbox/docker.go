@@ -40,6 +40,7 @@ type DockerConfig struct {
 	AuditRoot         string                // proxy-only egress audit log dir (never mounted into worker)
 	HostAuditRoot     string                // host path used in Docker bind mounts for AuditRoot
 	TaskNetPrefix     string                // default safeguard-task-
+	TaskNetPool       string                // per-task subnet pool (default 100.64.0.0/10, /27 per task)
 	EgressNet         string                // default egress-net
 	// TaskDNS overrides the DNS servers of the egress proxy. The worker does
 	// not resolve names, so it keeps no DNS configuration. Empty keeps
@@ -48,6 +49,13 @@ type DockerConfig struct {
 	// upstream, per-request DNS overhead can exceed the egress proxy's
 	// resolve budget; explicit servers keep it low.
 	TaskDNS []string
+	// Shared egress router (optional). When set, per-task egress proxies are
+	// configured with a task-scoped router URL and never receive the upstream
+	// pool URLs/credentials; the runner writes the pool config to the shared
+	// router's config files under AuditRoot.
+	EgressRouterURL        string
+	EgressRouterPrivateURL string
+	EgressRouterToken      string
 }
 
 type taskContainers struct {
@@ -139,6 +147,9 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 	if cfg.TaskNetPrefix == "" {
 		cfg.TaskNetPrefix = DefaultTaskNetPrefix
 	}
+	if strings.TrimSpace(cfg.TaskNetPool) == "" {
+		cfg.TaskNetPool = DefaultTaskNetPool
+	}
 	if cfg.EgressNet == "" {
 		cfg.EgressNet = DefaultEgressNet
 	}
@@ -150,12 +161,19 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 			return d.DialContext(ctx, "unix", sock)
 		},
 	}
-	return &DockerBackend{
+	b := &DockerBackend{
 		cfg:           cfg,
 		http:          &http.Client{Transport: tr},
 		tasks:         map[string]*taskContainers{},
 		upstreamProxy: loadRunnerUpstreamProxyConfig(cfg.AuditRoot),
 	}
+	if b.routerEnabled() {
+		b.ensureRouterHealthDir()
+		if err := b.syncRouterProxyFiles(b.upstreamProxy); err != nil {
+			log.Printf("[runner] initial egress router config sync failed: %v", err)
+		}
+	}
+	return b
 }
 
 func (b *DockerBackend) currentUpstreamProxy() UpstreamProxyConfig {
@@ -164,12 +182,97 @@ func (b *DockerBackend) currentUpstreamProxy() UpstreamProxyConfig {
 	return b.upstreamProxy
 }
 
+func (b *DockerBackend) routerEnabled() bool {
+	return b != nil && strings.TrimSpace(b.cfg.EgressRouterURL) != "" && strings.TrimSpace(b.cfg.EgressRouterToken) != ""
+}
+
+func (b *DockerBackend) routerMisconfigured() bool {
+	return b != nil && strings.TrimSpace(b.cfg.EgressRouterURL) != "" && strings.TrimSpace(b.cfg.EgressRouterToken) == ""
+}
+
+// taskUpstreamConfig builds what one task egress sidecar sees. With the shared
+// router enabled, a proxy-mode task receives only the router URL carrying a
+// task-scoped HMAC token; the pool URLs and credentials stay in the router's
+// root config file (not mounted into task audit directories).
+func (b *DockerBackend) taskUpstreamConfig(taskID string, cfg UpstreamProxyConfig) UpstreamProxyConfig {
+	out := cfg
+	out.PrivateProxies = nil
+	if b.routerEnabled() {
+		if len(cfg.PrivateProxies) > 0 {
+			if strings.TrimSpace(b.cfg.EgressRouterPrivateURL) != "" {
+				raw, err := EgressRouterProxyURL(b.cfg.EgressRouterPrivateURL, b.cfg.EgressRouterToken, taskID)
+				if err != nil {
+					return UpstreamProxyConfig{Mode: UpstreamProxyModeBlocked, Reason: "egress router private configuration is invalid"}
+				}
+				out.PrivateProxies = []string{raw}
+			} else {
+				out.PrivateProxies = append([]string(nil), cfg.PrivateProxies...)
+			}
+		}
+		if normalizeUpstreamProxyMode(cfg.Mode) == UpstreamProxyModeProxy {
+			raw, err := EgressRouterProxyURL(b.cfg.EgressRouterURL, b.cfg.EgressRouterToken, taskID)
+			if err != nil {
+				return UpstreamProxyConfig{Mode: UpstreamProxyModeBlocked, Reason: "egress router configuration is invalid"}
+			}
+			out.Mode = UpstreamProxyModeProxy
+			out.RotateMode = "off"
+			out.Proxies = []string{raw}
+			out.ProxyIDs = []string{"egress-router"}
+			out.Reason = ""
+			return out
+		}
+		return out
+	}
+	if len(cfg.PrivateProxies) > 0 {
+		out.PrivateProxies = append([]string(nil), cfg.PrivateProxies...)
+	}
+	return out
+}
+
+func (b *DockerBackend) ensureRouterHealthDir() {
+	if b == nil || strings.TrimSpace(b.cfg.AuditRoot) == "" {
+		return
+	}
+	// The router container runs as WorkerUID and writes its sanitized health
+	// snapshot beside the audit tree; give that directory ownership it can use.
+	dir := filepath.Join(filepath.Dir(b.cfg.AuditRoot), "egress-router")
+	if err := os.MkdirAll(dir, 0o755); err == nil {
+		_ = os.Chown(dir, WorkerUID, WorkerGID)
+	}
+}
+
+func (b *DockerBackend) syncRouterProxyFiles(cfg UpstreamProxyConfig) error {
+	if !b.routerEnabled() || strings.TrimSpace(b.cfg.AuditRoot) == "" {
+		return nil
+	}
+	pub := cfg
+	pub.PrivateProxies = nil
+	pubRaw := filepath.Join(b.cfg.AuditRoot, EgressRouterPublicConfigFile)
+	if err := writeUpstreamProxyFile(pubRaw, pub, true); err != nil {
+		return fmt.Errorf("write egress router public config: %w", err)
+	}
+	priv := UpstreamProxyConfig{Mode: UpstreamProxyModeBlocked, Reason: "private egress route not configured"}
+	if len(cfg.PrivateProxies) > 0 {
+		priv = UpstreamProxyConfig{
+			Mode:       UpstreamProxyModeProxy,
+			RotateMode: "off",
+			Proxies:    append([]string(nil), cfg.PrivateProxies...),
+			ProxyIDs:   []string{"private-route"},
+		}
+	}
+	privRaw := filepath.Join(b.cfg.AuditRoot, EgressRouterPrivateConfigFile)
+	if err := writeUpstreamProxyFile(privRaw, priv, true); err != nil {
+		return fmt.Errorf("write egress router private config: %w", err)
+	}
+	return nil
+}
+
 func (b *DockerBackend) syncTaskUpstreamProxyFile(taskID string, cfg UpstreamProxyConfig) error {
 	if strings.TrimSpace(b.cfg.AuditRoot) == "" {
 		return nil
 	}
 	p := filepath.Join(b.localAuditDir(taskID), UpstreamProxyFileName)
-	return writeUpstreamProxyFile(p, cfg, true)
+	return writeUpstreamProxyFile(p, b.taskUpstreamConfig(taskID, cfg), true)
 }
 
 // SetUpstreamProxy validates, persists, and fans out the runner-wide upstream proxy config.
@@ -177,11 +280,17 @@ func (b *DockerBackend) SetUpstreamProxy(_ context.Context, cfg UpstreamProxyCon
 	if err := ValidateUpstreamProxyConfig(cfg); err != nil {
 		return err
 	}
+	if b.routerMisconfigured() {
+		return errors.New("egress router URL is configured without a router token")
+	}
 	norm := normalizeUpstreamProxyConfig(cfg)
 	if strings.TrimSpace(b.cfg.AuditRoot) != "" {
 		if err := writeUpstreamProxyFile(filepath.Join(b.cfg.AuditRoot, RunnerUpstreamProxyFile), norm, false); err != nil {
 			return err
 		}
+	}
+	if err := b.syncRouterProxyFiles(norm); err != nil {
+		return err
 	}
 	b.upstreamMu.Lock()
 	b.upstreamProxy = norm
@@ -359,6 +468,18 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		"Driver":         "bridge",
 		"Internal":       internal,
 		"Labels":         labels,
+	}
+	if taskID != "" {
+		subnet, gateway, ok, aerr := b.allocateTaskSubnet(ctx, taskID)
+		if aerr != nil {
+			return aerr
+		}
+		if ok {
+			payload["IPAM"] = map[string]any{
+				"Driver": "default",
+				"Config": []map[string]any{{"Subnet": subnet.String(), "Gateway": gateway.String()}},
+			}
+		}
 	}
 	cresp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
 	if err != nil {

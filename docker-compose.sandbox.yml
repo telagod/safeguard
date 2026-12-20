@@ -77,5 +77,5 @@ networks:
   runner-net:
     internal: true
   egress-net:
+    external: true
     name: ${SAFEGUARD_EGRESS_NET:-egress-net}
-    driver: bridge

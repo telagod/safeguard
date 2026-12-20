@@ -292,8 +292,11 @@ install_docker(){
   ensure_runner_token
   persist_docker_sock
   info "building the panel and the sandbox images from this checkout..."
-  "${COMPOSE_CMD[@]}" build safeguard safeguard-runner
+  "${COMPOSE_CMD[@]}" build safeguard safeguard-runner safeguard-egress-router
   "${COMPOSE_CMD[@]}" --profile build-only build safeguard-worker safeguard-egress-proxy
+  egress_net="$(grep -E '^SAFEGUARD_EGRESS_NET=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '"' )"
+  [ -n "$egress_net" ] || egress_net="egress-net"
+  docker network inspect "$egress_net" >/dev/null 2>&1 || docker network create "$egress_net" >/dev/null
   info "starting..."
   "${COMPOSE_CMD[@]}" up -d
   ok "started → http://localhost:8787"

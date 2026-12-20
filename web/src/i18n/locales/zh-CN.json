@@ -3557,5 +3557,15 @@
   "Unclassified": "未分类",
   "{official} official keys · {gateway} gateway/platform keys": "{official} 个官方 Key · {gateway} 个网关/平台 Key",
   "Metric": "指标",
-  "All Origins": "全部来源"
+  "All Origins": "全部来源",
+  "Sticky per-target rotation": "按目标粘性轮换",
+  "Sticky per-target rotation (rotate on failure)": "按目标粘性轮换（失败时切换出口）",
+  "Private egress route": "私有网络出口路由",
+  "Private / VPC egress proxy": "私有网络 / VPC 出口代理（可选）",
+  "Optional HTTP/HTTPS/SOCKS5 proxy inside the target VPC or a private connector. Only operator-approved private destinations use this route; public pool traffic stays on the public pool and private targets never fall back to direct connections.": "可选：部署在目标 VPC 或私有连接器内的 HTTP/HTTPS/SOCKS5 代理。仅操作员已批准的私有目标走此路由；公网流量仍走公网代理池，私网目标绝不会回退为直连。",
+  "http://vpc-connector:3128 or socks5://host:1080 (empty = no private route)": "http://vpc-connector:3128 或 socks5://host:1080（留空 = 不启用私有路由）",
+  "Saved private egress route": "已保存私有出口路由",
+  "Cleared private egress route": "已清除私有出口路由",
+  "A private egress route is configured. The stored address is encrypted and masked in this form.": "已配置私有出口路由。地址已加密存储，并在此表单中脱敏显示。",
+  "No private egress route configured. Private destinations remain policy-blocked unless an operator adds a route.": "未配置私有出口路由。除非操作员添加路由，否则私有目标仍按策略拦截。"
 }
