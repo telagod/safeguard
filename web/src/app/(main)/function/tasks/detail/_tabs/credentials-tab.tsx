@@ -88,7 +88,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
       <div className="flex flex-col divide-y">
         {items.map((c) => (
           <div key={c.id} className="flex flex-wrap items-center gap-2 py-2.5">
-            <code className="break-all text-sm font-medium">{c.domain}</code>
+            <code className="break-all font-medium text-sm">{c.domain}</code>
             <span className="break-all text-muted-foreground text-sm">{c.username}</span>
             <Badge variant={c.source === "agent" ? "secondary" : "outline"}>
               {c.source === "agent" ? t("agent-recorded") : t("declared")}
@@ -107,7 +107,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
                 <TrashIcon />
               </Button>
             </div>
-            {c.note ? <p className="text-muted-foreground w-full text-xs">{c.note}</p> : null}
+            {c.note ? <p className="w-full text-muted-foreground text-xs">{c.note}</p> : null}
           </div>
         ))}
       </div>

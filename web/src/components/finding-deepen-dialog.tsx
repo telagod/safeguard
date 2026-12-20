@@ -183,11 +183,11 @@ export function FindingDeepenDialog({ open, finding, onOpenChange, onSuccess }: 
                       selected ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/50",
                     )}
                   >
-                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <div className="flex items-center gap-1.5 font-semibold text-xs">
                       {playbookIcon(item.key)}
                       <span>{item.label}</span>
                     </div>
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">{item.description}</p>
+                    <p className="text-[11px] text-muted-foreground leading-relaxed">{item.description}</p>
                     <span className="text-[10px] text-muted-foreground/80">{item.hint}</span>
                   </button>
                 );
@@ -206,7 +206,7 @@ export function FindingDeepenDialog({ open, finding, onOpenChange, onSuccess }: 
                   launchMode === "auto" ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/50",
                 )}
               >
-                <span className="text-xs font-medium">{t("Smart Auto (Origin or Standalone)")}</span>
+                <span className="font-medium text-xs">{t("Smart Auto (Origin or Standalone)")}</span>
                 <span className="text-[11px] text-muted-foreground">
                   {hasOriginTask
                     ? t(
@@ -228,7 +228,7 @@ export function FindingDeepenDialog({ open, finding, onOpenChange, onSuccess }: 
                     : "hover:bg-muted/50",
                 )}
               >
-                <span className="text-xs font-medium">{t("Isolated Standalone Deep-Dive Task")}</span>
+                <span className="font-medium text-xs">{t("Isolated Standalone Deep-Dive Task")}</span>
                 <span className="text-[11px] text-muted-foreground">
                   {t("Always create a clean dedicated deep-dive task locked on this finding with auto-scoped targets.")}
                 </span>

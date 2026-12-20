@@ -83,7 +83,7 @@ export function ReportTab({ taskId, onNavigate }: { taskId: string; onNavigate: 
   return (
     <section className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-        <h2 className="flex items-center gap-2 text-sm font-medium">
+        <h2 className="flex items-center gap-2 font-medium text-sm">
           <FileTextIcon className="size-4 text-muted-foreground" /> {t("Assessment report (Markdown)")}
         </h2>
         <div className="flex flex-wrap items-center gap-2">
@@ -119,7 +119,7 @@ export function ReportTab({ taskId, onNavigate }: { taskId: string; onNavigate: 
           </div>
         </ScrollToEndArea>
       ) : (
-        <div className="flex flex-col items-center gap-3 py-12 text-sm text-muted-foreground">
+        <div className="flex flex-col items-center gap-3 py-12 text-muted-foreground text-sm">
           {renderReportStatus()}
         </div>
       )}

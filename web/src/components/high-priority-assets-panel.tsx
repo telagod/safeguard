@@ -51,17 +51,17 @@ export function HighPriorityAssetsPanel({
   function renderAssets() {
     if (read.error)
       return (
-        <div role="alert" className="flex items-center justify-between gap-2 text-xs text-destructive">
+        <div role="alert" className="flex items-center justify-between gap-2 text-destructive text-xs">
           {snapshotLabel(read)}
           <Button size="xs" variant="outline" disabled={loading} onClick={() => void read.refresh()}>
             {t("Retry")}
           </Button>
         </div>
       );
-    if (!data) return <div className="text-muted-foreground py-6 text-center text-xs">{t("Loading…")}</div>;
+    if (!data) return <div className="py-6 text-center text-muted-foreground text-xs">{t("Loading…")}</div>;
     if (assets.length === 0)
       return (
-        <div className="text-muted-foreground flex flex-col items-center gap-1 py-6 text-center text-xs">
+        <div className="flex flex-col items-center gap-1 py-6 text-center text-muted-foreground text-xs">
           <ShieldAlertIcon className="size-5 opacity-40" />
           <span>{t("No pending P0/P1 exposure surfaces")}</span>
         </div>
@@ -83,7 +83,7 @@ export function HighPriorityAssetsPanel({
                 </Badge>
                 <Link
                   prefetch={false}
-                  className="min-w-0 max-w-full flex-1 basis-24 truncate font-mono font-medium underline-offset-4 hover:underline"
+                  className="min-w-0 max-w-full flex-1 basis-24 truncate font-medium font-mono underline-offset-4 hover:underline"
                   title={target}
                   href={
                     hitHref({ kind: "asset", id: String(a.id), asset_type: a.type, label: target }) ??
@@ -121,7 +121,7 @@ export function HighPriorityAssetsPanel({
     <Card className="min-w-0 gap-3 rounded-lg p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <h2 className="text-sm font-semibold">{t("High-priority assets to inspect")}</h2>
+          <h2 className="font-semibold text-sm">{t("High-priority assets to inspect")}</h2>
           <Popover>
             <PopoverTrigger asChild>
               <Button

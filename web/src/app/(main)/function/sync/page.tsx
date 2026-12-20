@@ -634,9 +634,9 @@ function ShodanSourceCard({
         </Button>
       </CardHeader>
       <CardContent className="space-y-3">
-        {status?.configured && status.error && <p className="text-destructive text-xs break-words">{status.error}</p>}
+        {status?.configured && status.error && <p className="break-words text-destructive text-xs">{status.error}</p>}
         <div className="flex items-center justify-between gap-4 rounded-md border px-3 py-2">
-          <Label htmlFor="sync-shodan-enabled" className="text-sm font-normal text-muted-foreground">
+          <Label htmlFor="sync-shodan-enabled" className="font-normal text-muted-foreground text-sm">
             {enabled
               ? t("Agent tool shodan_query · On")
               : t("Agent tool shodan_query · Off (manual sync still available)")}
@@ -655,7 +655,7 @@ function ShodanSourceCard({
           <div className="space-y-1.5">
             <Label htmlFor="sync-shodan-key">
               Shodan API Key
-              {status?.configured && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+              {status?.configured && <span className="ml-2 text-emerald-500 text-xs">{t("Configured")}</span>}
             </Label>
             <Input
               id="sync-shodan-key"
@@ -792,7 +792,7 @@ function ShodanWorkbench() {
 
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex items-center gap-2">
-            <Label htmlFor="shodan-max-results" className="text-sm font-normal">
+            <Label htmlFor="shodan-max-results" className="font-normal text-sm">
               {t("Max import")}
             </Label>
             <Input
@@ -825,7 +825,7 @@ function ShodanWorkbench() {
 
         {preview && (
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground text-xs">
               <span>
                 {t("{count} total Shodan hits (showing {shown})", { count: preview.total, shown: matches.length })}
               </span>

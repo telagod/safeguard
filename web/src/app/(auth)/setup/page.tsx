@@ -67,7 +67,7 @@ export default function SetupPage() {
 
   if (checking)
     return (
-      <p role="status" suppressHydrationWarning className="text-sm text-muted-foreground">
+      <p role="status" suppressHydrationWarning className="text-muted-foreground text-sm">
         {t("Checking login state…")}
       </p>
     );
@@ -75,10 +75,10 @@ export default function SetupPage() {
   return (
     <>
       <div className="space-y-1.5">
-        <h1 className="text-xl font-semibold tracking-tight">
+        <h1 className="font-semibold text-xl tracking-tight">
           {unavailable ? t("Cannot confirm initialization state") : t("Set initial password")}
         </h1>
-        <p className="text-sm leading-relaxed text-muted-foreground">
+        <p className="text-muted-foreground text-sm leading-relaxed">
           {unavailable
             ? t(
                 "The backend or database is temporarily unavailable. To avoid overwriting a password already set on this instance, setup is temporarily closed — restore the service and try again.",
@@ -88,7 +88,7 @@ export default function SetupPage() {
       </div>
       {unavailable ? (
         <div className="flex flex-col gap-4">
-          {error && <p className="text-center text-sm text-destructive">{error}</p>}
+          {error && <p className="text-center text-destructive text-sm">{error}</p>}
           <Button type="button" className="w-full" onClick={() => window.location.reload()}>
             {t("Retry")}
           </Button>
@@ -137,14 +137,14 @@ export default function SetupPage() {
             />
           </div>
           {error && (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-destructive text-sm">
               {error}
             </p>
           )}
           <Button type="submit" className="w-full" disabled={loading || !setupToken.trim() || !password || !confirm}>
             {loading ? t("Saving...") : t("Set password and sign in")}
           </Button>
-          <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          <p className="rounded-md border bg-muted/40 px-3 py-2 text-muted-foreground text-xs">
             {t(
               "Traffic capture is off by default. Enable it in System settings after setup if you need provable HTTP findings — captured traffic is required for findings to prove goals.",
             )}

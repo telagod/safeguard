@@ -49,8 +49,8 @@ export function TaskProgress({ task, stats, running, blocked, open, total, findi
 
   return (
     <section className="@container/task-progress min-w-0 space-y-3 pb-4">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
-        <h2 className="text-base font-medium text-foreground">{t("Heartbeat")}</h2>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-muted-foreground text-xs">
+        <h2 className="font-medium text-base text-foreground">{t("Heartbeat")}</h2>
         <div className="flex items-center gap-1.5">
           {t("Engine state")}
           {task.engine_mode ? <StatusBadge domain="engine" value={task.engine_mode} dot /> : t("Unavailable")}
@@ -63,60 +63,60 @@ export function TaskProgress({ task, stats, running, blocked, open, total, findi
             {t("Completed at")} · {completedAt.toLocaleString(intlLocale)}
           </span>
         )}
-        <div className="min-w-36 grow space-y-1 @3xl/task-progress:ml-auto @3xl/task-progress:max-w-56">
+        <div className="@3xl/task-progress:ml-auto min-w-36 @3xl/task-progress:max-w-56 grow space-y-1">
           <span className="tabular-nums">{goalLabel}</span>
           {goals != null && goals > 0 && met != null && (
             <Progress aria-label={goalLabel} value={Math.round((met / goals) * 100)} />
           )}
         </div>
       </div>
-      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-md bg-muted/50 px-3 py-2 @md/task-progress:grid-cols-3 @4xl/task-progress:grid-cols-6">
+      <dl className="grid @4xl/task-progress:grid-cols-6 @md/task-progress:grid-cols-3 grid-cols-2 gap-x-3 gap-y-2 rounded-md bg-muted/50 px-3 py-2">
         <div>
-          <dt className="text-xs text-muted-foreground">{t("Running workers")}</dt>
-          <dd className="text-lg font-medium tabular-nums">{runningCount}</dd>
+          <dt className="text-muted-foreground text-xs">{t("Running workers")}</dt>
+          <dd className="font-medium text-lg tabular-nums">{runningCount}</dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">
+          <dt className="text-muted-foreground text-xs">
             {partialIntents ? t("Open in latest {count} intents", { count: total }) : t("Open intents")}
           </dt>
-          <dd className="text-lg font-medium tabular-nums">{open}</dd>
+          <dd className="font-medium text-lg tabular-nums">{open}</dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">
+          <dt className="text-muted-foreground text-xs">
             {partialIntents ? t("Blocked in latest {count} intents", { count: total }) : t("Blocked intents")}
           </dt>
           <dd
             className={
-              blocked ? "text-lg font-medium tabular-nums text-destructive" : "text-lg font-medium tabular-nums"
+              blocked ? "font-medium text-destructive text-lg tabular-nums" : "font-medium text-lg tabular-nums"
             }
           >
             {blocked}
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">{t("Total intents")}</dt>
-          <dd className="text-lg font-medium tabular-nums">
+          <dt className="text-muted-foreground text-xs">{t("Total intents")}</dt>
+          <dd className="font-medium text-lg tabular-nums">
             {intentTotal == null && partialIntents ? `≥${total}` : Math.max(intentTotal ?? 0, total)}
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">{t("Findings")}</dt>
-          <dd className="text-lg font-medium tabular-nums">
+          <dt className="text-muted-foreground text-xs">{t("Findings")}</dt>
+          <dd className="font-medium text-lg tabular-nums">
             {findingTotal == null && partialFindings
               ? `≥${findings.length}`
               : Math.max(findingTotal ?? 0, findings.length)}
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">
+          <dt className="text-muted-foreground text-xs">
             {partialFindings
               ? t("Confirmed in latest {count} findings", { count: findings.length })
               : t("Confirmed findings")}
           </dt>
-          <dd className="text-lg font-medium tabular-nums">{confirmed}</dd>
+          <dd className="font-medium text-lg tabular-nums">{confirmed}</dd>
         </div>
       </dl>
-      <div className="grid gap-3 @2xl/task-progress:grid-cols-2 @2xl/task-progress:gap-6">
+      <div className="grid @2xl/task-progress:grid-cols-2 @2xl/task-progress:gap-6 gap-3">
         <section className="min-w-0 space-y-1">
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-medium">{t("Running intents")}</h3>
@@ -133,7 +133,7 @@ export function TaskProgress({ task, stats, running, blocked, open, total, findi
             </div>
           ))}
           {!running.length && (
-            <p className="text-sm text-muted-foreground">
+            <p className="text-muted-foreground text-sm">
               {partialIntents || task.in_flight
                 ? t("No running intents in the latest {count}", { count: total })
                 : t("No running intents")}
@@ -156,7 +156,7 @@ export function TaskProgress({ task, stats, running, blocked, open, total, findi
             </div>
           ))}
           {!findings.length && (
-            <p className="text-sm text-muted-foreground">{partialFindings ? t("Unavailable") : t("No findings yet")}</p>
+            <p className="text-muted-foreground text-sm">{partialFindings ? t("Unavailable") : t("No findings yet")}</p>
           )}
         </section>
       </div>

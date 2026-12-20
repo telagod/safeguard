@@ -104,7 +104,7 @@ export function DeliveryReview({
             {t("This decision is final and never sends a message.")}
           </DialogDescription>
         </DialogHeader>
-        <div className="bg-muted/60 space-y-1 rounded-md p-3 text-sm [overflow-wrap:anywhere]">
+        <div className="space-y-1 rounded-md bg-muted/60 p-3 text-sm [overflow-wrap:anywhere]">
           <p className="font-medium">{row.title || t("(untitled)")}</p>
           <p>
             {row.channel_name} · {formatShortDateTime(row.created_at, { year: true })}
@@ -121,11 +121,11 @@ export function DeliveryReview({
             {(["closed", "received"] as const).map((value) => (
               <label
                 key={value}
-                className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm has-checked:border-primary has-checked:bg-muted has-disabled:cursor-default has-disabled:opacity-70"
+                className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm has-disabled:cursor-default has-checked:border-primary has-checked:bg-muted has-disabled:opacity-70"
               >
                 <input
                   type="radio"
-                  name={id + "-decision"}
+                  name={`${id}-decision`}
                   value={value}
                   checked={choice === value}
                   required
@@ -149,9 +149,9 @@ export function DeliveryReview({
             disabled={sending}
             readOnly={stale}
             aria-invalid={size > 2000}
-            aria-describedby={id + "-size"}
+            aria-describedby={`${id}-size`}
           />
-          <p id={id + "-size"} className={size > 2000 ? "text-destructive text-xs" : "text-muted-foreground text-xs"}>
+          <p id={`${id}-size`} className={size > 2000 ? "text-destructive text-xs" : "text-muted-foreground text-xs"}>
             {size} / 2000 {t("bytes")}
           </p>
         </div>

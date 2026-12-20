@@ -93,7 +93,7 @@ export function SystemStatus() {
         <h2 className="font-semibold">{t("System status")}</h2>
         <div className="flex flex-wrap items-center gap-2">
           <OfflineIndicator />
-          <span className="text-xs text-muted-foreground">{snapshotLabel(health)}</span>
+          <span className="text-muted-foreground text-xs">{snapshotLabel(health)}</span>
           <Button
             size="icon-sm"
             variant="ghost"
@@ -141,7 +141,7 @@ export function SystemStatus() {
           <span>{isolationLabel()}</span>
         </div>
         {isolation?.mode === "degraded" && (
-          <p className="text-xs leading-relaxed text-destructive" title={isolation.reason}>
+          <p className="text-destructive text-xs leading-relaxed" title={isolation.reason}>
             {t(
               "Agent isolation is degraded: agent shells, tools and file tools run with the server's identity and may read its keys, config and database credentials.",
             )}
@@ -158,7 +158,7 @@ export function SystemStatus() {
             <ArrowUpRight className="size-3.5" />
           </Link>
         </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">{postureLabel()}</p>
+        <p className="text-muted-foreground text-xs leading-relaxed">{postureLabel()}</p>
       </div>
     </section>
   );

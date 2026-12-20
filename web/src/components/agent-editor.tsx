@@ -291,7 +291,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
 
   if (loaded && !detail) {
     return (
-      <div className="text-muted-foreground p-6 text-center text-sm">
+      <div className="p-6 text-center text-muted-foreground text-sm">
         {t("Agent not found: {key}", { key: agentKey })}
       </div>
     );
@@ -347,7 +347,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
                     ))}
                   </SelectContent>
                 </Select>
-                <span className="text-muted-foreground max-w-md text-xs">
+                <span className="max-w-md text-muted-foreground text-xs">
                   {t(
                     'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
                   )}
@@ -455,7 +455,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
                     <button
                       type="button"
                       onClick={() => dispatch({ type: "variableInserted", name: v.name })}
-                      className="hover:bg-muted inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs"
+                      className="inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs hover:bg-muted"
                     >
                       {`{{.${v.name}}}`}
                       <Badge variant="secondary" className="px-1 py-0 text-[10px]">
@@ -465,7 +465,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
                   </TooltipTrigger>
                   <TooltipContent className="max-w-xs">
                     <p className="font-medium">{v.description}</p>
-                    <p className="text-muted-foreground mt-1">{t("Example: {example}", { example: v.example })}</p>
+                    <p className="mt-1 text-muted-foreground">{t("Example: {example}", { example: v.example })}</p>
                   </TooltipContent>
                 </Tooltip>
               ))}
@@ -517,15 +517,15 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
                   key={ver.version}
                   className="flex items-center gap-2 rounded-md px-1 py-0.5 text-xs hover:bg-muted/50"
                 >
-                  <span className="font-mono shrink-0">v{ver.version}</span>
+                  <span className="shrink-0 font-mono">v{ver.version}</span>
                   {i === 0 && (
-                    <Badge variant="secondary" className="px-1.5 py-0 shrink-0">
+                    <Badge variant="secondary" className="shrink-0 px-1.5 py-0">
                       {t("Current")}
                     </Badge>
                   )}
-                  <span className="text-muted-foreground truncate flex-1">{ver.note}</span>
+                  <span className="flex-1 truncate text-muted-foreground">{ver.note}</span>
                   {ver.ts && (
-                    <span className="text-muted-foreground/60 shrink-0 tabular-nums">
+                    <span className="shrink-0 text-muted-foreground/60 tabular-nums">
                       {new Date(ver.ts).toLocaleDateString(intlLocale, {
                         month: "2-digit",
                         day: "2-digit",
@@ -592,10 +592,10 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
                   )}
                 </DialogDescription>
               </DialogHeader>
-              <pre className="bg-muted max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
+              <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 font-mono text-xs">
                 {viewVer?.template_text || t("(empty)")}
               </pre>
-              <div className="flex gap-2 justify-end">
+              <div className="flex justify-end gap-2">
                 {viewVer && viewVer.version !== versions[0]?.version && (
                   <Button
                     variant="outline"
@@ -717,7 +717,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
                 <Label className="text-muted-foreground text-xs">
                   {t("Built-in default (read-only, for reference)")}
                 </Label>
-                <pre className="text-muted-foreground max-h-40 overflow-y-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">
+                <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-muted-foreground text-xs">
                   {wrapupDefault}
                 </pre>
               </div>
@@ -781,7 +781,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
                   <Label className="text-muted-foreground text-xs">
                     {t("Built-in default (read-only, for reference)")}
                   </Label>
-                  <pre className="text-muted-foreground max-h-40 overflow-y-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">
+                  <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-muted-foreground text-xs">
                     {ttWrapupDefault}
                   </pre>
                 </div>
@@ -793,7 +793,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
 
       {/* MCP visibility */}
       <TabsContent value="mcp" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">{t("Check the MCP servers visible to this Agent.")}</p>
+        <p className="mb-3 text-muted-foreground text-xs">{t("Check the MCP servers visible to this Agent.")}</p>
         <div className="grid gap-2">
           {mcp.map((m) => (
             <div key={m.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
@@ -803,7 +803,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
                 onCheckedChange={() => toggleMcp(m.id)}
               />
               {m.name}
-              <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
+              <span className="ml-auto text-muted-foreground text-xs">{m.transport}</span>
             </div>
           ))}
           {mcp.length === 0 && <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>}
@@ -812,7 +812,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
 
       {/* Skill visibility */}
       <TabsContent value="skill" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">{t("Check the Skills visible to this Agent.")}</p>
+        <p className="mb-3 text-muted-foreground text-xs">{t("Check the Skills visible to this Agent.")}</p>
         <div className="grid gap-2">
           {skills.map((s) => (
             <div key={s.name} className="flex items-center gap-2 rounded-md border p-2 text-sm">
@@ -822,7 +822,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
                 onCheckedChange={() => toggleSkill(s.name)}
               />
               <span className="font-mono text-xs">{s.name}</span>
-              {s.description && <span className="text-muted-foreground ml-auto truncate text-xs">{s.description}</span>}
+              {s.description && <span className="ml-auto truncate text-muted-foreground text-xs">{s.description}</span>}
             </div>
           ))}
           {skills.length === 0 && <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>}
@@ -831,7 +831,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
 
       {/* Tools bindings */}
       <TabsContent value="tools" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">{t("Check the built-in tools bound to this Agent.")}</p>
+        <p className="mb-3 text-muted-foreground text-xs">{t("Check the built-in tools bound to this Agent.")}</p>
         <div className="grid gap-2">
           {tools.map((tool) => {
             const isTraffic = TRAFFIC_TOOL_KEYS.has(tool.key);
@@ -854,15 +854,15 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
                   </Badge>
                 )}
                 {!tool.enabled && (
-                  <Badge variant="outline" className="text-destructive px-1 py-0 text-[9px]">
+                  <Badge variant="outline" className="px-1 py-0 text-[9px] text-destructive">
                     {t("Disabled")}
                   </Badge>
                 )}
                 {gated ? (
-                  <span className="text-muted-foreground ml-auto text-xs">{t("Requires traffic capture")}</span>
+                  <span className="ml-auto text-muted-foreground text-xs">{t("Requires traffic capture")}</span>
                 ) : (
                   tool.description && (
-                    <span className="text-muted-foreground ml-auto line-clamp-1 max-w-[55%] text-xs">
+                    <span className="ml-auto line-clamp-1 max-w-[55%] text-muted-foreground text-xs">
                       {tool.description}
                     </span>
                   )
@@ -934,7 +934,7 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
               l.type === "same" && "text-muted-foreground",
             )}
           >
-            <span className="select-none mr-1 opacity-50">{prefixes[l.type]}</span>
+            <span className="mr-1 select-none opacity-50">{prefixes[l.type]}</span>
             {l.text}
           </div>
         ),
@@ -951,7 +951,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
   const { tools } = state;
   const [policyGeneration, setPolicyGeneration] = React.useState(0);
   const policy = useSnapshot(
-    "trigger-policy:" + agentKey + ":" + agent?.id + ":" + policyGeneration,
+    `trigger-policy:${agentKey}:${agent?.id}:${policyGeneration}`,
     async (signal) => {
       const response = await api.agentTriggerPolicy(agentKey, signal);
       if (!validPolicySnapshot(response, agentKey, agent?.id)) throw new Error(t("Unavailable"));
@@ -1182,7 +1182,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
         aria-busy={policySaving || policy.refreshing}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-medium">{t("Trigger policy")}</h3>
+          <h3 className="font-medium text-sm">{t("Trigger policy")}</h3>
           <Button
             size="sm"
             variant="outline"
@@ -1479,7 +1479,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                       <span className="min-w-0">
                         <span className="font-medium">{tool.key}</span>
                         {tool.description && (
-                          <span className="text-muted-foreground line-clamp-1"> {tool.description}</span>
+                          <span className="line-clamp-1 text-muted-foreground"> {tool.description}</span>
                         )}
                       </span>
                     </div>
@@ -1589,12 +1589,12 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium">{condLabel(trg)}</span>
                 {!trg.enabled && (
-                  <Badge variant="outline" className="text-destructive px-1 py-0 text-[9px]">
+                  <Badge variant="outline" className="px-1 py-0 text-[9px] text-destructive">
                     {t("Disabled")}
                   </Badge>
                 )}
               </div>
-              <div className="text-muted-foreground grid gap-0.5 text-xs">
+              <div className="grid gap-0.5 text-muted-foreground text-xs">
                 {trg.interval_sec > 0 && trg.interval_message && (
                   <div className="line-clamp-1">{t("Schedule: {message}", { message: trg.interval_message })}</div>
                 )}

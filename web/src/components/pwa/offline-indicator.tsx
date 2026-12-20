@@ -30,7 +30,7 @@ export function OfflineIndicator({ className }: { className?: string }) {
       aria-label={t("You are offline")}
       title={t("You are offline")}
       className={cn(
-        "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 text-xs font-medium text-amber-900 dark:text-amber-200",
+        "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 font-medium text-amber-900 text-xs dark:text-amber-200",
         className,
       )}
     >

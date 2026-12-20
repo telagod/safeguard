@@ -597,7 +597,7 @@ export function ProxyNetworkSection({
         <>
           <Badge variant="destructive">{t("Failed")}</Badge>
           {entry.last_check_error && (
-            <span className="text-destructive text-[11px] leading-tight">
+            <span className="text-[11px] text-destructive leading-tight">
               {formatProxyCheckError(entry.last_check_error)}
             </span>
           )}
@@ -609,13 +609,13 @@ export function ProxyNetworkSection({
 
   function renderPoolEntries() {
     if (!poolLoaded) {
-      return <p className="text-muted-foreground py-6 text-center text-sm">{t("Loading…")}</p>;
+      return <p className="py-6 text-center text-muted-foreground text-sm">{t("Loading…")}</p>;
     }
     if (poolEntries.length === 0) {
       return (
-        <div className="bg-muted/20 flex flex-col items-center justify-center gap-2 rounded-md border border-dashed py-8 text-center">
-          <p className="text-sm font-medium">{t("No proxy nodes yet")}</p>
-          <p className="text-muted-foreground max-w-md text-xs">
+        <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed bg-muted/20 py-8 text-center">
+          <p className="font-medium text-sm">{t("No proxy nodes yet")}</p>
+          <p className="max-w-md text-muted-foreground text-xs">
             {t("Add one or batch-import multiple HTTP/HTTPS/SOCKS5 proxies to enable multi-IP rotation.")}
           </p>
           <Button type="button" size="sm" variant="outline" onClick={() => setAddOpen(true)}>
@@ -763,7 +763,7 @@ export function ProxyNetworkSection({
       {proxyIsolationStatus === "unavailable" && (
         <div
           role="alert"
-          className="border-destructive/50 bg-destructive/10 text-destructive flex items-start gap-3 rounded-lg border p-4 text-sm"
+          className="flex items-start gap-3 rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive text-sm"
         >
           <TriangleAlertIcon className="mt-0.5 size-5 shrink-0" />
           <div className="space-y-1">
@@ -794,17 +794,17 @@ export function ProxyNetworkSection({
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 md:grid-cols-3">
-          <div className="bg-muted/30 flex flex-col justify-between gap-2 rounded-lg border p-3">
+          <div className="flex flex-col justify-between gap-2 rounded-lg border bg-muted/30 p-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">{t("Destination egress")}</span>
+              <span className="font-medium text-sm">{t("Destination egress")}</span>
               {renderDestinationBadge()}
             </div>
             <p className="text-muted-foreground text-xs leading-relaxed">{renderDestinationDescription()}</p>
           </div>
 
-          <div className="bg-muted/30 flex flex-col justify-between gap-2 rounded-lg border p-3">
+          <div className="flex flex-col justify-between gap-2 rounded-lg border bg-muted/30 p-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">{t("Web search egress")}</span>
+              <span className="font-medium text-sm">{t("Web search egress")}</span>
               <Badge variant={webSearchProxy.trim() ? "secondary" : "outline"}>{webSearchLabel()}</Badge>
             </div>
             <div className="flex items-end justify-between gap-2">
@@ -823,9 +823,9 @@ export function ProxyNetworkSection({
             </div>
           </div>
 
-          <div className="bg-muted/30 flex flex-col justify-between gap-2 rounded-lg border p-3">
+          <div className="flex flex-col justify-between gap-2 rounded-lg border bg-muted/30 p-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">{t("LLM provider egress")}</span>
+              <span className="font-medium text-sm">{t("LLM provider egress")}</span>
               <Badge variant="outline">{t("Per profile")}</Badge>
             </div>
             <div className="flex items-end justify-between gap-2">
@@ -876,9 +876,9 @@ export function ProxyNetworkSection({
             </TabsList>
 
             <TabsContent value="direct" className="mt-4 space-y-3">
-              <div className="bg-muted/25 flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-3 rounded-lg border bg-muted/25 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="space-y-1">
-                  <p className="text-sm font-medium">
+                  <p className="font-medium text-sm">
                     {serverMode === "direct" ? t("Currently using direct egress") : t("Switch to direct egress")}
                   </p>
                   <p className="text-muted-foreground text-xs leading-relaxed">
@@ -901,7 +901,7 @@ export function ProxyNetworkSection({
 
             <TabsContent value="manual" className="mt-4 space-y-3">
               {serverMode === "pool" && globalProxyPoolEntry && (
-                <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-amber-700 text-xs dark:text-amber-300">
                   <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
                   <span>
                     {t(
@@ -912,7 +912,7 @@ export function ProxyNetworkSection({
                 </div>
               )}
               <div className="space-y-2 rounded-lg border p-4">
-                <Label htmlFor="global-proxy" className="text-sm font-medium">
+                <Label htmlFor="global-proxy" className="font-medium text-sm">
                   {t("Proxy address")}
                 </Label>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -948,10 +948,10 @@ export function ProxyNetworkSection({
 
             <TabsContent value="pool" className="mt-4 space-y-4">
               {/* Rotation Policy */}
-              <div className="bg-muted/25 space-y-3 rounded-lg border p-4">
+              <div className="space-y-3 rounded-lg border bg-muted/25 p-4">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    <h3 className="flex items-center gap-2 text-sm font-medium">
+                    <h3 className="flex items-center gap-2 font-medium text-sm">
                       <ArrowRightLeftIcon className="size-4" />
                       {t("IP rotation strategy")}
                     </h3>
@@ -985,7 +985,7 @@ export function ProxyNetworkSection({
 
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="space-y-1.5">
-                    <Label htmlFor="proxy-rotate-mode" className="text-xs text-muted-foreground">
+                    <Label htmlFor="proxy-rotate-mode" className="text-muted-foreground text-xs">
                       {t("Rotation mode")}
                     </Label>
                     <Select
@@ -1012,7 +1012,7 @@ export function ProxyNetworkSection({
 
                   {proxyRotation.mode === "interval" && (
                     <div className="space-y-1.5">
-                      <Label htmlFor="proxy-rotate-interval" className="text-xs text-muted-foreground">
+                      <Label htmlFor="proxy-rotate-interval" className="text-muted-foreground text-xs">
                         {t("Rotation interval (seconds)")}
                       </Label>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -1052,7 +1052,7 @@ export function ProxyNetworkSection({
                 </div>
 
                 {proxyRotation.mode === "per_request" && !trafficCapture && (
-                  <div className="flex flex-col gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 sm:flex-row sm:items-center sm:justify-between dark:text-amber-300">
+                  <div className="flex flex-col gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-amber-700 text-xs sm:flex-row sm:items-center sm:justify-between dark:text-amber-300">
                     <div className="flex items-start gap-2">
                       <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
                       <span>
@@ -1081,7 +1081,7 @@ export function ProxyNetworkSection({
                       disabled={!loaded || savingRotation}
                       onCheckedChange={(v) => dispatch({ type: "proxyRotationChanged", patch: { skipUnhealthy: v } })}
                     />
-                    <Label htmlFor="proxy-skip-unhealthy" className="text-sm font-normal text-muted-foreground">
+                    <Label htmlFor="proxy-skip-unhealthy" className="font-normal text-muted-foreground text-sm">
                       {t("Skip nodes whose last connectivity check failed")}
                     </Label>
                   </div>
@@ -1095,7 +1095,7 @@ export function ProxyNetworkSection({
               <div className="space-y-3 rounded-lg border p-4">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    <h3 className="text-sm font-medium">{t("Proxy pool nodes")}</h3>
+                    <h3 className="font-medium text-sm">{t("Proxy pool nodes")}</h3>
                     <p className="text-muted-foreground text-xs">
                       {t("{total} nodes · {enabled} enabled · {healthy} verified healthy", {
                         total: poolEntries.length,
@@ -1207,7 +1207,7 @@ export function ProxyNetworkSection({
                 />
               </div>
               <div className="flex items-center justify-between pt-1">
-                <Label htmlFor="pp-add-enabled" className="text-sm font-normal">
+                <Label htmlFor="pp-add-enabled" className="font-normal text-sm">
                   {t("Include in rotation immediately")}
                 </Label>
                 <Switch id="pp-add-enabled" checked={newEnabled} onCheckedChange={setNewEnabled} />
@@ -1270,7 +1270,7 @@ export function ProxyNetworkSection({
             </div>
             {editTarget && !editTarget.active && (
               <div className="flex items-center justify-between pt-1">
-                <Label htmlFor="pp-edit-enabled" className="text-sm font-normal">
+                <Label htmlFor="pp-edit-enabled" className="font-normal text-sm">
                   {t("Enabled")}
                 </Label>
                 <Switch id="pp-edit-enabled" checked={editEnabled} onCheckedChange={setEditEnabled} />

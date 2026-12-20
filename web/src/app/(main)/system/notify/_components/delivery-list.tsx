@@ -85,7 +85,7 @@ export function DeliveryList({
 
   return (
     <div className="@container/deliveries flex min-w-0 flex-col gap-3 [overflow-wrap:anywhere]">
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 @xl/deliveries:flex @xl/deliveries:flex-wrap">
+      <div className="@xl/deliveries:flex grid min-w-0 grid-cols-[minmax(0,1fr)_auto] @xl/deliveries:flex-wrap items-center gap-2">
         <Select
           value={channelID ? String(channelID) : "all"}
           onValueChange={(v) => {
@@ -95,7 +95,7 @@ export function DeliveryList({
           <SelectTrigger
             aria-label={t("Channel")}
             size="sm"
-            className="col-span-full min-h-9 w-full min-w-0 @xl/deliveries:w-44"
+            className="col-span-full min-h-9 @xl/deliveries:w-44 w-full min-w-0"
           >
             <SelectValue placeholder={t("All channels")} />
           </SelectTrigger>
@@ -114,7 +114,7 @@ export function DeliveryList({
             dispatch({ type: "filtersChanged", patch: { state: v === "all" ? undefined : v } });
           }}
         >
-          <SelectTrigger aria-label={t("Status")} size="sm" className="min-h-9 w-full min-w-0 @xl/deliveries:w-48">
+          <SelectTrigger aria-label={t("Status")} size="sm" className="min-h-9 @xl/deliveries:w-48 w-full min-w-0">
             <SelectValue placeholder={t("All statuses")} />
           </SelectTrigger>
           <SelectContent>
@@ -140,14 +140,14 @@ export function DeliveryList({
           {snapshotLabel(history)}
         </span>
         {history.value && (
-          <span className="text-muted-foreground ml-auto text-xs">{t("{count} in total", { count: total })}</span>
+          <span className="ml-auto text-muted-foreground text-xs">{t("{count} in total", { count: total })}</span>
         )}
       </div>
 
       <Card className="min-w-0 py-0">
-        <Table aria-label={t("Delivery log")} className="block table-fixed @5xl/deliveries:table">
+        <Table aria-label={t("Delivery log")} className="block @5xl/deliveries:table table-fixed">
           <TableHeader className="sr-only @5xl/deliveries:not-sr-only @5xl/deliveries:table-header-group">
-            <TableRow className="[&_th]:px-3 [&_th]:whitespace-normal">
+            <TableRow className="[&_th]:whitespace-normal [&_th]:px-3">
               <TableHead scope="col" className="w-[28%]">
                 {t("Weakness")}
               </TableHead>
@@ -170,7 +170,7 @@ export function DeliveryList({
               <TableRow className="block @5xl/deliveries:table-row">
                 <TableCell
                   colSpan={5}
-                  className="block py-8 text-center text-muted-foreground @5xl/deliveries:table-cell"
+                  className="block @5xl/deliveries:table-cell py-8 text-center text-muted-foreground"
                 >
                   {emptyLabel()}
                 </TableCell>
@@ -255,7 +255,7 @@ function DeliveryRow({
     return status.label;
   }
   return (
-    <TableRow className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 p-3 @5xl/deliveries:table-row">
+    <TableRow className="@5xl/deliveries:table-row grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 p-3">
       <TableCell className={`${cellClass} ${review || retry ? "" : "col-span-full"}`}>
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <Badge variant="outline" className={`${badgeClass} ${toneClasses[severity.tone]}`}>
@@ -266,30 +266,30 @@ function DeliveryRow({
               {t("Status change")}
             </Badge>
           )}
-          <span className="text-xs tabular-nums text-muted-foreground">#{d.id}</span>
+          <span className="text-muted-foreground text-xs tabular-nums">#{d.id}</span>
         </div>
         <p className="mt-1 font-medium leading-snug">{d.title || t("(untitled)")}</p>
       </TableCell>
       <TableCell className={`${cellClass} col-span-full`}>
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 @5xl/deliveries:flex-col">
+        <div className="flex @5xl/deliveries:flex-col flex-wrap items-baseline gap-x-2 gap-y-1">
           <span>{d.channel_name}</span>
-          <time className="text-xs tabular-nums text-muted-foreground" dateTime={d.created_at}>
+          <time className="text-muted-foreground text-xs tabular-nums" dateTime={d.created_at}>
             {formatTime(d.created_at)}
           </time>
         </div>
       </TableCell>
       <TableCell className={`${cellClass} col-span-full`}>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 @5xl/deliveries:flex-col @5xl/deliveries:items-start">
+        <div className="flex @5xl/deliveries:flex-col flex-wrap @5xl/deliveries:items-start items-center gap-x-2 gap-y-1">
           <Badge variant="outline" className={`${badgeClass} ${tone}`}>
             {deliveryLabel()}
           </Badge>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-muted-foreground text-xs">
             {t("Attempts")} · {d.attempts}
           </span>
         </div>
       </TableCell>
       <TableCell
-        className={`${cellClass} col-span-full text-xs text-muted-foreground leading-relaxed ${!d.last_error && !d.reviewed_at ? "hidden" : ""}`}
+        className={`${cellClass} col-span-full text-muted-foreground text-xs leading-relaxed ${!d.last_error && !d.reviewed_at ? "hidden" : ""}`}
       >
         {d.last_error &&
           (d.last_error.length > 180 ? (
@@ -317,7 +317,7 @@ function DeliveryRow({
         {review && (
           <Button
             size="sm"
-            className="h-auto min-h-9 max-w-28 whitespace-normal py-1.5 @5xl/deliveries:max-w-full"
+            className="h-auto min-h-9 @5xl/deliveries:max-w-full max-w-28 whitespace-normal py-1.5"
             variant="outline"
             aria-label={`${t("Review")} #${d.id}`}
             disabled={unavailable}
@@ -329,7 +329,7 @@ function DeliveryRow({
         {retry && (
           <Button
             size="sm"
-            className="h-auto min-h-9 max-w-28 whitespace-normal py-1.5 @5xl/deliveries:max-w-full"
+            className="h-auto min-h-9 @5xl/deliveries:max-w-full max-w-28 whitespace-normal py-1.5"
             variant="outline"
             aria-label={`${t("Retry")} #${d.id}`}
             disabled={unavailable || retrying}

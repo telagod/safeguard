@@ -44,18 +44,18 @@ export function ScopeApprovalBanner({ state }: { state: TaskScopeState }) {
       for (const item of review) {
         try {
           await api.addTaskScope(taskId, item.kind, item.value);
-          receipts.push(item.label + " · " + t("Decision saved"));
+          receipts.push(`${item.label} · ${t("Decision saved")}`);
           saved++;
         } catch (e) {
-          receipts.push(item.label + " · " + (e instanceof PendingRevocationError ? e.message : t("Receipt unknown")));
-          for (const rest of review.slice(saved + 1)) receipts.push(rest.label + " · " + t("Not sent"));
+          receipts.push(`${item.label} · ${e instanceof PendingRevocationError ? e.message : t("Receipt unknown")}`);
+          for (const rest of review.slice(saved + 1)) receipts.push(`${rest.label} · ${t("Not sent")}`);
           break;
         }
       }
       if (saved > 0) receipts.push(t("Saved scope · active version unconfirmed"));
       setResults(receipts);
     } catch {
-      setResults([t("Unavailable") + " · " + t("Not sent")]);
+      setResults([`${t("Unavailable")} · ${t("Not sent")}`]);
     } finally {
       setReview([]);
       await scope.refresh(true);

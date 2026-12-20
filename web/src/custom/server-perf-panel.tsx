@@ -126,7 +126,7 @@ export function ServerPerfPanel() {
     <Card className="min-w-0 p-4 [overflow-wrap:anywhere]">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-semibold">
+          <div className="flex items-center gap-1.5 font-semibold text-xs">
             <ServerIcon className="size-3.5 text-muted-foreground" />
             {t("Server performance & worker scaling")}
           </div>
@@ -182,7 +182,7 @@ export function ServerPerfPanel() {
         </div>
       )}
       {!data ? (
-        <div className="rounded-lg border bg-muted/20 px-3 py-6 text-center text-xs text-muted-foreground">
+        <div className="rounded-lg border bg-muted/20 px-3 py-6 text-center text-muted-foreground text-xs">
           {error ? t("Server telemetry unavailable") : t("Loading…")}
         </div>
       ) : (
@@ -320,7 +320,7 @@ export function ServerPerfPanel() {
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
             <div className="rounded-lg border bg-muted/10 p-3 lg:col-span-6">
               <div className="mb-2 flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium">
+                <div className="flex items-center gap-1.5 font-medium text-[11px]">
                   <ActivityIcon className="size-3 text-muted-foreground" />
                   {t("5-minute resource trend")}
                 </div>
@@ -350,7 +350,7 @@ export function ServerPerfPanel() {
               </div>
 
               {chartData.length === 0 ? (
-                <div className="flex h-40 items-center justify-center text-xs text-muted-foreground">
+                <div className="flex h-40 items-center justify-center text-muted-foreground text-xs">
                   {t("Collecting performance samples…")}
                 </div>
               ) : (
@@ -456,7 +456,7 @@ export function ServerPerfPanel() {
                   <p className="text-muted-foreground text-xs">{t("Paused tasks may be absent from these metrics.")}</p>
                   {!auto || autoTasks.length === 0 ? (
                     <div className="flex h-36 flex-col items-center justify-center gap-1 rounded-md border border-dashed px-3 text-center">
-                      <span className="text-xs text-muted-foreground">
+                      <span className="text-muted-foreground text-xs">
                         {error || !Array.isArray(auto?.tasks) ? t("Unavailable") : t("No active tasks running")}
                       </span>
                       {auto && (
@@ -518,21 +518,21 @@ export function ServerPerfPanel() {
                   {(() => {
                     if (runner?.sandbox_mode !== "required") {
                       return (
-                        <div className="flex h-36 items-center justify-center rounded-md border border-dashed px-3 text-center text-xs text-muted-foreground">
+                        <div className="flex h-36 items-center justify-center rounded-md border border-dashed px-3 text-center text-muted-foreground text-xs">
                           {t("Sandbox mode is off (commands run locally on panel)")}
                         </div>
                       );
                     }
                     if (!runner.reachable) {
                       return (
-                        <div className="flex h-36 items-center justify-center rounded-md border border-amber-500/20 bg-amber-500/5 px-3 text-center text-xs text-amber-400">
+                        <div className="flex h-36 items-center justify-center rounded-md border border-amber-500/20 bg-amber-500/5 px-3 text-center text-amber-400 text-xs">
                           {t("Runner unreachable: {error}", { error: runner.error ?? t("unknown error") })}
                         </div>
                       );
                     }
                     if (runnerContainers.length === 0) {
                       return (
-                        <div className="flex h-36 items-center justify-center rounded-md border border-dashed px-3 text-center text-xs text-muted-foreground">
+                        <div className="flex h-36 items-center justify-center rounded-md border border-dashed px-3 text-center text-muted-foreground text-xs">
                           {t("No running sandbox containers")}
                         </div>
                       );
@@ -547,7 +547,7 @@ export function ServerPerfPanel() {
                             <div className="flex min-w-0 items-center gap-2">
                               <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
                               <div className="min-w-0">
-                                <div className="truncate font-mono text-[11px] font-medium">{c.name}</div>
+                                <div className="truncate font-medium font-mono text-[11px]">{c.name}</div>
                                 <div className="text-[10px] text-muted-foreground">
                                   #{c.task_id ?? "—"} · {c.component ?? c.state} · {c.pids} PIDs
                                 </div>

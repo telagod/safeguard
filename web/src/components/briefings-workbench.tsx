@@ -504,9 +504,9 @@ export function BriefingsWorkbench() {
                           <Badge variant="outline" className={cn("font-semibold text-xs", pmeta.badgeClass)}>
                             {pmeta.label}
                           </Badge>
-                          <span className="font-mono text-xs text-muted-foreground">{pg.items.length}</span>
+                          <span className="font-mono text-muted-foreground text-xs">{pg.items.length}</span>
                           {liveCnt > 0 && (
-                            <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
+                            <span className="font-medium text-[11px] text-emerald-600 dark:text-emerald-300">
                               {liveCnt} {t("verified")}
                             </span>
                           )}
@@ -541,7 +541,7 @@ export function BriefingsWorkbench() {
                               return (
                                 <Link
                                   href={`/chat?c=${it.agent_conv_id}`}
-                                  className="inline-flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 hover:underline dark:text-violet-300"
+                                  className="inline-flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/10 px-1.5 py-0.5 font-medium text-[10px] text-violet-600 hover:underline dark:text-violet-300"
                                   title={t("View verification session")}
                                 >
                                   {isVerifying ? (
@@ -598,7 +598,7 @@ export function BriefingsWorkbench() {
                                   {renderVerifier()}
 
                                   <div className="flex min-w-0 max-w-full items-center gap-1">
-                                    <code className="max-w-md truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] select-all">
+                                    <code className="max-w-md select-all truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
                                       {displayValue}
                                     </code>
                                     {isSecret && (
@@ -755,7 +755,7 @@ export function BriefingsWorkbench() {
                               </div>
 
                               {proofExpanded && it.actual_response && (
-                                <pre className="max-h-36 overflow-auto rounded border bg-muted/40 p-2 font-mono text-[10px] whitespace-pre-wrap break-all text-muted-foreground">
+                                <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all rounded border bg-muted/40 p-2 font-mono text-[10px] text-muted-foreground">
                                   {it.actual_response}
                                 </pre>
                               )}
@@ -894,7 +894,7 @@ export function BriefingsWorkbench() {
               )}
             >
               <div>
-                <div className="text-[11px] font-medium text-muted-foreground">{sc.label}</div>
+                <div className="font-medium text-[11px] text-muted-foreground">{sc.label}</div>
                 <div className="font-mono font-semibold text-lg leading-tight">{sc.count}</div>
               </div>
               {sc.key === "rejected" && (summary?.excluded_noise ?? 0) > 0 && (
@@ -916,7 +916,7 @@ export function BriefingsWorkbench() {
           )}
         >
           <div>
-            <div className="text-[11px] font-medium text-muted-foreground">{t("All Candidates")}</div>
+            <div className="font-medium text-[11px] text-muted-foreground">{t("All Candidates")}</div>
             <div className="font-mono font-semibold text-lg leading-tight">{summary?.unique_items ?? 0}</div>
           </div>
           {(summary?.with_poe ?? 0) > 0 && (
@@ -945,7 +945,7 @@ export function BriefingsWorkbench() {
               key={origin}
               type="button"
               onClick={() => selectOrigin(origin)}
-              className={cn("rounded-md border px-2.5 py-1 text-xs font-medium transition-colors", tone)}
+              className={cn("rounded-md border px-2.5 py-1 font-medium text-xs transition-colors", tone)}
             >
               {label}
             </button>
@@ -959,7 +959,7 @@ export function BriefingsWorkbench() {
           type="button"
           onClick={() => selectCategory("all")}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+            "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium text-xs transition-colors",
             selectedCategory === "all"
               ? "border-primary bg-primary text-primary-foreground"
               : "border-border bg-card text-muted-foreground hover:bg-muted/60",
@@ -979,7 +979,7 @@ export function BriefingsWorkbench() {
               type="button"
               onClick={() => selectCategory(c.category)}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+                "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium text-xs transition-colors",
                 active ? `${meta.badgeClass} ring-1 ring-current/30` : "border-border bg-card hover:bg-muted/60",
               )}
             >
@@ -997,7 +997,7 @@ export function BriefingsWorkbench() {
             type="button"
             onClick={() => setSelectedProvider("all")}
             className={cn(
-              "rounded px-2 py-0.5 text-xs font-medium transition-colors",
+              "rounded px-2 py-0.5 font-medium text-xs transition-colors",
               selectedProvider === "all" ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted",
             )}
           >
@@ -1013,7 +1013,7 @@ export function BriefingsWorkbench() {
                 type="button"
                 onClick={() => setSelectedProvider(active ? "all" : bucket.provider)}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-medium transition-colors",
+                  "inline-flex items-center gap-1 rounded border px-2 py-0.5 font-medium text-xs transition-colors",
                   active
                     ? `${pmeta.badgeClass} ring-1 ring-current/30`
                     : "border-border/70 bg-background hover:bg-muted/60",

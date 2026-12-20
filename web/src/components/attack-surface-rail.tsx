@@ -120,7 +120,7 @@ export function AttackSurfaceWorkbench({ companyId }: { companyId?: number }) {
     if (loading && rows.length === 0)
       return (
         <TableRow>
-          <TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-xs">
+          <TableCell colSpan={6} className="py-8 text-center text-muted-foreground text-xs">
             {t("Loading…")}
           </TableCell>
         </TableRow>
@@ -128,7 +128,7 @@ export function AttackSurfaceWorkbench({ companyId }: { companyId?: number }) {
     if (rows.length === 0)
       return (
         <TableRow>
-          <TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-xs">
+          <TableCell colSpan={6} className="py-8 text-center text-muted-foreground text-xs">
             {t("No assets match the selected attack surface filter")}
           </TableCell>
         </TableRow>
@@ -162,13 +162,13 @@ export function AttackSurfaceWorkbench({ companyId }: { companyId?: number }) {
             <div className="truncate font-medium" title={target}>
               {target}
             </div>
-            <div className="text-muted-foreground text-[10px]">{a.type}</div>
+            <div className="text-[10px] text-muted-foreground">{a.type}</div>
           </TableCell>
           <TableCell className="font-mono text-xs">{a.status_code ?? "—"}</TableCell>
           <TableCell className="max-w-sm text-xs">
             {a.page_title && <div className="truncate font-medium">{a.page_title}</div>}
             {a.triage_reason && (
-              <div className="text-muted-foreground truncate text-[11px]" title={a.triage_reason}>
+              <div className="truncate text-[11px] text-muted-foreground" title={a.triage_reason}>
                 {a.triage_reason}
               </div>
             )}
@@ -199,7 +199,7 @@ export function AttackSurfaceWorkbench({ companyId }: { companyId?: number }) {
       {/* Left Attack-Surface Rail */}
       <Card className="flex shrink-0 flex-col gap-1 p-3 lg:w-64">
         <div className="mb-1 flex items-center justify-between px-1">
-          <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <span className="flex items-center gap-1.5 font-semibold text-muted-foreground text-xs uppercase tracking-wide">
             <LayersIcon className="size-3.5" />
             {t("Attack surface")}
           </span>
@@ -280,7 +280,7 @@ export function AttackSurfaceWorkbench({ companyId }: { companyId?: number }) {
                   </Badge>
                   <span className="truncate">{def.label}</span>
                 </span>
-                <span className="ml-2 shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <span className="ml-2 shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
                   {sum?.total ?? 0}
                 </span>
               </button>
@@ -293,7 +293,7 @@ export function AttackSurfaceWorkbench({ companyId }: { companyId?: number }) {
       <div className="flex min-w-0 flex-1 flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-48 flex-1">
-            <SearchIcon className="text-muted-foreground absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
+            <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               className="h-8 pl-8 text-xs"
               placeholder={t("Filter host, URL, IP, title, technology…")}
@@ -360,7 +360,7 @@ export function AttackSurfaceWorkbench({ companyId }: { companyId?: number }) {
             </Table>
           </div>
 
-          <div className="flex items-center justify-between border-t px-3 py-2 text-xs text-muted-foreground">
+          <div className="flex items-center justify-between border-t px-3 py-2 text-muted-foreground text-xs">
             <span>{t("{count} matching assets", { count: total })}</span>
             <div className="flex items-center gap-2">
               <Button

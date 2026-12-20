@@ -50,7 +50,7 @@ function findingLabel(finding: Omit<Finding, "vulnclass"> & { vulnclass?: string
 
 function FindingEvidence({ finding }: { finding: Omit<Finding, "evidence"> & { evidence?: string | null } }) {
   return (
-    <div className="grid min-w-0 gap-4 rounded-md bg-muted/40 p-3 text-sm [overflow-wrap:anywhere] @3xl/findings:grid-cols-[minmax(0,2fr)_minmax(12rem,1fr)]">
+    <div className="grid min-w-0 @3xl/findings:grid-cols-[minmax(0,2fr)_minmax(12rem,1fr)] gap-4 rounded-md bg-muted/40 p-3 text-sm [overflow-wrap:anywhere]">
       <div className="min-w-0 space-y-1.5">
         <h3 className="font-medium">{t("Evidence / PoC")}</h3>
         {finding.evidence?.trim() ? (
@@ -77,35 +77,35 @@ function FindingEvidence({ finding }: { finding: Omit<Finding, "evidence"> & { e
         </div>
         {finding.verification_note && <p className="whitespace-pre-wrap">{finding.verification_note}</p>}
         {finding.evidence_version != null && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-muted-foreground text-xs">
             {t("Evidence version")} · {finding.evidence_version}
           </p>
         )}
         {finding.verification_evidence_version != null && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-muted-foreground text-xs">
             {t("Evidence version at verification")} · {finding.verification_evidence_version}
           </p>
         )}
         {finding.confidence_rationale && (
           <div>
-            <h4 className="text-xs text-muted-foreground">{t("Confidence rationale")}</h4>
+            <h4 className="text-muted-foreground text-xs">{t("Confidence rationale")}</h4>
             <p className="whitespace-pre-wrap">{finding.confidence_rationale}</p>
           </div>
         )}
         {finding.counterevidence && (
           <div>
-            <h4 className="text-xs text-muted-foreground">{t("Counterevidence")}</h4>
+            <h4 className="text-muted-foreground text-xs">{t("Counterevidence")}</h4>
             <p className="whitespace-pre-wrap">{finding.counterevidence}</p>
           </div>
         )}
         {finding.finding_id && (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-muted-foreground">{t("Report stage")}</span>
+            <span className="text-muted-foreground text-xs">{t("Report stage")}</span>
             <ReportStateBadge state={finding.report_state} />
           </div>
         )}
         {finding.report_stale && (
-          <p className="text-xs text-amber-800 dark:text-amber-200">
+          <p className="text-amber-800 text-xs dark:text-amber-200">
             {t("Traffic evidence has changed; the detailed report is pending an update.")}
           </p>
         )}
@@ -134,7 +134,7 @@ function Row({
   const label = findingLabel(f);
   return (
     <li className="min-w-0 space-y-2 py-3 text-sm">
-      <div className="flex min-w-0 flex-col gap-1 @3xl/findings:flex-row @3xl/findings:items-start @3xl/findings:gap-4">
+      <div className="flex min-w-0 @3xl/findings:flex-row flex-col @3xl/findings:items-start @3xl/findings:gap-4 gap-1">
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
@@ -159,7 +159,7 @@ function Row({
                 {f.summary}
               </span>
             )}
-            <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs">
               {!open && <VerificationBadge finding={f} />}
               <span>{t("Traffic evidence {count}", { count: f.traffic_count ?? 0 })}</span>
               {!open &&
@@ -173,7 +173,7 @@ function Row({
             </span>
           </span>
         </button>
-        <div className="flex flex-wrap items-center gap-1.5 pl-6 @3xl/findings:shrink-0 @3xl/findings:pl-0">
+        <div className="flex @3xl/findings:shrink-0 flex-wrap items-center gap-1.5 @3xl/findings:pl-0 pl-6">
           {canUpdateTaskFinding(f, contextTaskId) ? (
             <Select
               value={saving ?? f.status}
@@ -281,7 +281,7 @@ export function FindingsTab({ taskId, onNavigate }: { taskId: string; onNavigate
   return (
     <section className="@container/findings min-w-0" aria-label={t("Weaknesses")}>
       {snapshot.error && (
-        <div role="alert" className="flex flex-wrap items-center gap-2 pb-3 text-sm text-destructive">
+        <div role="alert" className="flex flex-wrap items-center gap-2 pb-3 text-destructive text-sm">
           {t("Failed to load task weaknesses: {error}", { error: snapshotLabel(snapshot) })}
           <Button size="sm" variant="outline" disabled={snapshot.refreshing} onClick={() => void snapshot.refresh()}>
             {t("Retry")}
@@ -289,7 +289,7 @@ export function FindingsTab({ taskId, onNavigate }: { taskId: string; onNavigate
         </div>
       )}
       {!snapshot.value && !snapshot.error && (
-        <p role="status" className="py-12 text-center text-sm text-muted-foreground">
+        <p role="status" className="py-12 text-center text-muted-foreground text-sm">
           {t("Loading…")}
         </p>
       )}
@@ -322,7 +322,7 @@ export function FindingsTab({ taskId, onNavigate }: { taskId: string; onNavigate
                   onClick={() => setFilter(id)}
                 >
                   {label}
-                  <span className="text-xs text-muted-foreground tabular-nums">{lists[id].length}</span>
+                  <span className="text-muted-foreground text-xs tabular-nums">{lists[id].length}</span>
                 </Button>
               ))}
             </fieldset>
@@ -366,7 +366,7 @@ export function FindingsTab({ taskId, onNavigate }: { taskId: string; onNavigate
             ))}
           </ul>
           {!items.length && (
-            <div className="flex flex-wrap items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-center gap-2 py-10 text-muted-foreground text-sm">
               {t("No matching findings.")}
               <Button size="sm" variant="outline" onClick={() => setFilter("all")}>
                 {t("Clear filters")}

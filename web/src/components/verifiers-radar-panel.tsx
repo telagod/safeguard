@@ -188,7 +188,7 @@ export function VerifiersRadarPanel() {
           </div>
 
           <div className="grid gap-3 rounded-md border p-3">
-            <Label className="text-xs font-medium">{t("Custom YAML Verifier & Dry-Run Tester")}</Label>
+            <Label className="font-medium text-xs">{t("Custom YAML Verifier & Dry-Run Tester")}</Label>
             <Textarea
               value={yamlBody}
               onChange={(e) => setYamlBody(e.target.value)}

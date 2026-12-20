@@ -94,7 +94,7 @@ function MethodBadge({ method }: { method: string }) {
   return (
     <span
       className={cn(
-        "inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none",
+        "inline-block rounded px-1.5 py-0.5 font-mono font-semibold text-[10px] leading-none",
         METHOD_COLOR[m] ?? "bg-muted text-muted-foreground",
       )}
     >
@@ -371,10 +371,10 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
     <div className="flex h-[calc(100dvh-8.5rem)] min-h-[26rem] flex-col gap-4 md:h-[calc(100vh-6rem)]">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("Assets")}</h1>
+          <h1 className="font-semibold text-xl tracking-tight">{t("Assets")}</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          <span className="text-xs text-muted-foreground tabular-nums sm:text-sm">
+          <span className="text-muted-foreground text-xs tabular-nums sm:text-sm">
             {countRead.error || !countRead.value
               ? snapshotLabel(countRead)
               : t("{count} assets in total", { count: totalAssets })}
@@ -406,7 +406,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                 <t.icon className="size-3.5" />
                 {t.label}
                 {tabCounts[t.key] != null && (
-                  <span className="ml-1 tabular-nums text-muted-foreground">{tabCounts[t.key]}</span>
+                  <span className="ml-1 text-muted-foreground tabular-nums">{tabCounts[t.key]}</span>
                 )}
               </TabsTrigger>
             ))}
@@ -424,7 +424,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
             </div>
           )}
           {companyRead.error && (
-            <div role="alert" className="flex items-center justify-between gap-2 text-sm text-destructive">
+            <div role="alert" className="flex items-center justify-between gap-2 text-destructive text-sm">
               {t("Failed to load companies")} · {snapshotLabel(companyRead)}
               <Button variant="outline" size="sm" disabled={companyRead.refreshing} onClick={refresh}>
                 {t("Retry")}
@@ -451,7 +451,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                           <span className="font-medium">{c.name}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="text-right tabular-nums text-sm">{c.asset_count}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">{c.asset_count}</TableCell>
                       <TableCell>
                         {c.scope?.length ? (
                           <div className="flex flex-wrap gap-1">
@@ -466,7 +466,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                             )}
                           </div>
                         ) : (
-                          <span className="text-xs text-muted-foreground">{t("No scope set")}</span>
+                          <span className="text-muted-foreground text-xs">{t("No scope set")}</span>
                         )}
                       </TableCell>
                       <TableCell className="text-right">
@@ -490,7 +490,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                   ))}
                   {!companyRead.error && visibleCompanies.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={4} className="py-10 text-center text-muted-foreground text-sm">
                         {companyEmptyLabel()}
                       </TableCell>
                     </TableRow>
@@ -521,7 +521,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                 <TableCell className="w-8 pr-0">
                   <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                 </TableCell>
-                <TableCell className="font-mono text-xs font-medium">{a.domain}</TableCell>
+                <TableCell className="font-medium font-mono text-xs">{a.domain}</TableCell>
                 <TableCell className="text-xs">{a.icp || "—"}</TableCell>
                 <TableCell className="text-xs">
                   {companyName(a.company_id) || <span className="text-muted-foreground">{t("Unassigned")}</span>}
@@ -562,7 +562,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                 <TableCell className="w-8 pr-0">
                   <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                 </TableCell>
-                <TableCell className="font-mono text-xs font-medium">{a.ip}</TableCell>
+                <TableCell className="font-medium font-mono text-xs">{a.ip}</TableCell>
                 <TableCell className="font-mono text-xs">{a.c_segment || "—"}</TableCell>
                 <TableCell>
                   <Chips items={a.bound_domains ?? []} mono />
@@ -609,7 +609,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                 <TableCell className="w-8 pr-0">
                   <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                 </TableCell>
-                <TableCell className="font-mono text-xs font-medium">{a.domain}</TableCell>
+                <TableCell className="font-medium font-mono text-xs">{a.domain}</TableCell>
                 <TableCell className="font-mono text-xs">{a.root_domain || "—"}</TableCell>
                 <TableCell className="text-xs">{a.record_type || "—"}</TableCell>
                 <TableCell className="max-w-xs truncate font-mono text-xs">
@@ -651,7 +651,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                 <TableCell className="w-8 pr-0">
                   <Checkbox checked={selected.has(a.id)} onCheckedChange={() => toggleSelect(a.id)} />
                 </TableCell>
-                <TableCell className="text-xs font-medium">{a.app_name || "—"}</TableCell>
+                <TableCell className="font-medium text-xs">{a.app_name || "—"}</TableCell>
                 <TableCell className="font-mono text-xs">{a.bundle_id || "—"}</TableCell>
                 <TableCell className="text-xs">{a.category || "—"}</TableCell>
                 <TableCell className="text-xs">{a.app_icp || "—"}</TableCell>
@@ -741,7 +741,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                   <TableCell>
                     {a.status_code != null ? (
                       <span
-                        className={cn("font-mono text-xs font-semibold tabular-nums", httpStatusTone(a.status_code))}
+                        className={cn("font-mono font-semibold text-xs tabular-nums", httpStatusTone(a.status_code))}
                       >
                         {a.status_code}
                       </span>
@@ -757,7 +757,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                   </TableCell>
                   <TableCell>
                     {(a.auth ?? []).length === 0 ? (
-                      <span className="text-xs text-muted-foreground">—</span>
+                      <span className="text-muted-foreground text-xs">—</span>
                     ) : (
                       mapOccurrences(
                         a.auth ?? [],
@@ -914,7 +914,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                   />
                   <span className="text-sm leading-snug">
                     {t("Also delete all assets under this company")}
-                    <span className="block text-xs text-muted-foreground">
+                    <span className="block text-muted-foreground text-xs">
                       {t("Leave unchecked to keep the assets and only remove the ownership")}
                     </span>
                   </span>
@@ -981,7 +981,7 @@ function AssetCard({
 
   return (
     <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
-      <div className="min-h-0 flex-1 overflow-auto scrollbar-thin scrollbar-track-transparent">
+      <div className="scrollbar-thin scrollbar-track-transparent min-h-0 flex-1 overflow-auto">
         <Table>
           <TableHeader className="sticky top-0 z-10 bg-card">
             <TableRow>
@@ -1004,7 +1004,7 @@ function AssetCard({
               childRows
             ) : (
               <TableRow>
-                <TableCell colSpan={cols.length} className="py-12 text-center text-sm text-muted-foreground">
+                <TableCell colSpan={cols.length} className="py-12 text-center text-muted-foreground text-sm">
                   {loaded ? t("No data.") : t("Loading…")}
                 </TableCell>
               </TableRow>
@@ -1013,7 +1013,7 @@ function AssetCard({
         </Table>
       </div>
       {total > 0 && (
-        <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5 text-muted-foreground text-xs">
           <Select value={String(size)} onValueChange={(v) => onSize(Number(v))}>
             <SelectTrigger size="sm" className="h-7 w-24">
               <SelectValue />
@@ -1064,7 +1064,7 @@ function AssetCard({
 
 function Chips({ items, mono }: { items: string[]; mono?: boolean }) {
   const clean = items.filter(Boolean);
-  if (clean.length === 0) return <span className="text-xs text-muted-foreground">—</span>;
+  if (clean.length === 0) return <span className="text-muted-foreground text-xs">—</span>;
   return (
     <div className="flex flex-wrap gap-1">
       {mapOccurrences(

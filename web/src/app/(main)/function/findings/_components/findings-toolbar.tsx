@@ -66,7 +66,7 @@ export function FindingsToolbar({
     <div className="@container flex min-w-0 shrink-0 flex-col gap-2.5">
       <div
         className={cn(
-          "order-last flex-wrap items-center justify-between gap-x-4 gap-y-1.5 @2xl:order-none @2xl:flex",
+          "@2xl:order-none order-last @2xl:flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5",
           expanded ? "flex" : "hidden",
         )}
       >
@@ -110,8 +110,8 @@ export function FindingsToolbar({
           ))}
         </ToggleGroup>
       </div>
-      <div className="grid grid-cols-2 items-center gap-2 @3xl:grid-cols-[minmax(10rem,1fr)_auto_auto_auto_auto]">
-        <div className="col-span-2 flex min-w-0 items-center gap-2 @3xl:col-span-1">
+      <div className="grid @3xl:grid-cols-[minmax(10rem,1fr)_auto_auto_auto_auto] grid-cols-2 items-center gap-2">
+        <div className="@3xl:col-span-1 col-span-2 flex min-w-0 items-center gap-2">
           <InputGroup className="min-w-0 flex-1">
             <InputGroupInput
               type="search"
@@ -137,7 +137,7 @@ export function FindingsToolbar({
             {filterCount > 0 && <span className="font-semibold tabular-nums">{filterCount}</span>}
           </Button>
         </div>
-        <div id="finding-filters" className={expanded ? "contents" : "hidden @3xl:contents"}>
+        <div id="finding-filters" className={expanded ? "contents" : "@3xl:contents hidden"}>
           <Select
             value={verificationStatus}
             onValueChange={(v) => onChange({ verificationStatus: v as "all" | VerificationStatus })}
@@ -201,7 +201,7 @@ export function FindingsToolbar({
             )}
           </div>
           <div id="advanced-finding-filters" hidden={!advanced} className="col-span-full space-y-2.5 border-t pt-2.5">
-            <div className="grid min-w-0 grid-cols-1 gap-2 @xl:grid-cols-3">
+            <div className="grid min-w-0 @xl:grid-cols-3 grid-cols-1 gap-2">
               <Select
                 value={reportState}
                 onValueChange={(v) => onChange({ reportState: v as "all" | FindingReportState })}

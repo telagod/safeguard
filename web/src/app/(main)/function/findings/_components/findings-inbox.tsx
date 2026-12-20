@@ -227,7 +227,7 @@ function FindingPreview({ finding: f, controls }: { finding: Finding; controls: 
         )}
       </section>
 
-      <section className="space-y-1 border-l-2 border-primary/50 pl-3 leading-relaxed">
+      <section className="space-y-1 border-primary/50 border-l-2 pl-3 leading-relaxed">
         <h3 className="font-medium">{t("Next steps")}</h3>
         <p>{nextStep(f)}</p>
         {f.report_stale && (
@@ -353,11 +353,11 @@ export function FindingsInbox(props: InboxProps) {
     <div className="@container min-h-80 min-w-0 flex-1 overflow-hidden rounded-xl border bg-card text-card-foreground">
       <section
         aria-label={t("All findings")}
-        className="grid h-full min-h-0 grid-cols-1 grid-rows-[minmax(0,1fr)] @2xl:grid-cols-[minmax(18rem,35%)_minmax(0,1fr)]"
+        className="grid h-full min-h-0 @2xl:grid-cols-[minmax(18rem,35%)_minmax(0,1fr)] grid-cols-1 grid-rows-[minmax(0,1fr)]"
       >
         <div
           ref={list}
-          className={cn("min-h-0 min-w-0 flex-col @2xl:flex @2xl:border-r", previewOpen ? "hidden" : "flex")}
+          className={cn("@2xl:flex min-h-0 min-w-0 flex-col @2xl:border-r", previewOpen ? "hidden" : "flex")}
         >
           <div className="flex min-h-11 shrink-0 items-center gap-3 border-b px-3 text-muted-foreground text-xs">
             <Checkbox
@@ -369,7 +369,7 @@ export function FindingsInbox(props: InboxProps) {
             <span className="font-medium text-foreground tabular-nums">
               {t("Filtered results ({total})", { total })}
             </span>
-            <span className="ml-auto hidden gap-1 @2xl:inline-flex">
+            <span className="ml-auto @2xl:inline-flex hidden gap-1">
               <Kbd title={t("Previous finding")}>K</Kbd>
               <Kbd title={t("Next finding")}>J</Kbd>
             </span>
@@ -476,12 +476,12 @@ export function FindingsInbox(props: InboxProps) {
           aria-label={t("View finding details")}
           tabIndex={-1}
           className={cn(
-            "min-h-0 min-w-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @2xl:flex",
+            "@2xl:flex min-h-0 min-w-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
             previewOpen ? "flex" : "hidden",
           )}
         >
           <div className="flex min-h-11 shrink-0 items-center gap-1.5 border-b px-3">
-            <Button className="max-w-1/2 @2xl:hidden" variant="ghost" size="sm" onClick={backToList}>
+            <Button className="@2xl:hidden max-w-1/2" variant="ghost" size="sm" onClick={backToList}>
               <ArrowLeftIcon /> <span className="truncate">{t("Back to findings")}</span>
             </Button>
             <span className="min-w-0 flex-1 truncate text-muted-foreground text-xs tabular-nums" aria-live="polite">

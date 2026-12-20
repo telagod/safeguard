@@ -78,7 +78,7 @@ export function TaskNavigation({
   }, [tab]);
 
   return (
-    <div className="flex min-w-0 flex-col gap-x-5 gap-y-1 @3xl/task-header:flex-row @3xl/task-header:items-center">
+    <div className="flex min-w-0 @3xl/task-header:flex-row flex-col @3xl/task-header:items-center gap-x-5 gap-y-1">
       <fieldset
         aria-label={t("Task views")}
         className="flex min-w-0 shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5"
@@ -91,7 +91,7 @@ export function TaskNavigation({
             variant="ghost"
             aria-pressed={view === current}
             data-task-view={view.id}
-            className="h-auto min-h-7 min-w-0 flex-1 whitespace-normal px-1 text-xs text-muted-foreground [overflow-wrap:anywhere] @sm/task-header:px-4 @sm/task-header:text-sm aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
+            className="h-auto min-h-7 min-w-0 flex-1 whitespace-normal @sm/task-header:px-4 px-1 @sm/task-header:text-sm text-muted-foreground text-xs [overflow-wrap:anywhere] aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
             onClick={() => onNavigate(view.tabs[0].value)}
           >
             {view.label}
@@ -104,7 +104,7 @@ export function TaskNavigation({
             <TabsTrigger key={item.value} data-task-tab={item.value} value={item.value} className="px-2 text-[13px]">
               {item.label}
               {item.value === "intercept" && pendingCount > 0 && (
-                <span className="rounded-md bg-amber-500/15 px-1.5 text-xs font-semibold text-amber-900 tabular-nums dark:text-amber-200">
+                <span className="rounded-md bg-amber-500/15 px-1.5 font-semibold text-amber-900 text-xs tabular-nums dark:text-amber-200">
                   {pendingCount}
                 </span>
               )}

@@ -105,9 +105,9 @@ test("review and subsequent new grants bind one exact revision and count UTF-8 b
     calls.push({ url, init });
     return Response.json({ ok: true });
   });
-  const note = "核".repeat(666) + "ab";
-  assert.equal(scopeReasonBytes(" " + note + " "), 2000);
-  for (const bad of ["", "   ", note + "c"]) {
+  const note = `${"核".repeat(666)}ab`;
+  assert.equal(scopeReasonBytes(` ${note} `), 2000);
+  for (const bad of ["", "   ", `${note}c`]) {
     assert.throws(() => api.decideTaskScopeReview("4", 11, revision, "approve", bad));
     assert.throws(() => api.grantAfterScopeRejection("4", "company", "6", revision, bad));
   }
@@ -115,7 +115,7 @@ test("review and subsequent new grants bind one exact revision and count UTF-8 b
     assert.throws(() => api.decideTaskScopeReview("4", 11, invalid, "reject", "valid"));
   assert.equal(calls.length, 0);
   await api.taskScopeReview("4", 11);
-  await api.decideTaskScopeReview("4", 11, revision, "reject", " " + note + " ");
+  await api.decideTaskScopeReview("4", 11, revision, "reject", ` ${note} `);
   await api.grantAfterScopeRejection("4", "company", "6", revision, "new decision");
   assert.equal(calls[0].url, "/api/tasks/4/scope/11/review");
   assert.equal(calls[1].url, calls[0].url);

@@ -84,7 +84,7 @@ export function TriggerReceipts({ rows, label, loading, failed, refresh, previou
   return (
     <section aria-label={t("Trigger history")} aria-busy={loading} className="min-w-0 space-y-2 rounded-md border p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-medium">{t("Trigger history")}</h3>
+        <h3 className="font-medium text-sm">{t("Trigger history")}</h3>
         <span className={failed ? "text-destructive text-xs" : "text-muted-foreground text-xs"} role="status">
           {label}
         </span>
@@ -96,7 +96,7 @@ export function TriggerReceipts({ rows, label, loading, failed, refresh, previou
       <p className="text-muted-foreground text-xs">
         {t("Only “Input recorded” confirms that the conversation saved the input. Execution may still be pending.")}
       </p>
-      {rows?.length === 0 && !failed && <p className="text-muted-foreground py-2 text-sm">{t("No trigger history")}</p>}
+      {rows?.length === 0 && !failed && <p className="py-2 text-muted-foreground text-sm">{t("No trigger history")}</p>}
       {rows && rows.length > 0 && (
         <ol className="max-h-80 divide-y overflow-y-auto text-xs tabular-nums [overflow-wrap:anywhere]">
           {rows.map((row) => {
@@ -113,11 +113,11 @@ export function TriggerReceipts({ rows, label, loading, failed, refresh, previou
                     {row.event_id > 0 && row.event_kind !== "interval" && `#${row.event_id}`}
                   </span>
                   {row.task_id > 0 && <span>{t("Task #{id}", { id: row.task_id })}</span>}
-                  <time dateTime={row.created_at} title={row.created_at} className="text-muted-foreground ml-auto">
+                  <time dateTime={row.created_at} title={row.created_at} className="ml-auto text-muted-foreground">
                     {formatShortDateTime(row.created_at, { year: true })}
                   </time>
                 </div>
-                <div className="text-muted-foreground flex flex-wrap gap-x-3 gap-y-1">
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
                   <span>#{row.id}</span>
                   <span>
                     {t("Trigger #{id} · revision {revision}", {

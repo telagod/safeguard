@@ -332,7 +332,7 @@ export default function MCPPage() {
           <div key={tool.name} className="py-2.5">
             <code className="font-mono text-sm">{tool.name}</code>
             {tool.description && (
-              <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">{tool.description}</p>
+              <p className="mt-0.5 text-muted-foreground text-xs leading-relaxed">{tool.description}</p>
             )}
           </div>
         ))}
@@ -364,7 +364,7 @@ export default function MCPPage() {
       );
     }
     return (
-      <Badge variant="outline" className="text-muted-foreground font-normal">
+      <Badge variant="outline" className="font-normal text-muted-foreground">
         {t("not connected yet")}
       </Badge>
     );
@@ -387,7 +387,7 @@ export default function MCPPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">MCP</h1>
+        <h1 className="font-semibold text-xl tracking-tight">MCP</h1>
         <p className="text-muted-foreground text-sm">{t("External MCP tool servers · visibility granted per agent")}</p>
       </div>
 
@@ -395,7 +395,7 @@ export default function MCPPage() {
         <button
           type="button"
           onClick={() => dispatch({ type: "newServerOpened" })}
-          className="text-foreground/70 border-foreground/70 hover:bg-muted/60 hover:shadow-sm flex min-h-[116px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed transition"
+          className="flex min-h-[116px] flex-col items-center justify-center gap-2 rounded-xl border border-foreground/70 border-dashed text-foreground/70 transition hover:bg-muted/60 hover:shadow-sm"
         >
           <PlusIcon className="size-6" />
           <span className="text-sm">{t("Add MCP")}</span>
@@ -408,11 +408,11 @@ export default function MCPPage() {
               if (e.target instanceof Element && e.target.closest("[data-card-click-ignore]")) return;
               openEdit(s);
             }}
-            className="hover:border-primary/60 cursor-pointer gap-3 transition hover:shadow-sm"
+            className="cursor-pointer gap-3 transition hover:border-primary/60 hover:shadow-sm"
           >
             <CardHeader>
               <div className="flex items-center gap-2">
-                <ServerIcon className="text-muted-foreground size-4 shrink-0" />
+                <ServerIcon className="size-4 shrink-0 text-muted-foreground" />
                 <CardTitle className="truncate text-base">{s.name}</CardTitle>
                 <Badge variant="outline" className="uppercase" lang="en">
                   {s.transport}

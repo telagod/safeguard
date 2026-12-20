@@ -360,7 +360,7 @@ export function FindingEditor({
   return (
     <div className="flex flex-wrap items-end gap-3 rounded-md border bg-background px-3 py-2.5">
       <div className="flex min-w-0 grow basis-48 flex-col gap-1">
-        <Label htmlFor={`${id}-name`} className="text-xs text-muted-foreground">
+        <Label htmlFor={`${id}-name`} className="text-muted-foreground text-xs">
           {t("Weakness")}
         </Label>
         <Input
@@ -371,7 +371,7 @@ export function FindingEditor({
         />
       </div>
       <div className="flex min-w-0 grow basis-40 flex-col gap-1">
-        <Label htmlFor={`${id}-vulnclass`} className="text-xs text-muted-foreground">
+        <Label htmlFor={`${id}-vulnclass`} className="text-muted-foreground text-xs">
           {t("Category")}
         </Label>
         <Input
@@ -382,7 +382,7 @@ export function FindingEditor({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <Label htmlFor={`${id}-severity`} className="text-xs text-muted-foreground">
+        <Label htmlFor={`${id}-severity`} className="text-muted-foreground text-xs">
           {t("Severity")}
         </Label>
         <Select
@@ -507,7 +507,7 @@ export function FindingsTable({
                     ) : (
                       <span className="truncate font-medium">{f.name || vulnClassLabel(f.vulnclass)}</span>
                     )}
-                    <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
+                    <span className="truncate text-muted-foreground text-xs">{f.summary}</span>
                     <div className="flex flex-wrap items-center gap-1">
                       {f.finding_category && (
                         <Badge
@@ -550,7 +550,7 @@ export function FindingsTable({
                         </code>
                       ))}
                       {f.assets.length > 3 && (
-                        <span className="text-xs text-muted-foreground">+{f.assets.length - 3}</span>
+                        <span className="text-muted-foreground text-xs">+{f.assets.length - 3}</span>
                       )}
                     </div>
                   ) : (
@@ -578,7 +578,7 @@ export function FindingsTable({
                     <span className="text-muted-foreground">—</span>
                   )}
                 </TableCell>
-                <TableCell className="text-xs text-muted-foreground tabular-nums">
+                <TableCell className="text-muted-foreground text-xs tabular-nums">
                   {formatShortDateTime(f.ts, { seconds: false })}
                 </TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
@@ -596,7 +596,7 @@ export function FindingsTable({
                 <TableRow className="hover:bg-transparent">
                   {/* whitespace-normal overrides TableCell's default nowrap, otherwise the expanded area's text
                       is forced onto one line and overflows the cell. */}
-                  <TableCell colSpan={COLUMN_COUNT} className="bg-muted/30 whitespace-normal">
+                  <TableCell colSpan={COLUMN_COUNT} className="whitespace-normal bg-muted/30">
                     <div className="flex flex-col gap-2 px-2 py-1">
                       {/* Inline edit: name/category/severity, editable and savable (standalone finding rows only). */}
                       {f.finding_id && edit && (
@@ -608,7 +608,7 @@ export function FindingsTable({
                           onSave={onSave}
                         />
                       )}
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
                         <ShieldAlertIcon className="size-3.5" />
                         {t("Evidence")}
                         {f.vulnclass && (
@@ -629,14 +629,14 @@ export function FindingsTable({
                           </span>
                         )}
                       </div>
-                      <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap">
+                      <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 font-mono text-xs">
                         {f.evidence}
                       </pre>
 
                       {/* Detailed report (Markdown): lazily loaded by finding_id on expand, viewable without entering the detail page. */}
                       {f.finding_id && (
                         <div className="flex flex-col gap-1.5">
-                          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <div className="flex items-center justify-between gap-2 text-muted-foreground text-xs">
                             <span className="flex items-center gap-2">
                               <FileTextIcon className="size-3.5" />
                               {t("Detailed report")}
@@ -653,11 +653,11 @@ export function FindingsTable({
                           {(() => {
                             const rep = reports[rowKey];
                             if (!rep || rep.status === "loading")
-                              return <p className="text-xs text-muted-foreground">{t("Loading…")}</p>;
+                              return <p className="text-muted-foreground text-xs">{t("Loading…")}</p>;
                             if (rep.status === "error")
-                              return <p className="text-xs text-muted-foreground">{t("Failed to load the report.")}</p>;
+                              return <p className="text-muted-foreground text-xs">{t("Failed to load the report.")}</p>;
                             if (!rep.text.trim())
-                              return <p className="text-xs text-muted-foreground">{t("No detailed report yet.")}</p>;
+                              return <p className="text-muted-foreground text-xs">{t("No detailed report yet.")}</p>;
                             return (
                               // break-words inherits into paragraphs/lists; pre additionally gets
                               // whitespace-pre-wrap so code blocks wrap too — otherwise long code lines/URLs
@@ -678,7 +678,7 @@ export function FindingsTable({
         })}
         {items.length === 0 && (
           <TableRow>
-            <TableCell colSpan={COLUMN_COUNT} className="py-12 text-center text-sm text-muted-foreground">
+            <TableCell colSpan={COLUMN_COUNT} className="py-12 text-center text-muted-foreground text-sm">
               {t("No matching findings.")}
             </TableCell>
           </TableRow>

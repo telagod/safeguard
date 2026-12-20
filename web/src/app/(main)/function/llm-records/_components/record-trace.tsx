@@ -56,7 +56,7 @@ export function RecordTraceNote({ truncated, repaired, unconfirmed }: TraceNotic
   return (
     <div
       role="note"
-      className="flex max-h-36 min-w-0 shrink-0 items-start overflow-y-auto gap-1.5 border-amber-500/30 border-b bg-amber-500/10 px-3 py-1.5 text-amber-800 text-xs leading-4 dark:text-amber-300"
+      className="flex max-h-36 min-w-0 shrink-0 items-start gap-1.5 overflow-y-auto border-amber-500/30 border-b bg-amber-500/10 px-3 py-1.5 text-amber-800 text-xs leading-4 dark:text-amber-300"
     >
       <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
       <div className="min-w-0 [overflow-wrap:anywhere]">

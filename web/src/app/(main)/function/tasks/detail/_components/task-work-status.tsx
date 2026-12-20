@@ -16,7 +16,7 @@ export function TaskWorkRevision({ revision }: { revision?: string }) {
         <Button
           variant="ghost"
           size="xs"
-          className="h-auto max-w-full min-w-0 whitespace-normal py-1 font-normal text-muted-foreground"
+          className="h-auto min-w-0 max-w-full whitespace-normal py-1 font-normal text-muted-foreground"
         >
           <span className="min-w-0 tabular-nums [overflow-wrap:anywhere]">
             {t("Work revision {revision}", { revision })}

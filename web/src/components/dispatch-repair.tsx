@@ -66,7 +66,7 @@ function Field({
   disabled: boolean;
   onChange: (v: string) => void;
 }) {
-  const id = "dispatch-repair-" + name;
+  const id = `dispatch-repair-${name}`;
   const choice = name === "worker_scale_mode" || name === "task_concurrency_enabled";
   const opts = name === "worker_scale_mode" ? ["auto", "fixed"] : ["true", "false"];
   function fieldHint() {
@@ -114,10 +114,10 @@ function Field({
             value={value}
             disabled={disabled}
             aria-invalid={invalid}
-            aria-describedby={id + "-hint"}
+            aria-describedby={`${id}-hint`}
             onChange={(e) => onChange(e.target.value)}
           />
-          <p id={id + "-hint"} className={invalid ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+          <p id={`${id}-hint`} className={invalid ? "text-destructive text-xs" : "text-muted-foreground text-xs"}>
             {hint}
           </p>
         </>
@@ -187,11 +187,11 @@ export function DispatchRepairPanel({ close }: { close: () => void }) {
       <h3 id="repair-title" className="font-medium text-sm" tabIndex={-1} ref={title}>
         {t("Check concurrency settings")}
       </h3>
-      <p role="status" className="text-xs text-muted-foreground">
+      <p role="status" className="text-muted-foreground text-xs">
         {snapshotLabel(read)}
       </p>
       {read.error ? (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-destructive text-xs">
           {t("Settings unavailable. Refresh to try again.")}
         </p>
       ) : (
@@ -202,12 +202,12 @@ export function DispatchRepairPanel({ close }: { close: () => void }) {
         )
       )}
       {issue === "unknown" && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-destructive text-xs">
           {t("Save unconfirmed. Refresh and check the stored settings.")}
         </p>
       )}
       {changed && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-destructive text-xs">
           {t("Settings have changed. Your draft is preserved. Discard it to use the saved values.")}
         </p>
       )}
@@ -243,7 +243,7 @@ export function DispatchRepairPanel({ close }: { close: () => void }) {
                 return (
                   <div key={key} className="flex flex-wrap justify-between gap-x-3 gap-y-1">
                     <dt className="text-muted-foreground">{label(key)}</dt>
-                    <dd className="tabular-nums font-medium">{display(value)}</dd>
+                    <dd className="font-medium tabular-nums">{display(value)}</dd>
                   </div>
                 );
               })}

@@ -320,7 +320,7 @@ export default function NotifyPage() {
     <div className="flex min-w-0 flex-1 flex-col gap-4 [overflow-wrap:anywhere] md:gap-6">
       <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:gap-4">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight">{t("Notifications")}</h1>
+          <h1 className="font-semibold text-xl tracking-tight">{t("Notifications")}</h1>
           <p className="text-muted-foreground text-sm">
             {t(
               "Push findings to DingTalk / Feishu / WeCom and other channels · each channel has its own delivery timing and filter rules",
@@ -381,14 +381,14 @@ export default function NotifyPage() {
             </Button>
           </div>
           {globalIssue && (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-destructive text-sm">
               {globalIssue === "unconfirmed"
                 ? t("Save unconfirmed. Refresh and check the stored settings.")
                 : t("Settings unavailable. Refresh to try again.")}
             </p>
           )}
           {globalStale && (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-destructive text-sm">
               {t("Settings have changed. Your draft is preserved. Discard it to use the saved values.")}
             </p>
           )}
@@ -523,7 +523,7 @@ export default function NotifyPage() {
               onClick={() =>
                 dispatch({ type: "newChannelOpened", form: emptyForm(meta?.kinds[0]?.kind ?? "dingtalk") })
               }
-              className="text-foreground/70 border-foreground/70 hover:bg-muted/60 hover:shadow-sm flex min-h-[130px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed transition"
+              className="flex min-h-[130px] flex-col items-center justify-center gap-2 rounded-xl border border-foreground/70 border-dashed text-foreground/70 transition hover:bg-muted/60 hover:shadow-sm"
             >
               <PlusIcon className="size-6" />
               <span className="text-sm">{t("Add channel")}</span>
@@ -533,11 +533,11 @@ export default function NotifyPage() {
               <Card
                 key={ch.id}
                 onClick={() => dispatch({ type: "editChannelOpened", channel: ch })}
-                className="hover:border-primary/60 cursor-pointer gap-3 transition hover:shadow-sm"
+                className="cursor-pointer gap-3 transition hover:border-primary/60 hover:shadow-sm"
               >
                 <CardHeader className="grid-cols-1">
                   <div className="flex min-w-0 items-center gap-2">
-                    <BellIcon className="text-muted-foreground size-4 shrink-0" />
+                    <BellIcon className="size-4 shrink-0 text-muted-foreground" />
                     <CardTitle className="min-w-0 truncate text-base">
                       <button
                         type="button"
@@ -646,7 +646,7 @@ export default function NotifyPage() {
               </div>
             )}
             {channelStale && (
-              <p role="alert" className="text-sm text-destructive" ref={channelNotice} tabIndex={-1}>
+              <p role="alert" className="text-destructive text-sm" ref={channelNotice} tabIndex={-1}>
                 {t("Channel changed. Your draft is still here. Reopen the channel to review its current settings.")}
               </p>
             )}
@@ -751,7 +751,7 @@ export default function NotifyPage() {
               </div>
 
               <div className="border-t pt-4">
-                <p className="mb-3 text-sm font-medium">{t("Filter rules (empty = no filtering)")}</p>
+                <p className="mb-3 font-medium text-sm">{t("Filter rules (empty = no filtering)")}</p>
                 <div className="grid gap-4">
                   <div className="grid gap-2">
                     <Label>{t("Minimum severity")}</Label>
@@ -848,7 +848,7 @@ export default function NotifyPage() {
             </div>
 
             {editing && !channelStale && (
-              <p className="text-xs text-muted-foreground">
+              <p className="text-muted-foreground text-xs">
                 {t("Test messages use the saved recipient. Unsaved edits do not apply.")}
               </p>
             )}

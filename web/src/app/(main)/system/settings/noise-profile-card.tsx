@@ -149,7 +149,7 @@ export function NoiseProfileCard() {
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <div className="flex items-center justify-between gap-4">
-          <Label htmlFor="noise-profile" className="text-sm font-normal text-muted-foreground">
+          <Label htmlFor="noise-profile" className="font-normal text-muted-foreground text-sm">
             {t("Profile")}
           </Label>
           <Select

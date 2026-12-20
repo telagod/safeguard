@@ -66,7 +66,7 @@ export function MainContent({ children }: { children: ReactNode }) {
       </header>
       <div
         className={cn(
-          "min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 has-data-[viewport-lock=true]:flex has-data-[viewport-lock=true]:flex-col has-data-[viewport-lock=true]:overflow-hidden md:p-6 md:has-data-[content-padding=false]:p-0",
+          "min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[viewport-lock=true]:flex has-data-[viewport-lock=true]:flex-col has-data-[viewport-lock=true]:overflow-hidden has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0",
           showMobileNav && "pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-6",
         )}
       >

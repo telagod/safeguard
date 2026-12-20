@@ -105,7 +105,7 @@ test("preview limits disclose omitted evidence and keep full gap and ledger tota
 });
 
 test("large evidence lists and frozen snapshots render at most one page", () => {
-  const entries = Array.from({ length: 2000 }, (_, n) => ({ ...sample.entries[0], surface: "sample-" + n + ".test" }));
+  const entries = Array.from({ length: 2000 }, (_, n) => ({ ...sample.entries[0], surface: `sample-${n}.test` }));
   const html = render({ ...sample, entries });
   assert.match(html, /sample-11\.test/);
   assert.doesNotMatch(html, /sample-12\.test/);

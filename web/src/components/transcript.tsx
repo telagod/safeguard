@@ -52,7 +52,7 @@ function workerColor(name: string): string {
 }
 
 const chip = (worker: string) =>
-  "mt-0.5 shrink-0 rounded px-1 text-[9px] font-medium text-white " + workerColor(worker);
+  `mt-0.5 shrink-0 rounded px-1 text-[9px] font-medium text-white ${workerColor(worker)}`;
 
 // useInView latches true when the ref'd element first comes within `rootMargin` of
 // the enclosing scroll viewport. Blocks that always show their full body (user
@@ -186,7 +186,7 @@ function toolInputText(tool: string, raw: string): string {
   if (m) {
     try {
       // re-wrap the captured body and parse to unescape \n, \", \\, etc.
-      return JSON.parse('"' + m[1] + '"');
+      return JSON.parse(`"${m[1]}"`);
     } catch {
       // truncated mid-escape — unescape the common sequences best-effort.
       return m[1].replace(/\\(["\\/nrt])/g, (_s, c) => {
@@ -318,7 +318,7 @@ const InterceptCard = React.memo(function InterceptCard({
     if (step.inherited) return <Badge variant="outline">{t("History · Read-only")}</Badge>;
     if (decided)
       return (
-        <span className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-medium ${decisionClass()}`}>
+        <span className={`shrink-0 rounded px-2 py-0.5 font-medium text-[11px] ${decisionClass()}`}>
           {decisionLabel()}
         </span>
       );
@@ -360,12 +360,12 @@ const InterceptCard = React.memo(function InterceptCard({
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-1.5 font-medium">
               <span className="text-amber-700 dark:text-amber-400">{t("Approval request")}</span>
-              <code className="rounded bg-amber-100 dark:bg-amber-900/50 px-1 font-mono text-amber-800 dark:text-amber-300">
+              <code className="rounded bg-amber-100 px-1 font-mono text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
                 {toolName}
               </code>
               {pendingId && <span className="text-muted-foreground">#{pendingId}</span>}
             </div>
-            {inputStr && <p className="font-mono text-muted-foreground truncate">{inputStr}</p>}
+            {inputStr && <p className="truncate font-mono text-muted-foreground">{inputStr}</p>}
           </div>
         </div>
 
@@ -528,11 +528,11 @@ const ToolBlock = React.memo(function ToolBlock({
         <span className="mt-0.5 text-muted-foreground">
           {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         </span>
-        <ToolIcon className={"mt-0.5 size-3.5 shrink-0 " + (running ? "text-sky-600 dark:text-sky-400" : statusTone)} />
+        <ToolIcon className={`mt-0.5 size-3.5 shrink-0 ${running ? "text-sky-600 dark:text-sky-400" : statusTone}`} />
         {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
         <span className="shrink-0 font-medium text-sky-600 dark:text-sky-400">{rawToolName || t("Tool")}</span>
         {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
-        <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
+        <span className={`ml-auto shrink-0 font-medium ${statusTone}`}>{statusText}</span>
       </button>
       {open && detail?.bashExit127 && (
         <p className="mb-1 ml-3 text-muted-foreground sm:ml-7" role="status">
@@ -605,9 +605,9 @@ const MessageBlock = React.memo(function MessageBlock({
         <span className="mt-0.5 text-muted-foreground">
           {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         </span>
-        <Icon className={"mt-0.5 size-3.5 shrink-0 " + tone} />
+        <Icon className={`mt-0.5 size-3.5 shrink-0 ${tone}`} />
         {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
-        <span className={"min-w-0 flex-1 truncate " + tone}>
+        <span className={`min-w-0 flex-1 truncate ${tone}`}>
           {body}
           {hasThinking && <span className="ml-1 text-[10px] text-muted-foreground">· {t("includes thinking")}</span>}
         </span>
@@ -741,7 +741,7 @@ const UserRow = React.memo(function UserRow({
           </div>
         )}
         {text && (
-          <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-sm text-primary-foreground [overflow-wrap:anywhere]">
+          <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-primary-foreground text-sm [overflow-wrap:anywhere]">
             {intent || targetDerivedHosts?.length ? text : <UserMessageText text={text} />}
           </div>
         )}
@@ -750,7 +750,7 @@ const UserRow = React.memo(function UserRow({
             <button
               type="button"
               onClick={() => onRollback(step.seq)}
-              className="text-muted-foreground/70 hover:text-foreground inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10px] transition-colors"
+              className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10px] text-muted-foreground/70 transition-colors hover:text-foreground"
               title={t("Rollback conversation to this turn")}
             >
               <RotateCcwIcon className="size-2.5" />
@@ -799,12 +799,9 @@ const AnswerBlock = React.memo(function AnswerBlock({
     };
   }, [inView, step.seq, getDetail, step.summary, inline]);
   return (
-    <div ref={ref} className="mb-2 mt-1 flex min-w-0 flex-col gap-1">
+    <div ref={ref} className="mt-1 mb-2 flex min-w-0 flex-col gap-1">
       <div
-        className={
-          "min-w-0 flex-1 break-words [overflow-wrap:anywhere] rounded-xl bg-muted/80 px-3.5 py-2.5 " +
-          (step.is_error ? "text-sm text-red-600 dark:text-red-400" : "")
-        }
+        className={`min-w-0 flex-1 break-words rounded-xl bg-muted/80 px-3.5 py-2.5 [overflow-wrap:anywhere] ${step.is_error ? "text-red-600 text-sm dark:text-red-400" : ""}`}
       >
         {step.is_error ? (
           <span className="whitespace-pre-wrap">{full ?? step.summary}</span>
@@ -847,7 +844,7 @@ function ExecView({
   function renderGroup(g: Group) {
     if (g.type === "round")
       return (
-        <div key={"r" + g.key} className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
+        <div key={`r${g.key}`} className="my-2 flex items-center gap-2 font-medium text-[10px] text-muted-foreground">
           <span className="h-px flex-1 bg-border" />
           {g.label}
           <span className="h-px flex-1 bg-border" />
@@ -855,13 +852,13 @@ function ExecView({
       );
     if (g.type === "user")
       return (
-        <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} onRollback={onRollback} />
+        <UserRow key={`u${g.key}`} step={g.step} intent={g.intent} getDetail={getDetail} onRollback={onRollback} />
       );
-    if (g.type === "answer") return <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />;
+    if (g.type === "answer") return <AnswerBlock key={`a${g.key}`} step={g.step} getDetail={getDetail} />;
     if (g.type === "tool")
       return (
         <ToolBlock
-          key={"t" + g.key}
+          key={`t${g.key}`}
           group={g}
           getDetail={getDetail}
           showWorker={showWorker}
@@ -870,7 +867,7 @@ function ExecView({
       );
     if (g.type === "intercept")
       return <InterceptCard key={`ic${g.key}:${g.step.summary}`} step={g.step} getDetail={getDetail} />;
-    return <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />;
+    return <MessageBlock key={`m${g.key}`} group={g} getDetail={getDetail} showWorker={showWorker} />;
   }
 
   return <div className="flex flex-col">{grouped.map(renderGroup)}</div>;
@@ -926,7 +923,7 @@ export const Transcript = React.memo(function Transcript({
         onRollback={onRollback}
       />
       {live && (
-        <div className="flex items-center gap-2 pl-2 pt-1 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 pt-1 pl-2 text-muted-foreground text-xs">
           <span className="flex gap-1">
             <span className="size-1.5 animate-bounce rounded-full bg-blue-500 [animation-delay:-0.3s]" />
             <span className="size-1.5 animate-bounce rounded-full bg-blue-500 [animation-delay:-0.15s]" />

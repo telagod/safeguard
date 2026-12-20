@@ -57,19 +57,19 @@ function Metric({
       title={snapshotLabel(read)}
       className="group flex min-w-0 flex-col gap-1.5 bg-card px-3 py-3 hover:bg-muted/50 focus-visible:z-10 sm:px-4"
     >
-      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-muted-foreground text-xs">
         <Icon className="size-3.5 shrink-0" aria-hidden="true" /> {title}
         <ArrowUpRight
           className="ml-auto size-3.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
           aria-hidden="true"
         />
       </div>
-      <strong className="text-2xl font-semibold tabular-nums tracking-tight">
+      <strong className="font-semibold text-2xl tabular-nums tracking-tight">
         {read.error ? "—" : (value?.toLocaleString() ?? "—")}
       </strong>
       <div
         className={cn(
-          "flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground",
+          "flex flex-wrap gap-x-2 gap-y-0.5 text-muted-foreground text-xs",
           read.error && "text-destructive",
         )}
       >
@@ -111,8 +111,8 @@ export default function DashboardPage() {
     <div className="flex min-w-0 flex-col gap-4 pb-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight">{t("Workbench")}</h1>
-          <p className="mt-1 truncate text-xs text-muted-foreground">
+          <h1 className="font-semibold text-xl tracking-tight">{t("Workbench")}</h1>
+          <p className="mt-1 truncate text-muted-foreground text-xs">
             {company ? companyName || t("Company #{id}", { id: company }) : t("All companies")}
           </p>
         </div>
@@ -140,7 +140,7 @@ export default function DashboardPage() {
       {failed && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 px-3 py-2 text-sm text-destructive"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 px-3 py-2 text-destructive text-sm"
         >
           {t("Some data could not be refreshed. Check the last update before acting.")}
           <Button size="xs" variant="outline" onClick={() => void refresh()} disabled={refreshing}>
@@ -227,7 +227,7 @@ export default function DashboardPage() {
                   className="flex min-w-0 items-center justify-between gap-3 px-4 py-3 hover:bg-muted/50"
                 >
                   <ApprovalPreview row={row} />
-                  <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium">
+                  <span className="inline-flex shrink-0 items-center gap-1 font-medium text-xs">
                     {t("Review")} <ArrowUpRight className="size-3.5" />
                   </span>
                 </Link>
@@ -254,7 +254,7 @@ export default function DashboardPage() {
             <FindingRow key={item.finding_id} finding={item} />
           ))}
           {!findingRead.error && findingRead.value?.items.length === 0 && (
-            <p className="px-4 py-8 text-center text-sm text-muted-foreground">{t("No findings")}</p>
+            <p className="px-4 py-8 text-center text-muted-foreground text-sm">{t("No findings")}</p>
           )}
         </ListSection>
         <div className="grid min-w-0 gap-4">
@@ -263,7 +263,7 @@ export default function DashboardPage() {
               <TaskRow key={task.id} task={task} />
             ))}
             {!taskRead.error && taskRead.value && recent.length === 0 && (
-              <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+              <p className="px-4 py-8 text-center text-muted-foreground text-sm">
                 {t("No tasks")} ·{" "}
                 <Link prefetch={false} href="/function/tasks?create=1" className="underline underline-offset-4">
                   {t("New task")}
@@ -283,9 +283,9 @@ export default function DashboardPage() {
           onClick={() => setShowDiagnostics((prev) => !prev)}
         >
           <Gauge className="size-4 text-muted-foreground" />
-          <span className="text-sm font-semibold">{t("Activity and system health")}</span>
+          <span className="font-semibold text-sm">{t("Activity and system health")}</span>
           <ChevronDown className={cn("ml-auto size-4 text-muted-foreground", showDiagnostics && "rotate-180")} />
-          <span className="w-full pl-7 text-xs text-muted-foreground">
+          <span className="w-full pl-7 text-muted-foreground text-xs">
             {t("Activity feed")} · {t("Traffic exchanges")} · {t("Token usage")} · {t("System status")}
           </span>
         </button>
@@ -293,7 +293,7 @@ export default function DashboardPage() {
           {showDiagnostics && (
             <React.Suspense
               fallback={
-                <p role="status" className="text-sm text-muted-foreground">
+                <p role="status" className="text-muted-foreground text-sm">
                   {t("Loading…")}
                 </p>
               }

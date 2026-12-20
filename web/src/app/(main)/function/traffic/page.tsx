@@ -407,13 +407,13 @@ export default function TrafficPage() {
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("Traffic")}</h1>
+          <h1 className="font-semibold text-xl tracking-tight">{t("Traffic")}</h1>
           <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3 lg:justify-end lg:gap-4 text-sm">
+        <div className="flex flex-wrap items-center gap-2 text-sm sm:gap-3 lg:justify-end lg:gap-4">
           <span
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
+              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium text-xs",
               traffic?.enabled
                 ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
                 : "border-transparent bg-muted text-muted-foreground",
@@ -423,11 +423,11 @@ export default function TrafficPage() {
             {traffic?.enabled ? t("Recording") : t("Disabled")}
           </span>
           {traffic?.proxy && (
-            <span className="hidden max-w-[16rem] truncate font-mono text-xs text-muted-foreground lg:inline">
+            <span className="hidden max-w-[16rem] truncate font-mono text-muted-foreground text-xs lg:inline">
               {traffic.proxy}
             </span>
           )}
-          <span className="text-xs text-muted-foreground tabular-nums">
+          <span className="text-muted-foreground text-xs tabular-nums">
             {t("{count} records", { count: traffic?.count ?? 0 })}
           </span>
           <input
@@ -540,12 +540,12 @@ export default function TrafficPage() {
                 </Button>
               </PopoverTrigger>
               <PopoverContent
-                className="w-[calc(100vw-2rem)] p-0 data-open:animate-none data-closed:animate-none sm:w-80"
+                className="w-[calc(100vw-2rem)] p-0 data-closed:animate-none data-open:animate-none sm:w-80"
                 align="start"
                 collisionPadding={16}
               >
                 <div className="flex items-center justify-between border-b px-3 py-2">
-                  <span className="text-xs font-medium text-muted-foreground">{t("Batch delete by destination")}</span>
+                  <span className="font-medium text-muted-foreground text-xs">{t("Batch delete by destination")}</span>
                   <div className="flex items-center gap-1">
                     {hosts.length > 0 && (
                       <Tooltip>
@@ -593,7 +593,7 @@ export default function TrafficPage() {
                 </div>
                 <div className="max-h-64 overflow-y-auto">
                   {hosts.length === 0 ? (
-                    <div className="px-3 py-6 text-center text-xs text-muted-foreground">{t("No traffic records")}</div>
+                    <div className="px-3 py-6 text-center text-muted-foreground text-xs">{t("No traffic records")}</div>
                   ) : (
                     sortedHosts.map((h, index) => (
                       <label
@@ -607,7 +607,7 @@ export default function TrafficPage() {
                           onCheckedChange={() => dispatch({ type: "hostToggled", host: h.host })}
                         />
                         <span className="truncate font-mono">{h.host}</span>
-                        <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
+                        <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">{h.count}</span>
                       </label>
                     ))
                   )}
@@ -698,7 +698,7 @@ export default function TrafficPage() {
               </SelectContent>
             </Select>
 
-            <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="ml-auto flex items-center gap-2 text-muted-foreground text-xs">
               <span className="tabular-nums">
                 {rangeStart}–{rangeEnd} / {total}
               </span>
@@ -728,7 +728,7 @@ export default function TrafficPage() {
 
           {/* Advanced filters (issue #177): narrow 660k+ exchanges down to the one packet. */}
           <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5">
-            <span className="pl-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
+            <span className="pl-1 font-medium text-muted-foreground text-xs">{t("Advanced filters")}</span>
             <div className="relative w-56">
               <Input
                 placeholder={t("Response content (body keyword, ≥3 chars)")}
@@ -774,7 +774,7 @@ export default function TrafficPage() {
                 <SelectItem value="original">{t("Original")}</SelectItem>
               </SelectContent>
             </Select>
-            <div className="flex items-center gap-1 text-xs text-muted-foreground">
+            <div className="flex items-center gap-1 text-muted-foreground text-xs">
               <span>{t("Response size")}</span>
               <Input
                 type="number"
@@ -808,7 +808,7 @@ export default function TrafficPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm text-muted-foreground">
+            <span className="text-muted-foreground text-sm">
               {t("{count} flows selected", { count: selectedFlows.size })}
             </span>
             <Button
@@ -893,7 +893,7 @@ export default function TrafficPage() {
                             }
                           />
                         </TableCell>
-                        <TableCell className="text-xs text-muted-foreground tabular-nums">
+                        <TableCell className="text-muted-foreground text-xs tabular-nums">
                           {formatShortDateTime(e.ts)}
                         </TableCell>
                         <TableCell className="font-mono text-xs">{e.host}</TableCell>
@@ -906,7 +906,7 @@ export default function TrafficPage() {
                             {e.rewritten ? (
                               <Badge
                                 variant="outline"
-                                className="shrink-0 border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                                className="shrink-0 border-amber-500/30 bg-amber-500/10 px-1.5 py-0 font-medium text-[10px] text-amber-600 dark:text-amber-400"
                               >
                                 {t("Rewritten")}
                               </Badge>
@@ -915,18 +915,18 @@ export default function TrafficPage() {
                         </TableCell>
                         <TableCell>
                           <span
-                            className={cn("font-mono text-xs font-semibold tabular-nums", httpStatusTone(e.status))}
+                            className={cn("font-mono font-semibold text-xs tabular-nums", httpStatusTone(e.status))}
                           >
                             {e.status}
                           </span>
                         </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
+                        <TableCell className="text-muted-foreground text-xs">{e.content_type}</TableCell>
                         <TableCell className="text-right text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
                       </TableRow>
                     ))}
                     {exchanges.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
+                        <TableCell colSpan={8} className="py-12 text-center text-muted-foreground text-sm">
                           {traffic === null ? t("Loading…") : t("No matching traffic.")}
                         </TableCell>
                       </TableRow>
@@ -965,7 +965,7 @@ export default function TrafficPage() {
                           {t("Rewritten")}
                         </Badge>
                       ) : null}
-                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                      <span className="ml-auto text-muted-foreground text-xs tabular-nums">
                         {formatShortDateTime(selected.ts)}
                       </span>
                     </div>
@@ -1000,7 +1000,7 @@ export default function TrafficPage() {
                     </TabsList>
                     <TabsContent value="request" className="min-h-0 overflow-auto">
                       {inspector.loading ? (
-                        <div className="flex items-center gap-2 p-5 text-xs text-muted-foreground">
+                        <div className="flex items-center gap-2 p-5 text-muted-foreground text-xs">
                           <Loader2Icon className="size-3.5 animate-spin" />
                           {t("Loading messages…")}
                         </div>
@@ -1010,7 +1010,7 @@ export default function TrafficPage() {
                     </TabsContent>
                     <TabsContent value="response" className="min-h-0 overflow-auto">
                       {inspector.loading ? (
-                        <div className="flex items-center gap-2 p-5 text-xs text-muted-foreground">
+                        <div className="flex items-center gap-2 p-5 text-muted-foreground text-xs">
                           <Loader2Icon className="size-3.5 animate-spin" />
                           {t("Loading messages…")}
                         </div>
@@ -1075,25 +1075,19 @@ export default function TrafficPage() {
                       </span>
                     </>
                   )}
-                  {deleteMode === "selected" && (
-                    <>
-                      {t(
-                        "This will permanently delete all traffic records for {count} endpoints ({hosts}), including raw requests/responses. This action cannot be undone.",
-                        {
-                          count: selectedHosts.length,
-                          hosts: `${selectedHosts.slice(0, 3).join(", ")}${selectedHosts.length > 3 ? "…" : ""}`,
-                        },
-                      )}
-                    </>
-                  )}
-                  {deleteMode === "filter" && (
-                    <>
-                      {t(
-                        "This will permanently delete all traffic records for hosts containing {host} (including raw requests/responses). This action cannot be undone.",
-                        { host: applied.host },
-                      )}
-                    </>
-                  )}
+                  {deleteMode === "selected" &&
+                    t(
+                      "This will permanently delete all traffic records for {count} endpoints ({hosts}), including raw requests/responses. This action cannot be undone.",
+                      {
+                        count: selectedHosts.length,
+                        hosts: `${selectedHosts.slice(0, 3).join(", ")}${selectedHosts.length > 3 ? "…" : ""}`,
+                      },
+                    )}
+                  {deleteMode === "filter" &&
+                    t(
+                      "This will permanently delete all traffic records for hosts containing {host} (including raw requests/responses). This action cannot be undone.",
+                      { host: applied.host },
+                    )}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

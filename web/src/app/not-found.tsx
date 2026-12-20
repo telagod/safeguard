@@ -21,9 +21,9 @@ export default function NotFound() {
         <img src="/logo.png" alt="SAFEGUARD" width={72} height={72} />
       </picture>
       <div className="space-y-1.5">
-        <p className="font-mono text-xs font-medium tracking-widest text-muted-foreground">404</p>
-        <h1 className="text-2xl font-semibold tracking-tight">{t("Page not found.")}</h1>
-        <p className="max-w-sm text-sm text-muted-foreground">
+        <p className="font-medium font-mono text-muted-foreground text-xs tracking-widest">404</p>
+        <h1 className="font-semibold text-2xl tracking-tight">{t("Page not found.")}</h1>
+        <p className="max-w-sm text-muted-foreground text-sm">
           {t("The page you are looking for could not be found.")}
         </p>
       </div>

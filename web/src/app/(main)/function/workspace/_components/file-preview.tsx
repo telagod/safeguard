@@ -102,7 +102,7 @@ export function WorkspaceTextPreview({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {!rich && (
-        <p className="text-muted-foreground border-b px-4 py-2 text-xs">
+        <p className="border-b px-4 py-2 text-muted-foreground text-xs">
           {tail
             ? t("Showing the last {shown} of {total}. Download the file to see all of it.", {
                 shown: formatBytes(tail.shown),
@@ -192,7 +192,7 @@ export function WorkspaceImagePreview({ path, size, type }: { path: string; size
   }, [path, type, tooLarge]);
 
   if (state.status === "loading") {
-    return <div className="text-muted-foreground flex flex-1 items-center justify-center text-sm">{t("Loading…")}</div>;
+    return <div className="flex flex-1 items-center justify-center text-muted-foreground text-sm">{t("Loading…")}</div>;
   }
   if (state.status === "too_large") {
     return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
@@ -246,7 +246,7 @@ export function WorkspaceTailPreview({ path, size }: { path: string; size: numbe
   }, [path]);
 
   if (state.status === "loading") {
-    return <div className="text-muted-foreground flex flex-1 items-center justify-center text-sm">{t("Loading…")}</div>;
+    return <div className="flex flex-1 items-center justify-center text-muted-foreground text-sm">{t("Loading…")}</div>;
   }
   if (state.status === "none") {
     return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;

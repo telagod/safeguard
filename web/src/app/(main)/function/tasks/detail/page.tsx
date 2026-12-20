@@ -95,7 +95,7 @@ function TaskPanel({ children, ...props }: React.ComponentProps<typeof TabsConte
     <TabsContent {...props}>
       <React.Suspense
         fallback={
-          <p role="status" aria-busy="true" className="py-4 text-center text-sm text-muted-foreground">
+          <p role="status" aria-busy="true" className="py-4 text-center text-muted-foreground text-sm">
             {t("Loading…")}
           </p>
         }
@@ -489,7 +489,7 @@ function TaskDetailInner({ id }: { id: string }) {
                 <ArrowLeftIcon />
               </Link>
             </Button>
-            <h1 className="min-w-0 truncate text-base font-semibold" title={task.name || task.description}>
+            <h1 className="min-w-0 truncate font-semibold text-base" title={task.name || task.description}>
               {task.name || task.description || t("Task #{id}", { id: task.id })}
             </h1>
             <Popover>
@@ -511,7 +511,7 @@ function TaskDetailInner({ id }: { id: string }) {
                     {task.description}
                   </PopoverDescription>
                 </PopoverHeader>
-                {task.goal && <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{task.goal}</p>}
+                {task.goal && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{task.goal}</p>}
                 <div className="flex flex-wrap gap-2 text-muted-foreground text-xs">
                   {!task.company_ids?.length && <span>{t("No linked company")}</span>}
                   {task.company_ids?.map((companyID) => (
@@ -527,7 +527,7 @@ function TaskDetailInner({ id }: { id: string }) {
               className="shrink-0"
             />
           </div>
-          <div className="flex min-w-0 flex-wrap items-center grow gap-1 @2xl/task-header:grow-0">
+          <div className="flex min-w-0 grow @2xl/task-header:grow-0 flex-wrap items-center gap-1">
             <Button
               type="button"
               size="sm"
@@ -588,7 +588,7 @@ function TaskDetailInner({ id }: { id: string }) {
                   {t("Archive task")}
                 </DropdownMenuItem>
                 {!canArchive && !unavailable && !unconfirmed && (
-                  <p className="px-1.5 pb-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  <p className="px-1.5 pb-1 text-muted-foreground text-xs [overflow-wrap:anywhere]">
                     {archiveDisabledReason}
                   </p>
                 )}
@@ -597,7 +597,7 @@ function TaskDetailInner({ id }: { id: string }) {
           </div>
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs">
           {task.goal && (
             <p className="min-w-0 flex-1 truncate" title={task.goal}>
               {task.goal}
@@ -607,7 +607,7 @@ function TaskDetailInner({ id }: { id: string }) {
           {!detail.error && <span>{snapshotLabel(detail)}</span>}
         </div>
         {(detail.error || stats.error || approvals.error) && (
-          <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive text-xs">
             {detail.error && (
               <span>
                 {t("Task #{id}", { id: task.id })} · {snapshotLabel(detail)}

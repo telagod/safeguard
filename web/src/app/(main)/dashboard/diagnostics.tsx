@@ -68,11 +68,11 @@ function SectionTitle({
 }) {
   return (
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-1.5 text-xs font-semibold">
+      <div className="flex items-center gap-1.5 font-semibold text-xs">
         <Icon className="size-3.5 text-muted-foreground" />
         {children}
       </div>
-      {sub && <span className="text-xs text-muted-foreground">{sub}</span>}
+      {sub && <span className="text-muted-foreground text-xs">{sub}</span>}
     </div>
   );
 }
@@ -151,7 +151,7 @@ export function Diagnostics({ company }: { company?: string }) {
     captureLabel = t("On");
   } else {
     captureNotice = (
-      <Link href="/system/settings#traffic" className="text-amber-800 dark:text-amber-300 hover:underline">
+      <Link href="/system/settings#traffic" className="text-amber-800 hover:underline dark:text-amber-300">
         {t("Capture is off · required for provable findings")}
       </Link>
     );
@@ -182,12 +182,12 @@ export function Diagnostics({ company }: { company?: string }) {
         {/* Traffic exchanges */}
         <Card className="min-w-0 gap-1 rounded-lg">
           <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <div className="flex items-center gap-1.5 text-muted-foreground text-xs">
               <ActivityIcon className="size-3" /> {t("Traffic exchanges")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{trafficTotal ?? "—"}</div>
+            <div className="font-semibold text-2xl tabular-nums">{trafficTotal ?? "—"}</div>
           </CardHeader>
-          <CardContent className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <CardContent className="flex items-center gap-1.5 text-muted-foreground text-xs">
             <span>{snapshotLabel(trafficRead)}</span>
             {captureNotice}
           </CardContent>
@@ -196,17 +196,17 @@ export function Diagnostics({ company }: { company?: string }) {
         {/* LLM usage (llm_usage all-time ledger) */}
         <Card className="min-w-0 gap-1 rounded-lg">
           <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <div className="flex items-center gap-1.5 text-muted-foreground text-xs">
               <ZapIcon className="size-3" /> {t("Token usage")} · {t("All companies")}
             </div>
             <div
-              className="text-2xl font-semibold tabular-nums"
+              className="font-semibold text-2xl tabular-nums"
               title={allTimeTokens ? allTimeTokens.total_tokens.toLocaleString() : undefined}
             >
               {allTimeTokens ? formatCompactTokens(allTimeTokens.total_tokens) : "—"}
             </div>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
+          <CardContent className="text-muted-foreground text-xs">
             {allTimeTokens
               ? t("In {input} (incl. cache {cache}) · Out {output}", {
                   input: formatCompactTokens(allTimeTokens.input_tokens),
@@ -220,17 +220,17 @@ export function Diagnostics({ company }: { company?: string }) {
       {/* Activity feed */}
       <Card className="min-w-0 gap-2 rounded-lg p-4">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-semibold">
+          <div className="flex items-center gap-1.5 font-semibold text-xs">
             <ActivityIcon className="size-3.5 text-muted-foreground" />
             {t("Activity feed")} · {t("All companies")} · {snapshotLabel(activityRead)}
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">
+            <span className="text-muted-foreground text-xs">
               {activityRead.value && t("{count} events", { count: activity.filter((a) => a.kind !== "usage").length })}
             </span>
             <Link
               href="/function/tasks"
-              className="flex items-center gap-0.5 text-xs text-muted-foreground hover:text-foreground"
+              className="flex items-center gap-0.5 text-muted-foreground text-xs hover:text-foreground"
             >
               {t("View tasks")} <ArrowUpRightIcon className="size-3" />
             </Link>
@@ -251,7 +251,7 @@ export function Diagnostics({ company }: { company?: string }) {
 
         <div className="divide-y">
           {recentActivity.length === 0 ? (
-            <div className="py-4 text-center text-xs text-muted-foreground">
+            <div className="py-4 text-center text-muted-foreground text-xs">
               {activityRead.value && !activityRead.error ? t("No activity records") : snapshotLabel(activityRead)}
             </div>
           ) : (
@@ -266,14 +266,14 @@ export function Diagnostics({ company }: { company?: string }) {
                   {a.worker}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="text-[11px] font-medium">{kindLabel(a)}</div>
-                  <div className="mt-0.5 truncate text-xs text-muted-foreground">{a.summary}</div>
+                  <div className="font-medium text-[11px]">{kindLabel(a)}</div>
+                  <div className="mt-0.5 truncate text-muted-foreground text-xs">{a.summary}</div>
                 </div>
                 <div className="shrink-0 text-right">
                   <Badge variant="outline" className="px-1.5 py-0 text-[11px] text-muted-foreground">
                     {t(a.kind)}
                   </Badge>
-                  <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">{fmtRel(a.ts)}</div>
+                  <div className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">{fmtRel(a.ts)}</div>
                 </div>
               </div>
             ))
@@ -291,14 +291,14 @@ export function Diagnostics({ company }: { company?: string }) {
           </SectionTitle>
 
           {assetByType.length === 0 ? (
-            <div className="py-6 text-center text-xs text-muted-foreground">
+            <div className="py-6 text-center text-muted-foreground text-xs">
               {assetRead.value && !assetRead.error ? t("No asset data") : snapshotLabel(assetRead)}
             </div>
           ) : (
             <div className="flex flex-col gap-2">
               {assetByType.map(([type, count]) => (
                 <div key={type} className="flex items-center gap-2 text-xs">
-                  <span className="w-24 shrink-0 text-right text-xs text-muted-foreground">
+                  <span className="w-24 shrink-0 text-right text-muted-foreground text-xs">
                     {ASSET_TYPE_LABELS[type] ?? type}
                   </span>
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
@@ -313,7 +313,7 @@ export function Diagnostics({ company }: { company?: string }) {
             </div>
           )}
 
-          <div className="mt-3 border-t pt-3 text-xs text-muted-foreground">
+          <div className="mt-3 border-t pt-3 text-muted-foreground text-xs">
             {assetRead.value && t("{count} nodes in total", { count: totalAssets })}
           </div>
         </Card>
@@ -333,7 +333,7 @@ export function Diagnostics({ company }: { company?: string }) {
 
           {/* bar chart */}
           {trafficByCodes.length === 0 ? (
-            <div className="py-6 text-center text-xs text-muted-foreground">
+            <div className="py-6 text-center text-muted-foreground text-xs">
               {trafficRead.value && !trafficRead.error ? t("No traffic data") : snapshotLabel(trafficRead)}
             </div>
           ) : (
@@ -341,18 +341,18 @@ export function Diagnostics({ company }: { company?: string }) {
               <div className="mb-3 flex items-end gap-2" style={{ height: 52 }}>
                 {trafficByCodes.map(({ code, n }) => (
                   <div key={code} className="flex flex-1 flex-col items-center gap-1">
-                    <span className="text-[11px] tabular-nums text-muted-foreground">{n}</span>
+                    <span className="text-[11px] text-muted-foreground tabular-nums">{n}</span>
                     <div
-                      className={cn("w-full min-h-1 rounded-sm", statusBg(code), "opacity-80")}
+                      className={cn("min-h-1 w-full rounded-sm", statusBg(code), "opacity-80")}
                       style={{ height: Math.max(4, (n / trafficMax) * 36) }}
                     />
-                    <span className={cn("text-[11px] font-mono", statusColor(code))}>{code}</span>
+                    <span className={cn("font-mono text-[11px]", statusColor(code))}>{code}</span>
                   </div>
                 ))}
               </div>
 
               <div className="border-t pt-2.5">
-                <div className="mb-1.5 text-xs text-muted-foreground">{t("Recent requests")}</div>
+                <div className="mb-1.5 text-muted-foreground text-xs">{t("Recent requests")}</div>
                 <div className="flex flex-col gap-1.5">
                   {recentTraffic.map((e) => (
                     <div key={e.id} className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -387,7 +387,7 @@ export function Diagnostics({ company }: { company?: string }) {
 
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
-              <div className="text-xs text-muted-foreground">
+              <div className="text-muted-foreground text-xs">
                 {t("LLM config")} · {snapshotLabel(statsRead)}
               </div>
               <Badge
@@ -405,7 +405,7 @@ export function Diagnostics({ company }: { company?: string }) {
 
             <div className="rounded-lg border bg-muted/20 px-3 py-2">
               <div className="flex items-center justify-between">
-                <div className="text-xs text-muted-foreground">
+                <div className="text-muted-foreground text-xs">
                   {t("Traffic capture")} · {snapshotLabel(settingsRead)}
                 </div>
                 <Badge
@@ -421,7 +421,7 @@ export function Diagnostics({ company }: { company?: string }) {
                 </Badge>
               </div>
               {settings && !settingsRead.error && !settings.traffic_capture && (
-                <p className="mt-1.5 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+                <p className="mt-1.5 text-amber-800 text-xs leading-relaxed dark:text-amber-300">
                   {t(
                     "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
                   )}{" "}
@@ -434,7 +434,7 @@ export function Diagnostics({ company }: { company?: string }) {
 
             {activeProfile && (
               <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
-                <div className="text-xs text-muted-foreground">{t("Active model")}</div>
+                <div className="text-muted-foreground text-xs">{t("Active model")}</div>
                 <span className="font-mono text-xs">{activeProfile.model}</span>
               </div>
             )}

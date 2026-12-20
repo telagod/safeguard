@@ -56,20 +56,20 @@ export function TodoPopover({
           type="button"
           disabled={disabled}
           title={disabled ? t("No todos in this session") : t("View latest todos")}
-          className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors disabled:pointer-events-none disabled:opacity-40"
+          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
         >
           <ListTodo className="size-3" />
           {t("Todo")}
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="max-h-80 w-[min(20rem,calc(100vw-2rem))] overflow-auto p-2">
-        <p className="text-muted-foreground px-1 pb-1 text-[11px] font-medium">
+        <p className="px-1 pb-1 font-medium text-[11px] text-muted-foreground">
           {t("Latest todos")}
           {loading ? ` · ${t("Loading…")}` : ""}
         </p>
-        {err && <p className="text-destructive px-1 text-xs">{err}</p>}
+        {err && <p className="px-1 text-destructive text-xs">{err}</p>}
         {todos && todos.length === 0 && !loading && (
-          <p className="text-muted-foreground px-1 text-xs">{t("(empty)")}</p>
+          <p className="px-1 text-muted-foreground text-xs">{t("(empty)")}</p>
         )}
         <ul className="space-y-0.5">
           {mapOccurrences(

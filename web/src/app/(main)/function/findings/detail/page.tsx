@@ -113,7 +113,7 @@ function verificationClaim(claim?: string) {
 function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-3 py-2.5">
-      <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">{label}</span>
+      <span className="shrink-0 pt-0.5 text-muted-foreground text-xs">{label}</span>
       <div className="flex min-w-0 flex-col items-end gap-1 text-right text-sm">{children}</div>
     </div>
   );
@@ -256,10 +256,10 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
             </Link>
           </Button>
           <ShieldAlertIcon className="size-4 text-muted-foreground" />
-          <h1 className="max-w-md truncate text-sm font-semibold" title={title}>
+          <h1 className="max-w-md truncate font-semibold text-sm" title={title}>
             {title}
           </h1>
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">#{finding.id}</code>
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs">#{finding.id}</code>
           <Separator orientation="vertical" className="mx-1 h-4" />
           <StatusBadge domain="severity" value={finding.severity} dot />
           <StatusBadge domain="finding" value={finding.status} dot />
@@ -317,7 +317,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                   <CardTitle className="text-sm">{t("Digest")}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <p className="text-sm leading-relaxed whitespace-pre-wrap">{finding.summary || t("(no digest)")}</p>
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed">{finding.summary || t("(no digest)")}</p>
                 </CardContent>
               </Card>
               <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
@@ -341,7 +341,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                       finding.intel_meta.quota_or_permissions && (
                         <div className="space-y-1">
                           <span className="text-muted-foreground">{t("Permission & Quota Scope")}</span>
-                          <p className="rounded bg-muted/50 p-2 whitespace-pre-wrap">
+                          <p className="whitespace-pre-wrap rounded bg-muted/50 p-2">
                             {finding.intel_meta.quota_or_permissions}
                           </p>
                         </div>
@@ -372,7 +372,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                       finding.intel_meta.supplementary_evidence && (
                         <div className="space-y-1">
                           <span className="text-muted-foreground">{t("Supplementary Proof")}</span>
-                          <pre className="max-h-40 overflow-auto rounded bg-muted/50 p-2 font-mono text-[11px] whitespace-pre-wrap">
+                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted/50 p-2 font-mono text-[11px]">
                             {finding.intel_meta.supplementary_evidence}
                           </pre>
                         </div>
@@ -390,10 +390,10 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                       contentKey={finding.evidence}
                       viewportClassName="max-h-[46vh] rounded-md bg-muted px-3 py-2"
                     >
-                      <pre className="font-mono text-xs whitespace-pre-wrap">{finding.evidence}</pre>
+                      <pre className="whitespace-pre-wrap font-mono text-xs">{finding.evidence}</pre>
                     </ScrollToEndArea>
                   ) : (
-                    <p className="text-sm text-muted-foreground">{t("(no evidence)")}</p>
+                    <p className="text-muted-foreground text-sm">{t("(no evidence)")}</p>
                   )}
                 </CardContent>
               </Card>
@@ -403,7 +403,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                     <CardTitle className="text-sm">{t("Counterevidence")}</CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <p className="text-sm leading-relaxed whitespace-pre-wrap">{finding.counterevidence}</p>
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed">{finding.counterevidence}</p>
                   </CardContent>
                 </Card>
               )}
@@ -413,7 +413,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                     <CardTitle className="text-sm">{t("Confidence rationale")}</CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <p className="text-sm leading-relaxed whitespace-pre-wrap">{finding.confidence_rationale}</p>
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed">{finding.confidence_rationale}</p>
                   </CardContent>
                 </Card>
               )}
@@ -446,7 +446,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                       <Markdown text={finding.report} />
                     </ScrollToEndArea>
                   ) : (
-                    <p className="text-sm text-muted-foreground">{t("No detailed report yet.")}</p>
+                    <p className="text-muted-foreground text-sm">{t("No detailed report yet.")}</p>
                   )}
                 </CardContent>
               </Card>
@@ -460,7 +460,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
               <CardContent className="divide-y">
                 {/* Weakness ID */}
                 <FieldRow label={t("Weakness ID")}>
-                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs">
                     #{finding.id}
                   </code>
                 </FieldRow>
@@ -583,7 +583,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                 <FieldRow label={t("Weakness type")}>
                   {finding.vulnclass ? (
                     <div className="flex flex-col items-end gap-0.5">
-                      <span className="text-xs font-medium">{vulnClassLabel(finding.vulnclass)}</span>
+                      <span className="font-medium text-xs">{vulnClassLabel(finding.vulnclass)}</span>
                       <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
                         {finding.vulnclass}
                       </code>

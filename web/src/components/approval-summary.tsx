@@ -70,7 +70,7 @@ export function ApprovalSummary({ row, compact = false }: { row: Request; compac
   const targets = targetsOf(row);
   const { deadline, policy } = approvalTiming(row);
   function resolvedAddresses(target: (typeof targets)[number]) {
-    if (target.resolved_ips?.length) return t("Resolved addresses") + " · " + target.resolved_ips.join(", ");
+    if (target.resolved_ips?.length) return `${t("Resolved addresses")} · ${target.resolved_ips.join(", ")}`;
     if (row.status === "pending" && target.kind === "domain") {
       return t("The address will be resolved and bound after approval.");
     }
@@ -92,7 +92,7 @@ export function ApprovalSummary({ row, compact = false }: { row: Request; compac
       )}
       {targets.length ? (
         targets.map((target) => (
-          <span key={target.host + ":" + target.port} className="flex min-w-0 flex-col">
+          <span key={`${target.host}:${target.port}`} className="flex min-w-0 flex-col">
             <code>
               {target.host} · {target.port || t("All ports")}
             </code>
@@ -120,7 +120,7 @@ export function ApprovalSummary({ row, compact = false }: { row: Request; compac
       {!compact && row.decision_source === "target" && (
         <span className="font-medium">
           {t("This destination may be shared by other calls in the same scope.")}
-          {(row.merged_ask || row.audit?.merged_ask) && " " + t("Also decides this tool request.")}
+          {(row.merged_ask || row.audit?.merged_ask) && ` ${t("Also decides this tool request.")}`}
         </span>
       )}
     </span>

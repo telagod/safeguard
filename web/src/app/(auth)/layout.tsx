@@ -9,7 +9,7 @@ export default function AuthLayout({ children }: { readonly children: ReactNode 
             <source srcSet="/logo.webp" type="image/webp" />
             <img src="/logo.png" alt="" width={36} height={36} />
           </picture>
-          <span className="text-base font-semibold tracking-tight">SAFEGUARD</span>
+          <span className="font-semibold text-base tracking-tight">SAFEGUARD</span>
         </div>
         {children}
       </div>

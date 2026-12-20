@@ -833,7 +833,7 @@ function ApprovalTable({
               {selection && (
                 <Checkbox
                   className="mt-2"
-                  aria-label={t("Select approval #{id}", { id: row.id }) + " · " + approvalOrigin(row)}
+                  aria-label={`${t("Select approval #{id}", { id: row.id })} · ${approvalOrigin(row)}`}
                   checked={!!checked}
                   disabled={busy || row.status !== "pending"}
                   onCheckedChange={() => selection.toggle(row.id)}

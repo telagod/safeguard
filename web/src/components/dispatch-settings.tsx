@@ -45,7 +45,7 @@ export function useDispatchEditor(section: DispatchSection, active: boolean) {
   const [saving, setSaving] = React.useState(false);
   const write = React.useRef(false);
   const snapshot = useSnapshot(
-    "dispatch:" + section + ":" + active,
+    `dispatch:${section}:${active}`,
     async (signal) => {
       if (!active) return null;
       const value = await api.dispatchSettings(signal);
@@ -127,7 +127,7 @@ function ReviewStatus({ model: m }: { model: Editor }) {
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p role="status" className="text-xs text-muted-foreground">
+        <p role="status" className="text-muted-foreground text-xs">
           {m.status}
         </p>
         <Button size="sm" variant="outline" disabled={m.busy} onClick={() => void m.refresh()}>
@@ -136,7 +136,7 @@ function ReviewStatus({ model: m }: { model: Editor }) {
         </Button>
       </div>
       {m.failed && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-destructive text-xs">
           {t("Settings unavailable. Refresh to try again.")}
           {m.section === "tasks" && (
             <Link className="mt-1 block underline underline-offset-2" href="/system/settings#runtime">
@@ -146,12 +146,12 @@ function ReviewStatus({ model: m }: { model: Editor }) {
         </p>
       )}
       {m.unknown && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-destructive text-xs">
           {t("Save unconfirmed. Refresh and check the stored settings.")}
         </p>
       )}
       {m.changed && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-destructive text-xs">
           {t("Settings have changed. Your draft is preserved. Discard it to use the saved values.")}
         </p>
       )}
@@ -246,12 +246,12 @@ function LimitField({
         value={d[field]}
         disabled={m.locked}
         aria-invalid={!valid}
-        aria-describedby={id + "-hint"}
+        aria-describedby={`${id}-hint`}
         onChange={(e) => m.edit({ [field]: e.target.value })}
       />
       <span
-        id={id + "-hint"}
-        className={valid ? "text-xs text-muted-foreground" : "text-xs text-destructive"}
+        id={`${id}-hint`}
+        className={valid ? "text-muted-foreground text-xs" : "text-destructive text-xs"}
         role={valid ? undefined : "alert"}
       >
         {fieldHint()}
@@ -360,7 +360,7 @@ export function WorkerSettingsCard({ model: m }: { model: Editor }) {
             {t("Check concurrency settings")}
           </Button>
         )}
-        <p className="text-xs text-muted-foreground">
+        <p className="text-muted-foreground text-xs">
           {t("These limits apply per task. Critical host pressure can pause new work in either mode.")}
         </p>
         {form && (

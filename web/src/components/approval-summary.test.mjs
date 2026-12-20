@@ -24,7 +24,7 @@ test("the compact approval keeps origin, actor, lifetime, timeout and destinatio
   for (const row of rows) {
     const html = renderToStaticMarkup(createElement(ApprovalSummary, { row, compact: true }));
     for (const value of [
-      "#" + row.id,
+      `#${row.id}`,
       t("Task #{id}", { id: row.task_id }),
       row.agent_name,
       row.targets[0].host,

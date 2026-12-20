@@ -87,7 +87,7 @@ function EvidenceRows({ coverage }: { coverage: TaskCoverage }) {
               </p>
               <EntryKey entry={row} />
               <div className="text-muted-foreground">
-                {[row.worker, row.intent_id ? "#" + row.intent_id : "", row.updated_at].filter(Boolean).join(" · ")}
+                {[row.worker, row.intent_id ? `#${row.intent_id}` : "", row.updated_at].filter(Boolean).join(" · ")}
               </div>
               {row.evidence && <p className="mt-1 whitespace-pre-wrap font-mono">{row.evidence}</p>}
               {row.reason && <p className="mt-1 whitespace-pre-wrap">{row.reason}</p>}
@@ -127,7 +127,7 @@ export const CoverageEvidence = memo(function CoverageEvidence({ coverage }: { c
             <p className="flex flex-wrap items-baseline gap-x-2">
               <strong className="text-xl tabular-nums">
                 {assets.approved_local > 0 && !assets.missing_exploration
-                  ? (assets.local_facts_in_approved ?? "—") + " / " + assets.approved_local
+                  ? `${assets.local_facts_in_approved ?? "—"} / ${assets.approved_local}`
                   : "—"}
               </strong>
               <span>{t("Approved assets with confirmed facts from this task")}</span>

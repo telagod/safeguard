@@ -853,7 +853,7 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
       return (
         <div className="border-y">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-4 py-1.5">
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2 text-muted-foreground text-xs">
               <Checkbox
                 checked={headerChecked}
                 onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
@@ -962,8 +962,8 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
     <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight">{t("Tasks")}</h1>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          <h1 className="font-semibold text-xl tracking-tight">{t("Tasks")}</h1>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
             {activeTab === "current" ? (
               <>
                 <span className="truncate">
@@ -1397,13 +1397,13 @@ const TaskRow = React.memo(function TaskRow({
               <Link
                 prefetch={false}
                 href={href}
-                className="mt-0.5 block truncate text-xs text-muted-foreground hover:underline"
+                className="mt-0.5 block truncate text-muted-foreground text-xs hover:underline"
                 title={task.description}
               >
                 {task.description}
               </Link>
             )}
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs tabular-nums">
             <span title={task.id} className="max-w-32 truncate font-mono">
               #{task.id}
             </span>
@@ -2092,7 +2092,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   function renderArchives() {
     if (archiveList.error) {
       return (
-        <div role="alert" className="flex flex-wrap items-center gap-2 px-4 text-sm text-destructive lg:px-6">
+        <div role="alert" className="flex flex-wrap items-center gap-2 px-4 text-destructive text-sm lg:px-6">
           {t("Failed to load the archive list: {error}", { error: archiveList.error.message })}
           <Button size="xs" variant="outline" disabled={archiveList.refreshing} onClick={() => void refreshArchives()}>
             {t("Retry")}
@@ -3803,8 +3803,8 @@ function CreateTaskSheet({
                         selected ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/50",
                       )}
                     >
-                      <span className="text-xs font-semibold">{mode.label}</span>
-                      <span className="text-[11px] leading-snug text-muted-foreground">{mode.description}</span>
+                      <span className="font-semibold text-xs">{mode.label}</span>
+                      <span className="text-[11px] text-muted-foreground leading-snug">{mode.description}</span>
                     </button>
                   );
                 })}
@@ -3991,7 +3991,7 @@ function CreateTaskSheet({
                   <PlusIcon className="size-4" /> {t("Add account")}
                 </Button>
                 <div className="mt-1 grid gap-1.5">
-                  <Label htmlFor="task-raw-credentials" className="text-xs text-muted-foreground">
+                  <Label htmlFor="task-raw-credentials" className="text-muted-foreground text-xs">
                     {t("Quick paste credentials / tokens (optional, one per line)")}
                   </Label>
                   <Textarea
@@ -4145,7 +4145,7 @@ function CreateTaskSheet({
                   </p>
                   {targetGateMode === "off" &&
                     interceptRules.some((r) => r.enabled && r.action !== "allow" && r.pattern.trim() !== "") && (
-                      <p className="text-xs text-amber-600 dark:text-amber-400">
+                      <p className="text-amber-600 text-xs dark:text-amber-400">
                         {t(
                           "The gate is off and this task has block rules: they will be stored but never evaluated for network endpoints.",
                         )}

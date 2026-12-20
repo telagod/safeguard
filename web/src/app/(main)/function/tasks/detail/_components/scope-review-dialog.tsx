@@ -101,7 +101,7 @@ export function ScopeReviewDialog({ state }: { state: TaskScopeState }) {
             />
           </>
         ) : (
-          <ScopeDecision key={selected.id + "-" + selected.review_revision} row={selected} state={state} />
+          <ScopeDecision key={`${selected.id}-${selected.review_revision}`} row={selected} state={state} />
         )}
         <div className="flex flex-wrap justify-end gap-2">
           {selected !== "list" && !fresh && historical.length > 0 && (
@@ -135,7 +135,7 @@ export function HistoricalScopeSummary({ row, detail }: { row: TaskScopeRow; det
   const source = sourceLabel();
   return (
     <div className="min-w-0 space-y-2 text-sm">
-      <p className="text-xs text-muted-foreground">
+      <p className="text-muted-foreground text-xs">
         {t("Original record")} · {source} · {original.created_at ?? "—"}
       </p>
       {original.reason?.trim() && (
@@ -157,7 +157,7 @@ export function HistoricalScopeSummary({ row, detail }: { row: TaskScopeRow; det
               items={detail.frozen}
               render={(item) => (
                 <li
-                  key={item.kind + ":" + item.value}
+                  key={`${item.kind}:${item.value}`}
                   className="flex flex-wrap items-baseline justify-between gap-x-2 p-2"
                 >
                   <code>
@@ -186,7 +186,7 @@ function ScopeDecision({ row, state }: { row: TaskScopeRow; state: TaskScopeStat
   const live = scope.value?.scope.find((item) => item.id === row.id && String(item.task_id) === taskId);
   const current = !scope.error && sameReview(taskId, row, live);
   const detail = useSnapshot(
-    taskId + ":" + row.id + ":" + row.review_revision,
+    `${taskId}:${row.id}:${row.review_revision}`,
     async (signal) => {
       if (fresh || !current) return null;
       const result = await api.taskScopeReview(taskId, row.id, signal);

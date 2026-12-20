@@ -75,18 +75,18 @@ export function RetestsTab({ taskId }: { taskId: string }) {
           </AlertDescription>
         </Alert>
       ) : null}
-      <div className="grid items-start gap-4 @3xl/retests:grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)]">
-        <section className="min-w-0 space-y-3 border-b pb-4 @3xl/retests:border-r @3xl/retests:border-b-0 @3xl/retests:pr-4">
+      <div className="grid @3xl/retests:grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)] items-start gap-4">
+        <section className="min-w-0 space-y-3 @3xl/retests:border-r border-b @3xl/retests:border-b-0 @3xl/retests:pr-4 pb-4">
           <div className="space-y-1">
-            <h2 className="text-sm font-medium">
+            <h2 className="font-medium text-sm">
               {t("Select a weakness")}
               {data ? ` · ${data.total}` : ""}
             </h2>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-muted-foreground text-xs">
               {t("View retest history for this task's weaknesses, or start a new retest.")}
             </p>
           </div>
-          <div className="flex max-h-[28dvh] flex-col overflow-y-auto @3xl/retests:max-h-[60dvh]">
+          <div className="flex @3xl/retests:max-h-[60dvh] max-h-[28dvh] flex-col overflow-y-auto">
             {!loaded && !error ? <Skeleton className="h-24 w-full" /> : null}
             {findings.map((finding, index) => (
               <React.Fragment key={finding.id}>

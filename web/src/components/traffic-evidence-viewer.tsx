@@ -74,7 +74,7 @@ export function TrafficEvidenceViewer({
       return (
         <>
           {detail.binding.snapshot.rewritten ? (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
+            <p className="text-amber-600 text-xs dark:text-amber-400">
               {detail.binding.snapshot.rewrite_rule_ids?.length
                 ? t("Rewritten by capture rules: {ids}", {
                     ids: detail.binding.snapshot.rewrite_rule_ids.map((id) => `#${id}`).join(", "),
@@ -90,7 +90,7 @@ export function TrafficEvidenceViewer({
             {(["request", "response"] as const).map((side) => (
               <TabsContent key={side} value={side}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-muted-foreground text-xs">
                     {t("Body {size} bytes", { size: detail[side].total.toLocaleString(intlLocale) })}
                     {detail[side].truncated ? ` · ${t("preview")}` : ""}
                   </span>

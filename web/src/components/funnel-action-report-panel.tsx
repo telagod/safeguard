@@ -273,7 +273,7 @@ function FindingReports({ finding, onUpdated }: PanelProps) {
                     size="sm"
                     variant="outline"
                     onClick={() => downloadMD(rep)}
-                    aria-label={t("Download") + " .md · " + rep.title}
+                    aria-label={`${t("Download")} .md · ${rep.title}`}
                   >
                     <DownloadIcon className="size-3.5" /> .md
                   </Button>
@@ -282,7 +282,7 @@ function FindingReports({ finding, onUpdated }: PanelProps) {
                     variant="ghost"
                     onClick={() => removeReport(rep.id)}
                     disabled={Boolean(reports.error) || reports.refreshing}
-                    aria-label={t("Delete") + " · " + rep.title}
+                    aria-label={`${t("Delete")} · ${rep.title}`}
                   >
                     <Trash2Icon className="size-3.5 text-destructive" />
                   </Button>

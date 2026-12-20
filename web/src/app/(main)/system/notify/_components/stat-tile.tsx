@@ -27,8 +27,8 @@ export function StatTile({
           <button
             type="button"
             onClick={action}
-            aria-label={label + " · " + value}
-            className="flex w-full cursor-pointer items-center justify-between gap-1 text-left text-xs font-medium after:absolute after:inset-0 hover:underline"
+            aria-label={`${label} · ${value}`}
+            className="flex w-full cursor-pointer items-center justify-between gap-1 text-left font-medium text-xs after:absolute after:inset-0 hover:underline"
           >
             {label}
             <ChevronRightIcon aria-hidden className="size-4 shrink-0" />
@@ -36,7 +36,7 @@ export function StatTile({
         ) : (
           <p className="text-muted-foreground text-xs">{label}</p>
         )}
-        <p className={`text-lg font-semibold ${tone === "red" ? "text-rose-600" : ""}`}>{value}</p>
+        <p className={`font-semibold text-lg ${tone === "red" ? "text-rose-600" : ""}`}>{value}</p>
         {hint && <p className={`text-xs ${tone === "red" ? "text-rose-600" : "text-muted-foreground"}`}>{hint}</p>}
       </CardContent>
     </Card>

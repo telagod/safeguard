@@ -67,10 +67,10 @@ test("notification reasons use trimmed UTF-8 bytes; the header preserves zero an
     calls.push([path, init.method, init.headers["If-Match"], JSON.parse(init.body)]);
     return Response.json({ ok: true });
   });
-  const max = "核".repeat(666) + "ok";
-  assert.deepEqual(reviewReason(" " + max + " "), { text: max, bytes: 2000, valid: true });
+  const max = `${"核".repeat(666)}ok`;
+  assert.deepEqual(reviewReason(` ${max} `), { text: max, bytes: 2000, valid: true });
   assert.equal(reviewReason("🙂".repeat(500)).bytes, 2000);
-  for (const invalid of ["", " \n\t", max + "x", "🙂".repeat(501)]) {
+  for (const invalid of ["", " \n\t", `${max}x`, "🙂".repeat(501)]) {
     assert.equal(reviewReason(invalid).valid, false);
     assert.throws(() => api.notifyReviewDelivery(9, "0", "closed", invalid));
   }
@@ -79,7 +79,7 @@ test("notification reasons use trimmed UTF-8 bytes; the header preserves zero an
     assert.throws(() => api.notifyReviewDelivery(9, invalid, "closed", "reason"));
   }
   assert.equal(calls.length, 0);
-  await api.notifyReviewDelivery(9, "0", "closed", " " + max + " ");
+  await api.notifyReviewDelivery(9, "0", "closed", ` ${max} `);
   await api.notifyReviewDelivery(9, "9223372036854775807", "received", " verified ");
   assert.deepEqual(calls, [
     ["/api/notify/deliveries/9/review", "POST", '"0"', { decision: "closed", reason: max }],
@@ -146,7 +146,7 @@ test("channel edits, deletion and saved-recipient tests require the version the 
   const path = "/api/notify/channels/37";
   assert.deepEqual(calls, [
     [path, "PATCH", tag, JSON.stringify({ enabled: false })],
-    [path + "/test", "POST", tag, undefined],
+    [`${path}/test`, "POST", tag, undefined],
     [path, "DELETE", tag, undefined],
   ]);
 });
@@ -162,7 +162,7 @@ test("repair uses a dedicated dispatch query and quotes only a reviewed version"
   const fields = { workers: 6 };
   await api.inspectDispatch(signal);
   await assert.rejects(api.repairDispatch("", fields));
-  await assert.rejects(api.repairDispatch(version + " ", fields));
+  await assert.rejects(api.repairDispatch(`${version} `, fields));
   await assert.rejects(api.repairDispatch(version, fields), (e) => e instanceof ApiError && e.status === 412);
   assert.deepEqual(calls, [
     ["/api/settings?dispatch=repair", "GET", signal, undefined, undefined],

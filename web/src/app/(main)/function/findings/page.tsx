@@ -1049,7 +1049,7 @@ function CompanyFindings({ company }: { company?: string }) {
         <Tabs
           value={view}
           onValueChange={setUrlView}
-          className="order-last min-w-0 max-w-full basis-full overflow-x-auto @3xl/findings:order-none @3xl/findings:basis-auto"
+          className="@3xl/findings:order-none order-last min-w-0 max-w-full @3xl/findings:basis-auto basis-full overflow-x-auto"
         >
           <TabsList
             aria-label={t("Findings")}
@@ -1090,7 +1090,7 @@ function CompanyFindings({ company }: { company?: string }) {
       <div className={cn("flex min-w-0 flex-1 flex-col gap-3", view === "inbox" && "min-h-80")}>
         {selectedIds.size > 0 && (
           <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-2">
-            <span className="text-xs text-muted-foreground tabular-nums">
+            <span className="text-muted-foreground text-xs tabular-nums">
               {t("{count} selected", { count: selectedIds.size })}
             </span>
             <Select
@@ -1175,7 +1175,7 @@ function CompanyFindings({ company }: { company?: string }) {
               </CardContent>
             </Card>
             <div className="flex min-w-0 flex-col gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-1 text-sm text-muted-foreground">
+              <div className="flex min-w-0 flex-wrap items-center gap-1 text-muted-foreground text-sm">
                 <button
                   type="button"
                   className={cn("hover:text-foreground", assetScope === null && "font-medium text-foreground")}
@@ -1267,11 +1267,11 @@ function CompanyFindings({ company }: { company?: string }) {
                           return (
                             <span key={level} className="inline-flex items-center gap-1">
                               <StatusBadge domain="severity" value={level} dot />
-                              <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
+                              <span className="text-muted-foreground text-xs tabular-nums">{count}</span>
                             </span>
                           );
                         })}
-                        <span className="text-xs tabular-nums text-muted-foreground">
+                        <span className="text-muted-foreground text-xs tabular-nums">
                           {formatShortDateTime(group.last_found_at, { seconds: false })}
                         </span>
                         {group.task_id !== null && (
@@ -1395,7 +1395,7 @@ function CompanyFindings({ company }: { company?: string }) {
 
           <div className="flex flex-col gap-5 py-1">
             <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted-foreground">{t("Export scope")}</span>
+              <span className="text-muted-foreground text-xs">{t("Export scope")}</span>
               <RadioGroup
                 value={exportDialog.scope}
                 onValueChange={(v) => dispatch({ type: "exportDialogChanged", patch: { scope: v as ExportScope } })}
@@ -1418,7 +1418,7 @@ function CompanyFindings({ company }: { company?: string }) {
             </div>
 
             <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted-foreground">{t("Export format")}</span>
+              <span className="text-muted-foreground text-xs">{t("Export format")}</span>
               <RadioGroup
                 value={exportDialog.format}
                 onValueChange={(v) => dispatch({ type: "exportDialogChanged", patch: { format: v as ExportFormat } })}
@@ -1445,7 +1445,7 @@ function CompanyFindings({ company }: { company?: string }) {
 
             {exportDialog.format !== "json" && exportDialog.format !== "sarif" && (
               <div className="flex flex-col gap-2">
-                <span className="text-xs text-muted-foreground">{t("Report language")}</span>
+                <span className="text-muted-foreground text-xs">{t("Report language")}</span>
                 <Select
                   value={exportDialog.lang}
                   onValueChange={(v) =>

@@ -53,9 +53,9 @@ export function MobileBottomNav() {
   return (
     <nav
       aria-label={t("Primary navigation")}
-      className="bg-background/90 fixed inset-x-0 bottom-0 z-40 border-t pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_-16px_rgb(0_0_0/0.35)] backdrop-blur-xl md:hidden"
+      className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/90 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_-16px_rgb(0_0_0/0.35)] backdrop-blur-xl md:hidden"
     >
-      <div className="mx-auto grid h-14 max-w-md grid-cols-5 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+      <div className="mx-auto grid h-14 max-w-md grid-cols-5 pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
         {PRIMARY_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = isItemActive(path, item.url);
@@ -70,7 +70,7 @@ export function MobileBottomNav() {
               aria-label={label === item.title ? label : `${label} · ${item.title}`}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "group relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors active:bg-muted/60",
+                "group relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 font-medium text-[10px] transition-colors active:bg-muted/60",
                 active ? "text-primary" : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -92,7 +92,7 @@ export function MobileBottomNav() {
           aria-label={t("More")}
           aria-expanded={openMobile}
           className={cn(
-            "group relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors active:bg-muted/60",
+            "group relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 font-medium text-[10px] transition-colors active:bg-muted/60",
             !anyPrimaryActive || openMobile ? "text-primary" : "text-muted-foreground hover:text-foreground",
           )}
         >

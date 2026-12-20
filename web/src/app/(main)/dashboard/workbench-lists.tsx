@@ -28,12 +28,12 @@ export function ListSection({
   return (
     <section className="min-w-0 rounded-lg border bg-card">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b px-4 py-3">
-        <h2 className="text-sm font-semibold">
+        <h2 className="font-semibold text-sm">
           <Link prefetch={false} href={href} className="inline-flex items-center gap-1 hover:underline">
             {title} <ArrowUpRight className="size-3.5 text-muted-foreground" aria-hidden="true" />
           </Link>
         </h2>
-        <span className={cn("text-xs text-muted-foreground", read.error && "text-destructive")}>
+        <span className={cn("text-muted-foreground text-xs", read.error && "text-destructive")}>
           {snapshotLabel(read)}
         </span>
       </div>
@@ -56,7 +56,7 @@ export function TaskRow({ task, compact = false }: { task: TaskPreview; compact?
       >
         {status}
         {needsReview ? (
-          <span className="text-xs text-amber-800 dark:text-amber-300">{t("Pending review")}</span>
+          <span className="text-amber-800 text-xs dark:text-amber-300">{t("Pending review")}</span>
         ) : (
           (task.stalled || task.engine_mode === "stalled") && <StatusBadge domain="engine" value="stalled" />
         )}
@@ -70,12 +70,12 @@ export function TaskRow({ task, compact = false }: { task: TaskPreview; compact?
   return (
     <Link prefetch={false} href={href} className="block min-w-0 px-4 py-3 hover:bg-muted/50">
       <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium" title={task.description}>
+        <span className="min-w-0 flex-1 truncate font-medium text-sm" title={task.description}>
           {name}
         </span>
         {status}
       </div>
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs">
         <span className="max-w-32 truncate font-mono" title={task.id}>
           #{task.id}
         </span>
@@ -113,21 +113,21 @@ export function FindingRow({ finding: item }: { finding: FindingPreview }) {
       <StatusBadge domain="severity" value={item.severity} className="shrink-0" />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className="max-w-full truncate text-sm font-medium" title={title}>
+          <span className="max-w-full truncate font-medium text-sm" title={title}>
             {title}
           </span>
           <span
-            className="hidden max-w-[38%] truncate text-xs text-muted-foreground sm:block"
+            className="hidden max-w-[38%] truncate text-muted-foreground text-xs sm:block"
             title={item.task_description}
           >
             {item.task_description}
           </span>
         </div>
-        <p className="mt-0.5 truncate text-xs text-muted-foreground" title={item.summary}>
+        <p className="mt-0.5 truncate text-muted-foreground text-xs" title={item.summary}>
           {item.summary}
         </p>
       </div>
-      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{fmtRel(item.ts)}</span>
+      <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{fmtRel(item.ts)}</span>
     </Link>
   );
 }

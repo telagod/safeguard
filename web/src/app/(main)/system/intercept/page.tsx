@@ -49,7 +49,7 @@ function JudgeStat({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-lg border bg-muted/20 px-3 py-2">
       <div className="text-[10px] text-muted-foreground">{label}</div>
-      <div className="mt-0.5 text-lg font-semibold tabular-nums">{value}</div>
+      <div className="mt-0.5 font-semibold text-lg tabular-nums">{value}</div>
     </div>
   );
 }
@@ -149,7 +149,7 @@ function ActionBadge({ action }: { action: InterceptAction }) {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <Label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">{label}</Label>
+      <Label className="font-medium text-muted-foreground text-xs uppercase tracking-wide">{label}</Label>
       {children}
     </div>
   );
@@ -247,8 +247,8 @@ function JudgeCard() {
         <div className="flex items-center gap-2.5">
           <BotIcon className={`h-5 w-5 shrink-0 ${cfg.enabled ? "text-violet-600" : "text-muted-foreground"}`} />
           <div>
-            <p className="text-sm font-semibold leading-tight">{t("Model fallback approval")}</p>
-            <p className="text-xs text-muted-foreground mt-0.5">
+            <p className="font-semibold text-sm leading-tight">{t("Model fallback approval")}</p>
+            <p className="mt-0.5 text-muted-foreground text-xs">
               {tRich(
                 "Only commands inside the {scope} that {norule} are semantically judged by the model (allow / escalate to human / block)",
                 {
@@ -260,7 +260,7 @@ function JudgeCard() {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <span className="text-xs text-muted-foreground">{cfg.enabled ? t("Enabled") : t("Disabled")}</span>
+          <span className="text-muted-foreground text-xs">{cfg.enabled ? t("Enabled") : t("Disabled")}</span>
           <Switch checked={cfg.enabled} disabled={loading} onCheckedChange={(v) => patch({ enabled: v })} />
         </div>
       </div>
@@ -278,8 +278,8 @@ function JudgeCard() {
             className={`h-5 w-5 shrink-0 ${(cfg.scope_review_enabled ?? true) ? "text-violet-600" : "text-muted-foreground"}`}
           />
           <div>
-            <p className="text-sm font-semibold leading-tight">{t("Auto-review outbound scope (network_access)")}</p>
-            <p className="text-xs text-muted-foreground mt-0.5">
+            <p className="font-semibold text-sm leading-tight">{t("Auto-review outbound scope (network_access)")}</p>
+            <p className="mt-0.5 text-muted-foreground text-xs">
               {t(
                 "Automatically review worker outbound host requests against task goals; hard-denied IPs and blocklists remain enforced.",
               )}
@@ -287,7 +287,7 @@ function JudgeCard() {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <span className="text-xs text-muted-foreground">
+          <span className="text-muted-foreground text-xs">
             {(cfg.scope_review_enabled ?? true) ? t("Enabled") : t("Disabled")}
           </span>
           <Switch
@@ -313,8 +313,8 @@ function JudgeCard() {
             }`}
           />
           <div>
-            <p className="text-sm font-semibold leading-tight">{t("Worker public egress without approval")}</p>
-            <p className="text-xs text-muted-foreground mt-0.5">
+            <p className="font-semibold text-sm leading-tight">{t("Worker public egress without approval")}</p>
+            <p className="mt-0.5 text-muted-foreground text-xs">
               {t(
                 "Allow sandboxed workers to reach public domains/IPs and auto-approve public scope requests without approval popups. Private/loopback/metadata IPs and global/task block rules remain strictly enforced.",
               )}
@@ -322,7 +322,7 @@ function JudgeCard() {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <span className="text-xs text-muted-foreground">
+          <span className="text-muted-foreground text-xs">
             {(cfg.worker_public_egress_no_approval ?? false) ? t("Enabled") : t("Disabled")}
           </span>
           <Switch
@@ -339,8 +339,8 @@ function JudgeCard() {
           <CardContent className="p-4">
             <div className="mb-3 flex items-center justify-between">
               <div>
-                <p className="text-sm font-medium">{t("Approval token consumption")}</p>
-                <p className="text-xs text-muted-foreground">
+                <p className="font-medium text-sm">{t("Approval token consumption")}</p>
+                <p className="text-muted-foreground text-xs">
                   {t(
                     "Cumulative model fallback approval usage, metered separately (worker=judge), not mixed with per-model config stats",
                   )}
@@ -359,7 +359,7 @@ function JudgeCard() {
             </div>
             {usage.daily.length > 0 && (
               <div className="mt-4">
-                <p className="mb-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+                <p className="mb-2 text-[10px] text-muted-foreground uppercase tracking-wider">
                   {t("Daily consumption over the last 30 days (input + output)")}
                 </p>
                 <JudgeSparkbars daily={usage.daily} />
@@ -376,8 +376,8 @@ function JudgeCard() {
             <CardContent className="flex h-full flex-col gap-2 p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium">{t("Approval prompt")}</p>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="font-medium text-sm">{t("Approval prompt")}</p>
+                  <p className="text-muted-foreground text-xs">
                     {t("The model decides ALLOW / ASK / DENY based on this; directly editable")}
                   </p>
                 </div>
@@ -402,7 +402,7 @@ function JudgeCard() {
           <Card className="lg:col-span-2">
             <CardContent className="space-y-5 p-4">
               <div className="space-y-4">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <p className="font-semibold text-[10px] text-muted-foreground uppercase tracking-wider">
                   {t("Judge model and policy")}
                 </p>
                 <Field label={t("Approval model")}>
@@ -464,7 +464,7 @@ function JudgeCard() {
               <Separator />
 
               <div className="space-y-4">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <p className="font-semibold text-[10px] text-muted-foreground uppercase tracking-wider">
                   {t('Human approval (when the model decides "ask")')}
                 </p>
                 <Field label={t("Approval wait timeout (seconds)")}>
@@ -663,13 +663,13 @@ export default function InterceptPage() {
 
   function renderRules() {
     if (loading) {
-      return <p className="p-6 text-sm text-muted-foreground">{t("Loading…")}</p>;
+      return <p className="p-6 text-muted-foreground text-sm">{t("Loading…")}</p>;
     }
     if (rules.length === 0) {
       return (
         <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
           <ShieldAlertIcon className="h-8 w-8 text-muted-foreground/40" />
-          <p className="text-sm text-muted-foreground">{t("No rules yet")}</p>
+          <p className="text-muted-foreground text-sm">{t("No rules yet")}</p>
           <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
             <PlusIcon className="h-4 w-4" />
             {t("Create the first rule")}
@@ -699,15 +699,15 @@ export default function InterceptPage() {
               </TableCell>
               <TableCell className="font-medium text-sm">{rule.name}</TableCell>
               <TableCell>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-muted-foreground text-xs">
                   {rule.match_target === "tool_name" ? t("Tool name") : t("Input content")}
                 </span>
               </TableCell>
               <TableCell>
-                <span className="text-xs text-muted-foreground">{matchTypeLabel(rule.match_type)}</span>
+                <span className="text-muted-foreground text-xs">{matchTypeLabel(rule.match_type)}</span>
               </TableCell>
               <TableCell className="max-w-[220px]">
-                <code className="block truncate rounded bg-muted px-1.5 py-0.5 text-xs font-mono">
+                <code className="block truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
                   {rule.match_type === "argv" ? argvLabel(rule.pattern) : rule.pattern}
                 </code>
               </TableCell>
@@ -750,8 +750,8 @@ export default function InterceptPage() {
       <div className="flex items-center gap-2.5">
         <ShieldAlertIcon className="h-5 w-5 shrink-0" />
         <div>
-          <h1 className="text-lg font-semibold leading-tight">{t("Command interception")}</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
+          <h1 className="font-semibold text-lg leading-tight">{t("Command interception")}</h1>
+          <p className="mt-0.5 text-muted-foreground text-sm">
             {t(
               "Tools are matched against interception rules before execution; unmatched commands can be judged by the model fallback",
             )}
@@ -803,7 +803,7 @@ export default function InterceptPage() {
         {/* ---- tab: interception rules ---- */}
         <TabsContent value="rules" className="mt-4 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-3">
-            <p className="text-xs text-muted-foreground">
+            <p className="text-muted-foreground text-xs">
               {t("Rules are matched one by one in priority order (higher numbers first); the first match wins")}
             </p>
             <Button onClick={() => dispatch({ type: "newRuleOpened" })} size="sm" className="shrink-0">
@@ -833,7 +833,7 @@ export default function InterceptPage() {
             </SheetDescription>
           </SheetHeader>
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
             <Field label={t("Name")}>
               <Input
                 placeholder={t("Give the rule a name")}
@@ -846,7 +846,7 @@ export default function InterceptPage() {
               <Input
                 type="number"
                 value={form.priority}
-                onChange={(e) => set({ priority: parseInt(e.target.value) || 0 })}
+                onChange={(e) => set({ priority: parseInt(e.target.value, 10) || 0 })}
               />
             </Field>
 
@@ -894,7 +894,7 @@ export default function InterceptPage() {
                 onChange={(e) => set({ pattern: e.target.value })}
               />
               {regexWarn && (
-                <p className="text-xs text-amber-600 mt-1">
+                <p className="mt-1 text-amber-600 text-xs">
                   {tRich(
                     "Contains Go RE2 extended syntax (e.g. {example}); the browser cannot preview it, and the server validates on submission",
                     {
@@ -904,7 +904,7 @@ export default function InterceptPage() {
                 </p>
               )}
               {form.match_type === "argv" && (
-                <p className="text-xs text-amber-600 mt-1">
+                <p className="mt-1 text-amber-600 text-xs">
                   {t("JSON array of 1 to 8 tokens: the program and its subcommands, no flags.")}{" "}
                   {tRich("Matches a single simple Bash command whose prefix is exactly {prefix}.", {
                     prefix: <code className="font-mono">{argvLabel(form.pattern)}</code>,
@@ -957,8 +957,8 @@ export default function InterceptPage() {
                 <Separator />
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium">{t("Enable approval timeout")}</p>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="font-medium text-sm">{t("Enable approval timeout")}</p>
+                    <p className="text-muted-foreground text-xs">
                       {t("Handle automatically after the timeout instead of waiting")}
                     </p>
                   </div>
@@ -1007,7 +1007,7 @@ export default function InterceptPage() {
             </div>
           </div>
 
-          <SheetFooter className="border-t px-6 py-4 flex-row justify-end gap-2">
+          <SheetFooter className="flex-row justify-end gap-2 border-t px-6 py-4">
             <Button variant="outline" onClick={() => dispatch({ type: "editorChanged", patch: { open: false } })}>
               {t("Cancel")}
             </Button>
@@ -1021,7 +1021,7 @@ export default function InterceptPage() {
       {/* ---- scope dialog ---- */}
       <Dialog open={scopeOpen} onOpenChange={(next) => dispatch({ type: "scopeOpenChanged", open: next })}>
         <DialogContent
-          className="sm:max-w-lg flex flex-col overflow-hidden p-0 gap-0"
+          className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg"
           style={{ maxHeight: "min(80vh, 560px)" }}
         >
           <DialogHeader className="shrink-0 border-b px-6 py-4">
@@ -1036,14 +1036,14 @@ export default function InterceptPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-5">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-4">
             {scopeLoading ? (
-              <p className="text-sm text-muted-foreground py-4">{t("Loading…")}</p>
+              <p className="py-4 text-muted-foreground text-sm">{t("Loading…")}</p>
             ) : (
               toolGroups.map((group, gi) => (
                 <div key={group.label}>
                   {gi > 0 && <Separator className="mb-5" />}
-                  <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-2">
+                  <p className="mb-2 font-semibold text-[10px] text-muted-foreground uppercase tracking-wider">
                     {group.label}
                   </p>
                   <div className="space-y-0.5">
@@ -1054,7 +1054,7 @@ export default function InterceptPage() {
                           checked={enabledTools.has(tool.key)}
                           onCheckedChange={(v) => dispatch({ type: "scopeToolChecked", key: tool.key, checked: v })}
                         />
-                        <label htmlFor={`scope-${tool.key}`} className="flex-1 min-w-0 cursor-pointer">
+                        <label htmlFor={`scope-${tool.key}`} className="min-w-0 flex-1 cursor-pointer">
                           <div className="flex items-center gap-1.5">
                             <span className="font-mono text-sm">{tool.key}</span>
                             {tool.kind && tool.kind !== "builtin" && (
@@ -1064,7 +1064,7 @@ export default function InterceptPage() {
                             )}
                           </div>
                           {tool.description && (
-                            <p className="text-[11px] text-muted-foreground line-clamp-1">{tool.description}</p>
+                            <p className="line-clamp-1 text-[11px] text-muted-foreground">{tool.description}</p>
                           )}
                         </label>
                       </div>
@@ -1075,7 +1075,7 @@ export default function InterceptPage() {
             )}
           </div>
 
-          <div className="shrink-0 border-t px-6 py-3 flex justify-end gap-2">
+          <div className="flex shrink-0 justify-end gap-2 border-t px-6 py-3">
             <Button variant="outline" size="sm" onClick={() => dispatch({ type: "scopeOpenChanged", open: false })}>
               {t("Cancel")}
             </Button>

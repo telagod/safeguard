@@ -92,11 +92,11 @@ export function DispatchStatus({ auto, stale = false }: { auto?: AutoscalerStatu
       <dl className="grid w-full min-w-0 max-w-80 grid-cols-2 items-end gap-3">
         <div>
           <dt className="text-muted-foreground">{t("Dispatch slots in use")}</dt>
-          <dd className="text-base font-semibold tabular-nums">{heldDisplay}</dd>
+          <dd className="font-semibold text-base tabular-nums">{heldDisplay}</dd>
         </div>
         <div className="border-l pl-3">
           <dt className="text-muted-foreground">{t("Dispatch limit")}</dt>
-          <dd className="text-base font-semibold tabular-nums">{limitDisplay}</dd>
+          <dd className="font-semibold text-base tabular-nums">{limitDisplay}</dd>
         </div>
       </dl>
       {status}

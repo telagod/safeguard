@@ -99,7 +99,7 @@ export function SystemUpdateCard() {
         </div>
 
         {status?.container_managed ? (
-          <div className="rounded-md border bg-muted/40 p-3 text-xs space-y-1">
+          <div className="space-y-1 rounded-md border bg-muted/40 p-3 text-xs">
             <p className="text-muted-foreground">
               {t("Binary self-update is disabled inside Docker containers. Upgrade the stack with:")}
             </p>

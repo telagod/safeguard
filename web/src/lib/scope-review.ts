@@ -43,8 +43,8 @@ export function scopeTargetValue(row: TaskScopeRow) {
 
 export function scopeTargetLabel(row: TaskScopeRow) {
   const target = scopeTargetValue(row);
-  if (row.kind === "company") return [t("Company"), "#" + target, row.company_name].filter(Boolean).join(" ");
-  if (row.kind === "collection") return [t("Collection"), "#" + target, row.collection_name].filter(Boolean).join(" ");
+  if (row.kind === "company") return [t("Company"), `#${target}`, row.company_name].filter(Boolean).join(" ");
+  if (row.kind === "collection") return [t("Collection"), `#${target}`, row.collection_name].filter(Boolean).join(" ");
   let kind: string;
   if (row.kind === "root_domain") kind = t("Root domain");
   else if (row.kind === "subdomain") kind = t("Subdomain");

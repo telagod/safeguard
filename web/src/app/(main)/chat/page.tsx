@@ -234,7 +234,7 @@ function groupByAgent(conversations: Conversation[], agentByKey: Map<string, Age
 // console — shown while a turn is streaming.
 function LiveBadge() {
   return (
-    <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+    <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 font-medium text-[10px] text-blue-600 dark:text-blue-400">
       <span className="size-1 animate-pulse rounded-full bg-blue-500" />
       {t("Live")}
     </span>
@@ -331,24 +331,24 @@ function Composer({
     onSend();
   }
   return (
-    <div className="bg-background/80 shrink-0 border-t px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur-xs sm:px-4 sm:py-3">
+    <div className="shrink-0 border-t bg-background/80 px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur-xs sm:px-4 sm:py-3">
       <div className="mx-auto w-full max-w-4xl">
-        <div className="border-input bg-card focus-within:border-ring/60 focus-within:ring-ring/20 rounded-xl border shadow-xs transition-colors focus-within:ring-2">
+        <div className="rounded-xl border border-input bg-card shadow-xs transition-colors focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/20">
           {atts.length > 0 && (
-            <div className="border-border/60 flex flex-wrap gap-1.5 border-b px-3 py-2">
+            <div className="flex flex-wrap gap-1.5 border-border/60 border-b px-3 py-2">
               {atts.map((a) => (
                 <div
                   key={a.path}
-                  className="bg-muted/50 flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-xs"
+                  className="flex max-w-full items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-1 text-xs"
                   title={a.path}
                 >
-                  <PaperclipIcon className="text-primary size-3 shrink-0" />
+                  <PaperclipIcon className="size-3 shrink-0 text-primary" />
                   <span className="max-w-[min(12rem,55vw)] truncate">{a.name}</span>
-                  <span className="text-muted-foreground shrink-0">{formatBytes(a.size)}</span>
+                  <span className="shrink-0 text-muted-foreground">{formatBytes(a.size)}</span>
                   {onRemoveAttachment && (
                     <button
                       type="button"
-                      className="text-muted-foreground hover:text-foreground ml-0.5"
+                      className="ml-0.5 text-muted-foreground hover:text-foreground"
                       onClick={() => onRemoveAttachment(a.path)}
                       title={t("Remove")}
                     >
@@ -390,7 +390,7 @@ function Composer({
                   <Button
                     size="icon-sm"
                     variant="ghost"
-                    className="text-muted-foreground hover:text-foreground size-7"
+                    className="size-7 text-muted-foreground hover:text-foreground"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={disabled || uploading}
                     title={t("Upload files")}
@@ -474,7 +474,7 @@ function LLMProfilePicker({
           type="button"
           disabled={disabled}
           title={label}
-          className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-7 max-w-[11rem] min-w-0 items-center gap-1 rounded-md px-2 text-xs transition-colors disabled:pointer-events-none disabled:opacity-40 sm:max-w-[15rem]"
+          className="inline-flex h-7 min-w-0 max-w-[11rem] items-center gap-1 rounded-md px-2 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40 sm:max-w-[15rem]"
         >
           <ZapIcon className="size-3.5 shrink-0" />
           <span className="truncate">{label}</span>
@@ -482,7 +482,7 @@ function LLMProfilePicker({
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className="w-[min(17rem,calc(100vw-2rem))] p-1">
-        <p className="text-muted-foreground px-2 py-1 text-[11px] font-medium">{t("Select an LLM profile")}</p>
+        <p className="px-2 py-1 font-medium text-[11px] text-muted-foreground">{t("Select an LLM profile")}</p>
         {/* default option */}
         <button
           type="button"
@@ -499,7 +499,7 @@ function LLMProfilePicker({
             {activeDefault ? t("Default ({name})", { name: activeDefault.name }) : t("Default")}
           </span>
           {activeDefault && (
-            <span className="text-muted-foreground text-[11px]">
+            <span className="text-[11px] text-muted-foreground">
               {activeDefault.format} · {activeDefault.model}
             </span>
           )}
@@ -518,7 +518,7 @@ function LLMProfilePicker({
             )}
           >
             <span className="text-sm">{p.name}</span>
-            <span className="text-muted-foreground text-[11px]">
+            <span className="text-[11px] text-muted-foreground">
               {p.format} · {p.model}
             </span>
           </button>
@@ -546,7 +546,7 @@ function ConversationStatsControl({
   if (turns === 0 && !anyTokens) return null;
   return (
     <>
-      <div className="text-muted-foreground bg-muted/50 hidden items-center gap-2 rounded-md px-2.5 py-1 text-[11px] tabular-nums @3xl/chat:flex">
+      <div className="@3xl/chat:flex hidden items-center gap-2 rounded-md bg-muted/50 px-2.5 py-1 text-[11px] text-muted-foreground tabular-nums">
         {turns > 0 && <span title={t("Agent loop turns (model calls)")}>{t("{count} turns", { count: turns })}</span>}
         {anyTokens && (
           <span title={t("input / cache(read) / output tokens")}>
@@ -564,12 +564,12 @@ function ConversationStatsControl({
             type="button"
             variant="ghost"
             size="sm"
-            className="text-muted-foreground h-7 gap-1 px-2 text-xs tabular-nums @3xl/chat:hidden"
+            className="@3xl/chat:hidden h-7 gap-1 px-2 text-muted-foreground text-xs tabular-nums"
             aria-label={t("Token usage")}
             title={t("Token usage")}
           >
             <BarChart3Icon className="size-3.5 shrink-0" />
-            {anyTokens && <span className="hidden @md/chat:inline">{formatTokens(input + output)}</span>}
+            {anyTokens && <span className="@md/chat:inline hidden">{formatTokens(input + output)}</span>}
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" className="w-[min(17rem,calc(100vw-2rem))] space-y-2 p-3 text-xs">
@@ -592,7 +592,7 @@ function ConversationStatsControl({
             </dl>
           )}
           {agentDescription && (
-            <p className="text-muted-foreground border-t pt-2 text-[11px] leading-relaxed">{agentDescription}</p>
+            <p className="border-t pt-2 text-[11px] text-muted-foreground leading-relaxed">{agentDescription}</p>
           )}
         </PopoverContent>
       </Popover>
@@ -672,7 +672,7 @@ function DraftChat({
     <Select value={agentKey} onValueChange={(key) => dispatch({ type: "agentChanged", agentKey: key })}>
       <SelectTrigger
         size="sm"
-        className="bg-muted/60 hover:bg-muted h-7 w-auto max-w-[11rem] border-transparent px-2 text-xs shadow-none sm:max-w-[14rem]"
+        className="h-7 w-auto max-w-[11rem] border-transparent bg-muted/60 px-2 text-xs shadow-none hover:bg-muted sm:max-w-[14rem]"
       >
         <SelectValue placeholder={t("Select an agent…")} />
       </SelectTrigger>
@@ -700,19 +700,19 @@ function DraftChat({
     <>
       <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3 sm:px-4">
         {headerLeft}
-        <Bot className="text-muted-foreground size-4 shrink-0" />
-        <span className="truncate text-sm font-medium">{t("New conversation")}</span>
+        <Bot className="size-4 shrink-0 text-muted-foreground" />
+        <span className="truncate font-medium text-sm">{t("New conversation")}</span>
       </div>
       {/* empty / landing state fills the panel */}
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 overflow-y-auto px-4 py-6 text-center">
-        <div className="bg-primary/10 flex size-12 items-center justify-center rounded-2xl sm:size-14">
-          <Bot className="text-primary size-6" />
+        <div className="flex size-12 items-center justify-center rounded-2xl bg-primary/10 sm:size-14">
+          <Bot className="size-6 text-primary" />
         </div>
-        <div className="text-base font-semibold">
+        <div className="font-semibold text-base">
           {t('Start a conversation with "{name}"', { name: agent?.name ?? t("Agent") })}
         </div>
         {agent?.description && (
-          <p className="text-muted-foreground max-w-md text-xs leading-relaxed sm:text-sm">{agent.description}</p>
+          <p className="max-w-md text-muted-foreground text-xs leading-relaxed sm:text-sm">{agent.description}</p>
         )}
       </div>
 
@@ -1206,28 +1206,28 @@ function ChatView({
         <div className="flex min-h-13 shrink-0 items-center justify-between gap-2 border-b px-3 py-2 sm:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {headerLeft}
-            <div className="bg-primary/10 text-primary flex size-7 shrink-0 items-center justify-center rounded-md">
+            <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
               <Bot className="size-4" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate text-sm font-medium">{conv.title || agent?.name || conv.agent_key}</span>
+                <span className="truncate font-medium text-sm">{conv.title || agent?.name || conv.agent_key}</span>
                 {agent && !agent.builtin && (
-                  <Badge variant="outline" className="hidden shrink-0 px-1.5 py-0 text-[10px] @md/chat:inline-flex">
+                  <Badge variant="outline" className="@md/chat:inline-flex hidden shrink-0 px-1.5 py-0 text-[10px]">
                     {t("Custom")}
                   </Badge>
                 )}
                 {running && <LiveBadge />}
               </div>
-              <div className="text-muted-foreground flex min-w-0 items-center gap-1.5 text-[11px]">
-                <span className="text-foreground/75 shrink-0 truncate font-medium">
+              <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span className="shrink-0 truncate font-medium text-foreground/75">
                   {agent?.name ?? conv.agent_key}
                 </span>
                 {agent?.name && agent.name !== conv.agent_key && (
-                  <span className="hidden shrink-0 font-mono opacity-75 @lg/chat:inline">{conv.agent_key}</span>
+                  <span className="@lg/chat:inline hidden shrink-0 font-mono opacity-75">{conv.agent_key}</span>
                 )}
                 {agent?.description && (
-                  <span className="hidden min-w-0 truncate @3xl/chat:inline">· {agent.description}</span>
+                  <span className="@3xl/chat:inline hidden min-w-0 truncate">· {agent.description}</span>
                 )}
               </div>
             </div>
@@ -1259,9 +1259,9 @@ function ChatView({
         </div>
 
         {conv.finding_id ? (
-          <div className="bg-muted/40 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs sm:px-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1.5 text-xs sm:px-4">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <ShieldAlertIcon className="text-primary size-3.5 shrink-0" />
+              <ShieldAlertIcon className="size-3.5 shrink-0 text-primary" />
               <span className="font-mono font-semibold text-foreground">#{conv.finding_id}</span>
               {linkedFinding ? (
                 <>
@@ -1373,17 +1373,17 @@ function ChatView({
 
         {/* messages */}
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
+          <ScrollArea type="auto" className="[&_[data-slot=scroll-area-viewport]>div]:block! min-h-0 min-w-0 flex-1">
             <div className="mx-auto w-full min-w-0 max-w-4xl px-3 py-3 sm:px-5 sm:py-4" ref={contentRef}>
               {loadingHistory && <ChatTranscriptSkeleton />}
               {emptyHistory &&
                 (conv.finding_id ? (
                   <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 py-10 text-center">
                     <div className="space-y-1">
-                      <p className="text-sm font-medium text-foreground">
+                      <p className="font-medium text-foreground text-sm">
                         {t("Focused finding & briefing context mounted")}
                       </p>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="text-muted-foreground text-xs">
                         {t("Ask directly about this item or launch a quick analysis:")}
                       </p>
                     </div>
@@ -1428,7 +1428,7 @@ function ChatView({
                           key={chip.label}
                           type="button"
                           variant="outline"
-                          className="h-auto justify-start px-3 py-2.5 text-left text-xs whitespace-normal"
+                          className="h-auto justify-start whitespace-normal px-3 py-2.5 text-left text-xs"
                           disabled={sending || running}
                           onClick={() => void sendPromptText(chip.prompt)}
                         >
@@ -1438,14 +1438,14 @@ function ChatView({
                     </div>
                   </div>
                 ) : (
-                  <div className="text-muted-foreground py-10 text-center text-sm">
+                  <div className="py-10 text-center text-muted-foreground text-sm">
                     {t('Start a conversation with "{name}"', { name: agent?.name ?? conv.agent_key })}
                   </div>
                 ))}
               {!loadingHistory && !emptyHistory && (
                 <>
                   {hasMore && (
-                    <div className="text-muted-foreground/70 pb-2 text-center text-[11px]">
+                    <div className="pb-2 text-center text-[11px] text-muted-foreground/70">
                       {t("Scroll up to load earlier messages…")}
                     </div>
                   )}
@@ -1578,7 +1578,7 @@ const ConversationItem = React.memo(function ConversationItem({
               onCancelRename();
             }
           }}
-          className="border-input bg-background min-w-0 flex-1 rounded-md border px-2 py-1 text-sm"
+          className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-sm"
         />
       ) : (
         <button
@@ -1589,7 +1589,7 @@ const ConversationItem = React.memo(function ConversationItem({
           className="min-w-0 flex-1 rounded-md px-2 py-2 text-left"
         >
           <div className="flex min-w-0 items-center gap-1.5">
-            {pinned && <PinIcon className="text-primary size-3 shrink-0" aria-label={t("Pinned")} />}
+            {pinned && <PinIcon className="size-3 shrink-0 text-primary" aria-label={t("Pinned")} />}
             <div className="truncate text-sm">{conv.title || t("New conversation")}</div>
             {conv.running ? (
               <Badge variant="secondary" className="shrink-0 gap-1" title={t("Agent is running")}>
@@ -1598,7 +1598,7 @@ const ConversationItem = React.memo(function ConversationItem({
               </Badge>
             ) : null}
           </div>
-          <div className="text-muted-foreground flex min-w-0 items-center gap-1 text-[11px]">
+          <div className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
             {conv.finding_id && (
               <Badge
                 variant="outline"
@@ -1632,7 +1632,7 @@ const ConversationItem = React.memo(function ConversationItem({
           <Button
             variant="ghost"
             size="icon-sm"
-            className="text-muted-foreground shrink-0"
+            className="shrink-0 text-muted-foreground"
             aria-label={t('Manage conversation "{title}"', { title: conv.title || t("New conversation") })}
           >
             <MoreHorizontalIcon />
@@ -1799,7 +1799,7 @@ function ConversationRail({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {inDrawer && (
         <div className="flex h-12 shrink-0 items-center justify-between border-b px-3">
-          <span className="text-sm font-semibold">{t("Conversations")}</span>
+          <span className="font-semibold text-sm">{t("Conversations")}</span>
           <Button
             type="button"
             variant="ghost"
@@ -1845,7 +1845,7 @@ function ConversationRail({
                 aria-label={t("Select all conversations matching the current filter")}
                 disabled={filteredConversations.length === 0 || bulkDeleting}
               />
-              <span className="text-muted-foreground min-w-0 flex-1 text-xs tabular-nums">
+              <span className="min-w-0 flex-1 text-muted-foreground text-xs tabular-nums">
                 {selectedConversationCount > 0
                   ? t("{count} selected", { count: selectedConversationCount })
                   : conversationCountLabel}
@@ -1862,7 +1862,7 @@ function ConversationRail({
             </div>
           ) : (
             <div className="flex items-center gap-2 px-1">
-              <span className="text-muted-foreground min-w-0 flex-1 text-xs tabular-nums">
+              <span className="min-w-0 flex-1 text-muted-foreground text-xs tabular-nums">
                 {conversationCountLabel}
               </span>
               <Button
@@ -1881,11 +1881,11 @@ function ConversationRail({
       <ScrollArea
         key={agentFilter === null ? "all" : `agent:${agentFilter}`}
         type="auto"
-        className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
+        className="[&_[data-slot=scroll-area-viewport]>div]:block! min-h-0 min-w-0 flex-1"
       >
         <div className="flex min-w-0 flex-col gap-0.5 p-2">
           {filteredConversations.length === 0 && (
-            <p className="text-muted-foreground px-2 py-6 text-center text-xs">
+            <p className="px-2 py-6 text-center text-muted-foreground text-xs">
               {agentFilter === null ? t("No conversations yet") : t("No conversations for this agent")}
             </p>
           )}
@@ -2391,8 +2391,8 @@ export default function ChatPage() {
         <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-4">
           <div className="flex items-center gap-2">
             {headerLeft}
-            <Bot className="text-muted-foreground size-4 shrink-0" />
-            <span className="truncate text-sm font-medium">{t("Conversations")}</span>
+            <Bot className="size-4 shrink-0 text-muted-foreground" />
+            <span className="truncate font-medium text-sm">{t("Conversations")}</span>
           </div>
           {headerQuickNew}
         </div>
@@ -2401,7 +2401,7 @@ export default function ChatPage() {
             <ChatTranscriptSkeleton />
           </div>
         ) : (
-          <div role="status" className="text-muted-foreground p-6 text-sm">
+          <div role="status" className="p-6 text-muted-foreground text-sm">
             {convsLoaded ? t("The conversation has been deleted") : t("Loading the conversation…")}
           </div>
         )}
@@ -2432,7 +2432,7 @@ export default function ChatPage() {
       data-viewport-lock="true"
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:p-3 lg:p-4"
     >
-      <div className="bg-card flex min-h-0 min-w-0 flex-1 overflow-hidden md:rounded-xl md:border">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-card md:rounded-xl md:border">
         {/* left: collapsible conversation rail on desktop */}
         {!railCollapsed && (
           <aside
@@ -2452,7 +2452,7 @@ export default function ChatPage() {
         <SheetContent
           side="left"
           showCloseButton={false}
-          className="bg-card w-[min(20rem,88vw)] max-w-none gap-0 p-0 sm:max-w-none"
+          className="w-[min(20rem,88vw)] max-w-none gap-0 bg-card p-0 sm:max-w-none"
         >
           <SheetHeader className="sr-only">
             <SheetTitle>{t("Conversations")}</SheetTitle>

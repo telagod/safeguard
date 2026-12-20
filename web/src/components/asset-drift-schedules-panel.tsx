@@ -271,7 +271,7 @@ function ScheduleRuns({ job, revision }: { job: ScheduledJob; revision: number }
 function RunTimestamp({ label, value }: { label: string; value?: string }) {
   if (!value) return null;
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 @xl/schedule:block">
+    <div className="@xl/schedule:block flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
       <dt className="text-muted-foreground">{label}</dt>
       <dd>
         <LocalTime value={value} />
@@ -297,17 +297,17 @@ function RunReceipt({ run }: { run: ScheduledJobRun }) {
         {run.task_id ? (
           <span className="text-muted-foreground text-xs">{t("Task #{id}", { id: run.task_id })}</span>
         ) : null}
-        <span className="text-xs @xl/schedule:ml-auto">
+        <span className="@xl/schedule:ml-auto text-xs">
           {t("Comparison")} · {runStatus(run.comparison_status)}
         </span>
       </div>
       {([run.scheduled_for, run.claimed_at, run.finished_at].some(Boolean) || (run.skipped_intervals ?? 0) > 0) && (
-        <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 text-xs @xl/schedule:grid-cols-2 @3xl/schedule:grid-cols-3 @5xl/schedule:grid-cols-4">
+        <dl className="grid @3xl/schedule:grid-cols-3 @5xl/schedule:grid-cols-4 @xl/schedule:grid-cols-2 grid-cols-1 gap-x-4 gap-y-1.5 text-xs">
           <RunTimestamp label={t("Planned")} value={run.scheduled_for} />
           <RunTimestamp label={t("Claimed")} value={run.claimed_at} />
           <RunTimestamp label={t("Finished")} value={run.finished_at} />
           {(run.skipped_intervals ?? 0) > 0 && (
-            <div className="flex flex-wrap justify-between gap-x-2 @xl/schedule:block">
+            <div className="@xl/schedule:block flex flex-wrap justify-between gap-x-2">
               <dt className="text-muted-foreground">{t("Missed intervals")}</dt>
               <dd>{run.skipped_intervals}</dd>
             </div>
@@ -315,10 +315,10 @@ function RunReceipt({ run }: { run: ScheduledJobRun }) {
         </dl>
       )}
       {run.error_text && (
-        <p className="rounded-md bg-destructive/5 px-2 py-1.5 text-destructive whitespace-pre-wrap">{run.error_text}</p>
+        <p className="whitespace-pre-wrap rounded-md bg-destructive/5 px-2 py-1.5 text-destructive">{run.error_text}</p>
       )}
       {comparison && (
-        <div className="grid grid-cols-1 gap-2 border-t pt-2 text-xs @md/schedule:grid-cols-2 @5xl/schedule:grid-cols-4">
+        <div className="grid @5xl/schedule:grid-cols-4 @md/schedule:grid-cols-2 grid-cols-1 gap-2 border-t pt-2 text-xs">
           <span>
             {t("New")} · {comparison.added ?? "—"}
           </span>
@@ -410,7 +410,7 @@ export function ScheduledSweepsPanel({ companyId }: CompanyScope) {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid min-w-0 grid-cols-1 items-end gap-3 @xl/schedule:grid-cols-[minmax(0,1fr)_minmax(13rem,0.65fr)]">
+          <div className="grid min-w-0 @xl/schedule:grid-cols-[minmax(0,1fr)_minmax(13rem,0.65fr)] grid-cols-1 items-end gap-3">
             <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="schedule-name" className="text-xs leading-normal">
                 {t("Name")}
@@ -473,14 +473,14 @@ export function ScheduledSweepsPanel({ companyId }: CompanyScope) {
               />
               <span>
                 {t("Confirm recurring scope")}
-                <span className="mt-0.5 block text-muted-foreground text-xs font-normal">
+                <span className="mt-0.5 block font-normal text-muted-foreground text-xs">
                   {companyLabel(companyId)} · {t("Interval (minutes)")} {interval ?? "—"}
                 </span>
               </span>
             </Label>
             <Button
               size="sm"
-              className="h-auto min-h-9 w-full py-2 whitespace-normal @xl/schedule:w-auto"
+              className="h-auto min-h-9 @xl/schedule:w-auto w-full whitespace-normal py-2"
               onClick={createJob}
               disabled={!ready}
             >
@@ -506,7 +506,7 @@ export function ScheduledSweepsPanel({ companyId }: CompanyScope) {
             <article
               key={j.id}
               aria-labelledby={`schedule-title-${j.id}`}
-              className="grid min-w-0 grid-cols-1 items-start gap-3 rounded-lg border p-3 text-sm @4xl/schedule:grid-cols-[minmax(0,1fr)_auto] @4xl/schedule:p-4"
+              className="grid min-w-0 @4xl/schedule:grid-cols-[minmax(0,1fr)_auto] grid-cols-1 items-start gap-3 rounded-lg border @4xl/schedule:p-4 p-3 text-sm"
             >
               <div className="min-w-0 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -566,10 +566,10 @@ export function ScheduledSweepsPanel({ companyId }: CompanyScope) {
                   </div>
                 )}
               </div>
-              <div className="flex min-w-0 flex-wrap items-center gap-2 border-t pt-2 @4xl/schedule:border-t-0 @4xl/schedule:pt-0">
+              <div className="flex min-w-0 flex-wrap items-center gap-2 border-t @4xl/schedule:border-t-0 @4xl/schedule:pt-0 pt-2">
                 <Label
                   htmlFor={`schedule-enabled-${j.id}`}
-                  className="mr-auto min-h-9 leading-normal @4xl/schedule:mr-1"
+                  className="@4xl/schedule:mr-1 mr-auto min-h-9 leading-normal"
                 >
                   <Switch
                     id={`schedule-enabled-${j.id}`}
