@@ -2,7 +2,7 @@
 # Runs as uid/gid 10001, read-only rootfs, cap_drop ALL, no-new-privileges,
 # mounted ONLY with /app/data/tasks/<id>:/workspace:rw and connected ONLY to
 # the per-task internal network safeguard-task-<id>.
-FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS wrap-build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS wrap-build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/safeguard-exec-wrap/ ./cmd/safeguard-exec-wrap/
