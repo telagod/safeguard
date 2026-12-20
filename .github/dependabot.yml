@@ -16,6 +16,10 @@ updates:
     ignore:
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
+      # Keep Temurin digest refreshes and LTS upgrades (21 to 25) eligible.
+      # Exclude the intervening short-lived feature releases.
+      - dependency-name: "eclipse-temurin"
+        versions: [">= 22, < 25", ">= 26, < 29"]
       - dependency-name: "python"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "golang"
