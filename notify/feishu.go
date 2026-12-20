@@ -77,13 +77,13 @@ func (c feishuChannel) Send(ctx context.Context, cfg map[string]any, m Message) 
 		return 0, errors.New("invalid Feishu acknowledgement")
 	}
 	if res.Code == nil && res.StatusCode == nil {
-		return 0, errors.New("Feishu acknowledgement has no status code")
+		return 0, errors.New("missing status code in Feishu acknowledgement")
 	}
 	if res.Code != nil && *res.Code != 0 {
-		return 0, reply.rejection(Permanent(fmt.Errorf("Feishu returned error %d", *res.Code)))
+		return 0, reply.rejection(Permanent(fmt.Errorf("delivery rejected by Feishu with error %d", *res.Code)))
 	}
 	if res.StatusCode != nil && *res.StatusCode != 0 {
-		return 0, reply.rejection(Permanent(fmt.Errorf("Feishu returned error %d", *res.StatusCode)))
+		return 0, reply.rejection(Permanent(fmt.Errorf("delivery rejected by Feishu with error %d", *res.StatusCode)))
 	}
 	return kept, nil
 }

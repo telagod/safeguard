@@ -868,7 +868,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 		if c.Format == FormatBedrockGateway {
 			attempts := capt.Attempts()
 			if len(attempts) > 0 && attempts[len(attempts)-1].Status >= 400 {
-				return lat, "", fmt.Errorf("Bedrock gateway returned HTTP %d", attempts[len(attempts)-1].Status)
+				return lat, "", fmt.Errorf("unexpected HTTP %d from the Bedrock gateway", attempts[len(attempts)-1].Status)
 			}
 			// Only adapter-generated errors are shown; transport errors may carry
 			// gateway-supplied text.
@@ -876,7 +876,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 			if errors.As(err, &gwErr) {
 				return lat, "", gwErr
 			}
-			return lat, "", fmt.Errorf("Bedrock gateway connection failed")
+			return lat, "", &bedrockGatewayError{msg: "Bedrock gateway connection failed"}
 		}
 		return lat, "", err
 	}

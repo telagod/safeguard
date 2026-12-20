@@ -220,7 +220,7 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	sub := []string{path.Clean(cfg.TasksSubPath), path.Clean(cfg.AuditSubPath)}
 	for _, p := range sub {
 		if path.IsAbs(p) || p == "." || p == ".." || strings.HasPrefix(p, "../") {
-			return nil, fmt.Errorf("kubernetes backend: sub path %q must be a relative directory without ..", p)
+			return nil, fmt.Errorf("kubernetes backend: sub path %q must be a relative directory without '..' components", p)
 		}
 	}
 	if strings.HasPrefix(sub[0]+"/", sub[1]+"/") || strings.HasPrefix(sub[1]+"/", sub[0]+"/") {
@@ -1308,16 +1308,6 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, kt *kubeTask) (foun
 	return found, nil
 }
 
-func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*kubeTask, error) {
-	return b.ensureTaskWithPolicy(ctx, taskID, scopeDomains, scopeCIDRs, false, nil)
-}
-
-func (b *KubernetesBackend) ensureTaskWithPolicy(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, allowPublic bool, denyRules []EgressDenyRule) (*kubeTask, error) {
-	pin := b.pinLifecycle(taskID)
-	defer pin.release()
-	return b.ensureAssignedTask(ctx, pin, scopeDomains, scopeCIDRs, allowPublic, denyRules, "")
-}
-
 func (b *KubernetesBackend) ensureAssignedTask(ctx context.Context, pin kubeTaskPin, scopeDomains, scopeCIDRs []string, allowPublic bool, denyRules []EgressDenyRule, leaf string) (*kubeTask, error) {
 	taskID := pin.id
 	deleted := pin.enter()
@@ -1340,7 +1330,7 @@ func (b *KubernetesBackend) ensureAssignedTask(ctx context.Context, pin kubeTask
 		if m, err := b.readMigration(); err != nil {
 			return nil, err
 		} else if m != nil && len(m.Pending) != 0 {
-			return nil, errors.New("Kubernetes migration not complete")
+			return nil, errors.New("incomplete Kubernetes migration")
 		}
 		if records, err := b.readJournal(taskID); err != nil {
 			return nil, err
@@ -1571,6 +1561,23 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 	return nil
 }
 
+// The proxy uses ndots:1. Musl treats names with dots as absolute and
+// won't append the Kubernetes search suffix. Use the proxy Pod's own
+// namespace search entry, including for clusters with a custom domain.
+// Never fall back to the node's search domains or an external DNS name.
+const kubeProxyDNSCheck = `while read -r -a fields; do
+  [[ ${fields[0]-} == search ]] || continue
+  for suffix in "${fields[@]:1}"; do
+    [[ $suffix == \#* || $suffix == \;* ]] && break
+    [[ $suffix == "$1".svc.* ]] || continue
+    domain=${suffix#*.svc.}
+    domain=${domain%.}
+    [[ $domain =~ ^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*$ ]] || exit 1
+    exec getent hosts "kubernetes.default.svc.$domain."
+  done
+done < "$2"
+exit 1`
+
 // waitNetworkReady blocks until the task's NetworkPolicies are in effect for its
 // current pods. A pod becomes Ready before the CNI has programmed policy for its
 // new IP (seconds on k3s/kube-router), and until then the worker cannot reach its
@@ -1587,7 +1594,7 @@ func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask) 
 	defer cancel()
 	wrap := []string{"/usr/local/bin/safeguard-exec-wrap", "8000", "--", "bash", "-c"}
 	workerProbe := append(slices.Clone(wrap), fmt.Sprintf("exec 3<>/dev/tcp/%s/%d", kt.proxyIP, DefaultProxyPort))
-	proxyProbe := []string{"getent", "hosts", "kubernetes.default.svc"}
+	proxyProbe := []string{"bash", "-ec", kubeProxyDNSCheck, "cluster-dns", b.cfg.Namespace, "/etc/resolv.conf"}
 	deny := func(targets string) string {
 		return `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo safeguard-probe:noenv; exit; }
 for t in "$KUBERNETES_SERVICE_HOST/$KUBERNETES_SERVICE_PORT" ` + targets + `; do e=$(timeout 2 bash -c "exec 3<>/dev/tcp/$t" 2>&1); case $?:$e in

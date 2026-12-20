@@ -815,10 +815,7 @@ func routeMatchesText(text, host, path string) bool {
 			}
 		}
 	}
-	if sawHost {
-		return false
-	}
-	return true
+	return !sawHost
 }
 
 func isExplicitlyReadOnlyGateIntent(summary string) bool {

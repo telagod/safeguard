@@ -3,7 +3,9 @@ package server
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -318,6 +320,73 @@ func TestTaskArchiveDeletePackageCanResumeFromStagedPath(t *testing.T) {
 	got, moved, err := stageTaskArchivePackageDelete(archivePath, 21)
 	if err != nil || !moved || got != staged {
 		t.Fatalf("resume staged package path=%q moved=%v err=%v", got, moved, err)
+	}
+}
+
+func TestTaskArchiveLegacyRegularHeader(t *testing.T) {
+	const name = "evidence/legacy.txt"
+	data := []byte("archived contents\n")
+	var raw bytes.Buffer
+	tw := tar.NewWriter(&raw)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Size: int64(len(data)), Mode: 0o600}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The tar writer normalizes an old-style regular file to '0'. Put
+	// the legacy NUL back on the wire, then recompute the header checksum.
+	header := raw.Bytes()[:512]
+	header[156] = 0
+	copy(header[148:156], "        ")
+	sum := 0
+	for _, b := range header {
+		sum += int(b)
+	}
+	copy(header[148:156], fmt.Sprintf("%06o\x00 ", sum))
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+	archive := enc.EncodeAll(raw.Bytes(), nil)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "legacy.tar.zst")
+	if err := os.WriteFile(path, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(archive))
+	required := map[string]string{name: fmt.Sprintf("%x", sha256.Sum256(data))}
+	if err := readTaskArchivePackage(path, digest, "", required); err != nil {
+		t.Fatalf("verify legacy entry: %v", err)
+	}
+	if len(required) != 0 {
+		t.Fatal("legacy entry was skipped during verification")
+	}
+	// A cleanup retry should verify the package without making a second
+	// copy of the evidence stream.
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	review := filepath.Join(dir, "review")
+	if err := readArchivePayload(file, digest, review, nil, nil, true); err != nil {
+		t.Fatalf("review legacy package: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(review, name)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected evidence copy in review directory: %v", err)
+	}
+	dest := filepath.Join(dir, "restored")
+	if err := extractTaskArchivePackage(path, digest, dest); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, name)); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("legacy file mismatched after extraction: %v", err)
 	}
 }
 

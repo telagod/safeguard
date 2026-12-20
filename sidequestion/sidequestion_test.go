@@ -7,7 +7,7 @@ import (
 	"iter"
 	"reflect"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,9 +181,9 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 			defer stopMain()
 			sideCtx, stopSide := context.WithCancel(t.Context())
 			defer stopSide()
-			var mu sync.Mutex
+			var snapshots atomic.Int32
 			bound := Bind(p, Model{Model: "blocking"})
-			mainCtx, deps := Attach(WithPublisher(mainCtx, func(Snapshot) { mu.Lock(); mu.Unlock() }), Parent{ConversationID: 3}, harness.QueryDeps{}, bound)
+			mainCtx, deps := Attach(WithPublisher(mainCtx, func(Snapshot) { snapshots.Add(1) }), Parent{ConversationID: 3}, harness.QueryDeps{}, bound)
 			mainDone, sideDone := make(chan struct{}), make(chan Answer, 1)
 			go func() {
 				defer close(mainDone)
@@ -197,6 +197,9 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 				case <-time.After(time.Second):
 					t.Fatal("main and side did not execute concurrently")
 				}
+			}
+			if n := snapshots.Load(); n != 1 {
+				t.Fatalf("published %d snapshots, want one from the main call", n)
 			}
 			if cancelMain {
 				stopMain()

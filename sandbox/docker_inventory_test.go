@@ -99,7 +99,7 @@ func TestDockerEgressBridgeCreatedAndAttachedByID(t *testing.T) {
 						t.Error("wrong attachment target")
 					}
 					if tc == "orphan-message" {
-						http.Error(w, "already exists", 409)
+						http.Error(w, "already exists", http.StatusConflict)
 						return
 					}
 					w.WriteHeader(200)

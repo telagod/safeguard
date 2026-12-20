@@ -1734,7 +1734,7 @@ func (d *DB) recordLootKeyVerification(findingID int64, rec KeyVerificationRecor
 
 	var (
 		curMetaRaw, curCat, curVuln, curName, curSummary, curEvidence string
-		curStatus, curVerStatus, curVerdict, curTier                  string
+		curStatus, curVerStatus, curTier                              string
 		curVerifierKey                                                string
 		taskID                                                        sql.NullInt64
 	)
@@ -1742,11 +1742,10 @@ func (d *DB) recordLootKeyVerification(findingID int64, rec KeyVerificationRecor
 SELECT COALESCE(intel_meta,'{}'::jsonb)::text, COALESCE(finding_category,''),
        COALESCE(vulnclass,''), COALESCE(name,''), COALESCE(summary,''), COALESCE(evidence,''),
        COALESCE(status,'pending'), COALESCE(verification_status,'unverified'),
-       COALESCE(funnel_verdict,'unverified'), COALESCE(value_tier,''),
-       COALESCE(verifier_key,''), task_id
+       COALESCE(value_tier,''), COALESCE(verifier_key,''), task_id
 FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 		&curMetaRaw, &curCat, &curVuln, &curName, &curSummary, &curEvidence,
-		&curStatus, &curVerStatus, &curVerdict, &curTier, &curVerifierKey, &taskID,
+		&curStatus, &curVerStatus, &curTier, &curVerifierKey, &taskID,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil, ErrFindingNotFound
@@ -1890,7 +1889,7 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 		}
 	}
 
-	nextFunnelVerdict := curVerdict
+	var nextFunnelVerdict string
 	nextFunnelStage := 2
 	nextVerStatus := curVerStatus
 	nextStatus := curStatus

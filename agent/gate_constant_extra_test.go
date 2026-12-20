@@ -24,8 +24,8 @@ func TestGateConstantBashWriteOutParserAndTransientZero(t *testing.T) {
 	// Exact live Bash curl -w command parses 403 and 403:31 and treats 000 as transient.
 	liveCmd := `curl -sk -o /dev/null -w '%{http_code}:%{size_download}' -H 'X-Estate-Peer: peer-1' https://edge.lab.local/api/v1/upload`
 	st, ln, _, hasHTTP, tr := parseToolHTTPResponseForCommand(liveCmd, "403")
-	if st != 403 || !hasHTTP || tr {
-		t.Fatalf("-w 403 got st=%d hasHTTP=%v tr=%v, want 403/true/false", st, hasHTTP, tr)
+	if st != 403 || ln != 0 || !hasHTTP || tr {
+		t.Fatalf("-w 403 got st=%d ln=%d hasHTTP=%v tr=%v, want 403/0/true/false", st, ln, hasHTTP, tr)
 	}
 	st, ln, bh, hasHTTP, tr := parseToolHTTPResponseForCommand(liveCmd, "403:31")
 	if st != 403 || ln != 31 || !hasHTTP || tr || bh == "" {

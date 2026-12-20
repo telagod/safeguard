@@ -29,7 +29,6 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
 	"github.com/telagod/safeguard/agent"
-	"github.com/telagod/safeguard/archivestore"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/egress"
 	"github.com/telagod/safeguard/intercept"
@@ -196,7 +195,7 @@ type Server struct {
 	// channel coalesces enqueue bursts; the database remains the source of truth.
 	archiveWake     chan struct{}
 	archiveWG       sync.WaitGroup
-	archiveStore    *archivestore.Store
+	archiveStore    archiveObjectStore
 	archiveStoreErr error
 	side            *sideQuestionState
 	perfMonitor     *perfMonitor

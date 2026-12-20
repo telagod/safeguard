@@ -191,7 +191,7 @@ func bridgeHandler(name string, descriptors []sandbox.MCPTool, lookup map[string
 		}
 		b, err := json.Marshal(out)
 		if err != nil || len(b) > sandbox.MCPMaxBytes {
-			http.Error(w, "MCP response exceeds limit", 502)
+			http.Error(w, "MCP response exceeds limit", http.StatusBadGateway)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

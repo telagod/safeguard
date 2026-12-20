@@ -40,10 +40,13 @@ func (s *Server) initTaskArchiveStore() {
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
-	s.archiveStore, s.archiveStoreErr = archivestore.FromEnv()
-	if s.archiveStoreErr != nil {
-		log.Printf("[task-archive] storage configuration: %v", s.archiveStoreErr)
-	} else if s.archiveStore != nil {
+	// Local mode returns a nil *Store. Keep the interface nil in that case.
+	store, err := archivestore.FromEnv()
+	s.archiveStore, s.archiveStoreErr = nil, err
+	if err != nil {
+		log.Printf("[task-archive] storage configuration: %v", err)
+	} else if store != nil {
+		s.archiveStore = store
 		log.Printf("[task-archive] new archives use S3 object storage with full SHA-256 readback verification")
 	}
 	logCustomArchiveFilter()
@@ -127,11 +130,9 @@ func (s *Server) runOneTaskArchiveJob() error {
 }
 
 // runClaimedTaskArchiveJob runs one claimed job and turns a panic below it into
-// an ordinary job failure. The worker goroutine has no other recover: a panic
-// there (the S3 upload manager dereferences a nil UploadId when an endpoint
-// answers CreateMultipartUpload without one) would end the whole server with the
-// job half done. The job's deferred rollbacks have already run when the panic is
-// recovered here, so the caller fails the job with its source data in place.
+// an ordinary job failure. A panic in a storage backend must not terminate
+// the worker or the server. The job's deferred rollbacks run before recovery
+// so the caller can fail the job with its source data in place.
 func (s *Server) runClaimedTaskArchiveJob(job *pgdb.TaskArchive) (runErr error) {
 	defer func() {
 		if r := recover(); r != nil {

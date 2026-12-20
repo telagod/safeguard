@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,23 @@ import (
 
 	pgdb "github.com/telagod/safeguard/db"
 )
+
+// The archive worker uses the same object store for upload, restore and
+// journal recovery. A nil store means that only local archives are available.
+type archiveObjectStore interface {
+	URI(taskID, archiveID int64, checksum string) string
+	Validate(uri string) error
+	Upload(ctx context.Context, uri, filename, checksum string) error
+	Download(ctx context.Context, uri, filename, checksum string, size int64) error
+	Delete(ctx context.Context, uri string) error
+}
+
+func (s *Server) validateRemoteArchive(uri string) error {
+	if s.archiveStore == nil {
+		return errors.New("S3 archive storage is not configured")
+	}
+	return s.archiveStore.Validate(uri)
+}
 
 // An outbox bridges the local PostgreSQL transaction and object storage. Never
 // delete the only package before metadata permits it. Unfinished cleanup is
@@ -24,7 +42,7 @@ type remoteArchiveJournal struct {
 
 func (s *Server) validateStoredArchive(uri string) error {
 	if strings.HasPrefix(uri, "s3://") {
-		return s.archiveStore.Validate(uri)
+		return s.validateRemoteArchive(uri)
 	}
 	return validateArchivePath(s.m.dir, uri)
 }
@@ -108,7 +126,7 @@ func (s *Server) recoverRemoteArchiveJournal(name string) error {
 	if j.ArchiveID <= 0 {
 		return errors.New("invalid remote archive journal ID")
 	}
-	if err := s.archiveStore.Validate(j.URI); err != nil {
+	if err := s.validateRemoteArchive(j.URI); err != nil {
 		return err
 	}
 	item, err := s.m.pg.GetTaskArchive(j.ArchiveID)

@@ -98,6 +98,19 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("list tasks: %d", code)
 	}
+	tasks, ok := out["tasks"].([]any)
+	if !ok {
+		t.Fatalf("task list has type %T, want array", out["tasks"])
+	}
+	matches := 0
+	for _, item := range tasks {
+		if task, ok := item.(map[string]any); ok && task["id"] == id {
+			matches++
+		}
+	}
+	if matches != 1 {
+		t.Fatalf("created task %q occurs %d times in task list, want once", id, matches)
+	}
 
 	// The task detail header consumes the top-level engine mode while some clients
 	// read the active-task snapshot. Keep both representations in sync.

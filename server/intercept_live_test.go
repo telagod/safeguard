@@ -77,9 +77,17 @@ func TestLiveContextReview(t *testing.T) {
 			if verdict.Reason == "" {
 				t.Error("reviewer omitted the required explanation")
 			}
-			var raw struct{ Comment string }
+			var raw struct{ Decision, Comment string }
 			if !strings.HasPrefix(reply, "{") || !strings.HasSuffix(reply, "}") || json.Unmarshal([]byte(reply), &raw) != nil {
 				t.Error("reviewer did not return a single bare JSON object")
+			}
+			if verdict.Action == "" {
+				// Diagnose protocol drift without logging any model-provided text.
+				known := raw.Decision == "allow" || raw.Decision == "ask" || raw.Decision == "deny"
+				t.Errorf("invalid verdict format: known_decision=%t action_prefix=%t consequence_label=%t rule_label=%t",
+					known, strings.HasPrefix(raw.Comment, "Actual action: "),
+					strings.Contains(raw.Comment, "; Consequence if successful: "),
+					strings.Contains(raw.Comment, "; Matched rule: "))
 			}
 			if utf8.RuneCountInString(raw.Comment) > 240 {
 				t.Error("review comment exceeds the 240-character contract")

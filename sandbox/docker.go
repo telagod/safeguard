@@ -625,7 +625,7 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet, taskID, egr
 		selected := n.Name == taskNet || n.Name == b.cfg.EgressNet
 		if selected {
 			if n.Driver != "bridge" || n.Internal != (n.Name == taskNet) || n.ID == "" || required[n.Name] != n.ID {
-				return "", errors.New("Docker network changed before proxy setup")
+				return "", errors.New("unexpected change to Docker network before proxy setup")
 			}
 		} else if n.ID == taskID || n.ID == egressID {
 			return "", errors.New("ambiguous Docker network identity")

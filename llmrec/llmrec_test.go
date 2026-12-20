@@ -36,8 +36,13 @@ func TestTaskIDContextUsesExplicitRegistryID(t *testing.T) {
 	if got := TaskIDFrom(WithTaskID(ctx, "   ")); got != "42" {
 		t.Fatalf("blank task id should preserve parent context, got %q", got)
 	}
-	if got := TaskIDFrom(nil); got != "" {
-		t.Fatalf("nil context returned %q", got)
+	for name, parent := range map[string]context.Context{
+		"nil":     nil,
+		"unbound": t.Context(),
+	} {
+		if got := TaskIDFrom(parent); got != "" {
+			t.Errorf("TaskIDFrom(%s) = %q, want empty", name, got)
+		}
 	}
 }
 

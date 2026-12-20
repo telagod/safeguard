@@ -22,7 +22,7 @@ type readyTestConnector struct {
 }
 
 func (c readyTestConnector) Connect(context.Context) (driver.Conn, error) {
-	return readyTestConn{ping: c.ping}, nil
+	return readyTestConn(c), nil
 }
 
 func (c readyTestConnector) Driver() driver.Driver { return readyTestDriver{} }

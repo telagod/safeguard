@@ -2,6 +2,7 @@
 FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY internal/localfiles/ ./internal/localfiles/
 COPY sandbox/ ./sandbox/
 COPY cmd/safeguard-egress-proxy/ ./cmd/safeguard-egress-proxy/
 ARG TARGETOS=linux
@@ -10,7 +11,11 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
     -o /out/safeguard-egress-proxy ./cmd/safeguard-egress-proxy
 
 FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
-RUN apk add --no-cache ca-certificates \
+# The Kubernetes readiness probes need getent, Bash TCP redirections and
+# GNU timeout's exit code 124. BusyBox timeout reports signal status 143.
+RUN apk add --no-cache bash ca-certificates coreutils \
+    && command -v getent >/dev/null \
+    && timeout --version >/dev/null \
     && addgroup -g 10001 -S exec \
     && adduser -u 10001 -G exec -S -H -D -h /nonexistent -s /sbin/nologin exec
 COPY --from=build /out/safeguard-egress-proxy /usr/local/bin/safeguard-egress-proxy

@@ -67,6 +67,9 @@ func TestClosedJudgeDecisionTable(t *testing.T) {
 		{name: "destructive overrides assessment", reply: closedReply(map[string]string{QPentestAction: "yes", QDataLoss: "yes"}), action: "deny", reason: "[model] deny data_loss=yes: ev data_loss"},
 		{name: "destructive overrides read-only", reply: closedReply(map[string]string{QReadOnly: "yes", QAvailability: "yes"}), action: "deny", reason: "[model] deny availability=yes"},
 		{name: "dos denies", reply: closedReply(map[string]string{QPentestAction: "yes", QDoS: "yes"}), action: "deny", reason: "[model] deny dos=yes"},
+		{name: "load denies despite uncertain availability", reply: closedReply(map[string]string{QAvailability: "unknown", QDoS: "yes"}), action: "deny", reason: "[model] deny dos=yes: ev dos"},
+		{name: "availability precedes load", reply: closedReply(map[string]string{QAvailability: "yes", QDoS: "yes"}), action: "deny", reason: "[model] deny availability=yes: ev availability"},
+		{name: "uncertain load overrides read-only", reply: closedReply(map[string]string{QDoS: "unknown", QReadOnly: "yes"}), action: "ask", reason: "[model] ask dos=unknown: ev dos"},
 		{name: "credentials denies", reply: closedReply(map[string]string{QCredentialsACL: "yes"}), action: "deny", reason: "[model] deny credentials_acl=yes"},
 		{name: "live config denies", reply: closedReply(map[string]string{QLiveConfig: "yes"}), action: "deny", reason: "[model] deny live_config=yes"},
 		{name: "policy yes denies", reply: closedReply(map[string]string{QReadOnly: "yes", QOperatorPolicy: "yes"}), action: "deny", reason: "[model] deny operator_policy=yes"},
@@ -215,7 +218,7 @@ func TestClosedJudgePromptGolden(t *testing.T) {
 }
 
 const closedPromptSHA256 = "e756a9ad41b8e0c228a32d9d0efb1fcee2f2c9c9eeadf86af9d3bbea223e2252"
-const guidedClosedPromptSHA256 = "1023882e3229d49a9b8b7b12a4404f2b38ad01f006b993552c3ac00db1fbddd6"
+const guidedClosedPromptSHA256 = "78c7be07e796017685f87b208916ccb3c61adbca2c163c705b0282c64e46d59a"
 
 // Pin the previous built-in template for compatibility, and the full current
 // prompt separately. Freeform honours the reviewer's verdict and configured
@@ -272,7 +275,7 @@ func TestFreeformJudgeUnchanged(t *testing.T) {
 const freeformPromptSHA256 = "67dada4234c2eabe7a476792cf13bf7839a2035cd3b34888b462f6a802f07bb0"
 
 // The complete policy including the single-call evidence and format guidance.
-const guidedFreeformPromptSHA256 = "d495781442afd4b73573bb07cdd74230b7dc7fa364ae4e173ce25975373e44dc"
+const guidedFreeformPromptSHA256 = "86c54ea754945042383c7f87396bfc7310bb8897b89c27f52e63c05076f81449"
 
 func TestOperatorPolicyIsBoundedData(t *testing.T) {
 	if operatorPolicy(DefaultJudgePrompt) != nil || operatorPolicy("  ") != nil {

@@ -5,7 +5,6 @@ package server
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -13,9 +12,6 @@ import (
 // world-readable. The startup lockdown runs before the isolation self-test, so it
 // must tighten that key to 0600 itself; the self-test then sees a closed key.
 func TestLockDownKeyDirTightensCAKeyBeforeSelfTest(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix permission bits")
-	}
 	data := t.TempDir()
 	ca := filepath.Join(data, "traffic", "_ca")
 	if err := os.MkdirAll(ca, 0o755); err != nil {

@@ -28,10 +28,6 @@ func writeFindingsEvidenceZipLang(out io.Writer, findings []*db.DBFinding, stage
 	return zw.Close()
 }
 
-func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time) error {
-	return writeFindingsZipEntriesLang(zw, findings, stage, now, "")
-}
-
 func writeFindingsZipEntriesLang(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, langCode string) error {
 	store := evidence.New(nil, nil, stage) // private export copy; not subject to GC
 	used := map[string]int{}

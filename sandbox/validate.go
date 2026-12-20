@@ -251,10 +251,7 @@ func canonScopeDomain(d string) (string, bool) {
 	if len(d) == 0 || len(d) > 253 {
 		return d, false
 	}
-	s := d
-	if strings.HasPrefix(s, "*.") {
-		s = s[2:]
-	}
+	s := strings.TrimPrefix(d, "*.")
 	if len(s) == 0 {
 		return d, false
 	}

@@ -134,7 +134,7 @@ func readKubeResponse(resp *http.Response, out any) error {
 		limit = kubeMaxListBytes
 	}
 	if resp.ContentLength > limit {
-		return errors.New("Kubernetes API response exceeds size limit")
+		return errors.New("oversized Kubernetes API response")
 	}
 	body := &io.LimitedReader{R: resp.Body, N: limit + 1}
 	if out == nil {
@@ -154,7 +154,7 @@ func readKubeResponse(resp *http.Response, out any) error {
 		}
 	}
 	if body.N == 0 {
-		return errors.New("Kubernetes API response exceeds size limit")
+		return errors.New("oversized Kubernetes API response")
 	}
 	return nil
 }

@@ -109,7 +109,7 @@ func TestS3CancelledMultipartAbortsWithFreshContext(t *testing.T) {
 		t.Run(strconv.FormatBool(denyAbort), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			var aborted atomic.Bool
+			var aborts atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query()
 				switch {
@@ -120,7 +120,7 @@ func TestS3CancelledMultipartAbortsWithFreshContext(t *testing.T) {
 					_, _ = io.Copy(io.Discard, r.Body)
 					w.WriteHeader(403)
 				case r.Method == "DELETE" && q.Get("uploadId") == "cancelled-upload":
-					aborted.Store(true)
+					aborts.Add(1)
 					if denyAbort {
 						w.WriteHeader(403)
 					} else {
@@ -136,8 +136,8 @@ func TestS3CancelledMultipartAbortsWithFreshContext(t *testing.T) {
 			source, sum := archiveSource(t, data)
 			store := testRangeStore(t, srv.URL)
 			err := store.Upload(ctx, store.URI(1, 2, sum), source, sum)
-			if !errors.Is(err, context.Canceled) || !aborted.Load() {
-				t.Fatalf("cancelled upload not aborted: %v", err)
+			if !errors.Is(err, context.Canceled) || aborts.Load() != 1 {
+				t.Fatalf("cancelled upload had %d aborts, want exactly one: %v", aborts.Load(), err)
 			}
 			if denyAbort && !strings.Contains(err.Error(), "abort archive multipart upload") {
 				t.Fatalf("cleanup failure lost: %v", err)

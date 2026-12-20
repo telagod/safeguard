@@ -636,7 +636,7 @@ func (l *targetList) scan(s string) {
 			}
 			// A port or a prefix length makes the quad a target, not a version
 			// token: a name/version component has neither.
-			if bytes.IndexAny(b[start:end], "/:") < 0 && hasVersionPrefix(b, start) {
+			if !bytes.ContainsAny(b[start:end], "/:") && hasVersionPrefix(b, start) {
 				return false
 			}
 			// The address alone, when what follows it is not a port or a prefix length.

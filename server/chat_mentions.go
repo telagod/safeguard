@@ -100,7 +100,7 @@ func composeChatMentionMessage(pg *db.DB, message string) (string, error) {
 		return message, err
 	}
 	if pg == nil {
-		return "", errors.New("Reference data is temporarily unavailable")
+		return "", errors.New("reference data is temporarily unavailable")
 	}
 	var b strings.Builder
 	b.WriteString(message)

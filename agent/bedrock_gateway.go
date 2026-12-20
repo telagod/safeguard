@@ -78,13 +78,13 @@ func validHeaderValue(s string) bool {
 func validateBedrockGateway(baseURL, token, model, headers string) (http.Header, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
-		return nil, errors.New("Bedrock gateway requires an HTTPS base URL (HTTP only for localhost)")
+		return nil, errors.New("use an HTTPS base URL for the Bedrock gateway (HTTP only for localhost)")
 	}
 	if !validHeaderValue(strings.TrimSpace(token)) {
-		return nil, errors.New("Bedrock gateway requires a bearer token")
+		return nil, errors.New("missing bearer token for the Bedrock gateway")
 	}
 	if strings.TrimSpace(model) == "" || strings.ContainsAny(model, "?#\r\n") {
-		return nil, errors.New("Bedrock gateway requires a valid model ID")
+		return nil, errors.New("invalid model ID for the Bedrock gateway")
 	}
 	return ParseBedrockGatewayHeaders(headers)
 }
@@ -237,7 +237,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 				return
 			}
 			if kind := fmt.Sprint(frame.Headers.Get(":message-type")); kind == "exception" || kind == "error" {
-				writer.CloseWithError(errors.New("Bedrock gateway stream exception"))
+				writer.CloseWithError(errors.New("stream exception from the Bedrock gateway"))
 				return
 			}
 			if fmt.Sprint(frame.Headers.Get(":message-type")) != "event" || fmt.Sprint(frame.Headers.Get(":event-type")) != "chunk" {

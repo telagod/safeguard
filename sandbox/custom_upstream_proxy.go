@@ -183,11 +183,6 @@ func (s *UpstreamProxyStore) Config() (UpstreamProxyConfig, error) {
 	return cfg, err
 }
 
-func (s *UpstreamProxyStore) snapshot() (UpstreamProxyConfig, []*url.URL, error) {
-	cfg, urls, _, err := s.snapshotFull()
-	return cfg, urls, err
-}
-
 func makeDirectConfig() UpstreamProxyConfig {
 	return UpstreamProxyConfig{Mode: UpstreamProxyModeDirect}
 }

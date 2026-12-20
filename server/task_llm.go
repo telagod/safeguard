@@ -725,15 +725,11 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 	return retries, backoff
 }
 
-// isRetryableStreamError decides whether a "pre-commit stream failure" is worth replaying on the same provider.
+// isRetryableStreamErrorWithRules decides whether a "pre-commit stream failure" is worth replaying on the same provider.
 // Transient transport breaks / provider overload / rate limiting recover on their own and are safe to retry; these three are not:
 //   - quota exhausted: left to profile failover, don't burn retries here in vain
 //   - context too long: replaying the same request is useless; the harness's reactive compaction is the backstop
 //   - deterministic 4xx rejection (400/401/403/404/422): every provider would fail the same way
-func isRetryableStreamError(err error) bool {
-	return isRetryableStreamErrorWithRules(err, nil)
-}
-
 func isRetryableStreamErrorWithRules(err error, rules []llmerrors.Rule) bool {
 	if err == nil {
 		return false

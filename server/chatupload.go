@@ -249,46 +249,6 @@ func humanBytes(n int64) string {
 	}
 }
 
-// ensureRootRealDir creates each missing component of relDir inside root via
-// root.Mkdir and verifies via root.Lstat that every component (including the
-// final directory) is a real directory, never a symlink.
-func ensureRootRealDir(root *os.Root, relDir string, perm os.FileMode) error {
-	clean := filepath.Clean(relDir)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.IsAbs(clean) {
-		return fmt.Errorf("invalid relative directory %q", relDir)
-	}
-	parts := strings.Split(filepath.ToSlash(clean), "/")
-	cur := ""
-	for _, part := range parts {
-		if part == "" || part == "." {
-			continue
-		}
-		if cur == "" {
-			cur = part
-		} else {
-			cur = filepath.Join(cur, part)
-		}
-		if err := root.Mkdir(cur, perm); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		fi, err := root.Lstat(cur)
-		if err != nil {
-			return err
-		}
-		if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("path %q is not a real directory", cur)
-		}
-	}
-	fi, err := root.Lstat(clean)
-	if err != nil {
-		return err
-	}
-	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("path %q is not a real directory", clean)
-	}
-	return nil
-}
-
 // The directory stays pinned from name selection through exclusive creation.
 func saveRootChatUpload(uploads *os.Root, name string, hdr *multipart.FileHeader) (string, error) {
 	src, err := hdr.Open()

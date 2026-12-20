@@ -4,20 +4,6 @@ package server
 
 import "runtime"
 
-type cpuTimes struct {
-	total uint64
-	idle  uint64
-}
-
-type procMemSnapshot struct {
-	totalBytes     uint64
-	availableBytes uint64
-	swapTotalBytes uint64
-	swapFreeBytes  uint64
-	cgroupLimit    uint64
-	cgroupUsed     uint64
-}
-
 func readHostCPUTimes() (cpuTimes, bool)                 { return cpuTimes{}, false }
 func readHostLoadAvg() (float64, float64, float64, bool) { return 0, 0, 0, false }
 func readHostMemInfo() (procMemSnapshot, bool)           { return procMemSnapshot{}, false }

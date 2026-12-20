@@ -212,10 +212,10 @@ func applyRunRestriction(base, leaf, sub string, owner, group uint32, checkMount
 	}
 	abi, err := landlockVersion()
 	if err != nil {
-		return fmt.Errorf("Landlock ABI query: %w", err)
+		return fmt.Errorf("query Landlock ABI: %w", err)
 	}
 	if abi < 3 {
-		return errors.New("Landlock ABI 3 or newer is required")
+		return errors.New("requires Landlock ABI 3 or newer")
 	}
 	const flags = unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 	root, err := unix.Open(base, flags, 0)

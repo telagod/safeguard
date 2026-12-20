@@ -320,11 +320,6 @@ func selectNextProxyPoolCandidate(entries []db.ProxyPoolEntry, skipUnhealthy boo
 	return candidates[(activeIdx+1)%len(candidates)], len(candidates), true
 }
 
-func eligiblePerRequestProxyURLs(entries []db.ProxyPoolEntry, skipUnhealthy bool) []*url.URL {
-	urls, _, _ := eligibleProxyRunnerList(entries, skipUnhealthy)
-	return urls
-}
-
 // eligibleProxyRunnerList returns valid urls plus their raw strings and opaque
 // pool ids in the same order. ProxyIDs let the sandbox router/audit identify a
 // failing pool entry without ever logging its address or credentials.

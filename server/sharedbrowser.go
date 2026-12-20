@@ -464,33 +464,6 @@ func drainBrowserLog(r interface{ Read([]byte) (int, error) }) {
 	}
 }
 
-// waitDevToolsPort waits for Chromium to write DevToolsActivePort: the port on the
-// first line, the browser websocket path on the second.
-func waitDevToolsPort(ctx context.Context, profileDir string, exited <-chan struct{}) (string, string, error) {
-	file := filepath.Join(profileDir, "DevToolsActivePort")
-	deadline := time.NewTimer(20 * time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if raw, err := os.ReadFile(file); err == nil {
-			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-			if len(lines) >= 2 {
-				return strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), nil
-			}
-		}
-		select {
-		case <-tick.C:
-		case <-exited:
-			return "", "", errors.New("the browser exited during startup (see the [browser] log lines)")
-		case <-deadline.C:
-			return "", "", errors.New("the browser did not open its DevTools port within 20s")
-		case <-ctx.Done():
-			return "", "", ctx.Err()
-		}
-	}
-}
-
 // watch clears the state when the browser exits or the connection drops; the next
 // agent browser call (Ensure) starts it again.
 func (b *sharedBrowser) watch(cmd *exec.Cmd, conn *cdpConn, exited <-chan struct{}) {

@@ -21,7 +21,7 @@ func TestValidSkillName(t *testing.T) {
 	ok := []string{"web-enumeration", "a", "nuclei2", "chinese-skill", "port-scan-x", "japanese-skill"}
 	bad := []string{
 		"", "Web-Enumeration", "-lead", "trail-", "dou--ble", "has space", "chinese skill",
-		"dot.name", "a/b", `a\b`, "..", ".", "chinese/skill", "sk\x00ill", "ba‮d",
+		"dot.name", "a/b", `a\b`, "..", ".", "chinese/skill", "sk\x00ill", "ba\u202ed",
 		strings.Repeat("a", 65), "1abc", "chinese-skill!",
 	}
 	for _, n := range ok {
@@ -53,7 +53,7 @@ func TestSkillRelPath(t *testing.T) {
 	}
 	bad := []string{
 		"", "../etc/passwd", "a/../../b", "/abs/path", "a//b", `..\..\x`,
-		"%2e%2e/x", "a\x00b", "chinese name.md", "ba‮d.md", "a#b.md", "a?b.md",
+		"%2e%2e/x", "a\x00b", "chinese name.md", "ba\u202ed.md", "a#b.md", "a?b.md",
 		"a:b.md", string([]byte{0xd6, 0xd0}) + ".md", // raw GBK bytes: invalid UTF-8
 		strings.Repeat("a", maxSkillPathLen+1),
 	}

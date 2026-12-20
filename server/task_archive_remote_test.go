@@ -22,6 +22,28 @@ import (
 	"github.com/telagod/safeguard/sandbox"
 )
 
+func TestLocalArchiveStoreRejectsRemoteOperations(t *testing.T) {
+	const uri = "s3://test/tasks/package.tar.zst"
+	s := &Server{ctx: t.Context()}
+	journal := filepath.Join(t.TempDir(), "remote.json")
+	if err := os.WriteFile(journal, []byte(`{"archive_id":1,"uri":"s3://test/tasks/package.tar.zst","operation":"delete"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for action, err := range map[string]error{
+		"validate": s.validateStoredArchive(uri),
+		"remove":   s.removeStoredArchive(uri),
+		"restore":  s.restoreTaskArchive(&pgdb.TaskArchive{ArchivePath: uri}),
+		"recover":  s.recoverRemoteArchiveJournal(journal),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "S3 archive storage is not configured") {
+			t.Errorf("%s without remote storage: %v", action, err)
+		}
+	}
+	if _, err := os.Stat(journal); err != nil {
+		t.Fatalf("failed recovery lost the pending journal: %v", err)
+	}
+}
+
 func TestRemoteArchiveLifecycle(t *testing.T) {
 	if os.Getenv("SAFEGUARD_PG_DSN") == "" {
 		t.Skip("requires isolated PostgreSQL")

@@ -23,6 +23,20 @@ IPv4-mapped prefixes: mapped addresses leave the pod as IPv4, where the
 {{- $taskHash := printf "substring(%d, %d)" $hashStart (add $hashStart 32) }}
 {{- $validTask := "has(object.metadata.annotations) && 'safeguard.task' in object.metadata.annotations && object.metadata.annotations['safeguard.task'].matches('^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$') && !object.metadata.annotations['safeguard.task'].contains('..')" }}
 {{- $strict := eq (include "safeguard.runIsolation" .) "required" }}
+{{- /* Keep the DNS command, arguments and namespace pinned to kubeProxyDNSCheck.
+     TestKubeChartPolicy compares both complete probe argument lists. */}}
+{{- $proxyDNS := `while read -r -a fields; do
+  [[ ${fields[0]-} == search ]] || continue
+  for suffix in "${fields[@]:1}"; do
+    [[ $suffix == \#* || $suffix == \;* ]] && break
+    [[ $suffix == "$1".svc.* ]] || continue
+    domain=${suffix#*.svc.}
+    domain=${domain%.}
+    [[ $domain =~ ^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*$ ]] || exit 1
+    exec getent hosts "kubernetes.default.svc.$domain."
+  done
+done < "$2"
+exit 1` }}
 {{- /* deny("") of waitNetworkReady (sandbox/kube.go): the proxy's probe of
      the API server. */}}
 {{- $proxyDeny := `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo safeguard-probe:noenv; exit; }
@@ -209,7 +223,7 @@ spec:
   variables:
     # The two commands waitNetworkReady (sandbox/kube.go) runs in a proxy pod.
     - name: proxyProbes
-      expression: {{ list (list "getent" "hosts" "kubernetes.default.svc") (list "bash" "-c" $proxyDeny) | toRawJson | quote }}
+      expression: {{ list (list "bash" "-ec" $proxyDNS "cluster-dns" .Release.Namespace "/etc/resolv.conf") (list "bash" "-c" $proxyDeny) | toRawJson | quote }}
     # The PodExecOptions of an exec; dyn() because the type checker reads
     # object as a Pod for every pods subresource.
     - name: exec

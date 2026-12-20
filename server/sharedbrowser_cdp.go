@@ -9,8 +9,6 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
-
-	"github.com/gorilla/websocket"
 )
 
 // cdpTransport abstracts the underlying byte-frame link to Chromium: either
@@ -21,21 +19,6 @@ type cdpTransport interface {
 	WriteMessage([]byte) error
 	Close() error
 }
-
-type wsCDPTransport struct {
-	ws *websocket.Conn
-}
-
-func (t *wsCDPTransport) ReadMessage() ([]byte, error) {
-	_, b, err := t.ws.ReadMessage()
-	return b, err
-}
-
-func (t *wsCDPTransport) WriteMessage(b []byte) error {
-	return t.ws.WriteMessage(websocket.TextMessage, b)
-}
-
-func (t *wsCDPTransport) Close() error { return t.ws.Close() }
 
 // pipeCDPTransport speaks Chrome DevTools Protocol over --remote-debugging-pipe:
 // JSON messages delimited by a single 0x00 byte on FD 3 (write) / FD 4 (read).
@@ -129,18 +112,6 @@ func newCDPConn(tr cdpTransport, onEvent func(method, sessionID string, params j
 	}
 	go c.readLoop()
 	return c
-}
-
-// dialCDP connects to a browser websocket endpoint (ws://127.0.0.1:<port>/devtools/browser/<id>).
-func dialCDP(ctx context.Context, wsURL string, onEvent func(method, sessionID string, params json.RawMessage)) (*cdpConn, error) {
-	d := websocket.Dialer{ReadBufferSize: 1 << 16, WriteBufferSize: 1 << 16}
-	ws, _, err := d.DialContext(ctx, wsURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	// Screencast frames are JPEG in base64; a large viewport frame can pass 1 MiB.
-	ws.SetReadLimit(32 << 20)
-	return newCDPConn(&wsCDPTransport{ws: ws}, onEvent), nil
 }
 
 // newPipeCDP attaches a cdpConn directly to Chromium's --remote-debugging-pipe.

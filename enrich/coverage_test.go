@@ -344,9 +344,23 @@ func TestDoHTTPBadURL(t *testing.T) {
 }
 
 func TestDoHTTPRequestError(t *testing.T) {
-	e := &Engine{client: &http.Client{}}
-	// A nil context makes NewRequestWithContext return an error.
-	e.doHTTP(nil, 1, "https://example.com") //nolint:staticcheck // intentional nil ctx
+	// Both a missing context and an invalid request URL must fail before I/O.
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		url  string
+	}{
+		{"missing context", nil, "https://example.com"},
+		{"invalid escape", t.Context(), "https://example.com/%zz"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Engine{client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				t.Error("invalid request reached the transport")
+				return nil, fmt.Errorf("unexpected request")
+			})}}
+			e.doHTTP(tc.ctx, 1, tc.url)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -661,11 +675,12 @@ func TestBuildClientWithProxy(t *testing.T) {
 	if c == nil {
 		t.Fatal("buildClient returned nil")
 	}
-	tr, ok := c.Transport.(http.RoundTripper)
-	if !ok || tr == nil {
+	if c.Transport == nil {
 		t.Fatal("expected non-nil transport")
 	}
-	_ = called // proxy is called lazily per-request
+	if called {
+		t.Fatal("proxy lookup ran before the first request")
+	}
 }
 
 func TestBuildClientCheckRedirect(t *testing.T) {

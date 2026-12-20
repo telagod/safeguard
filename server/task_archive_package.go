@@ -1414,7 +1414,7 @@ func readArchivePayload(file *os.File, expectedSHA, target string, dest *os.Root
 		// allocating another on-disk copy of model, traffic or evidence data.
 		if reviewFilesOnly && clean != "manifest.json" && clean != "files" && !strings.HasPrefix(filepath.ToSlash(clean), "files/") {
 			switch header.Typeflag {
-			case tar.TypeDir, tar.TypeReg, tar.TypeRegA:
+			case tar.TypeDir, tar.TypeReg:
 				continue
 			default:
 				return fmt.Errorf("unsupported task archive entry type %d", header.Typeflag)
@@ -1424,7 +1424,7 @@ func readArchivePayload(file *os.File, expectedSHA, target string, dest *os.Root
 			switch header.Typeflag {
 			case tar.TypeDir:
 				continue
-			case tar.TypeReg, tar.TypeRegA:
+			case tar.TypeReg:
 				name := filepath.ToSlash(clean)
 				expected, ok := required[name]
 				if !ok {
@@ -1455,7 +1455,7 @@ func readArchivePayload(file *os.File, expectedSHA, target string, dest *os.Root
 			if err := dir.Close(); err != nil {
 				return err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			parent, err := localfiles.OpenDir(dest, filepath.Dir(clean), archiveDirMode)
 			if err != nil {
 				return err

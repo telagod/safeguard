@@ -22,7 +22,8 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	uploadtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -159,10 +160,40 @@ func (s *Store) key(uri string) (string, error) {
 
 func (s *Store) Validate(uri string) error { _, err := s.key(uri); return err }
 
+// archiveUploadClient belongs to one Upload call. The transfer manager aborts
+// failed multipart uploads synchronously but can mask an abort failure behind
+// the first part error. Keep both errors without issuing a second DELETE.
+type archiveUploadClient struct {
+	*s3.Client
+	abortErr error
+}
+
+// Reject a malformed successful response before the transfer manager
+// starts part workers or dereferences a missing upload ID during cleanup.
+func (c *archiveUploadClient) CreateMultipartUpload(ctx context.Context, in *s3.CreateMultipartUploadInput, opts ...func(*s3.Options)) (*s3.CreateMultipartUploadOutput, error) {
+	out, err := c.Client.CreateMultipartUpload(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if out == nil || strings.TrimSpace(aws.ToString(out.UploadId)) == "" {
+		return nil, errors.New("archive multipart response missing upload ID")
+	}
+	return out, nil
+}
+
+func (c *archiveUploadClient) AbortMultipartUpload(ctx context.Context, in *s3.AbortMultipartUploadInput, opts ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error) {
+	out, err := c.Client.AbortMultipartUpload(ctx, in, opts...)
+	c.abortErr = err
+	return out, err
+}
+
 // Upload verifies the entire uploaded object by reading it back, including
 // multipart uploads whose ETag is not a checksum. Callers retain source data
 // until verification succeeds and PostgreSQL commits the remote location.
 func (s *Store) Upload(ctx context.Context, uri, filename, checksum string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	key, err := s.key(uri)
 	if err != nil {
 		return err
@@ -179,33 +210,31 @@ func (s *Store) Upload(ctx context.Context, uri, filename, checksum string) erro
 	if err != nil {
 		return err
 	}
-	uploader := manager.NewUploader(s.client, func(u *manager.Uploader) {
-		u.PartSize = 8 << 20
-		u.Concurrency = 2
-		u.LeavePartsOnError = true // Abort below with a fresh, bounded cleanup context.
-		u.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+	const partSize = 8 << 20
+	client := &archiveUploadClient{Client: s.client}
+	uploader := transfermanager.New(client, func(o *transfermanager.Options) {
+		o.PartSizeBytes = partSize
+		// The threshold is inclusive. A full single part still fits in one PUT.
+		o.MultipartUploadThreshold = partSize + 1
+		o.Concurrency = 2
+		o.FailTimeout = 30 * time.Second
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 	})
-	input := &s3.PutObjectInput{
+	input := &transfermanager.UploadObjectInput{
 		Bucket: aws.String(s.bucket), Key: aws.String(key), Body: f,
 		ContentType: aws.String("application/zstd"), Metadata: map[string]string{"sha256": checksum},
-		ServerSideEncryption: s.encryption,
+		ServerSideEncryption: uploadtypes.ServerSideEncryption(s.encryption),
 	}
 	if s.kmsKeyID != "" {
-		input.SSEKMSKeyId = aws.String(s.kmsKeyID)
+		input.SSEKMSKeyID = aws.String(s.kmsKeyID)
 	}
-	result, err := uploader.Upload(ctx, input)
+	result, err := uploader.UploadObject(ctx, input)
 	if err != nil {
 		uploadErr := fmt.Errorf("upload archive: %w", err)
-		var multipart manager.MultiUploadFailure
-		if errors.As(err, &multipart) {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			_, cleanupErr := s.client.AbortMultipartUpload(cleanupCtx, &s3.AbortMultipartUploadInput{
-				Bucket: aws.String(s.bucket), Key: aws.String(key), UploadId: aws.String(multipart.UploadID()),
-			})
-			if cleanupErr != nil {
-				return errors.Join(uploadErr, fmt.Errorf("abort archive multipart upload: %w", cleanupErr))
-			}
+		if client.abortErr != nil {
+			// On cleanup failure the SDK may format a cancellation as
+			// plain text. Preserve errors.Is for the caller's context.
+			return errors.Join(uploadErr, ctx.Err(), fmt.Errorf("abort archive multipart upload: %w", client.abortErr))
 		}
 		return uploadErr
 	}

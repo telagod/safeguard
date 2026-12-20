@@ -657,9 +657,9 @@ ORDER BY id ASC`)
 		return 0, 0, err
 	}
 	type findingRow struct {
-		id, vulnclass, findingCat, name, severity, summary, status, verStatus, funnelVerdict string
-		rawID                                                                                int64
-		nodeID                                                                               sql.NullInt64
+		vulnclass, findingCat, name, severity, summary, status, verStatus, funnelVerdict string
+		rawID                                                                            int64
+		nodeID                                                                           sql.NullInt64
 	}
 	var todo []findingRow
 	for rows.Next() {
@@ -677,7 +677,7 @@ ORDER BY id ASC`)
 	rows.Close()
 
 	for _, r := range todo {
-		canonVC := r.vulnclass
+		var canonVC string
 		if !ValidCanonicalVulnClass(r.vulnclass) {
 			canonVC = DeriveCanonicalVulnClass(r.vulnclass, r.name, r.summary)
 		} else {

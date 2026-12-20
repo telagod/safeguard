@@ -39,7 +39,7 @@ type dockerReceiptID string
 func (id *dockerReceiptID) UnmarshalJSON(raw []byte) error {
 	var value string
 	if *id != "" || json.Unmarshal(raw, &value) != nil || !dockerResourceIDPattern.MatchString(value) {
-		return errors.New("Docker returned an invalid or ambiguous resource identity")
+		return errors.New("invalid or ambiguous resource identity returned by Docker")
 	}
 	*id = dockerReceiptID(value)
 	return nil
@@ -54,7 +54,7 @@ func (r *dockerCreationReceipt) read(body io.Reader) (string, error) {
 		return "", err
 	}
 	if r.ID == "" {
-		return "", errors.New("Docker returned no complete resource identity")
+		return "", errors.New("incomplete resource identity returned by Docker")
 	}
 	return string(r.ID), nil
 }

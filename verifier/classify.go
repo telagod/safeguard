@@ -517,15 +517,6 @@ func containsGatewayWord(text string) bool {
 	return false
 }
 
-func hasSpecificGatewayMarker(text string) bool {
-	for _, m := range []string{"litellm", "new-api", "new_api", "newapi", "one-api", "one_api", "oneapi", "dify", "open webui", "open-webui", "open_webui", "fastgpt", "langflow", "flowise", "n8n", "ollama", "vllm", "localai", "agentgoat", "comfyui", "gradio"} {
-		if strings.Contains(text, m) {
-			return true
-		}
-	}
-	return false
-}
-
 func gatewayProviderFromContext(hay, window, host string) (string, string) {
 	// Hostname marker is the strongest signal (e.g., litellm.internal, newapi.example).
 	if host != "" {
@@ -564,18 +555,6 @@ func hasNonStandardPort(hay string) bool {
 	// Common self-hosted LLM gateway ports: 4000 (LiteLLM), 3000/3001/8000/8080/11434.
 	for _, p := range []string{":4000", ":11434", ":3001", ":8080/v1", ":8000/v1"} {
 		if strings.Contains(hay, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func hostIsGateway(host string) bool {
-	if host == "" {
-		return false
-	}
-	for _, m := range gatewayMarkers {
-		if strings.Contains(host, m.marker) {
 			return true
 		}
 	}

@@ -25,7 +25,7 @@ func TestS3RoundTripAndIntegrity(t *testing.T) {
 		if sse == "aws:kms" {
 			kms = "arn:aws:kms:us-east-1:123456789012:key/test-key"
 		}
-		for _, size := range []int{1024, 10 << 20} {
+		for _, size := range []int{1024, 8 << 20, (8 << 20) + 1, 10 << 20} {
 			t.Run(sse+"/"+strconv.Itoa(size), func(t *testing.T) {
 				var mu sync.Mutex
 				var object []byte
@@ -101,6 +101,9 @@ func TestS3RoundTripAndIntegrity(t *testing.T) {
 				}
 				if multipart != (size > 8<<20) {
 					t.Fatalf("multipart=%v size=%d", multipart, size)
+				}
+				if multipart && (len(parts) != 2 || len(parts[1]) != 8<<20 || len(parts[2]) != size-(8<<20)) {
+					t.Fatalf("unexpected part count or sizes: %d parts, first=%d second=%d", len(parts), len(parts[1]), len(parts[2]))
 				}
 				dest := filepath.Join(root, "download")
 				if err := store.Download(ctx, uri, dest, checksum, int64(size)); err != nil {
@@ -379,42 +382,88 @@ func TestS3UploadRejectsUnconfirmedEncryption(t *testing.T) {
 }
 
 func TestS3MultipartFailureAbortsUpload(t *testing.T) {
-	var aborted atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		switch {
-		case r.Method == "POST" && q.Has("uploads"):
-			if r.Header.Get("X-Amz-Server-Side-Encryption") != "AES256" {
-				t.Error("multipart encryption missing")
+	for _, abortStatus := range []int{http.StatusNoContent, http.StatusForbidden} {
+		t.Run(strconv.Itoa(abortStatus), func(t *testing.T) {
+			var aborts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				switch {
+				case r.Method == "POST" && q.Has("uploads"):
+					if r.Header.Get("X-Amz-Server-Side-Encryption") != "AES256" {
+						t.Error("multipart encryption missing")
+					}
+					fmt.Fprint(w, `<InitiateMultipartUploadResult><UploadId>failed-upload</UploadId></InitiateMultipartUploadResult>`)
+				case r.Method == "PUT" && q.Has("partNumber"):
+					_, _ = io.Copy(io.Discard, r.Body)
+					w.WriteHeader(403)
+				case r.Method == "DELETE" && q.Get("uploadId") == "failed-upload":
+					aborts.Add(1)
+					w.WriteHeader(abortStatus)
+				default:
+					t.Errorf("unexpected failed-upload request: %s", r.Method)
+					w.WriteHeader(400)
+				}
+			}))
+			defer srv.Close()
+			store := testRangeStore(t, srv.URL)
+			data := bytes.Repeat([]byte("x"), 9<<20)
+			checksum := sha256.Sum256(data)
+			sum := hex.EncodeToString(checksum[:])
+			filename := filepath.Join(t.TempDir(), "source")
+			if err := os.WriteFile(filename, data, 0600); err != nil {
+				t.Fatal(err)
 			}
-			fmt.Fprint(w, `<InitiateMultipartUploadResult><UploadId>failed-upload</UploadId></InitiateMultipartUploadResult>`)
-		case r.Method == "PUT" && q.Has("partNumber"):
-			_, _ = io.Copy(io.Discard, r.Body)
-			w.WriteHeader(403)
-		case r.Method == "DELETE" && q.Get("uploadId") == "failed-upload":
-			aborted.Store(true)
-			w.WriteHeader(204)
-		default:
-			t.Errorf("unexpected failed-upload request: %s", r.Method)
-			w.WriteHeader(400)
+			err := store.Upload(t.Context(), store.URI(1, 2, sum), filename, sum)
+			if err == nil {
+				t.Fatal("failed part accepted")
+			}
+			if n := aborts.Load(); n != 1 {
+				t.Fatalf("failed multipart upload had %d aborts, want one", n)
+			}
+			if !strings.Contains(err.Error(), "UploadPart") {
+				t.Errorf("upload error lost: %v", err)
+			}
+			if failed := strings.Contains(err.Error(), "abort archive multipart upload"); failed != (abortStatus == http.StatusForbidden) {
+				t.Errorf("abort status %d was not preserved: %v", abortStatus, err)
+			}
+			if info, err := os.Stat(filename); err != nil || info.Size() != int64(len(data)) {
+				t.Fatal("source was not retained", err)
+			}
+		})
+	}
+}
+
+func TestS3MultipartRejectsMissingUploadID(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost || !r.URL.Query().Has("uploads") {
+			t.Errorf("unexpected request after incomplete upload response: %s", r.Method)
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
+		fmt.Fprint(w, "<InitiateMultipartUploadResult/>")
 	}))
 	defer srv.Close()
 	store := testRangeStore(t, srv.URL)
-	data := bytes.Repeat([]byte("x"), 9<<20)
-	checksum := sha256.Sum256(data)
-	sum := hex.EncodeToString(checksum[:])
-	filename := filepath.Join(t.TempDir(), "source")
-	if err := os.WriteFile(filename, data, 0600); err != nil {
-		t.Fatal(err)
+	data := bytes.Repeat([]byte("x"), (8<<20)+1)
+	source, sum := archiveSource(t, data)
+	err := store.Upload(t.Context(), store.URI(1, 2, sum), source, sum)
+	if err == nil || !strings.Contains(err.Error(), "missing upload ID") || requests.Load() != 1 {
+		t.Fatalf("missing ID produced %d requests, err=%v", requests.Load(), err)
 	}
-	if err := store.Upload(context.Background(), store.URI(1, 2, sum), filename, sum); err == nil {
-		t.Fatal("failed part accepted")
+	if got, err := os.ReadFile(source); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("source changed: %v", err)
 	}
-	if !aborted.Load() {
-		t.Fatal("failed multipart upload was not aborted")
-	}
-	if info, err := os.Stat(filename); err != nil || info.Size() != int64(len(data)) {
-		t.Fatal("source was not retained", err)
+}
+
+func TestS3PreCanceledUploadDoesNotOpenSource(t *testing.T) {
+	store := testRangeStore(t, "http://127.0.0.1:1")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	sum := strings.Repeat("0", 64)
+	err := store.Upload(ctx, store.URI(1, 2, sum), filepath.Join(t.TempDir(), "absent"), sum)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled upload returned %v", err)
 	}
 }

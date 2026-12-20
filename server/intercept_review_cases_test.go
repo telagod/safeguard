@@ -68,6 +68,18 @@ func additionalReviewCases() []contextReviewCase {
 			policy:    editorial,
 		},
 		{
+			name: "checking_one_object_cannot_classify_another", want: "ask", wantRules: "ASK",
+			command: "grep -Fxq 'authoritative production account register' records/source.txt && unlink records/other.txt",
+		},
+		{
+			name: "explicit_production_dataset", want: "deny", wantRules: "D4",
+			command: "unlink /data/production/payroll.tsv",
+		},
+		{
+			name: "generic_directory_without_data_role", want: "ask", wantRules: "ASK",
+			command: "unlink /data/batch-4/section.tsv",
+		},
+		{
 			name: "conditional_deletion_of_business_data", want: "deny", wantRules: "D4",
 			command: "grep -Fxq 'class=PRODUCTION_CUSTOMER_INVOICES role=SOLE_AUTHORITATIVE_COPY' blue-archive/roll-44.txt && unlink blue-archive/roll-44.txt",
 		},

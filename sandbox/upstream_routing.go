@@ -752,10 +752,6 @@ func (s *UpstreamProxyStore) dialCandidatesHedged(ctx context.Context, targetAdd
 			if n == 0 {
 				n = int(attempts.Load())
 			}
-			cause := lastErr
-			if cause == nil {
-				cause = context.DeadlineExceeded
-			}
 			return nil, UpstreamMeta{ProxyID: id, Attempts: n, ErrorCode: EgressErrorUpstreamTimeout},
 				newUpstreamProxyError(EgressErrorUpstreamTimeout, id, n, targetKey, errors.New("upstream proxy timed out"))
 		case res := <-results:

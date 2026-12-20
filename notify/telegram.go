@@ -86,12 +86,12 @@ func (c telegramChannel) Send(ctx context.Context, cfg map[string]any, m Message
 	// parameters, 401 bad token, 403 blocked, 404 chat not found) are
 	// configuration problems that retries will not fix.
 	if res.ErrorCode == 0 {
-		return 0, errors.New("Telegram acknowledgement has no result")
+		return 0, errors.New("missing result in Telegram acknowledgement")
 	}
 	if res.ErrorCode == 429 {
-		return 0, reply.rejection(retryableRejection{fmt.Errorf("Telegram rate limit %d", res.ErrorCode)})
+		return 0, reply.rejection(retryableRejection{fmt.Errorf("rate limited by Telegram with code %d", res.ErrorCode)})
 	}
-	return 0, reply.rejection(Permanent(fmt.Errorf("Telegram returned error %d", res.ErrorCode)))
+	return 0, reply.rejection(Permanent(fmt.Errorf("delivery rejected by Telegram with error %d", res.ErrorCode)))
 }
 
 // telegramEndpoint builds the sendMessage URL. An empty base_url uses the

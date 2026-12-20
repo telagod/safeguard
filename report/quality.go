@@ -101,14 +101,10 @@ func qualityFromDBFinding(f *db.DBFinding) Quality {
 	}
 }
 
-// qualityBullets renders the proof-strength bullets (record id, PoE level,
+// qualityBulletsLang renders the proof-strength bullets (record id, PoE level,
 // verification state, bound evidence count, verification note). It always emits
 // a verification line and always accounts for bound traffic, including the
 // honest "nothing bound" case, and ends with a blank line when non-empty.
-func qualityBullets(q Quality, alwaysProof bool) string {
-	return qualityBulletsLang(q, alwaysProof, dictFor(""))
-}
-
 func qualityBulletsLang(q Quality, alwaysProof bool, d localeDict) string {
 	var b strings.Builder
 	// A failed lookup is not an absence: say the fields could not be read, and say
@@ -157,13 +153,9 @@ func qualityBulletsLang(q Quality, alwaysProof bool, d localeDict) string {
 	return b.String()
 }
 
-// qualityNarrative renders the two prose attestations, each only when it was
+// qualityNarrativeLang renders the two prose attestations, each only when it was
 // actually written — an absent one produces no heading at all, so a reader can
 // never mistake an empty field for an empty claim.
-func qualityNarrative(q Quality) string {
-	return qualityNarrativeLang(q, dictFor(""))
-}
-
 func qualityNarrativeLang(q Quality, d localeDict) string {
 	if q.Missing || q.Unavailable {
 		return ""
@@ -178,14 +170,10 @@ func qualityNarrativeLang(q Quality, d localeDict) string {
 	return b.String()
 }
 
-// staleReportNotice is the one warning both surfaces print when the evidence moved
+// staleReportNoticeLang is the one warning both surfaces print when the evidence moved
 // after the report was written. The task report and the findings export both call
 // it, so the two deliverables can never drift on the same claim. It sits next to
 // Quality.ReportStale so the predicate and its wording stay together.
-func staleReportNotice(stale bool) string {
-	return staleReportNoticeLang(stale, dictFor(""))
-}
-
 func staleReportNoticeLang(stale bool, d localeDict) string {
 	if !stale {
 		return ""
@@ -259,14 +247,10 @@ func unbalancedFence(s string) bool {
 	return fences%2 == 1
 }
 
-// verificationLabel renders a verification state for a human-readable document.
+// verificationLabelLang renders a verification state for a human-readable document.
 // The five labels match the ones the web UI already shows for the same values; an
 // unrecognised value is printed verbatim instead of hidden, so a new state can
 // never silently disappear from a report.
-func verificationLabel(s string) string {
-	return verificationLabelLang(s, dictFor(""))
-}
-
 func verificationLabelLang(s string, d localeDict) string {
 	switch s {
 	case "", db.VerificationUnverified:

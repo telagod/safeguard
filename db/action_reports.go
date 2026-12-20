@@ -228,7 +228,6 @@ func buildFindingReproMD(summary, evidence string, bindings []FindingTrafficBind
 }
 
 var (
-	secretTokenRe      = regexp.MustCompile(`(?i)\b(sk-[A-Za-z0-9_-]{16,}|gh[ps]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b`)
 	urlInTextRe        = regexp.MustCompile(`https?://[^\s"'` + "`" + `<>)]+`)
 	deadWordRe         = regexp.MustCompile(`(?i)\bdead\b`)
 	liveKeyConfirmedRe = regexp.MustCompile(`(?i)^live\s+(.+?)\s+confirmed$`)

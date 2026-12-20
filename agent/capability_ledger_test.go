@@ -113,9 +113,8 @@ func TestCapabilityLedgerCreationOverviewStrictRejectionAndUnverifiedGoalBlock(t
 }
 
 type capabilityChainProvider struct {
-	mu    sync.Mutex
-	reqs  []llm.CompletionRequest
-	round int
+	mu   sync.Mutex
+	reqs []llm.CompletionRequest
 }
 
 func (p *capabilityChainProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {

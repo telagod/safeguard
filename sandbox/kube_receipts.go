@@ -97,7 +97,7 @@ func (b *KubernetesBackend) journalDir() (string, error) {
 		ws, wsErr := filepath.EvalSymlinks(b.cfg.WorkspaceRoot)
 		audit, auditErr := filepath.EvalSymlinks(root)
 		if wsErr != nil || auditErr != nil || os.SameFile(base, workspace) || !separatedRoots(ws, audit) {
-			return "", errors.New("Kubernetes journal overlaps workspace")
+			return "", errors.New("workspace overlaps the Kubernetes journal")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
@@ -112,7 +112,7 @@ func (b *KubernetesBackend) journalDir() (string, error) {
 	}
 	meta, err := trustedDirectory(dir)
 	if err != nil || meta.Mode().Perm() != 0700 || !safeRunEntry(base, meta) {
-		return "", errors.New("Kubernetes journal must be a private directory")
+		return "", errors.New("use a private directory for the Kubernetes journal")
 	}
 	return dir, nil
 }
@@ -141,7 +141,7 @@ func (b *KubernetesBackend) readPrivateRecord(id string, limit int64) ([]byte, e
 	}
 	defer file.Close()
 	if actual, err := file.Stat(); err != nil || !os.SameFile(st, actual) {
-		return nil, errors.New("Kubernetes journal changed")
+		return nil, errors.New("unexpected change to the Kubernetes journal")
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil || int64(len(raw)) > limit || int64(len(raw)) != st.Size() {
@@ -192,7 +192,7 @@ func (b *KubernetesBackend) loadJournals() (map[string]kubeReceipts, error) {
 			return nil, err
 		}
 		if items == nil {
-			return nil, errors.New("Kubernetes journal vanished during recovery")
+			return nil, errors.New("missing Kubernetes journal during recovery")
 		}
 		saved[id] = items
 	}
@@ -210,7 +210,7 @@ func (b *KubernetesBackend) saveJournal(id string, receipts kubeReceipts) error 
 	}
 	raw, err := json.Marshal(kubeJournal{Task: id, Namespace: b.cfg.Namespace, Objects: receipts})
 	if err != nil || len(raw) > kubeJournalLimit {
-		return errors.New("Kubernetes journal entry exceeds limit")
+		return errors.New("oversized Kubernetes journal entry")
 	}
 	return b.publishRecord(id, raw)
 }
@@ -268,7 +268,7 @@ func (b *KubernetesBackend) migrateJournals(observed, saved map[string]kubeRecei
 	publish := func() error {
 		raw, err := json.Marshal(m)
 		if err != nil || len(raw) > kubeMaxListBytes {
-			return errors.New("Kubernetes migration record exceeds limit")
+			return errors.New("oversized Kubernetes migration record")
 		}
 		return b.publishRecord(kubeInitialized, raw)
 	}
@@ -385,7 +385,7 @@ func (b *KubernetesBackend) applyTaskPolicy(ctx context.Context, kt *kubeTask, o
 			}
 			if result.Metadata.UID != m.UID || result.Metadata.Name != m.Name ||
 				!b.matchesNamespace(result.Metadata) || !verifiedKubeObject(result.Metadata, kind, kt.hash) {
-				return errors.New("Kubernetes policy changed during update")
+				return errors.New("unexpected change to Kubernetes policy during update")
 			}
 			return nil
 		}

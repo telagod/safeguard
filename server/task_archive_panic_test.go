@@ -19,11 +19,30 @@ import (
 	pgdb "github.com/telagod/safeguard/db"
 )
 
-// An S3-compatible endpoint that answers CreateMultipartUpload with 200 and no
-// UploadId makes the SDK's upload manager dereference a nil pointer. The panic
-// happens in the archive worker goroutine: it must fail that one job like any
-// other upload error, keep the source data, and leave the process running.
+const missingMultipartID = "archive multipart response missing upload ID"
+
+// Exercise the real multipart transport before simulating a backend panic.
+// This keeps worker recovery covered independently of SDK implementation bugs.
+type panickingArchiveStore struct{ *archivestore.Store }
+
+func (p panickingArchiveStore) Upload(ctx context.Context, uri, filename, checksum string) error {
+	err := p.Store.Upload(ctx, uri, filename, checksum)
+	if err != nil && strings.Contains(err.Error(), missingMultipartID) {
+		panic("injected archive upload failure")
+	}
+	return err
+}
+
 func TestReview318ArchiveWorkerSurvivesUploadPanic(t *testing.T) {
+	testIncompleteMultipartJob(t, true)
+}
+
+func TestArchiveWorkerRejectsMissingMultipartID(t *testing.T) {
+	testIncompleteMultipartJob(t, false)
+}
+
+func testIncompleteMultipartJob(t *testing.T, injectPanic bool) {
+	t.Helper()
 	skipWithoutDSN(t)
 	t.Setenv("SAFEGUARD_ARCHIVE_STORAGE", "local")
 	m, err := NewManager(t.TempDir(), "")
@@ -52,12 +71,18 @@ func TestReview318ArchiveWorkerSurvivesUploadPanic(t *testing.T) {
 		}
 	}))
 	defer remote.Close()
-	s.archiveStore, err = archivestore.New(archivestore.Config{Endpoint: remote.URL, Bucket: "test", Prefix: "tasks", AccessKey: "test", SecretKey: "test", PathStyle: true})
+	store, err := archivestore.New(archivestore.Config{Endpoint: remote.URL, Bucket: "test", Prefix: "tasks", AccessKey: "test", SecretKey: "test", PathStyle: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	task, err := m.CreateTask("multipart panic", "keep the source", nil, 0, 0)
+	s.archiveStore = store
+	wantErr := missingMultipartID
+	if injectPanic {
+		s.archiveStore = panickingArchiveStore{store}
+		wantErr = "archive worker panic: injected archive upload failure"
+	}
+	task, err := m.CreateTask("multipart failure", "keep the source", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,18 +134,21 @@ func TestReview318ArchiveWorkerSurvivesUploadPanic(t *testing.T) {
 	if creates.Load() != 1 {
 		t.Fatalf("expected one CreateMultipartUpload, got %d: the package did not take the multipart path", creates.Load())
 	}
-	if item.State != pgdb.ArchiveFailed || !strings.Contains(item.Error, "panic") {
-		t.Fatalf("job must be archive_failed with the panic as its error: state=%s error=%q", item.State, item.Error)
+	if item.State != pgdb.ArchiveFailed || !strings.Contains(item.Error, wantErr) {
+		t.Fatalf("job must be archive_failed with %q: state=%s error=%q", wantErr, item.State, item.Error)
+	}
+	if !injectPanic && strings.Contains(item.Error, "panic") {
+		t.Fatalf("malformed upload response caused a panic: %q", item.Error)
 	}
 	if item.ArchivePath != "" || item.SHA256 != "" || item.ArchivedAt != nil {
 		t.Fatalf("a location was committed for a failed archive: path=%q sha256=%q archived_at=%v", item.ArchivePath, item.SHA256, item.ArchivedAt)
 	}
 	got, err := os.ReadFile(file)
 	if err != nil || sha256.Sum256(got) != sha256.Sum256(source) {
-		t.Fatalf("source file lost or changed after the panic: %v", err)
+		t.Fatalf("source file lost or changed after upload failure: %v", err)
 	}
 	if pgTask, err := m.pg.GetTask(id); err != nil || pgTask == nil {
-		t.Fatalf("task lost after the panic: %v", err)
+		t.Fatalf("task lost after upload failure: %v", err)
 	}
 	if unexpected.Load() != 0 {
 		t.Fatalf("%d unexpected S3 requests", unexpected.Load())
