@@ -10,7 +10,6 @@ import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -65,7 +64,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
   const selected = findings.find((finding) => finding.id === selectedId);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="@container/retests flex flex-col gap-4">
       {error ? (
         <Alert variant="destructive">
           <AlertDescription>
@@ -76,18 +75,18 @@ export function RetestsTab({ taskId }: { taskId: string }) {
           </AlertDescription>
         </Alert>
       ) : null}
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)]">
-        <Card className="min-w-0">
-          <CardHeader>
-            <CardTitle>
+      <div className="grid items-start gap-4 @3xl/retests:grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)]">
+        <section className="min-w-0 space-y-3 border-b pb-4 @3xl/retests:border-r @3xl/retests:border-b-0 @3xl/retests:pr-4">
+          <div className="space-y-1">
+            <h2 className="text-sm font-medium">
               {t("Select a weakness")}
               {data ? ` · ${data.total}` : ""}
-            </CardTitle>
-            <CardDescription>
+            </h2>
+            <p className="text-xs text-muted-foreground">
               {t("View retest history for this task's weaknesses, or start a new retest.")}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex max-h-[32rem] flex-col overflow-y-auto">
+            </p>
+          </div>
+          <div className="flex max-h-[28dvh] flex-col overflow-y-auto @3xl/retests:max-h-[60dvh]">
             {!loaded && !error ? <Skeleton className="h-24 w-full" /> : null}
             {findings.map((finding, index) => (
               <React.Fragment key={finding.id}>
@@ -99,7 +98,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
                   aria-pressed={finding.id === selectedId}
                   onClick={() => dispatch({ type: "findingSelected", id: finding.id })}
                 >
-                  <span className="line-clamp-2 break-words">{findingLabel(finding)}</span>
+                  <span className="line-clamp-2 max-w-full [overflow-wrap:anywhere]">{findingLabel(finding)}</span>
                   <span className="flex flex-wrap items-center gap-2">
                     <StatusBadge domain="severity" value={finding.severity} dot />
                     <StatusBadge domain="finding" value={finding.status} dot />
@@ -117,9 +116,9 @@ export function RetestsTab({ taskId }: { taskId: string }) {
                 </EmptyHeader>
               </Empty>
             ) : null}
-          </CardContent>
+          </div>
           {data && data.total > PAGE_SIZE ? (
-            <CardFooter className="justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
               <Button
                 variant="outline"
                 size="icon-sm"
@@ -141,16 +140,18 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               >
                 <ChevronRightIcon />
               </Button>
-            </CardFooter>
+            </div>
           ) : null}
-        </Card>
+        </section>
         {selected ? (
           <div className="flex min-w-0 flex-col gap-4">
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <h2 className="min-w-0 flex-1 break-words font-medium">{findingLabel(selected)}</h2>
                 <Button asChild variant="ghost" size="sm">
-                  <Link href={`/function/findings/detail?id=${selected.finding_id || selected.id}`}>
+                  <Link
+                    href={`/function/findings/detail?id=${encodeURIComponent(selected.finding_id || selected.id)}&from_task=${encodeURIComponent(taskId)}`}
+                  >
                     {t("Weakness details")} <ArrowUpRightIcon data-icon="inline-end" />
                   </Link>
                 </Button>

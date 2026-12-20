@@ -8,25 +8,26 @@ import { usePathname } from "next/navigation";
 import { XIcon } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 
-import { Button } from "@/components/ui/button";
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarSeparator,
   useSidebar,
 } from "@/components/ui/sidebar";
 import { APP_CONFIG } from "@/config/app-config";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
-import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 import { CompanySwitcher } from "./company-switcher";
 import { NavMain } from "./nav-main";
+import { NavRowContent, SplitRow } from "./nav-row";
 import { NavUser } from "./nav-user";
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
@@ -53,40 +54,47 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 
   return (
     <Sidebar {...props} variant={variant} collapsible={collapsible}>
-      <SidebarHeader className="relative">
+      <SidebarHeader className="gap-1 group-data-[variant=floating]:pt-0.5">
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild>
-              <Link prefetch={false} href="/function/tasks" aria-label={APP_CONFIG.name}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <picture className="contents">
-                  <source srcSet="/logo.webp" type="image/webp" />
-                  <img src="/logo.png" alt="SAFEGUARD" width={40} height={40} className="shrink-0" />
-                </picture>
-                <span className="font-semibold text-base">{APP_CONFIG.name}</span>
-              </Link>
-            </SidebarMenuButton>
+            <SplitRow>
+              <SidebarMenuButton
+                asChild
+                variant="split"
+                className="font-semibold tracking-tight group-data-[variant=floating]:h-7 md:h-8"
+              >
+                <Link
+                  prefetch={false}
+                  href="/dashboard"
+                  aria-label={APP_CONFIG.name}
+                  onClick={() => isMobile && setOpenMobile(false)}
+                >
+                  <NavRowContent
+                    label={APP_CONFIG.name}
+                    icon={
+                      <picture>
+                        <source srcSet="/logo.webp" type="image/webp" />
+                        <img src="/logo.png" alt="" width={28} height={28} className="size-7" />
+                      </picture>
+                    }
+                  />
+                </Link>
+              </SidebarMenuButton>
+              {isMobile && (
+                <SidebarMenuAction type="button" aria-label={t("Close")} onClick={() => setOpenMobile(false)}>
+                  <XIcon aria-hidden="true" />
+                </SidebarMenuAction>
+              )}
+            </SplitRow>
           </SidebarMenuItem>
         </SidebarMenu>
         <CompanySwitcher />
-        {isMobile && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("Close")}
-            className="absolute top-2.5 right-2 text-sidebar-foreground/70 hover:text-sidebar-foreground"
-            onClick={() => setOpenMobile(false)}
-          >
-            <XIcon />
-          </Button>
-        )}
       </SidebarHeader>
+      <SidebarSeparator />
       <SidebarContent>
-        <NavMain items={sidebarItems} />
-        {/* <NavDocuments items={data.documents} /> */}
-        {/* <NavSecondary items={data.navSecondary} className="mt-auto" /> */}
+        <NavMain />
       </SidebarContent>
+      <SidebarSeparator />
       <SidebarFooter>
         <NavUser user={currentUser} />
       </SidebarFooter>

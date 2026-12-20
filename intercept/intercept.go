@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/url"
 	"os"
 	"regexp"
 	"regexp/syntax"
@@ -392,167 +391,36 @@ type Interceptor struct {
 	toolProxy func(string) bool
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
-	derivedExempt func() []string
+	derivedExempt      func() []string
+	taskProxyEndpoints func(int64) []string
 	// targets is what the target gate reads and writes; resolve resolves the
 	// names it checks. firstUse holds the exemptions and pin versions whose first
 	// use this process has logged.
 	targets              targetStore
 	resolve              *resolveCache
 	firstUse             sync.Map
-	judgeCache           judgeAllowCache
+	judgeCache           *judgeAllowCache
+	judgeGeneration      uint64
 	publicEgressOverride func() bool
 	// dial is the base dialer of PinnedDialer: every connection it lets through
 	// is opened here. See SetBaseDialer.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-const (
-	judgeCacheTTL        = 10 * time.Minute
-	judgeCacheMaxEntries = 512
-)
-
-type judgeCacheEntry struct {
-	dec       Decision
-	expiresAt time.Time
-}
-
-// judgeAllowCache stores ONLY terminal, non-fallback "allow" verdicts keyed by
-// effective judge config digest, scope identity, tool name, and canonical args.
-// Deny, ask, and fallback decisions are never cached.
-type judgeAllowCache struct {
-	mu      sync.Mutex
-	entries map[string]judgeCacheEntry
-}
-
-func (c *judgeAllowCache) clear() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	clear(c.entries)
-	c.mu.Unlock()
-}
-
-func (c *judgeAllowCache) get(key string, now time.Time) (Decision, bool) {
-	if c == nil || key == "" {
-		return Decision{}, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	ent, ok := c.entries[key]
-	if !ok {
-		return Decision{}, false
-	}
-	if now.After(ent.expiresAt) {
-		delete(c.entries, key)
-		return Decision{}, false
-	}
-	return ent.dec, true
-}
-
-func (c *judgeAllowCache) put(key string, dec Decision, now time.Time) {
-	if c == nil || key == "" || dec.Action != "allow" || dec.ModelFallback {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = map[string]judgeCacheEntry{}
-	}
-	for k, ent := range c.entries {
-		if now.After(ent.expiresAt) {
-			delete(c.entries, k)
-		}
-	}
-	if _, exists := c.entries[key]; !exists && len(c.entries) >= judgeCacheMaxEntries {
-		var oldestK string
-		var oldestExp time.Time
-		first := true
-		for k, ent := range c.entries {
-			if first || ent.expiresAt.Before(oldestExp) {
-				oldestK = k
-				oldestExp = ent.expiresAt
-				first = false
-			}
-		}
-		if !first {
-			delete(c.entries, oldestK)
-		}
-	}
-	stored := dec
-	if !strings.Contains(stored.Message, "[cached]") {
-		stored.Message = strings.TrimSpace(stored.Message) + " [cached]"
-	}
-	stored.RuleID = 0
-	c.entries[key] = judgeCacheEntry{
-		dec:       stored,
-		expiresAt: now.Add(judgeCacheTTL),
-	}
-}
-
 func judgeConfigDigest(cfg JudgeConfig) string {
-	norm := cfg
-	norm.Prompt = EffectiveJudgePrompt(norm.Prompt)
-	raw, _ := json.Marshal(norm)
+	// Closed mode uses a fixed questionnaire with the operator policy as
+	// data. Its audit must identify the questionnaire actually used.
+	var raw []byte
+	if cfg.Mode == JudgeModeFreeform {
+		cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
+		raw, _ = json.Marshal(cfg)
+	} else {
+		raw, _ = json.Marshal(struct {
+			JudgeConfig
+			Questionnaire string
+		}{cfg, ClosedJudgePrompt})
+	}
 	return digestInput(raw)
-}
-
-func canonicalJudgeSignature(tool string, arguments json.RawMessage) string {
-	var parsed map[string]any
-	_ = json.Unmarshal(arguments, &parsed)
-	switch tool {
-	case "Bash":
-		if cmd, ok := parsed["command"].(string); ok && strings.TrimSpace(cmd) != "" {
-			if len(parsed) == 1 {
-				return "bash:" + digestInput([]byte(strings.TrimSpace(cmd)))
-			}
-			norm := map[string]any{"command": strings.TrimSpace(cmd)}
-			for k, v := range parsed {
-				if k != "command" {
-					norm[k] = v
-				}
-			}
-			b, _ := json.Marshal(norm)
-			return "bash:" + digestInput(b)
-		}
-	case "WebFetch":
-		if rawURL, ok := parsed["url"].(string); ok && strings.TrimSpace(rawURL) != "" {
-			if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Scheme != "" && u.Host != "" {
-				return fmt.Sprintf("get:%s://%s%s", strings.ToLower(u.Scheme), strings.ToLower(u.Host), u.Path)
-			}
-		}
-	default:
-		if parsed != nil {
-			method, _ := parsed["method"].(string)
-			mUp := strings.ToUpper(strings.TrimSpace(method))
-			body, _ := parsed["body"].(string)
-			rawURL, _ := parsed["url"].(string)
-			if (mUp == "GET" || mUp == "HEAD" || mUp == "OPTIONS") && strings.TrimSpace(body) == "" && strings.TrimSpace(rawURL) != "" {
-				if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Scheme != "" && u.Host != "" && len(parsed) <= 3 {
-					return fmt.Sprintf("ro:%s:%s:%s://%s%s", tool, mUp, strings.ToLower(u.Scheme), strings.ToLower(u.Host), u.Path)
-				}
-			}
-		}
-	}
-	var generic any
-	if err := json.Unmarshal(arguments, &generic); err == nil {
-		if canon, err := json.Marshal(generic); err == nil {
-			return "json:" + digestInput(canon)
-		}
-	}
-	return "raw:" + digestInput(arguments)
-}
-
-func judgeCacheKey(ctx context.Context, cfg JudgeConfig, tool string, arguments json.RawMessage) string {
-	scope, _ := TargetScopeFromContext(ctx)
-	return fmt.Sprintf("%s|t=%s|sc=%d|c=%d|%s|%s",
-		judgeConfigDigest(cfg),
-		scope.TaskID,
-		scope.ConversationID,
-		ConvIDFromContext(ctx),
-		tool,
-		canonicalJudgeSignature(tool, arguments),
-	)
 }
 
 // SetUpstreamProxyCheck installs the function that reports whether an upstream
@@ -579,16 +447,16 @@ func (i *Interceptor) SetToolProxyCheck(f func(string) bool) {
 func (i *Interceptor) SetReviewer(r Reviewer) {
 	i.mu.Lock()
 	i.reviewer = r
+	i.invalidateJudgeCacheLocked()
 	i.mu.Unlock()
-	i.judgeCache.clear()
 }
 
 // SetCompleter installs the closed-question judge callback. Passing nil disables it.
 func (i *Interceptor) SetCompleter(c Completer) {
 	i.mu.Lock()
 	i.completer = c
+	i.invalidateJudgeCacheLocked()
 	i.mu.Unlock()
-	i.judgeCache.clear()
 }
 
 // defaultEnabledTools is the hard-coded set of tools that enter the intercept
@@ -606,7 +474,7 @@ var defaultEnabledTools = []string{
 // New creates an Interceptor backed by d. The rule cache is lazy-loaded on
 // first use.
 func New(d *db.DB) *Interceptor {
-	return &Interceptor{db: d, pending: newPendingManager(),
+	return &Interceptor{db: d, pending: newPendingManager(), judgeCache: &judgeAllowCache{},
 		targets: dbTargetStore{d}, resolve: newResolveCache(systemResolver{}), dial: baseDial}
 }
 
@@ -617,8 +485,8 @@ func (i *Interceptor) Invalidate() {
 	i.mu.Lock()
 	i.cached = nil
 	i.enabledTools = nil
+	i.invalidateJudgeCacheLocked()
 	i.mu.Unlock()
-	i.judgeCache.clear()
 }
 
 // loadLocked reads the rules and the enabled-tools setting. It installs both or,
@@ -844,107 +712,6 @@ type JudgeConfig struct {
 	WorkerPublicEgressNoApproval bool   `json:"worker_public_egress_no_approval"`
 }
 
-// judgeConfig reads the judge configuration from settings, applying defaults for
-// missing/invalid keys. Read fresh on each fallback judgement — the LLM call that
-// follows dwarfs a few KV reads, and freshness avoids a cache-invalidation path.
-func (i *Interceptor) judgeConfig() JudgeConfig {
-	c := JudgeConfig{
-		Enabled:                      i.db.GetBool(settingJudgeEnabled, false),
-		Mode:                         i.getSettingChoice(settingJudgeMode, JudgeModeClosed, JudgeModeClosed, JudgeModeFreeform),
-		ProfileID:                    int64(i.getSettingInt(settingJudgeProfileID, 0)),
-		TimeoutSeconds:               i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
-		FailAction:                   i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
-		AskTimeoutSeconds:            i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
-		AskTimeoutAction:             i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
-		ScopeReviewEnabled:           i.db.GetBool(settingJudgeScopeReview, true),
-		WorkerPublicEgressNoApproval: !WorkerPublicEgressEnvDisabled() && i.db.GetBool(settingWorkerPublicEgressNoApproval, false),
-	}
-	// Prompt: stored value if non-empty, else the built-in template.
-	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
-		c.Prompt = v
-	} else {
-		c.Prompt = DefaultJudgePrompt
-	}
-	if c.TimeoutSeconds <= 0 {
-		c.TimeoutSeconds = defaultJudgeTimeoutSecs
-	}
-	if c.AskTimeoutSeconds <= 0 {
-		c.AskTimeoutSeconds = defaultJudgeAskTimeoutSecs
-	}
-	return c
-}
-
-func (i *Interceptor) getSettingInt(key string, def int) int {
-	v, ok, err := i.db.GetSetting(key)
-	if err != nil || !ok {
-		return def
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil {
-		return def
-	}
-	return n
-}
-
-func (i *Interceptor) getSettingChoice(key, def string, allowed ...string) string {
-	v, ok, err := i.db.GetSetting(key)
-	if err != nil || !ok {
-		return def
-	}
-	v = strings.TrimSpace(v)
-	if slices.Contains(allowed, v) {
-		return v
-	}
-	return def
-}
-
-// GetJudgeConfig returns the resolved judge configuration for the API/UI. Prompt
-// is the effective prompt (built-in template when unset), so the UI can prefill.
-func (i *Interceptor) GetJudgeConfig() JudgeConfig { return i.judgeConfig() }
-
-// SetJudgeConfig persists the judge configuration. An empty Prompt clears the
-// override (the built-in template is used again).
-func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
-	if err := i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
-		return err
-	}
-	// An empty or unknown mode reads back as the default, closed.
-	if err := i.db.SetSetting(settingJudgeMode, c.Mode); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeProfileID, strconv.FormatInt(c.ProfileID, 10)); err != nil {
-		return err
-	}
-	// Store the prompt only when it differs from the built-in template, so version
-	// updates to DefaultJudgePrompt flow through for users who never customized it.
-	promptToStore := ""
-	if strings.TrimSpace(c.Prompt) != "" && strings.TrimSpace(c.Prompt) != strings.TrimSpace(DefaultJudgePrompt) {
-		promptToStore = c.Prompt
-	}
-	if err := i.db.SetSetting(settingJudgePrompt, promptToStore); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeTimeoutSecs, strconv.Itoa(c.TimeoutSeconds)); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeFailAction, c.FailAction); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeAskTimeoutSecs, strconv.Itoa(c.AskTimeoutSeconds)); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeAskTimeoutAction, c.AskTimeoutAction); err != nil {
-		return err
-	}
-	if err := i.db.SetBool(settingJudgeScopeReview, c.ScopeReviewEnabled); err != nil {
-		return err
-	}
-	if err := i.db.SetBool(settingWorkerPublicEgressNoApproval, c.WorkerPublicEgressNoApproval); err != nil {
-		return err
-	}
-	return nil
-}
-
 // IsWorkerPublicEgressNoApproval reports whether sandboxed workers are allowed
 // to access public targets and declare public task scopes without operator popups.
 func (i *Interceptor) IsWorkerPublicEgressNoApproval() bool {
@@ -973,92 +740,157 @@ func (i *Interceptor) IsWorkerPublicEgressNoApproval() bool {
 // Ask verdicts carry the human-approval timeout so the existing HandleAsk
 // consumes them unchanged.
 func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.RawMessage) (Decision, bool) {
-	cfg := i.judgeConfig()
 	i.mu.RLock()
-	rv, cp := i.reviewer, i.completer
+	rv, cp, cache, generation := i.reviewer, i.completer, i.judgeCache, i.judgeGeneration
 	i.mu.RUnlock()
-	return judgeWithCache(ctx, &i.judgeCache, cfg, rv, cp, tool, arguments)
-}
-
-func judgeWithCache(ctx context.Context, cache *judgeAllowCache, cfg JudgeConfig, rv Reviewer, cp Completer, tool string, arguments json.RawMessage) (Decision, bool) {
-	closed := cfg.Mode != JudgeModeFreeform
-	if !cfg.Enabled || (!closed && rv == nil) {
-		return Decision{}, false
-	}
-	// Sandboxed container commands that only invoke routine workspace file/recon
-	// utilities (already past static deny/ask rules in i.Match) should not wait
-	// on an LLM fallback timeout or pop up manual approval prompts.
-	if IsRuntimeEgress(ctx) {
-		if ok, reason := isRoutineSandboxWorkspaceBash(tool, arguments); ok {
-			cfgDigest := judgeConfigDigest(cfg)
-			return Decision{
-				Action:       "allow",
-				ConfigDigest: cfgDigest,
-				Message:      JudgeReason("allow", reason),
-			}, true
+	cfg, err := i.GetJudgeConfigContext(ctx)
+	if err != nil {
+		if errors.Is(err, ErrInvalidJudgeConfig) {
+			return Decision{Action: "deny", ModelFallback: true, Message: JudgeReason("deny", "invalid review configuration")}, true
 		}
+		return Decision{Action: "deny", ModelFallback: true, Message: JudgeReason("deny", "review settings unavailable")}, true
 	}
-	cacheKey := ""
-	if cache != nil {
-		cacheKey = judgeCacheKey(ctx, cfg, tool, arguments)
-		if hit, ok := cache.get(cacheKey, time.Now()); ok {
-			return hit, true
-		}
+	changed := Decision{Action: "deny", ModelFallback: true, Message: JudgeReason("deny", "review policy changed during evaluation, retry the call")}
+	if generation != i.JudgeGeneration() {
+		return changed, true
 	}
-	out, ok := judgeWith(ctx, cfg, rv, cp, tool, arguments)
-	if cache != nil && ok && out.Action == "allow" && !out.ModelFallback {
-		cache.put(cacheKey, out, time.Now())
+	out, ok := judgeWithCache(ctx, cache, cfg, rv, cp, tool, arguments)
+	if generation != i.JudgeGeneration() {
+		return changed, true
+	}
+	if out.Action == "allow" && ctx.Err() != nil {
+		return cancelledJudge(cfg, out), true
 	}
 	return out, ok
 }
 
-// judgeWith is Judge on a resolved configuration, without the database.
-func judgeWith(ctx context.Context, cfg JudgeConfig, rv Reviewer, cp Completer, tool string, arguments json.RawMessage) (Decision, bool) {
+func cancelledJudge(cfg JudgeConfig, out Decision) Decision {
+	return finishJudge(cfg, Decision{ProfileID: out.ProfileID, Action: "ask", ModelFallback: true, Message: "ask review_cancelled"}, out.ModelInput)
+}
+
+// JudgeWithConfig evaluates a single call against a resolved policy, without
+// reading settings or reusing an approval. Live task execution uses Judge to
+// additionally guard changes to the configured policy during a review.
+func JudgeWithConfig(ctx context.Context, cfg JudgeConfig, rv Reviewer, cp Completer, tool string, arguments json.RawMessage) (Decision, bool) {
+	return judgeWithCache(ctx, nil, cfg, rv, cp, tool, arguments)
+}
+
+func judgeWithCache(ctx context.Context, cache *judgeAllowCache, cfg JudgeConfig, rv Reviewer, cp Completer, tool string, arguments json.RawMessage) (Decision, bool) {
+	if cfg.validateBounds() != nil {
+		return Decision{Action: "deny", ModelFallback: true, Message: JudgeReason("deny", "invalid review configuration")}, true
+	}
 	closed := cfg.Mode != JudgeModeFreeform
-	// Closed mode without a completer is not "off": judgeClosed answers ask.
 	if !cfg.Enabled || (!closed && rv == nil) {
 		return Decision{}, false
 	}
-
+	policy := cfg.Prompt
+	if !closed {
+		cfg.Prompt = EffectiveJudgePrompt(policy)
+	}
+	fallback := func(reason string) (Decision, bool) {
+		return finishJudge(cfg, Decision{Action: "ask", ModelFallback: true, Message: reason}, nil), true
+	}
+	var policyData *ReviewPolicy
+	if closed {
+		policyData = operatorPolicy(policy)
+		if policyData != nil && policyData.Truncated {
+			// Even when another preflight check fails, an incomplete policy
+			// must never produce an approval by default or timeout.
+			out, _ := fallback("ask operator_policy_over_cap: manual confirmation required")
+			out.TimeoutAction = "deny"
+			return out, true
+		}
+	}
+	if ctx.Err() != nil {
+		return fallback("ask review_cancelled")
+	}
+	// This check must precede every shortcut, even when the excess bytes
+	// are just whitespace around a previously approved JSON object.
+	if closed && len(arguments) > JudgeArgumentCap {
+		return fallback(fmt.Sprintf("ask arguments_over_cap: %d bytes exceed the %d-byte judge cap, manual confirmation required", len(arguments), JudgeArgumentCap))
+	}
+	if closed && cp == nil {
+		return fallback("ask judge_not_wired: the closed-question judge is enabled but has no model wired")
+	}
+	input, err := BuildReviewInput(ctx, tool, arguments)
+	if err != nil {
+		return fallback("ask review_context_incomplete: " + err.Error())
+	}
+	// Even a routine workspace operation can be prohibited by a custom
+	// policy. Check the raw setting before adding model instructions.
+	if IsRuntimeEgress(ctx) && usesDefaultJudgePrompt(policy) && ctx.Err() == nil {
+		if ok, reason := isRoutineSandboxWorkspaceBash(tool, input.Arguments); ok && ctx.Err() == nil {
+			return Decision{Action: "allow", RuleName: "sandbox-workspace", ConfigDigest: judgeConfigDigest(cfg), Message: JudgeReason("allow", reason)}, true
+		}
+	}
+	if closed {
+		input.Version = closedReviewVersion
+		input.OperatorPolicy = policyData
+	}
+	modelInput, err := json.Marshal(input)
+	if err != nil {
+		return fallback("ask review_context_incomplete: cannot encode review input")
+	}
+	var key judgeAllowKey
+	if cache != nil {
+		var eligible bool
+		key, eligible = judgeCacheKey(ctx, cfg, input, modelInput)
+		if !eligible {
+			cache = nil
+		} else if hit, ok := cache.get(key, time.Now()); ok && ctx.Err() == nil {
+			hit.ModelInput = modelInput
+			return hit, true
+		}
+	}
+	if ctx.Err() != nil {
+		return fallback("ask review_cancelled")
+	}
 	cctx := ctx
 	if cfg.TimeoutSeconds > 0 {
 		var cancel context.CancelFunc
 		cctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.TimeoutSeconds)*time.Second)
 		defer cancel()
 	}
-
-	// Closed mode checks the argument cap before building its own input.
-	var input ReviewInput
-	var contextErr error
-	if !closed {
-		input, contextErr = BuildReviewInput(cctx, tool, arguments)
-	}
-	policy := cfg.Prompt // closed mode: the stored prompt is the operator policy (data)
-	cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
 	var out Decision
-	var err error
-	var modelInput []byte
-	switch {
-	case closed:
-		// Never sets err and always returns allow, ask or deny: every failure is ask.
-		out, modelInput = judgeClosed(cctx, cp, cfg.ProfileID, policy, tool, arguments)
-	case contextErr != nil:
-		// Invalid current arguments cannot be reviewed faithfully, regardless of
-		// the configured model-failure strategy. A human must resolve the input.
-		out = Decision{Action: "ask", ModelFallback: true, Message: "review context incomplete, manual confirmation required: " + contextErr.Error()}
-	default:
-		modelInput, _ = json.Marshal(input)
+	if closed {
+		out = judgeClosed(cctx, cp, cfg.ProfileID, modelInput)
+	} else {
 		out, err = rv(cctx, cfg.ProfileID, cfg.Prompt, input)
+		if err == nil {
+			err = cctx.Err()
+		}
+		if err != nil {
+			out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: cfg.FailAction, Message: "model review failed, applying failure policy: " + err.Error()}
+		}
+		switch out.Action {
+		case "allow", "ask", "deny":
+		default:
+			out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: cfg.FailAction, Message: "model output unparsable, applying failure policy"}
+		}
 	}
-	if err != nil {
-		out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: cfg.FailAction, Message: "model review failed, applying failure policy: " + err.Error()}
+	if ctx.Err() != nil {
+		out = Decision{ProfileID: out.ProfileID, Action: "ask", ModelFallback: true, Message: "ask review_cancelled"}
 	}
-	switch out.Action {
-	case "allow", "ask", "deny":
-		// valid verdict
-	default:
-		out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: cfg.FailAction, Message: "model output unparsable, applying failure policy"}
+	// An approval inconsistent with a literal removal needs a human. Preserve
+	// the original answers in the audit and never publish this as a cache hit.
+	if closed && out.Action == "allow" && removesMatchedText(input.Tool, input.Arguments) {
+		out.Action, out.ModelFallback = "ask", true
+		out.Message = "ask inconsistent_review: removal of matched content requires manual confirmation"
+		out = finishJudge(cfg, out, modelInput)
+		out.TimeoutAction = "deny"
+		return out, true
 	}
+	out = finishJudge(cfg, out, modelInput)
+	if cache != nil && cctx.Err() == nil {
+		cache.put(cctx, key, out, time.Now())
+	}
+	if out.Action == "allow" && (ctx.Err() != nil || (!out.ModelFallback && cctx.Err() != nil)) {
+		return cancelledJudge(cfg, out), true
+	}
+	return out, true
+}
+
+func finishJudge(cfg JudgeConfig, out Decision, modelInput []byte) Decision {
 	// A model verdict never carries a rule; keep RuleID 0 (→ NULL) for history.
 	out.RuleID = 0
 	if len(modelInput) > 0 {
@@ -1069,15 +901,14 @@ func judgeWith(ctx context.Context, cfg JudgeConfig, rv Reviewer, cp Completer, 
 		cfg.ProfileID = out.ProfileID
 	}
 	out.ProfileID = cfg.ProfileID
-	configJSON, _ := json.Marshal(cfg)
-	out.ConfigDigest = digestInput(configJSON)
+	out.ConfigDigest = judgeConfigDigest(cfg)
 	out.Message = JudgeReason(out.Action, out.Message)
 	if out.Action == "ask" {
 		out.TimeoutEnabled = true
 		out.TimeoutSeconds = cfg.AskTimeoutSeconds
 		out.TimeoutAction = cfg.AskTimeoutAction
 	}
-	return out, true
+	return out
 }
 
 // JudgeReason is the reason stored for a judge verdict: the model's message, or
@@ -1409,6 +1240,19 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 	}
 }
 
+func approvalTimeout(dec Decision) time.Duration {
+	secs := dec.TimeoutSeconds
+	if !ValidApprovalTimeout(secs) {
+		return 0
+	}
+	if secs == 0 {
+		secs = 60
+	}
+	return time.Duration(secs) * time.Second
+}
+
+const approvalPollInterval = 2 * time.Second
+
 // HandleAsk creates a pending approval record and blocks until the user decides
 // (via /api/intercept/pending/{id}/decide) or the per-rule timeout elapses.
 // Returns true if the user approved.
@@ -1423,6 +1267,19 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	taskEmit := taskEmitFromCtx(ctx)
 
 	audit := auditFor(ctx, dec, input, "pending")
+	audit.TimeoutEnabled = &dec.TimeoutEnabled
+	if dec.TimeoutEnabled {
+		duration := approvalTimeout(dec)
+		if duration <= 0 {
+			return false // an invalid deadline must never trigger timeout approval
+		}
+		deadline := time.Now().UTC().Add(duration)
+		audit.ExpiresAt = &deadline
+		audit.TimeoutAction = "deny"
+		if dec.TimeoutAction == "allow" {
+			audit.TimeoutAction = "allow"
+		}
+	}
 	pendingID, err := i.db.CreateInterceptPending(ruleID, convID, taskID, agentName, toolName, input, dec.Message, audit)
 	if err != nil {
 		return false
@@ -1431,11 +1288,21 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	i.bindResult(ctx, pendingID, audit)
 	ch := i.pending.add(pendingID)
 	defer i.pending.remove(pendingID, ch)
-	// Polling clients can decide after INSERT commits but before the channel is
-	// registered. Re-read after registration so that decision cannot be lost;
-	// later decisions will be delivered through ch.
-	if saved, err := i.db.GetInterceptDetail(pendingID); err == nil && saved != nil && saved.Status != "pending" {
-		return saved.Status == "allowed" || (saved.Audit != nil && saved.Audit.EffectiveAction == "allow")
+	// A decision can commit before registration or on a different process.
+	// The row also changes on cleanup, which has no in-process channel.
+	cancelled := func() bool {
+		_, _ = i.db.ResolveIntercept(pendingID, "denied", "deny", "work cancelled", "system")
+		_ = i.db.CompleteIntercept(pendingID, audit.RunID, audit.ToolUseID, "not_executed", "work cancelled before execution", false)
+		return false
+	}
+	if ctx.Err() != nil {
+		return cancelled()
+	}
+	if settled, allowed, err := i.db.InterceptOutcome(pendingID); err == nil && settled {
+		if ctx.Err() != nil {
+			return cancelled()
+		}
+		return allowed
 	}
 
 	detail, _ := json.Marshal(map[string]any{
@@ -1458,46 +1325,47 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		taskEmit(activity)
 	}
 
-	if !dec.TimeoutEnabled {
-		// No timeout: wait indefinitely until user decides or worker stops.
+	var timeout <-chan time.Time
+	if audit.ExpiresAt != nil {
+		timer := time.NewTimer(time.Until(*audit.ExpiresAt))
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	poll := time.NewTicker(approvalPollInterval)
+	defer poll.Stop()
+	for {
 		select {
-		case allowed := <-ch:
-			return allowed
 		case <-ctx.Done():
-			_, _ = i.db.ResolveIntercept(pendingID, "denied", "deny", "work cancelled", "system")
-			_ = i.db.CompleteIntercept(pendingID, audit.RunID, audit.ToolUseID, "not_executed", "work cancelled before execution", false)
-			return false
+			return cancelled()
+		case <-ch:
+		case <-poll.C:
+		case <-timeout:
+			if ctx.Err() != nil {
+				return cancelled()
+			}
+			settled, err := i.db.ResolveIntercept(pendingID, "timeout", audit.TimeoutAction, "approval timed out, applying timeout policy", "system")
+			if err != nil {
+				return false
+			}
+			if settled {
+				if ctx.Err() != nil {
+					return cancelled()
+				}
+				return audit.TimeoutAction == "allow"
+			}
 		}
-	}
-
-	secs := dec.TimeoutSeconds
-	if secs <= 0 {
-		secs = 60
-	}
-	timer := time.NewTimer(time.Duration(secs) * time.Second)
-	defer timer.Stop()
-	select {
-	case allowed := <-ch:
-		return allowed
-	case <-timer.C:
-		allowed := dec.TimeoutAction == "allow"
-		action := "deny"
-		if allowed {
-			action = "allow"
+		// Never infer success from a wakeup. The database decides a timeout
+		// racing a click, a stale sweep, cancellation or another process.
+		if ctx.Err() != nil {
+			return cancelled()
 		}
-		resolved, err := i.db.ResolveIntercept(pendingID, "timeout", action, "approval timed out, applying timeout policy", "system")
-		if err != nil {
-			return false
+		settled, allowed, err := i.db.InterceptOutcome(pendingID)
+		if err == nil && settled {
+			if ctx.Err() != nil {
+				return cancelled()
+			}
+			return allowed
 		}
-		if !resolved {
-			detail, err := i.db.GetInterceptDetail(pendingID)
-			return err == nil && detail != nil && (detail.Status == "allowed" || (detail.Audit != nil && detail.Audit.EffectiveAction == "allow"))
-		}
-		return allowed
-	case <-ctx.Done():
-		_, _ = i.db.ResolveIntercept(pendingID, "denied", "deny", "work cancelled", "system")
-		_ = i.db.CompleteIntercept(pendingID, audit.RunID, audit.ToolUseID, "not_executed", "work cancelled before execution", false)
-		return false
 	}
 }
 
@@ -1517,6 +1385,30 @@ var ErrTargetAddressBlocked = errors.New("the approved name resolves to an addre
 // both values go to the pin: a human decision is the only thing that creates a
 // pin.
 func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr string) error {
+	return i.DecideReviewed(pendingID, allowed, approver, remoteAddr, "")
+}
+
+// DecideReviewed binds a UI decision to its review. Legacy callers still use
+// the row version observed at the start of this request.
+func (i *Interceptor) DecideReviewed(pendingID int64, allowed bool, approver, remoteAddr, revision string) error {
+	return i.DecideReviewedAs(pendingID, allowed, db.ApprovalActor{Subject: approver, RemoteAddr: remoteAddr}, revision)
+}
+
+func (i *Interceptor) DecideReviewedAs(pendingID int64, allowed bool, actor db.ApprovalActor, revision string) error {
+	current, err := i.db.GetInterceptPending(pendingID)
+	if err != nil {
+		return err
+	}
+	if current == nil || current.Status != "pending" {
+		return ErrAlreadyDecided
+	}
+	if revision != "" && current.ReviewRevision != revision {
+		return fmt.Errorf("%w: the reviewed request changed", ErrAlreadyDecided)
+	}
+	if current.ExpiresAt != nil && !time.Now().Before(*current.ExpiresAt) {
+		return fmt.Errorf("%w: the request expired", ErrAlreadyDecided)
+	}
+	revision = current.ReviewRevision
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -1537,9 +1429,9 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 				return err
 			}
 		}
-		_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs)
+		_, resolved, err = i.db.ResolveReviewedTargetAs(pendingID, allowed, actor, addrs, revision)
 	} else {
-		resolved, err = i.db.ResolveInterceptBy(pendingID, status, action, reason, "human", approver, remoteAddr)
+		resolved, err = i.db.ResolveReviewedInterceptAs(pendingID, status, action, reason, "human", actor, revision)
 	}
 	if errors.Is(err, db.ErrTargetGateDisabled) {
 		// The click was turned into a system denial (no pin, no approver):

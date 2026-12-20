@@ -85,12 +85,18 @@ export async function copyText(text: string): Promise<boolean> {
     textarea.style.position = "fixed";
     textarea.style.left = "-9999px";
     textarea.style.top = "0";
+    const previous = document.activeElement;
     document.body.appendChild(textarea);
-    textarea.focus();
-    textarea.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return ok;
+    try {
+      textarea.focus();
+      textarea.select();
+      return document.execCommand("copy");
+    } finally {
+      // Never leave clipboard contents in a hidden field after a failed copy.
+      textarea.value = "";
+      textarea.remove();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    }
   } catch {
     return false;
   }

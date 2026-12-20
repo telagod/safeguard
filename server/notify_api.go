@@ -1,10 +1,14 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,24 +40,33 @@ type notifyChannelDTO struct {
 	// password inputs and a "leave empty to keep unchanged" hint. Declared by the
 	// channel itself (notify.Channel.SecretKeys); the frontend hardcodes no
 	// channel-specific knowledge.
-	SecretKeys []string `json:"secret_keys"`
+	PendingCount int64    `json:"pending_count"`
+	HeldCount    int64    `json:"held_count"`
+	SecretKeys   []string `json:"secret_keys"`
 }
 
 // notifyDeliveryDTO is the external representation of a delivery history entry.
 type notifyDeliveryDTO struct {
-	ID          int64      `json:"id"`
-	FindingID   int64      `json:"finding_id,string"`
-	EventKind   string     `json:"event_kind"`
-	ChannelID   int64      `json:"channel_id"`
-	ChannelName string     `json:"channel_name"`
-	ChannelKind string     `json:"channel_kind"`
-	State       string     `json:"state"`
-	Attempts    int        `json:"attempts"`
-	LastError   string     `json:"last_error"`
-	BatchID     *int64     `json:"batch_id,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	SentAt      *time.Time `json:"sent_at,omitempty"`
-	NextAttempt time.Time  `json:"next_attempt_at"`
+	Unconfirmed    bool       `json:"unconfirmed"`
+	ReviewRevision string     `json:"review_revision,omitempty"`
+	ReviewDecision string     `json:"review_decision,omitempty"`
+	ReviewActor    string     `json:"review_actor,omitempty"`
+	ReviewReason   string     `json:"review_reason,omitempty"`
+	ReviewedAt     *time.Time `json:"reviewed_at,omitempty"`
+	ID             int64      `json:"id"`
+	FindingID      int64      `json:"finding_id,string"`
+	EventKind      string     `json:"event_kind"`
+	ChannelID      int64      `json:"channel_id"`
+	ChannelName    string     `json:"channel_name"`
+	ChannelKind    string     `json:"channel_kind"`
+	Held           bool       `json:"held"`
+	State          string     `json:"state"`
+	Attempts       int        `json:"attempts"`
+	LastError      string     `json:"last_error"`
+	BatchID        *int64     `json:"batch_id,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	SentAt         *time.Time `json:"sent_at,omitempty"`
+	NextAttempt    time.Time  `json:"next_attempt_at"`
 	// Message title digest, so the history list can show what this delivery is
 	// about without expanding it.
 	Title    string `json:"title"`
@@ -73,44 +86,51 @@ func toNotifyChannelDTO(ch *db.NotificationChannel) notifyChannelDTO {
 		secrets = c.SecretKeys()
 	}
 	return notifyChannelDTO{
-		ID:         ch.ID,
-		Name:       ch.Name,
-		Kind:       ch.Kind,
-		Enabled:    ch.IsEnabled(),
-		Mode:       ch.Mode,
-		Config:     notify.MaskConfig(ch.Kind, cfg),
-		Filter:     notify.ParseFilter(ch.Filter),
-		RatePerMin: ch.RatePerMin,
-		CreatedAt:  ch.CreatedAt,
-		UpdatedAt:  ch.UpdatedAt,
-		SecretKeys: secrets,
+		ID:           ch.ID,
+		Name:         ch.Name,
+		Kind:         ch.Kind,
+		Enabled:      ch.IsEnabled(),
+		Mode:         ch.Mode,
+		Config:       notify.MaskConfig(ch.Kind, cfg),
+		Filter:       notify.ParseFilter(ch.Filter),
+		RatePerMin:   ch.RatePerMin,
+		CreatedAt:    ch.CreatedAt,
+		UpdatedAt:    ch.UpdatedAt,
+		SecretKeys:   secrets,
+		PendingCount: ch.PendingCount,
+		HeldCount:    ch.HeldCount,
 	}
 }
 
 func toNotifyDeliveryDTO(dl *db.NotificationDelivery) notifyDeliveryDTO {
-	snap, _ := parseSnapshot(dl)
-	dto := notifyDeliveryDTO{
-		ID:          dl.ID,
-		FindingID:   dl.FindingID,
-		EventKind:   dl.EventKind,
-		ChannelID:   dl.ChannelID,
-		ChannelName: dl.ChannelName,
-		ChannelKind: dl.ChannelKind,
-		State:       dl.State,
-		Attempts:    dl.Attempts,
-		LastError:   dl.LastError,
-		BatchID:     dl.BatchID,
-		CreatedAt:   dl.CreatedAt,
-		SentAt:      dl.SentAt,
-		NextAttempt: dl.NextAttemptAt,
-		Severity:    snap.Severity,
+	var revision string
+	if dl.Held && dl.ReviewedAt == nil {
+		revision = strconv.FormatInt(dl.ClaimVersion, 10)
 	}
-	if snap.Name != "" {
-		dto.Title = snap.Name
-	} else {
-		dto.Title = snap.VulnClass
+	return notifyDeliveryDTO{
+		Unconfirmed:    dl.Unconfirmed,
+		ReviewRevision: revision,
+		ReviewDecision: dl.ReviewDecision,
+		ReviewActor:    dl.ReviewActor,
+		ReviewReason:   dl.ReviewReason,
+		ReviewedAt:     dl.ReviewedAt,
+		ID:             dl.ID,
+		Held:           dl.Held,
+		FindingID:      dl.FindingID,
+		EventKind:      dl.EventKind,
+		ChannelID:      dl.ChannelID,
+		ChannelName:    dl.ChannelName,
+		ChannelKind:    dl.ChannelKind,
+		State:          dl.State,
+		Attempts:       dl.Attempts,
+		LastError:      dl.LastError,
+		BatchID:        dl.BatchID,
+		CreatedAt:      dl.CreatedAt,
+		SentAt:         dl.SentAt,
+		NextAttempt:    dl.NextAttemptAt,
+		Severity:       dl.HistorySeverity,
+		Title:          dl.HistoryTitle,
 	}
-	return dto
 }
 
 // notifyMeta returns the static metadata and global settings the notification
@@ -130,8 +150,12 @@ func (s *Server) notifyMeta(w http.ResponseWriter, r *http.Request) {
 			"secret_keys":          ch.SecretKeys(),
 		})
 	}
-	baseURL, _, _ := pg.GetSetting(settingNotifyPublicBaseURL)
-	digest, _, _ := pg.GetSetting(settingNotifyDigestMinutes)
+	settings, err := pg.NotificationSettings(r.Context())
+	if err != nil {
+		writeErr(w, 500, "could not read notification settings")
+		return
+	}
+	limits := notificationRenderLimits(settings)
 	stats, err := pg.NotificationStatsSnapshot(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -139,9 +163,12 @@ func (s *Server) notifyMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"kinds":               kinds,
-		"enabled":             pg.GetBool(settingNotifyEnabled, true),
-		"public_base_url":     baseURL,
-		"digest_interval_min": digest,
+		"enabled":             settings.Enabled,
+		"public_base_url":     settings.BaseURL,
+		"digest_interval_min": strconv.Itoa(notificationIntervalMinutes(settings)),
+		"summary_max_runes":   limits.SummaryRunes,
+		"assets_max_shown":    limits.AssetsShown,
+		"settings_revision":   settings.Revision(),
 		"defaults": map[string]any{
 			"digest_interval_min": notifyDefaultDigestMinutes,
 		},
@@ -181,14 +208,41 @@ type notifyChannelRequest struct {
 	RatePerMin *int           `json:"rate_per_min"`
 }
 
+func decodeNotifyChannelRequest(w http.ResponseWriter, r *http.Request, current *db.NotificationChannel) (*notifyChannelRequest, error) {
+	var req notifyChannelRequest
+	if current != nil {
+		// PATCH applies to nested filters too. Only explicit empty lists
+		// may remove an existing task or asset restriction.
+		var existing notify.Filter
+		dec := json.NewDecoder(bytes.NewReader(current.Filter))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&existing) == nil && !bytes.Equal(bytes.TrimSpace(current.Filter), []byte("null")) {
+			req.Filter = &existing
+		}
+	}
+	if err := decodeScopedRequest(w, r, &req); err != nil {
+		return nil, errors.New("invalid notification request or ambiguous filter")
+	}
+	if req.Filter != nil {
+		for _, ids := range [][]int64{req.Filter.TaskIDs, req.Filter.AssetIDs} {
+			for _, id := range ids {
+				if id <= 0 {
+					return nil, errors.New("task and asset ids must be positive")
+				}
+			}
+		}
+	}
+	return &req, nil
+}
+
 func (s *Server) notifyCreateChannel(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	var req notifyChannelRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "request body is not valid JSON: "+err.Error())
+	req, err := decodeNotifyChannelRequest(w, r, nil)
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	if req.Kind == nil || !notify.ValidKind(*req.Kind) {
@@ -225,8 +279,8 @@ func (s *Server) notifyCreateChannel(w http.ResponseWriter, r *http.Request) {
 	if req.RatePerMin != nil {
 		// Use the explicitly given value as-is — including 0, which means
 		// "no rate limit" and is a valid configuration.
-		if *req.RatePerMin < 0 {
-			writeErr(w, 400, "rate limit must not be negative")
+		if *req.RatePerMin < 0 || *req.RatePerMin > 2147483647 {
+			writeErr(w, 400, "rate limit must be between 0 and 2147483647")
 			return
 		}
 		ch.RatePerMin = *req.RatePerMin
@@ -278,9 +332,12 @@ func (s *Server) notifyUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		notifyChannelLookupErr(w, err)
 		return
 	}
-	var req notifyChannelRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "request body is not valid JSON: "+err.Error())
+	if !reviewedTimestamp(w, r, current.UpdatedAt) {
+		return
+	}
+	req, err := decodeNotifyChannelRequest(w, r, current)
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 
@@ -322,6 +379,7 @@ func (s *Server) notifyUpdateChannel(w http.ResponseWriter, r *http.Request) {
 
 	ch := &db.NotificationChannel{
 		ID:         id,
+		UpdatedAt:  current.UpdatedAt,
 		Name:       current.Name,
 		Kind:       kind,
 		Enabled:    current.Enabled,
@@ -347,8 +405,8 @@ func (s *Server) notifyUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		ch.Mode = *req.Mode
 	}
 	if req.RatePerMin != nil {
-		if *req.RatePerMin < 0 {
-			writeErr(w, 400, "rate limit must not be negative")
+		if *req.RatePerMin < 0 || *req.RatePerMin > 2147483647 {
+			writeErr(w, 400, "rate limit must be between 0 and 2147483647")
 			return
 		}
 		ch.RatePerMin = *req.RatePerMin
@@ -362,34 +420,26 @@ func (s *Server) notifyUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		ch.Filter = raw
 	}
 
-	// Going through SetNotificationChannelEnabled instead of the plain
-	// SaveNotificationChannel path ensures that "disabling" also marks pending
-	// deliveries as skipped, so re-enabling does not deliver a batch of stale,
-	// backlogged messages.
-	enabledChanged := ch.Enabled != nil && current.Enabled != nil && *ch.Enabled != *current.Enabled
-	if enabledChanged {
-		// Persist the config update first (with enabled kept at the old value, so
-		// the skip logic is not triggered prematurely), then flip the switch
-		// separately. There is no concurrency window between the two steps: this
-		// endpoint is the only entry point that modifies these two fields.
-		prev := ch.Enabled
-		ch.Enabled = current.Enabled
-		if _, err := pg.SaveNotificationChannel(r.Context(), ch); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if err := pg.SetNotificationChannelEnabled(r.Context(), id, *prev); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"id": id})
-		return
-	}
+	// Saving changes and holding incompatible deliveries is atomic.
 	if _, err := pg.SaveNotificationChannel(r.Context(), ch); err != nil {
-		writeErr(w, 500, err.Error())
+		notifyReviewedChannelErr(w, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"id": id})
+}
+
+func reviewedNotifyChannel(w http.ResponseWriter, r *http.Request, pg *db.DB) (int64, time.Time, bool) {
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "invalid channel id")
+		return 0, time.Time{}, false
+	}
+	version, err := pg.NotificationChannelVersion(r.Context(), id)
+	if err != nil {
+		notifyChannelLookupErr(w, err)
+		return 0, time.Time{}, false
+	}
+	return id, version, reviewedTimestamp(w, r, version)
 }
 
 func (s *Server) notifyDeleteChannel(w http.ResponseWriter, r *http.Request) {
@@ -397,66 +447,66 @@ func (s *Server) notifyDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	id, ok := pathInt(r, "id")
+	id, version, ok := reviewedNotifyChannel(w, r, pg)
 	if !ok {
-		writeErr(w, 400, "invalid channel id")
 		return
 	}
-	if err := pg.DeleteNotificationChannel(r.Context(), id); err != nil {
-		notifyChannelLookupErr(w, err)
+	if err := pg.DeleteNotificationChannel(r.Context(), id, version); err != nil {
+		notifyReviewedChannelErr(w, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// notifyTestChannel sends one test message with the currently saved
-// configuration.
-//
-// It calls the channel's Send directly, bypassing the delivery queue: the point
-// of the test is to tell the user immediately "whether this configuration can
-// deliver"; going through the queue would hide the result inside the delivery
-// history, forcing the user to dig it up to know whether it worked. This
-// endpoint is therefore **synchronous**, with the timeout bounded by the notify
-// package's HTTP client (15 seconds).
+// notifyTestChannel sends synchronously to the reviewed configuration. Only
+// the locked snapshot may reach the transport. Tests never enter the queue.
 func (s *Server) notifyTestChannel(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	id, ok := pathInt(r, "id")
+	id, version, ok := reviewedNotifyChannel(w, r, pg)
 	if !ok {
-		writeErr(w, 400, "invalid channel id")
 		return
 	}
-	ch, err := pg.NotificationChannelByID(r.Context(), id)
-	if err != nil {
-		notifyChannelLookupErr(w, err)
-		return
-	}
-	channel, ok := notify.Get(ch.Kind)
-	if !ok {
-		writeErr(w, 400, fmt.Sprintf("channel type %q is not registered", ch.Kind))
-		return
-	}
-	var cfg map[string]any
-	if len(ch.Config) > 0 {
-		_ = json.Unmarshal(ch.Config, &cfg)
-	}
-	if err := channel.Validate(cfg); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	msg := notifyTestMessage(s.notifierBaseURL(pg))
-	limits := notifyLimits(pg)
-	msg.Limits = &limits
+	ctx, cancel := context.WithTimeout(r.Context(), notifySendTimeout)
+	defer cancel()
 	start := time.Now()
-	// The test message is a single entry, so the delivered count is not needed
-	// here (for a single message the channel length limit falls back to
-	// truncation; no segmentation is involved).
-	if _, err := channel.Send(r.Context(), cfg, msg); err != nil {
-		// Return the channel's raw error to the user as-is — it is their only clue
-		// when debugging the configuration.
-		writeErr(w, 502, err.Error())
+	status := http.StatusBadRequest
+	var testErr error
+	err := pg.WithNotificationTestChannel(ctx, id, version, func(ch *db.NotificationChannel, settings db.NotificationSettings) {
+		msg := notifyTestMessage(trimTrailingSlash(settings.BaseURL))
+		limits := notificationRenderLimits(settings)
+		msg.Limits = &limits
+		channel, ok := notify.Get(ch.Kind)
+		if !ok {
+			testErr = fmt.Errorf("channel type %q is not registered", ch.Kind)
+			return
+		}
+		var cfg map[string]any
+		if json.Unmarshal(ch.Config, &cfg) != nil {
+			testErr = errors.New("invalid channel configuration")
+			return
+		}
+		if testErr = channel.Validate(cfg); testErr != nil {
+			return
+		}
+		status = http.StatusBadGateway
+		if testErr = ctx.Err(); testErr != nil {
+			return
+		}
+		var delivered int
+		delivered, testErr = channel.Send(ctx, cfg, msg)
+		if testErr == nil && delivered != 1 {
+			testErr = errors.New("test delivery could not be confirmed")
+		}
+	})
+	if err != nil {
+		notifyReviewedChannelErr(w, err)
+		return
+	}
+	if testErr != nil {
+		writeErr(w, status, testErr.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{
@@ -483,26 +533,29 @@ func notifyTestMessage(baseURL string) notify.Message {
 	}
 }
 
-// notifierBaseURL reads the external address used for back-links.
-func (s *Server) notifierBaseURL(pg *db.DB) string {
-	v, _, _ := pg.GetSetting(settingNotifyPublicBaseURL)
-	return trimTrailingSlash(v)
-}
-
 func (s *Server) notifyListDeliveries(w http.ResponseWriter, r *http.Request) {
+	q, page, pageSize, ok := historyQuery(r, 1, "page_size", "pending_review", "state", "event_kind", "channel_id")
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid delivery filters or page (page starts at 1, page_size is 1 to 200)")
+		return
+	}
+	if q.Has("pending_review") && q.Get("pending_review") != "true" && q.Get("pending_review") != "false" {
+		writeErr(w, http.StatusBadRequest, "pending_review must be true or false")
+		return
+	}
+	f := db.NotificationDeliveryFilter{PendingReview: q.Get("pending_review") == "true", State: q.Get("state"), EventKind: q.Get("event_kind")}
+	if q.Has("channel_id") {
+		id, err := strconv.ParseUint(q.Get("channel_id"), 10, 63)
+		if err != nil || id == 0 {
+			writeErr(w, http.StatusBadRequest, "channel_id must be a positive integer")
+			return
+		}
+		f.ChannelID = int64(id)
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	f := db.NotificationDeliveryFilter{
-		State:     r.URL.Query().Get("state"),
-		EventKind: r.URL.Query().Get("event_kind"),
-	}
-	if v := r.URL.Query().Get("channel_id"); v != "" {
-		f.ChannelID = int64(atoiDefault(v, 0))
-	}
-	page := queryInt(r, "page", 1)
-	pageSize := queryInt(r, "page_size", 50)
 	items, total, err := pg.ListNotificationDeliveries(r.Context(), f, page, pageSize)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -532,12 +585,65 @@ func (s *Server) notifyRetryDelivery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// notifyChannelLookupErr translates "channel does not exist" into 404, all other
-// errors into 500.
+// A channel that disappeared after the caller's initial review has also
+// failed If-Match. Keep 404 for resources missing on the initial lookup.
+func notifyReviewedChannelErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, db.ErrNotificationChannelChanged) || errors.Is(err, db.ErrNotificationChannelNotFound) {
+		writeErr(w, http.StatusPreconditionFailed, db.ErrNotificationChannelChanged.Error())
+		return
+	}
+	notifyChannelLookupErr(w, err)
+}
+
 func notifyChannelLookupErr(w http.ResponseWriter, err error) {
 	if errors.Is(err, db.ErrNotificationChannelNotFound) {
 		writeErr(w, 404, "notification channel does not exist")
 		return
 	}
+	if errors.Is(err, db.ErrNotificationReviewRequired) || errors.Is(err, db.ErrNotificationChannelBusy) {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	writeErr(w, 500, err.Error())
+}
+
+func (s *Server) notifyReviewDelivery(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok || id <= 0 {
+		writeErr(w, 400, "invalid delivery id")
+		return
+	}
+	version, ok := reviewedVersion(w, r, 0)
+	if !ok {
+		return
+	}
+	var input struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(input.Reason) == "" || len(input.Reason) > 2000 || (input.Decision != "closed" && input.Decision != "received") {
+		writeErr(w, 400, "specify closed or received and a review reason up to 2000 bytes")
+		return
+	}
+	actor := s.approvalActor(r)
+	if actor.Subject == "" {
+		writeErr(w, 403, "review requires a signed-in administrator")
+		return
+	}
+	err := pg.ReviewNotificationDelivery(r.Context(), id, version, input.Decision, input.Reason, actor.Subject)
+	if errors.Is(err, db.ErrNotificationReviewChanged) {
+		writeErr(w, http.StatusPreconditionFailed, err.Error())
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, "could not save delivery review")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }

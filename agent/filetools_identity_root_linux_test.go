@@ -20,8 +20,26 @@ import (
 // The executor identity of the server's default (server.DefaultExecUID/GID).
 const testExecID = 10001
 
+func TestRunDirectoryRejectsSiblingAlias(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "sessions", "conv-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "sessions", "conv-2")
+	if err := os.Symlink("conv-1", alias); err != nil {
+		t.Fatal(err)
+	}
+	if dir := EnsureSessionDir(base, "conv-2"); dir != "" {
+		t.Fatalf("accepted alias to another run: %q", dir)
+	}
+	if dir, err := openWorkRoot(base, alias); err == nil {
+		dir.Close()
+		t.Fatal("file tools accepted a sibling alias")
+	}
+}
+
 // fileIdentityFixture lays out a data directory like the server's with the drop
-// active: tasks/1/main is a run directory root:<exec gid> 2775 below root:root 0755
+// active: tasks/1/main is a run directory root:<exec gid> 2770 below root:root 0755
 // parents, and holds a file the server wrote root:root 0600.
 type fileIdentityFixture struct {
 	base, work, rootOnly string
@@ -50,13 +68,13 @@ func newFileIdentityFixture(t *testing.T) *fileIdentityFixture {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Mkdir(work, 0o775); err != nil {
+	if err := os.Mkdir(work, 0o770); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chown(work, 0, testExecID); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(work, 0o775|os.ModeSetgid); err != nil {
+	if err := os.Chmod(work, 0o770|os.ModeSetgid); err != nil {
 		t.Fatal(err)
 	}
 	rootOnly := filepath.Join(work, "root-only.txt")
@@ -143,6 +161,10 @@ func TestFileToolsRunAsExecutorAsRoot(t *testing.T) {
 func TestIngestOpenRunsAsExecutorAsRoot(t *testing.T) {
 	f := newFileIdentityFixture(t)
 	SetFileToolIdentity(&FileToolIdentity{UID: testExecID, GID: testExecID})
+	if file, err := openScanOutputInBase("", f.work, "shared.txt"); err == nil {
+		file.Close()
+		t.Fatal("accepted an import without a trusted data directory")
+	}
 	if file, err := openBbotOutput(f.base, f.work, "root-only.txt"); err == nil || !errors.Is(err, fs.ErrPermission) {
 		if file != nil {
 			file.Close()
@@ -160,6 +182,12 @@ func TestIngestOpenRunsAsExecutorAsRoot(t *testing.T) {
 		t.Fatalf("ingest_bbot open of a shared file: %v", err)
 	}
 	file.Close()
+}
+
+func TestWorkerFileIsolationAsRoot(t *testing.T) {
+	f := newFileIdentityFixture(t)
+	SetFileToolIdentity(&FileToolIdentity{UID: testExecID, GID: testExecID})
+	checkWorkerFileIsolation(t, f.base)
 }
 
 // The identity never leaks to the calling goroutine or to other goroutines: after

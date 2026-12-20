@@ -294,7 +294,8 @@ type Manager struct {
 	hookSet      atomic.Pointer[traffic.HookSet]
 	hookLoadErrs map[int64]string
 
-	companyMu sync.Mutex // serializes task/company-scope commits with live handle registration
+	dispatchReader dispatchSettingsReader
+	companyMu      sync.Mutex // serializes task/company-scope commits with live handle registration
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
@@ -359,7 +360,7 @@ const (
 	// only routes the search backend) and the per-profile LLM proxy.
 	settingGlobalProxy        = pgdb.GlobalProxySetting
 	settingPrivateEgressProxy = "private_egress_proxy"
-	settingWorkers            = "workers"
+	settingWorkers            = pgdb.DispatchWorkersKey
 	settingLLMRecord          = "llm_record"
 	// LLM failover (round-robin). Off by default — when on, an agent on the "globally
 	// active profile" switches to the next profile automatically when the current one is
@@ -368,8 +369,8 @@ const (
 	settingLLMPoolOn           = "llm_pool_enabled"
 	settingLLMPoolBindFallback = "llm_pool_bind_fallback"
 	// Task concurrency cap: switch + limit. Off by default; when on the default limit is 5 (see defaultConcurrencyLimit).
-	settingConcurrencyOn    = "task_concurrency_enabled"
-	settingConcurrencyLimit = "task_concurrency_limit"
+	settingConcurrencyOn    = pgdb.DispatchEnabledKey
+	settingConcurrencyLimit = pgdb.DispatchLimitKey
 	// Experimental: noa model-driven context compaction (norma v0.4.0). Off by default —
 	// when on, the four agent kinds wired into the platform (planner/worker/main
 	// agent/chat) have context compaction taken over by noa, replacing the built-in compaction. Read once per run; toggling affects only runs started afterwards.
@@ -398,53 +399,30 @@ const (
 	defaultConcurrencyLimit = 5
 )
 
-// ConcurrencyLimit returns whether the simultaneous-running-task cap is enabled and
-// its limit (default 5 when enabled but unset). limit is always >=1 when enabled.
+// ConcurrencyLimit retains the saved value while disabled. An unreadable
+// policy is a closed gate (true, 0). Admission uses the error-aware reader.
 func (m *Manager) ConcurrencyLimit() (enabled bool, limit int) {
-	on, _, _ := m.pg.GetSetting(settingConcurrencyOn)
-	if strings.TrimSpace(on) != "true" {
-		return false, 0
+	cfg, err := m.dispatchSettings(context.Background())
+	if err != nil {
+		return true, 0
 	}
-	limit = defaultConcurrencyLimit
-	if v, ok, _ := m.pg.GetSetting(settingConcurrencyLimit); ok {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 {
-			limit = n
-		}
-	}
-	return true, limit
+	return cfg.ConcurrencyEnabled, cfg.ConcurrencyLimit
 }
 
-// SetConcurrency persists the running-task concurrency cap. limit<1 is clamped to 1.
 func (m *Manager) SetConcurrency(enabled bool, limit int) error {
-	if limit < 1 {
-		limit = defaultConcurrencyLimit
-	}
-	if err := m.pg.SetSetting(settingConcurrencyLimit, strconv.Itoa(limit)); err != nil {
-		return err
-	}
-	return m.pg.SetSetting(settingConcurrencyOn, strconv.FormatBool(enabled))
+	return m.updateDispatchSettings(context.Background(), dispatchSettingsPatch{
+		ConcurrencyEnabled: &enabled, ConcurrencyLimit: &limit,
+	})
 }
 
-// Workers returns the configured concurrent work-agent count (default 3). Read
-// per-task at engine.Run, so a change applies to tasks started afterwards.
+// Workers returns zero when the policy is unavailable.
 func (m *Manager) Workers() int {
-	v, ok, err := m.pg.GetSetting(settingWorkers)
-	if err != nil || !ok {
-		return defaultWorkers
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n <= 0 {
-		return defaultWorkers
-	}
-	return n
+	cfg, _ := m.dispatchSettings(context.Background())
+	return cfg.Workers
 }
 
-// SetWorkers persists the concurrent work-agent count. Values <=0 are rejected.
 func (m *Manager) SetWorkers(n int) error {
-	if n <= 0 {
-		return fmt.Errorf("workers must be >0")
-	}
-	return m.pg.SetSetting(settingWorkers, strconv.Itoa(n))
+	return m.updateDispatchSettings(context.Background(), dispatchSettingsPatch{Workers: &n})
 }
 
 // Enrich returns the asset auto-completion engine (may be nil if init failed).
@@ -453,6 +431,39 @@ func (m *Manager) Enrich() *enrich.Engine { return m.enrich }
 // NewManager connects to PostgreSQL and, if proxyAddr is non-empty, starts the
 // traffic-recording proxy. PostgreSQL is required (it is the single data source).
 func NewManager(dir, proxyAddr string) (*Manager, error) {
+	return newManagerWithDB(dir, proxyAddr, ExecPrivilege{}, pgdb.Open)
+}
+
+// NewActiveManager keeps the process identity during file recovery.
+func NewActiveManager(ctx context.Context, dir, proxyAddr string) (*Manager, *pgdb.DispatchLease, error) {
+	return NewActiveManagerWithPrivilege(ctx, dir, proxyAddr, ExecPrivilege{})
+}
+
+// NewActiveManagerWithPrivilege acquires dispatch ownership before database
+// recovery. Apply the active executor identity to any staged workspace that
+// was intentionally excluded from the earlier startup permission migration.
+func NewActiveManagerWithPrivilege(ctx context.Context, dir, proxyAddr string, priv ExecPrivilege) (*Manager, *pgdb.DispatchLease, error) {
+	var lease *pgdb.DispatchLease
+	m, err := newManagerWithDB(dir, proxyAddr, priv, func(dsn string) (*pgdb.DB, error) {
+		var pg *pgdb.DB
+		var err error
+		pg, lease, err = pgdb.OpenForDispatch(ctx, dsn)
+		return pg, err
+	})
+	if err != nil {
+		if lease != nil {
+			lease.Close()
+		}
+		return nil, nil, err
+	}
+	if err := lease.Check(); err != nil {
+		_ = m.Close()
+		return nil, nil, err
+	}
+	return m, lease, nil
+}
+
+func newManagerWithDB(dir, proxyAddr string, priv ExecPrivilege, open func(string) (*pgdb.DB, error)) (*Manager, error) {
 	// Before any agent or tool exists (datadir_private.go).
 	disableNormaRipgrepInstall()
 	cfg, err := config.Load()
@@ -483,7 +494,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		return nil, err
 	}
 	log.Printf("[pg] database config source: %s", source)
-	pg, err := pgdb.Open(dsn)
+	pg, err := open(dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -511,6 +522,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		return nil, fmt.Errorf("recover finding retests: %w", err)
 	}
 	if n, err := pg.EnsureAssetsTriaged(); err != nil {
+		if errors.Is(err, pgdb.ErrDispatchLost) {
+			_ = pg.Close()
+			return nil, err
+		}
 		log.Printf("[triage] backfill warning: %v", err)
 	} else if n > 0 {
 		log.Printf("[triage] backfilled %d untriaged asset(s)", n)
@@ -525,10 +540,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	// Before any task runs: settle the file staging of a deletion that did not
 	// finish. What cannot be settled stays staged and is reported.
-	if err := recoverTaskFileStages(dir, func(id int64) (bool, error) {
-		task, err := pg.GetTask(id)
-		return task != nil, err
-	}); err != nil {
+	if err := recoverTaskFileStages(dir, priv, pg.GetTask); err != nil {
 		log.Printf("[task-delete] recover file staging: %v", err)
 	}
 	m := &Manager{
@@ -550,6 +562,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.interceptor.SetToolProxyCheck(m.toolUsesProxy)
 	// The platform's own endpoints need no destination approval.
 	m.interceptor.SetDerivedExemptions(m.targetGateEndpoints)
+	m.interceptor.SetTaskProxyEndpoints(m.taskEgressProxyEndpoints)
 	if proxyAddr != "" {
 		tr, err := traffic.Open(filepath.Join(dir, "traffic"), proxyAddr)
 		if err != nil {
@@ -681,13 +694,15 @@ func (m *Manager) TrafficEnabled() bool {
 
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
 // rebuild the agents (applyLLM) afterwards so the new proxy/tools/prompt take hold.
-func (m *Manager) SetTrafficEnabled(on bool) error {
+// browserSync reports the browser MCP step as globalProxyApply does; the flag
+// is saved even when that step failed.
+func (m *Manager) SetTrafficEnabled(on bool) (browserSync string, err error) {
 	// The browser MCP's proxy depends on both the capture flag and the global
 	// proxy: one sync at a time, so a stale one never lands last.
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	if err := m.pg.SetBool(settingTrafficCapture, on); err != nil {
-		return err
+		return "", err
 	}
 	m.mu.Lock()
 	m.trafficOn = on
@@ -696,8 +711,7 @@ func (m *Manager) SetTrafficEnabled(on bool) error {
 	// Playwright routes through the MITM. Must run after the flag flip above, since
 	// ProxyAddr/ProxyCACert honor it. putSettings rebuilds agents next (applyLLM),
 	// which re-spawns the MCP with the new args/env.
-	m.syncBrowserMCPProxy()
-	return nil
+	return browserSyncResult(m.syncBrowserMCPProxy()), nil
 }
 
 // LLMRecordEnabled reports whether LLM request/response recording is on
@@ -1011,6 +1025,17 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 	return true, nil
 }
 
+// browserSyncResult turns a syncBrowserMCPProxy outcome into an apply step.
+func browserSyncResult(synced bool, err error) string {
+	switch {
+	case err != nil:
+		return applyFailed
+	case !synced:
+		return applySkipped
+	}
+	return applyOK
+}
+
 // proxyWithoutCredentials returns a proxy URL without its user:password, for
 // log lines and stored rows. An address that does not parse is returned as "":
 // its credentials cannot be told apart from the rest.
@@ -1264,7 +1289,7 @@ type globalProxyApply struct {
 // connections and tunnels keep their proxy, new ones take this one), then
 // the browser MCP. The caller holds globalProxyMu.
 func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
-	st := globalProxyApply{Saved: true, Recorder: applySkipped, BrowserSync: applyOK, Agents: applySkipped}
+	st := globalProxyApply{Saved: true, Recorder: applySkipped, Agents: applySkipped}
 	m.mu.Lock()
 	m.globalProxy = raw
 	m.mu.Unlock()
@@ -1274,12 +1299,7 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 			st.Recorder = applyFailed
 		}
 	}
-	switch synced, err := m.syncBrowserMCPProxy(); {
-	case err != nil:
-		st.BrowserSync = applyFailed
-	case !synced:
-		st.BrowserSync = applySkipped
-	}
+	st.BrowserSync = browserSyncResult(m.syncBrowserMCPProxy())
 	return st
 }
 
@@ -1425,52 +1445,30 @@ func (m *Manager) targetGateEndpoints() []string {
 	if fofaOn {
 		out = append(out, "https://fofa.info", fofaProxy)
 	}
-	return append(append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy()), m.taskEgressProxyEndpoints()...)
+	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy())
 }
 
-// taskEgressProxyEndpoints returns the DNS names and task-network IPs of every
-// active task's sandbox egress proxy. The runner writes these records into the
-// shared audit directory; they are platform infrastructure, so the target gate
-// exempts them like the recording/global proxy instead of treating a Bash
-// command that names its own proxy (for example an SSH ProxyCommand) as an
-// unapproved destination.
-func (m *Manager) taskEgressProxyEndpoints() []string {
-	if m == nil || strings.TrimSpace(m.dir) == "" {
+// Derive only this task's Docker DNS name. IP addresses are recyclable and
+// the proxy-writable audit leaf is not a trusted source of exemptions.
+func (m *Manager) taskEgressProxyEndpoints(taskID int64) []string {
+	if m == nil || taskID <= 0 || strings.TrimSpace(m.dir) == "" {
 		return nil
 	}
-	auditRoot := filepath.Join(m.dir, "egress-audit")
+	id := strconv.FormatInt(taskID, 10)
 	m.mu.RLock()
-	ids := make([]string, 0, len(m.tasks))
-	for id := range m.tasks {
-		ids = append(ids, id)
-	}
+	t := m.tasks[id]
 	m.mu.RUnlock()
-	var out []string
-	add := func(host string, port int, scheme string) {
-		if host == "" || port <= 0 {
-			return
-		}
-		out = append(out, scheme+"://"+net.JoinHostPort(host, strconv.Itoa(port)))
+	if t == nil {
+		return nil
 	}
-	for _, id := range ids {
-		if id == "" || strings.ContainsAny(id, `/\`) || id == "." || id == ".." {
-			continue
-		}
-		// The DNS name is deterministic on the per-task Docker network even
-		// before the runner has written the endpoint file.
-		proxyHost := "safeguard-egress-" + id
-		add(proxyHost, sandbox.DefaultProxyPort, "http")
-		add(proxyHost, sandbox.DefaultSocksPort, "socks5")
-		ep, ok := sandbox.ReadEgressEndpoint(auditRoot, id)
-		if !ok {
-			continue
-		}
-		if ep.IP != "" {
-			add(ep.IP, ep.HTTPPort, "http")
-			add(ep.IP, ep.SocksPort, "socks5")
-		}
+	host := sandbox.TaskProxyHost(filepath.Join(m.dir, "egress-audit"), id)
+	if host == "" {
+		return nil
 	}
-	return out
+	return []string{
+		"http://" + net.JoinHostPort(host, strconv.Itoa(sandbox.DefaultProxyPort)),
+		"socks5://" + net.JoinHostPort(host, strconv.Itoa(sandbox.DefaultSocksPort)),
+	}
 }
 
 // UpdateTaskMetadata changes list-only task metadata without interrupting any
@@ -1677,6 +1675,34 @@ func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, e
 	return assetsDeleted, nil
 }
 
+// refreshTaskCompanies copies a task's committed company scope rows onto its live
+// handle, which GET /api/tasks?company= filters on. It reads every company row,
+// approved or not, as ListTasks does at startup: the list is a label for the
+// operator, not an authorization, and an agent-linked company stays listed. Call it
+// after the scope edit commits; companyMu orders it with company deletion.
+func (m *Manager) refreshTaskCompanies(task *Task) error {
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		return err
+	}
+	m.companyMu.Lock()
+	defer m.companyMu.Unlock()
+	rows, err := m.Assets().ListTaskScope(id)
+	if err != nil {
+		return err
+	}
+	var companyIDs []int64
+	for _, row := range rows {
+		if row.Kind == "company" && row.CompanyID != nil {
+			companyIDs = append(companyIDs, *row.CompanyID)
+		}
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.CompanyIDs = companyIDs
+	})
+	return nil
+}
+
 // ReplaceTaskLLMProfiles resets a task's ordered provider chain and mirrors the
 // committed state onto the live task handle. Terminal tasks are editable too —
 // their main-agent conversation keeps running on the chain after the task finishes.
@@ -1780,6 +1806,21 @@ func (m *Manager) SetTaskPaused(id string, paused bool) error {
 // admission keeps its FIFO timestamp; a task that was explicitly paused and is
 // now re-queued receives a fresh tail position.
 func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition bool) error {
+	task, ok := m.Task(id)
+	if !ok {
+		return fmt.Errorf("task %s is unavailable for admission", id)
+	}
+	state := task.lifecycleSnapshot()
+	if state.Status != expectedStatus {
+		return fmt.Errorf("task %s lifecycle changed before admission", id)
+	}
+	return m.applyTaskAdmission(id, state, status, queued, mode, preservePosition, false)
+}
+
+// The operator's recovery reset and the durable unpause are a single write.
+// A failed reset cannot leave the task silently runnable.
+func (m *Manager) applyTaskAdmission(id string, expected taskLifecycleState, status string, queued bool, mode string, preservePosition, resetProgress bool) error {
+	bootstrap := mode == "bootstrap"
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1796,7 +1837,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 
 	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
 	var committedMode string
-	err = m.pg.QueryRow(`UPDATE tasks
+	const admit = `WITH admitted AS (UPDATE tasks
 	SET status=$2,
 	    completed_at=CASE
 	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
@@ -1832,11 +1873,21 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        WHEN $2 NOT IN ('done','failed','timeout') THEN ''
 	        ELSE end_reason
 	    END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
-		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
+	WHERE id=$1 AND deleted_at IS NULL AND status=$6 AND paused=$8 AND queued=$9
+ AND initialization_attempt IS NULL
+ AND (NOT COALESCE(initialization_pending,false) OR
+    ($10 AND NOT EXISTS (SELECT 1 FROM exploration_nodes WHERE exploration_id=tasks.exploration_id AND kind='goal')))
+ AND NOT EXISTS (SELECT 1 FROM sandbox_policy_leases WHERE task_id=tasks.id AND revoked_at IS NOT NULL AND confirmed_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM sandbox_teardowns WHERE task_id=tasks.id)
+ RETURNING exploration_id,queued_at,queue_mode,completed_at,first_run_at,deadline_at),
+ cleared AS (DELETE FROM planner_progress p USING admitted a WHERE $7 AND p.exploration_id=a.exploration_id)
+ SELECT queued_at,queue_mode,completed_at,first_run_at,deadline_at FROM admitted`
+	err = m.pg.CommitTaskTransition(context.Background(), func(tx *sql.Tx) error {
+		return tx.QueryRow(admit, n, status, queued, mode, preservePosition, expected.Status, resetProgress, expected.Paused, expected.Queued, bootstrap).
+			Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
+		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expected.Status)
 	}
 	if err != nil {
 		return err
@@ -1844,6 +1895,9 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
+		if resetProgress {
+			t.planResets.Add(1)
+		}
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
 			state.Paused = false
@@ -1880,17 +1934,34 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 func (m *Manager) ApplyTaskPause(id string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
+	return m.applyTaskPauseLocked(id, true)
+}
+
+// The caller holds taskStateMu. A user pause can pull a task out of FIFO.
+// A stale settlement may only block a currently admitted task.
+func (m *Manager) applyTaskPauseLocked(id string, allowQueued bool) error {
+	return m.applyTaskPauseForAttemptLocked(id, allowQueued, nil)
+}
+
+func (m *Manager) applyTaskPauseForAttemptLocked(id string, allowQueued bool, attempt *int64) error {
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return err
 	}
 	var mode string
-	err = m.pg.QueryRow(`UPDATE tasks
+	const pause = `UPDATE tasks
 		SET paused=true, queued=false, queued_at=NULL, paused_at=now()
-		WHERE id=$1 AND deleted_at IS NULL AND paused=false
+		WHERE id=$1 AND deleted_at IS NULL AND paused=false AND ($2 OR NOT queued)
+		  AND ($3::bigint IS NULL OR initialization_attempt=$3)
 		  AND status NOT IN ('done','failed','timeout')
-		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
+		RETURNING COALESCE(queue_mode,'')`
+	err = m.pg.CommitTaskTransition(context.Background(), func(tx *sql.Tx) error {
+		return tx.QueryRow(pause, n, allowQueued, attempt).Scan(&mode)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
+		if attempt != nil {
+			return pgdb.ErrTaskInitializationPending
+		}
 		return fmt.Errorf("task %s is unavailable for pause", id)
 	}
 	if err != nil {
@@ -1922,7 +1993,7 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 	}
 	var queuedAt time.Time
 	var committedMode string
-	err = m.pg.QueryRow(`UPDATE tasks
+	const enqueue = `UPDATE tasks
 		SET queued=true,
 		    queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
 		    queue_mode=CASE
@@ -1930,7 +2001,10 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 		        ELSE 'resume'
 		    END
 		WHERE id=$1 AND deleted_at IS NULL
-		RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
+		RETURNING queued_at, queue_mode`
+	err = m.pg.CommitTaskTransition(context.Background(), func(tx *sql.Tx) error {
+		return tx.QueryRow(enqueue, n, mode).Scan(&queuedAt, &committedMode)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for enqueue", id)
 	}
@@ -2025,14 +2099,22 @@ func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 // (resolves the completed↔timeout race — first terminal writer wins). Reflects the
 // won status on the live handle. won=false means another terminal already stuck.
 // endReason is persisted with the status (empty or db.EndReasonBudget).
-func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, err error) {
+func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (bool, error) {
+	return m.setTaskTerminal(id, status, endReason, nil)
+}
+
+func (m *Manager) setTaskTerminal(id, status, endReason string, revision *int64) (won bool, err error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return false, err
 	}
-	won, err = m.pg.SetTerminalStatusGuarded(n, status, endReason)
+	if revision != nil {
+		won, err = m.pg.SettleTaskIfCurrent(n, *revision, status, endReason)
+	} else {
+		won, err = m.pg.SetTerminalStatusGuarded(n, status, endReason)
+	}
 	if err != nil || !won {
 		return won, err
 	}
@@ -2221,249 +2303,6 @@ func (m *Manager) forgetTask(id string, numericID int64) {
 		}
 	}
 	m.mu.Unlock()
-}
-
-type stagedTaskPath struct {
-	source string
-	staged string
-}
-
-type taskFileDeleteStage struct {
-	stageDirs []string
-	moves     []stagedTaskPath
-	deleted   bool
-	done      bool
-}
-
-// stageTaskFiles atomically renames the task workspace, its command-output spill
-// directory and owned transcripts into staging directories next to their sources.
-// These parents can be separate mounts (for example, a task workspace bind mount
-// inside the Docker Desktop data volume). The trailing dash in the transcript
-// prefix is significant: exploration 12 must not match exploration 123.
-func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
-	stage := &taskFileDeleteStage{}
-	var targets []string
-	for _, dir := range []string{filepath.Join(dataDir, "tasks", taskID), agent.TaskSpillDir(dataDir, taskID)} {
-		if _, err := os.Lstat(dir); err == nil {
-			targets = append(targets, dir)
-		} else if !os.IsNotExist(err) {
-			return nil, err
-		}
-	}
-
-	transcriptDir := filepath.Join(dataDir, "transcripts")
-	entries, err := os.ReadDir(transcriptDir)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return nil, err
-		}
-		entries = nil
-	}
-	prefix := fmt.Sprintf("exp%d-", explorationID)
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
-			continue
-		}
-		targets = append(targets, filepath.Join(transcriptDir, name))
-	}
-	if len(targets) == 0 {
-		stage.done = true
-		return stage, nil
-	}
-
-	byParent := make(map[string]string)
-	for _, source := range targets {
-		parent := filepath.Dir(source)
-		stageDir := byParent[parent]
-		if stageDir == "" {
-			stageDir, err = os.MkdirTemp(parent, ".delete-staging-"+taskID+"-")
-			if err != nil {
-				return nil, rollbackTaskDelete(fmt.Errorf("create task file stage in %s: %w", parent, err), nil, stage)
-			}
-			stage.stageDirs = append(stage.stageDirs, stageDir)
-			byParent[parent] = stageDir
-		}
-		staged := filepath.Join(stageDir, filepath.Base(source))
-		if err := os.Rename(source, staged); err != nil {
-			cause := fmt.Errorf("stage task file %s: %w", source, err)
-			return nil, rollbackTaskDelete(cause, nil, stage)
-		}
-		stage.moves = append(stage.moves, stagedTaskPath{source: source, staged: staged})
-	}
-	stage.deleted = true
-	return stage, nil
-}
-
-func (s *taskFileDeleteStage) commit() error {
-	if s == nil || s.done {
-		return nil
-	}
-	s.done = true
-	return s.removeStageDirs()
-}
-
-func (s *taskFileDeleteStage) removeStageDirs() error {
-	var errs []error
-	for _, dir := range s.stageDirs {
-		if err := os.RemoveAll(dir); err != nil {
-			errs = append(errs, fmt.Errorf("remove task file stage %s: %w", dir, err))
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func (s *taskFileDeleteStage) rollback() error {
-	if s == nil || s.done {
-		return nil
-	}
-	var errs []error
-	for _, move := range slices.Backward(s.moves) {
-		if _, err := os.Lstat(move.source); err == nil {
-			errs = append(errs, fmt.Errorf("restore destination already exists: %s", move.source))
-			continue
-		} else if !os.IsNotExist(err) {
-			errs = append(errs, fmt.Errorf("inspect restore destination %s: %w", move.source, err))
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(move.source), 0o755); err != nil {
-			errs = append(errs, fmt.Errorf("create restore parent for %s: %w", move.source, err))
-			continue
-		}
-		if err := os.Rename(move.staged, move.source); err != nil {
-			errs = append(errs, fmt.Errorf("restore %s: %w", move.source, err))
-		}
-	}
-	s.done = true
-	if len(errs) == 0 {
-		return s.removeStageDirs()
-	}
-	return errors.Join(errs...)
-}
-
-// deleteTaskFiles retains the standalone helper contract used by focused tests.
-func deleteTaskFiles(dataDir, taskID string, explorationID int64) (bool, error) {
-	stage, err := stageTaskFiles(dataDir, taskID, explorationID)
-	if err != nil {
-		return false, err
-	}
-	deleted := stage.deleted
-	if err := stage.commit(); err != nil {
-		return deleted, err
-	}
-	return deleted, nil
-}
-
-const taskFileStagePrefix = ".delete-staging-"
-
-// taskFileStageID returns the task ID in the name of a directory stageTaskFiles
-// creates: .delete-staging-<canonical task ID>-<decimal os.MkdirTemp suffix>.
-func taskFileStageID(name string) (string, bool) {
-	rest, ok := strings.CutPrefix(name, taskFileStagePrefix)
-	if !ok {
-		return "", false
-	}
-	id, suffix, ok := strings.Cut(rest, "-")
-	if !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
-		return "", false
-	}
-	if canonical, ok := canonicalTaskID(id); !ok || canonical != id {
-		return "", false
-	}
-	return id, true
-}
-
-// taskFileStageEntryValid reports whether name can be an entry stageTaskFiles
-// moved from parent for taskID: the task workspace or spill directory, or an
-// exploration transcript (exp<N>-...).
-func taskFileStageEntryValid(dataDir, parent, taskID, name string) bool {
-	if parent != filepath.Join(dataDir, "transcripts") {
-		return name == taskID
-	}
-	digits, _, ok := strings.Cut(strings.TrimPrefix(name, "exp"), "-")
-	return strings.HasPrefix(name, "exp") && ok && digits != "" && strings.Trim(digits, "0123456789") == ""
-}
-
-// recoverTaskFileStages resolves the staging directories a task deletion leaves
-// next to the files it moves when it does not finish: a crash between staging and
-// the purge, or a failed rollback or purge. taskAlive reports whether the task is
-// still in the database. The staging of a deleted task is removed. The staged
-// entries of a live task move back when their original path is free; an entry
-// whose path exists again, or an unexpected name, stays in the owner-only staging
-// directory, which shareRunDirs does not share. Symlinks are never followed.
-func recoverTaskFileStages(dataDir string, taskAlive func(int64) (bool, error)) error {
-	var errs []error
-	// The parents stageTaskFiles stages in: the task workspace, the spill
-	// directory (agent.TaskSpillDir) and the transcripts.
-	parents := []string{
-		filepath.Join(dataDir, "tasks"),
-		filepath.Join(dataDir, "spill", "tasks"),
-		filepath.Join(dataDir, "transcripts"),
-	}
-	for _, parent := range parents {
-		entries, err := os.ReadDir(parent)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		for _, entry := range entries {
-			taskID, ok := taskFileStageID(entry.Name())
-			if !ok || !entry.IsDir() {
-				continue
-			}
-			stageDir := filepath.Join(parent, entry.Name())
-			n, _ := strconv.ParseInt(taskID, 10, 64)
-			alive, err := taskAlive(n)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("check task %s for %s: %w", taskID, stageDir, err))
-				continue
-			}
-			if !alive {
-				if err := os.RemoveAll(stageDir); err != nil {
-					errs = append(errs, fmt.Errorf("remove task file stage %s: %w", stageDir, err))
-				}
-				continue
-			}
-			if err := restoreTaskFileStage(dataDir, parent, stageDir, taskID); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// restoreTaskFileStage moves the entries of stageDir back into parent, never over
-// an existing path, and removes stageDir once it is empty.
-func restoreTaskFileStage(dataDir, parent, stageDir, taskID string) error {
-	staged, err := os.ReadDir(stageDir)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, e := range staged {
-		if !taskFileStageEntryValid(dataDir, parent, taskID, e.Name()) {
-			errs = append(errs, fmt.Errorf("unexpected entry %q kept in task file stage %s", e.Name(), stageDir))
-			continue
-		}
-		dest := filepath.Join(parent, e.Name())
-		if _, err := os.Lstat(dest); err == nil {
-			errs = append(errs, fmt.Errorf("restore destination already exists, kept in task file stage %s: %s", stageDir, dest))
-			continue
-		} else if !os.IsNotExist(err) {
-			errs = append(errs, fmt.Errorf("inspect restore destination %s: %w", dest, err))
-			continue
-		}
-		if err := os.Rename(filepath.Join(stageDir, e.Name()), dest); err != nil {
-			errs = append(errs, fmt.Errorf("restore %s: %w", dest, err))
-		}
-	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	return os.Remove(stageDir)
 }
 
 func (m *Manager) Task(id string) (*Task, bool) {
@@ -2710,4 +2549,24 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 	}
 	m.mu.Unlock()
 	return newTimeout, dlUnix, nil
+}
+
+// approvedCompanyLabels intersects the live display filter with current
+// operator grants. Neither an agent label nor a stale list authorizes
+// cross-task data sharing. A failed lookup yields an empty set.
+func (m *Manager) approvedCompanyLabels(ctx context.Context, taskID int64, labels []int64) map[int64]bool {
+	if len(labels) == 0 {
+		return nil
+	}
+	ids, err := m.pg.TaskCompanyIDsContext(ctx, taskID)
+	if err != nil {
+		return nil
+	}
+	approved := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if slices.Contains(labels, id) {
+			approved[id] = true
+		}
+	}
+	return approved
 }

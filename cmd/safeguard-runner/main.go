@@ -99,6 +99,10 @@ func parseIdleSec(raw string, defSec int) int {
 // buildBackend selects the container backend from SAFEGUARD_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
+	isolation, err := sandbox.RunIsolationFromEnv()
+	if err != nil {
+		return nil, err
+	}
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
 	workerImage := envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage)
@@ -131,7 +135,16 @@ func buildBackend() (sandbox.Backend, error) {
 		taskNetPool := envOr(sandbox.EnvTaskNetPool, sandbox.DefaultTaskNetPool)
 		log.Printf("[runner] backend=docker socket=%s worker_memory_mb=%d worker_cpus=%.2f proxy_cpus=%.2f idle_sec=%d task_net_pool=%s router=%v",
 			sock, effectiveMemMB, workerCPUs, proxyCPUs, idleSec, taskNetPool, routerURL != "")
+		inspect, err := strconv.ParseBool(envOr("SAFEGUARD_REQUIRE_MOUNT_INSPECTION", "false"))
+		if err != nil {
+			return nil, fmt.Errorf("invalid SAFEGUARD_REQUIRE_MOUNT_INSPECTION")
+		}
+		owner, err := sandbox.DockerDeploymentID(auditRoot, os.Getenv("SAFEGUARD_DEPLOYMENT_ID"))
+		if err != nil {
+			return nil, fmt.Errorf("docker deployment identity: %w", err)
+		}
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
+			DeploymentID: owner, RequireMountInspection: inspect, RestrictRunAccess: isolation == "required",
 			SocketPath:             sock,
 			MCPProfiles:            profiles,
 			WorkerImage:            workerImage,
@@ -157,6 +170,7 @@ func buildBackend() (sandbox.Backend, error) {
 		if err != nil {
 			return nil, err
 		}
+		cfg.RestrictRunAccess = isolation == "required"
 		cfg.WorkerImage, cfg.ProxyImage = workerImage, proxyImage
 		cfg.WorkspaceRoot, cfg.AuditRoot = wsRoot, auditRoot
 		b, err := sandbox.NewKubernetesBackend(cfg)
@@ -176,31 +190,22 @@ func main() {
 		log.Fatalf("[runner] %s is required (refusing to start unauthenticated)", sandbox.EnvRunnerToken)
 	}
 	addr := envOr("SAFEGUARD_RUNNER_ADDR", sandbox.DefaultRunnerAddr)
-	backend, err := buildBackend()
-	if err != nil {
-		log.Fatalf("[runner] %v", err)
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if n, err := backend.Recover(ctx); err != nil {
-		log.Printf("[runner] startup container recovery warning: %v", err)
-	} else {
-		log.Printf("[runner] recovered %d managed task container(s) by label", n)
-	}
-	if r, ok := backend.(interface{ StartIdleReaper(context.Context) }); ok {
-		r.StartIdleReaper(ctx)
-	}
-
-	rs, err := sandbox.NewRunnerServer(token, version, backend)
+	rs, err := sandbox.OpenActiveRunner(ctx, envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot), token, version, buildBackend)
 	if err != nil {
-		log.Fatalf("[runner] init failed: %v", err)
+		log.Fatalf("[runner] exclusive startup failed: %v", err)
 	}
+	defer rs.Close()
+
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           rs.Handler(),
+		Handler:           rs,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    32 << 10,
 	}
 	go func() {
 		log.Printf("[runner] listening on %s (version=%s)", addr, version)
@@ -209,7 +214,10 @@ func main() {
 		}
 	}()
 
-	<-ctx.Done()
+	if err := rs.Watch(ctx); err != nil {
+		_ = srv.Close()
+		log.Fatalf("[runner] stopping: %v", err)
+	}
 	log.Printf("[runner] shutting down")
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

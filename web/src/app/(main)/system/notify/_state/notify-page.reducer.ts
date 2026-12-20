@@ -15,12 +15,13 @@ export type ChannelEditor = {
   /** Channel being edited; null = adding a new one. */
   editing: NotificationChannel | null;
   form: ChannelForm;
+  invalidated?: boolean;
 };
 
 export type GlobalSettings = {
   baseURL: string;
   digestMin: string;
-  /** Message render limits; only exposed through /api/settings. */
+  /** Render limits from the same notification snapshot as the revision. */
   summaryMax: string;
   assetsMax: string;
 };
@@ -32,12 +33,15 @@ export type NotifyPageState = {
   channels: NotificationChannel[];
   editor: ChannelEditor;
   globals: GlobalSettings;
+  draftRevision?: string;
   requests: Requests<NotifyRequestKey>;
 };
 
 export type NotifyPageAction =
   | RequestAction<NotifyRequestKey>
-  | { type: "metaLoaded"; meta: NotificationMeta }
+  | { type: "metaLoaded"; meta: NotificationMeta; accepted?: "save" | "toggle" }
+  | { type: "resetGlobals" }
+  | { type: "invalidateChannel"; channel: NotificationChannel }
   | { type: "channelsLoaded"; channels: NotificationChannel[] }
   | { type: "newChannelOpened"; form: ChannelForm }
   | { type: "editChannelOpened"; channel: NotificationChannel }
@@ -46,6 +50,27 @@ export type NotifyPageAction =
   | { type: "formConfigChanged"; key: string; value: unknown }
   | { type: "globalsChanged"; patch: Partial<GlobalSettings> }
   | { type: "pushToggled"; enabled: boolean };
+
+export function notificationGlobals(meta: NotificationMeta): GlobalSettings {
+  return {
+    baseURL: meta.public_base_url,
+    digestMin: meta.digest_interval_min,
+    summaryMax: String(meta.summary_max_runes),
+    assetsMax: String(meta.assets_max_shown),
+  };
+}
+
+export function validGlobalLimits(fields: GlobalSettings) {
+  return {
+    digestMin: validDecimal(fields.digestMin, 1, 1440),
+    summaryMax: validDecimal(fields.summaryMax, 0, 4000),
+    assetsMax: validDecimal(fields.assetsMax, 0, 50),
+  };
+}
+
+export function validDecimal(raw: string, min: number, max: number): boolean {
+  return /^\d+$/.test(raw) && Number(raw) >= min && Number(raw) <= max;
+}
 
 /** `emptyForm` lives with the channel field table (which needs i18n), so the page passes the initial form in. */
 export function initNotifyPageState(form: ChannelForm): NotifyPageState {
@@ -85,9 +110,27 @@ export function notifyPageReducer(state: NotifyPageState, action: NotifyPageActi
   }
   switch (action.type) {
     case "metaLoaded": {
-      const { public_base_url: baseURL, digest_interval_min: digestMin } = action.meta;
-      return { ...state, meta: action.meta, globals: { ...state.globals, baseURL, digestMin } };
+      const meta = action.meta;
+      if (state.draftRevision && action.accepted !== "save") {
+        const previous = state.meta;
+        const onlyMasterChanged =
+          action.accepted === "toggle" &&
+          previous &&
+          previous.settings_revision === state.draftRevision &&
+          previous.public_base_url === meta.public_base_url &&
+          previous.digest_interval_min === meta.digest_interval_min &&
+          previous.summary_max_runes === meta.summary_max_runes &&
+          previous.assets_max_shown === meta.assets_max_shown;
+        return { ...state, meta, draftRevision: onlyMasterChanged ? meta.settings_revision : state.draftRevision };
+      }
+      return { ...state, meta, draftRevision: undefined, globals: notificationGlobals(meta) };
     }
+    case "resetGlobals":
+      return state.meta ? { ...state, draftRevision: undefined, globals: notificationGlobals(state.meta) } : state;
+    case "invalidateChannel":
+      return state.editor.editing === action.channel
+        ? { ...state, editor: { ...state.editor, invalidated: true } }
+        : state;
     case "channelsLoaded":
       return { ...state, channels: action.channels };
     case "newChannelOpened":
@@ -107,7 +150,11 @@ export function notifyPageReducer(state: NotifyPageState, action: NotifyPageActi
       };
     }
     case "globalsChanged":
-      return { ...state, globals: { ...state.globals, ...action.patch } };
+      return {
+        ...state,
+        draftRevision: state.draftRevision ?? state.meta?.settings_revision,
+        globals: { ...state.globals, ...action.patch },
+      };
     case "pushToggled":
       return state.meta ? { ...state, meta: { ...state.meta, enabled: action.enabled } } : state;
   }

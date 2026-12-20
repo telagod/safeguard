@@ -220,12 +220,20 @@ func bytesToTmuxHex(data []byte) []string {
 	return out
 }
 
-// buildEncodedBashLaunch returns a bash -c launcher string that decodes a
-// base64-encoded command and execs it. Using base64 guarantees the argv passed
-// to tmux new-session contains no ';' or '\;' tokens for tmux to strip.
+// A fast PTY close can leave tmux reporting pane_dead before it records
+// pane_dead_status, sometimes permanently. Save only the numeric status on
+// this pane before the launcher exits. The encoded argument keeps trailing
+// semicolons in the original command intact.
 func buildEncodedBashLaunch(command string) string {
 	b64 := base64.StdEncoding.EncodeToString([]byte(command))
-	return fmt.Sprintf(`cmd=$(printf %%s %s | base64 -d) && exec bash -c "$cmd"`, b64)
+	return fmt.Sprintf(`cmd=$(printf %%s %s | base64 -d) && bash -c "$cmd"
+rc=$?
+unset cmd
+if [[ -n "$TMUX" && -n "$TMUX_PANE" ]]
+then
+  command tmux -N set-option -p -t "$TMUX_PANE" @safeguard_exit_status "$rc" </dev/null >/dev/null 2>&1 || :
+fi
+exit "$rc"`, b64)
 }
 
 type sandboxTmuxSession struct {
@@ -281,6 +289,40 @@ func listSandboxTmuxSessions(ctx context.Context, sock string, tc *actool.ToolCo
 	return out, nil
 }
 
+// Read all fields in one snapshot. A pane option is task-controlled and only
+// supplies a display value when the pane is dead and native fields are absent.
+func sandboxTmuxPaneState(raw string) (running bool, exitCode *int, err error) {
+	fields := strings.SplitN(strings.TrimRight(raw, "\r\n"), "\t", 4)
+	switch fields[0] {
+	case "0":
+		return true, nil, nil
+	case "1":
+	default:
+		return false, nil, errors.New("invalid tmux pane state")
+	}
+	if len(fields) < 2 {
+		return false, nil, nil
+	}
+	value := fields[1]
+	if value == "" && len(fields) > 2 && fields[2] != "" {
+		signal, err := strconv.ParseUint(fields[2], 10, 7)
+		if err != nil || signal == 0 {
+			return false, nil, nil
+		}
+		code := 128 + int(signal)
+		return false, &code, nil
+	}
+	if value == "" && len(fields) == 4 {
+		value = fields[3]
+	}
+	n, err := strconv.ParseUint(value, 10, 8)
+	if err != nil {
+		return false, nil, nil
+	}
+	code := int(n)
+	return false, &code, nil
+}
+
 func captureSandboxTmuxPane(ctx context.Context, sock, sid string, tc *actool.ToolContext, screen bool, maxLines, maxBytes int) (output string, running bool, exitCode *int, truncated bool, err error) {
 	exists, err := hasSandboxTmuxSession(ctx, sock, sid, tc)
 	if err != nil {
@@ -290,7 +332,8 @@ func captureSandboxTmuxPane(ctx context.Context, sock, sid string, tc *actool.To
 		return "", false, nil, false, fmt.Errorf("session not found: %s", sid)
 	}
 	stResp, err := sandboxShellExec(ctx, []string{
-		"tmux", "-S", sock, "display-message", "-p", "-t", exactPaneTarget(sid), "#{pane_dead}\t#{pane_dead_status}",
+		"tmux", "-S", sock, "display-message", "-p", "-t", exactPaneTarget(sid),
+		"#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{@safeguard_exit_status}",
 	}, tc, 5000)
 	if err != nil {
 		return "", false, nil, false, err
@@ -298,13 +341,9 @@ func captureSandboxTmuxPane(ctx context.Context, sock, sid string, tc *actool.To
 	if stResp.ExitCode != 0 || strings.TrimSpace(stResp.Stdout) == "" {
 		return "", false, nil, false, fmt.Errorf("session not found: %s", sid)
 	}
-	parts := strings.SplitN(strings.TrimSpace(stResp.Stdout), "\t", 2)
-	dead := len(parts) > 0 && parts[0] == "1"
-	running = !dead
-	if dead && len(parts) > 1 && parts[1] != "" {
-		if n, parseErr := strconv.Atoi(parts[1]); parseErr == nil {
-			exitCode = &n
-		}
+	running, exitCode, err = sandboxTmuxPaneState(stResp.Stdout)
+	if err != nil {
+		return "", false, nil, false, err
 	}
 
 	argv := []string{"tmux", "-S", sock, "capture-pane", "-p", "-J", "-t", exactPaneTarget(sid)}

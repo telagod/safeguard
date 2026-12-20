@@ -7,22 +7,22 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/telagod/safeguard/agent"
+	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/sandbox"
 )
 
 const (
-	settingWorkerScaleMode   = "worker_scale_mode"
-	settingWorkerAutoMin     = "worker_auto_min"
-	settingWorkerAutoMax     = "worker_auto_max"
-	settingWorkerAutoCPUHigh = "worker_auto_cpu_high"
-	settingWorkerAutoMemHigh = "worker_auto_mem_high"
+	settingWorkerScaleMode   = db.DispatchModeKey
+	settingWorkerAutoMin     = db.DispatchMinKey
+	settingWorkerAutoMax     = db.DispatchMaxKey
+	settingWorkerAutoCPUHigh = db.DispatchCPUKey
+	settingWorkerAutoMemHigh = db.DispatchMemKey
 
 	workerScaleModeAuto  = "auto"
 	workerScaleModeFixed = "fixed"
@@ -85,66 +85,25 @@ func validateWorkerScaleConfig(cfg WorkerScaleConfig) (WorkerScaleConfig, error)
 	return cfg, nil
 }
 
-// WorkerScaleConfig returns the effective worker scaling settings (default: auto 1..8).
+// A live manager never falls back to the more permissive defaults on error.
 func (m *Manager) WorkerScaleConfig() WorkerScaleConfig {
-	def := defaultWorkerScaleConfig()
 	if m == nil || m.pg == nil {
-		return def
+		return defaultWorkerScaleConfig()
 	}
-	if v, ok, err := m.pg.GetSettingCached(settingWorkerScaleMode, 3*time.Second); err == nil && ok {
-		mode := strings.ToLower(strings.TrimSpace(v))
-		if mode == workerScaleModeAuto || mode == workerScaleModeFixed {
-			def.Mode = mode
-		}
-	}
-	if v, ok, err := m.pg.GetSettingCached(settingWorkerAutoMin, 3*time.Second); err == nil && ok {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 && n <= maxWorkerLimitCap {
-			def.MinWorkers = n
-		}
-	}
-	if v, ok, err := m.pg.GetSettingCached(settingWorkerAutoMax, 3*time.Second); err == nil && ok {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 && n <= maxWorkerLimitCap {
-			def.MaxWorkers = n
-		}
-	}
-	if def.MaxWorkers < def.MinWorkers {
-		def.MaxWorkers = def.MinWorkers
-	}
-	if v, ok, err := m.pg.GetSettingCached(settingWorkerAutoCPUHigh, 3*time.Second); err == nil && ok {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 40 && n <= 98 {
-			def.CPUHighPercent = n
-		}
-	}
-	if v, ok, err := m.pg.GetSettingCached(settingWorkerAutoMemHigh, 3*time.Second); err == nil && ok {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 40 && n <= 98 {
-			def.MemHighPercent = n
-		}
-	}
-	return def
+	settings, _ := m.dispatchSettings(context.Background())
+	return settings.WorkerScaleConfig
 }
 
-// SetWorkerScaleConfig validates and persists the worker scaling configuration.
 func (m *Manager) SetWorkerScaleConfig(cfg WorkerScaleConfig) error {
 	norm, err := validateWorkerScaleConfig(cfg)
 	if err != nil {
 		return err
 	}
-	if m == nil || m.pg == nil {
-		return fmt.Errorf("database unavailable")
-	}
-	if err := m.pg.SetSetting(settingWorkerScaleMode, norm.Mode); err != nil {
-		return err
-	}
-	if err := m.pg.SetSetting(settingWorkerAutoMin, strconv.Itoa(norm.MinWorkers)); err != nil {
-		return err
-	}
-	if err := m.pg.SetSetting(settingWorkerAutoMax, strconv.Itoa(norm.MaxWorkers)); err != nil {
-		return err
-	}
-	if err := m.pg.SetSetting(settingWorkerAutoCPUHigh, strconv.Itoa(norm.CPUHighPercent)); err != nil {
-		return err
-	}
-	return m.pg.SetSetting(settingWorkerAutoMemHigh, strconv.Itoa(norm.MemHighPercent))
+	return m.updateDispatchSettings(context.Background(), dispatchSettingsPatch{
+		WorkerScaleMode: &norm.Mode,
+		WorkerAutoMin:   &norm.MinWorkers, WorkerAutoMax: &norm.MaxWorkers,
+		WorkerAutoCPUHigh: &norm.CPUHighPercent, WorkerAutoMemHigh: &norm.MemHighPercent,
+	})
 }
 
 func isRateLimitError(err error) bool {
@@ -190,11 +149,17 @@ type workerAutoscaler struct {
 	now      func() time.Time
 	demandFn func(*Task) (int, bool)
 
-	mu             sync.RWMutex
-	profileBackoff map[int64]*profileBackoffState
-	taskStates     map[string]*taskScaleState
-	taskDecisions  map[string]TaskAutoscalerStatus
-	lastStatus     AutoscalerStatus
+	mu                  sync.RWMutex
+	profileBackoff      map[int64]*profileBackoffState
+	taskStates          map[string]*taskScaleState
+	taskDecisions       map[string]TaskAutoscalerStatus
+	lastStatus          AutoscalerStatus
+	admissionConfig     WorkerScaleConfig
+	dispatchHeld        int
+	pressureStopped     bool
+	healthySince        time.Time
+	lastHealthy         time.Time
+	dispatchBlockReason string
 }
 
 func newWorkerAutoscaler(s *Server, perf *perfMonitor) *workerAutoscaler {
@@ -222,6 +187,9 @@ func (a *workerAutoscaler) PressureForHost(h HostMetrics) string {
 	cfg := defaultWorkerScaleConfig()
 	if a != nil && a.s != nil && a.s.m != nil {
 		cfg = a.s.m.WorkerScaleConfig()
+		if cfg.MaxWorkers == 0 {
+			return "unknown"
+		}
 	}
 	return defaultHostPressure(h, cfg.CPUHighPercent, cfg.MemHighPercent)
 }
@@ -473,19 +441,133 @@ func hostBudgetAndPressure(host HostMetrics, hasSample bool, activeTasks int, cf
 	}
 	rawBudget := min(cpuBudget, memBudget)
 	if !hasSample {
-		return max(cfg.MinWorkers, rawBudget), "normal", "Host telemetry warming up"
+		return max(0, rawBudget), "normal", "Host telemetry warming up"
 	}
 	pressure = defaultHostPressure(host, cfg.CPUHighPercent, cfg.MemHighPercent)
 	switch pressure {
 	case "critical":
 		return 0, pressure, fmt.Sprintf("Server critical (CPU %.0f%% / Mem %.0f%% / Disk %.0f%%)", host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent), host.DiskPercent)
 	case "high":
-		return max(cfg.MinWorkers, rawBudget/2), pressure, fmt.Sprintf("Server high pressure (CPU %.0f%% / Mem %.0f%%)", host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent))
+		return max(0, rawBudget/2), pressure, fmt.Sprintf("Server high pressure (CPU %.0f%% / Mem %.0f%%)", host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent))
 	case "elevated":
-		return max(cfg.MinWorkers, (rawBudget*3)/4), pressure, fmt.Sprintf("Server elevated (CPU %.0f%% / Mem %.0f%%)", host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent))
+		return max(0, (rawBudget*3)/4), pressure, fmt.Sprintf("Server elevated (CPU %.0f%% / Mem %.0f%%)", host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent))
 	default:
-		return max(cfg.MinWorkers, rawBudget), pressure, fmt.Sprintf("Server healthy (%d cores, %.1f%% CPU, %.1f%% Mem)", cores, host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent))
+		return max(0, rawBudget), pressure, fmt.Sprintf("Server healthy (%d cores, %.1f%% CPU, %.1f%% Mem)", cores, host.CPUEMA, max(host.MemEMA, host.CgroupMemPercent))
 	}
+}
+
+// Read outside the autoscaler lock. A live service always consults the
+// complete policy, even before its first sample or after a failed edit.
+func (a *workerAutoscaler) dispatchPolicy() dispatchSettings {
+	if a.s != nil && a.s.m != nil && a.s.m.pg != nil {
+		cfg, _ := a.s.m.dispatchSettings(context.Background())
+		return cfg
+	}
+	// Standalone, in-memory autoscalers have no backing settings store.
+	a.mu.RLock()
+	cfg := a.admissionConfig
+	a.mu.RUnlock()
+	if cfg.MaxWorkers == 0 {
+		cfg = defaultWorkerScaleConfig()
+	}
+	return dispatchSettings{WorkerScaleConfig: cfg, Workers: defaultWorkers}
+}
+
+func (a *workerAutoscaler) policyCurrent(settings dispatchSettings) bool {
+	return settings.MaxWorkers > 0 && (a.s == nil || a.s.m == nil ||
+		a.s.m.dispatchReader.generation.Load() == settings.generation)
+}
+
+// Admission is independent of resident slots. A critical sample stops new
+// claims immediately, including fixed pools. Already admitted work can drain.
+// After pressure subsides require a healthy interval before opening the gate.
+func (a *workerAutoscaler) dispatchLimitLocked(settings dispatchSettings) int {
+	// A server without its settings store can still render telemetry, but
+	// standalone simulation defaults must never grant it a live permit.
+	if (a.s != nil && (a.s.m == nil || a.s.m.pg == nil)) || !a.policyCurrent(settings) {
+		a.dispatchBlockReason = dispatchSettingsUnavailable
+		return 0
+	}
+	host, at, reason := a.perf.admissionHost(a.now())
+	a.dispatchBlockReason = reason
+	if reason != "" {
+		if reason != "telemetry_missing" || !a.lastHealthy.IsZero() {
+			a.pressureStopped = true
+		}
+		a.healthySince = time.Time{}
+		return 0
+	}
+	capacity, pressure, _ := hostBudgetAndPressure(host, true, len(a.taskDecisions), settings.WorkerScaleConfig)
+	if pressure == "critical" {
+		a.pressureStopped = true
+		a.healthySince = time.Time{}
+		a.dispatchBlockReason = "host_critical"
+		return 0
+	}
+	if a.pressureStopped {
+		a.dispatchBlockReason = "host_recovering"
+		if pressure != "normal" {
+			a.healthySince = time.Time{}
+			return 0
+		}
+		// Polling the same sample cannot establish a recovery interval.
+		if a.healthySince.IsZero() || at.Before(a.lastHealthy) || at.Sub(a.lastHealthy) > 3*perfSampleInterval {
+			a.healthySince = at
+		}
+		a.lastHealthy = at
+		if at.Sub(a.healthySince) < autoscalerScaleUpWait {
+			return 0
+		}
+		a.pressureStopped = false
+		a.dispatchBlockReason = ""
+	}
+	a.lastHealthy = at
+	if capacity == 0 {
+		a.dispatchBlockReason = "host_capacity"
+	}
+	return capacity
+}
+
+// Planner rounds share the emergency pressure stop but are not worker slots.
+func (a *workerAutoscaler) planAllowed() bool {
+	if a == nil {
+		return true
+	}
+	cfg := a.dispatchPolicy()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.dispatchLimitLocked(cfg) > 0
+}
+
+// A long database write can span multiple pressure samples. Recheck the
+// existing permit without buying a second slot or interrupting running work.
+func (a *workerAutoscaler) permitStillFits() bool {
+	if a == nil {
+		return true
+	}
+	cfg := a.dispatchPolicy()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	limit := a.dispatchLimitLocked(cfg)
+	return limit > 0 && a.dispatchHeld <= limit
+}
+
+func (a *workerAutoscaler) tryPermit() (func(), bool) {
+	if a == nil {
+		return func() {}, true
+	}
+	cfg := a.dispatchPolicy()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.dispatchHeld >= a.dispatchLimitLocked(cfg) {
+		return nil, false
+	}
+	a.dispatchHeld++
+	return sync.OnceFunc(func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.dispatchHeld--
+	}), true
 }
 
 func allocateDemandAwareCaps(
@@ -504,16 +586,27 @@ func allocateDemandAwareCaps(
 		return serverCaps, pressure, reason
 	}
 	globalBudget, pressure, reason := hostBudgetAndPressure(host, hasSample, n, cfg)
+	// A zero execution cap leaves resident slots idle. The pool separately
+	// applies MinWorkers to desired slot counts.
+	if globalBudget == 0 {
+		return serverCaps, pressure, reason
+	}
+	if globalBudget/n < cfg.MinWorkers {
+		// MinWorkers describes resident slots. It cannot create capacity.
+		for i := range serverCaps {
+			serverCaps[i] = globalBudget / n
+			if i < globalBudget%n {
+				serverCaps[i]++
+			}
+		}
+		return serverCaps, pressure, reason
+	}
 
 	upper := make([]int, n)
 	totalFloor := 0
 	for i := 0; i < n; i++ {
 		serverCaps[i] = cfg.MinWorkers
 		totalFloor += cfg.MinWorkers
-		if pressure == "critical" {
-			upper[i] = cfg.MinWorkers
-			continue
-		}
 		u := cfg.MaxWorkers
 		if i < len(llmCaps) && llmCaps[i] > 0 {
 			u = min(u, llmCaps[i])
@@ -529,10 +622,6 @@ func allocateDemandAwareCaps(
 			u = cfg.MinWorkers
 		}
 		upper[i] = u
-	}
-
-	if pressure == "critical" {
-		return serverCaps, pressure, reason
 	}
 
 	rem := globalBudget - totalFloor
@@ -640,10 +729,10 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 		return AutoscalerStatus{Mode: workerScaleModeAuto, Pressure: "normal", Tasks: []TaskAutoscalerStatus{}}
 	}
 	now := a.now()
-	cfg := a.s.m.WorkerScaleConfig()
-	fixedWorkers := defaultWorkers
-	if a.s.m.pg != nil {
-		fixedWorkers = a.s.m.Workers()
+	settings := a.dispatchPolicy()
+	cfg, fixedWorkers := settings.WorkerScaleConfig, settings.Workers
+	if cfg.MaxWorkers == 0 {
+		return a.statusWithSettings(settings)
 	}
 
 	host, hasHost := a.perf.LatestHost()
@@ -715,6 +804,10 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 	var totalActive, totalBusy, totalDesired int
 
 	a.mu.Lock()
+	if !a.policyCurrent(settings) {
+		a.mu.Unlock()
+		return a.statusWithSettings(dispatchSettings{})
+	}
 	// Prune hysteresis state for tasks that are no longer active.
 	for tid := range a.taskStates {
 		if _, ok := activeTaskSet[tid]; !ok {
@@ -792,7 +885,12 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 			}
 		}
 
+		var budget *taskBudgetStatus
+		if a.s.engine != nil {
+			budget = a.s.engine.budgetStatus(t.ID)
+		}
 		item := TaskAutoscalerStatus{
+			Budget:           budget,
 			TaskID:           t.ID,
 			TaskName:         lc.Name,
 			DesiredWorkers:   desired,
@@ -831,6 +929,10 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 		Tasks:               decisions,
 	}
 	a.taskDecisions = newDecisions
+	a.admissionConfig = cfg
+	status.DispatchLimit = a.dispatchLimitLocked(settings)
+	status.DispatchBlockReason = a.dispatchBlockReason
+	status.DispatchHeld = a.dispatchHeld
 	a.lastStatus = status
 	a.mu.Unlock()
 
@@ -845,15 +947,19 @@ func (a *workerAutoscaler) Reconcile() AutoscalerStatus {
 // TargetForTask returns the latest autoscaler worker target for t, computing one
 // synchronously if none has been cached yet.
 func (a *workerAutoscaler) TargetForTask(t *Task) int {
-	if a == nil || a.s == nil || a.s.m == nil {
+	if a == nil || a.s == nil {
 		return defaultWorkers
 	}
-	cfg := a.s.m.WorkerScaleConfig()
+	if a.s.m == nil || a.s.m.pg == nil {
+		return 0
+	}
+	settings := a.dispatchPolicy()
+	cfg := settings.WorkerScaleConfig
+	if !a.policyCurrent(settings) {
+		return 0
+	}
 	if cfg.Mode == workerScaleModeFixed {
-		if a.s.m.pg != nil {
-			return a.s.m.Workers()
-		}
-		return defaultWorkers
+		return settings.Workers
 	}
 	if t == nil {
 		return cfg.MinWorkers
@@ -861,10 +967,15 @@ func (a *workerAutoscaler) TargetForTask(t *Task) int {
 	a.mu.RLock()
 	dec, ok := a.taskDecisions[t.ID]
 	a.mu.RUnlock()
+	if !a.policyCurrent(settings) {
+		return 0
+	}
 	if ok {
 		return clampInt(dec.DesiredWorkers, cfg.MinWorkers, cfg.MaxWorkers)
 	}
-	a.Reconcile()
+	if a.Reconcile().DispatchBlockReason == dispatchSettingsUnavailable || !a.policyCurrent(settings) {
+		return 0
+	}
 	a.mu.RLock()
 	dec, ok = a.taskDecisions[t.ID]
 	a.mu.RUnlock()
@@ -878,12 +989,22 @@ func (a *workerAutoscaler) Status() AutoscalerStatus {
 	if a == nil {
 		return AutoscalerStatus{Mode: workerScaleModeFixed, Pressure: "normal", Tasks: []TaskAutoscalerStatus{}}
 	}
+	return a.statusWithSettings(a.dispatchPolicy())
+}
+
+func (a *workerAutoscaler) statusWithSettings(settings dispatchSettings) AutoscalerStatus {
 	now := a.now()
 	rlCount := a.activeBackoffProfileCount(now)
-	a.mu.RLock()
-	defer a.mu.RUnlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	out := a.lastStatus
+	out.Mode, out.FixedWorkers = settings.Mode, settings.Workers
+	out.MinWorkers, out.MaxWorkers = settings.MinWorkers, settings.MaxWorkers
+	out.CPUHighPercent, out.MemHighPercent = settings.CPUHighPercent, settings.MemHighPercent
+	out.DispatchLimit = a.dispatchLimitLocked(settings)
+	out.DispatchBlockReason = a.dispatchBlockReason
 	out.RateLimitedProfiles = rlCount
+	out.DispatchHeld = a.dispatchHeld
 	out.Tasks = append(make([]TaskAutoscalerStatus, 0, len(out.Tasks)), out.Tasks...)
 	return out
 }
@@ -901,6 +1022,7 @@ func (s *Server) initCustomPerfAndAutoscaler() {
 	s.autoscaler = as
 	if s.engine != nil {
 		s.engine.SetWorkerTargetResolver(as.TargetForTask)
+		s.engine.workerAdmission = as
 	}
 	pm.Start(s.ctx)
 }
@@ -1014,14 +1136,10 @@ func (e *Engine) SetWorkerTargetResolver(fn func(t *Task) int) {
 
 func (e *Engine) desiredWorkersFor(t *Task) int {
 	if e != nil && e.workerTarget != nil {
-		if n := e.workerTarget(t); n > 0 {
-			return n
-		}
+		return e.workerTarget(t)
 	}
 	if e != nil && e.m != nil && e.m.pg != nil {
-		if n := e.m.Workers(); n > 0 {
-			return n
-		}
+		return e.m.Workers()
 	}
 	return defaultWorkers
 }
@@ -1106,8 +1224,8 @@ func (e *Engine) workerPoolLoop(ctx context.Context, t *Task) {
 
 	reconcile := func() {
 		desired := e.desiredWorkersFor(t)
-		if desired < 1 {
-			desired = 1
+		if desired < 1 || desired > maxWorkerLimitCap {
+			return // A policy outage must not grow or retire a live pool.
 		}
 		st.mu.Lock()
 		defer st.mu.Unlock()
@@ -1247,12 +1365,7 @@ func (e *Engine) workerSlotLoop(ctx context.Context, t *Task, pool *taskWorkerPo
 		stepFn := pool.stepFn
 		pool.mu.Unlock()
 		slot.busy.Store(true)
-		var claimed bool
-		if stepFn != nil {
-			claimed = stepFn(ctx, t, slot.name, worker)
-		} else {
-			claimed = e.runWorkerStep(ctx, t, slot.name, worker)
-		}
+		claimed := e.runWorkerStep(ctx, t, slot.name, worker, stepFn)
 		slot.busy.Store(false)
 		e.decInflight(t.ID)
 		if slot.retired.Load() {

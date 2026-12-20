@@ -47,10 +47,6 @@ type Planner struct {
 	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
 	compactor         *Compactor                             // cold-node compaction (§7); nil = disabled
-	// lessonsBlock is the raw RSI evidence block. Empty = off. Plan() frames it
-	// with a per-run data envelope (field=lessons) and appends it after the
-	// rendered system prompt. The server renders the text from outcome records.
-	lessonsBlock string
 
 	// passiveSignals reports deterministic passive leads from recorded traffic
 	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
@@ -123,10 +119,11 @@ func (p *Planner) SetWebSearch(o WebSearchOpts) { p.webSearch = o }
 // settings toggle takes effect without rebuilding the agent. nil = inject (default).
 func (p *Planner) SetConstraintInject(fn func() bool) { p.injectConstraints = fn }
 
-// SetLessonsBlock sets the raw RSI evidence block. Empty disables it. Plan()
-// frames it as data. The server renders it from outcome records; it is never
-// editable through the prompt UI.
-func (p *Planner) SetLessonsBlock(block string) { p.lessonsBlock = block }
+// FrameTaskLessons preserves the per-request data boundary for authorized
+// lesson text selected immediately before dispatch.
+func FrameTaskLessons(block string) string {
+	return strings.TrimPrefix(frameLessonsBlock(block), "\n\n")
+}
 
 // wantConstraints reports whether constraint injection is enabled (default yes).
 func (p *Planner) wantConstraints() bool { return p.injectConstraints == nil || p.injectConstraints() }
@@ -731,6 +728,10 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	}
 	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), sdkTools...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
+	taskDir, dirErr := prepareRunDir(p.workDir, taskID, 0)
+	if dirErr != nil {
+		return false, "", dirErr
+	}
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, plannerToolQuery(goal, triggers)), "planner", base)
 	defer cleanup()
 	if !hasWorkerProgress {
@@ -769,8 +770,6 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
 	passiveBlock, passiveShown := p.passiveSignalsBlock(taskID, env)
 	situational += passiveBlock
-	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
-	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
 	constraints := ""
@@ -779,9 +778,6 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		sysBody += constraints // inject the operation constraints (if any) into the system prompt, bounding exploration
 	}
 	system, boundary := deferredSystem(sysBody, def)
-	if lessons := frameLessonsBlock(p.lessonsBlock); lessons != "" {
-		system = append(system, strings.TrimPrefix(lessons, "\n\n"))
-	}
 	// The planner has no wall-clock budget of its own; when a deadline exists, clamp
 	// MaxDuration to the remainder so a running planning round enters wrap-up when the
 	// task hits its deadline (timeout → task-timeout prompt; turns → per-run prompt).

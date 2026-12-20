@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/internal/localfiles"
 )
 
 // Confined file tools. The SDK's Read/Write/Edit/MultiEdit/LS/Glob/Grep run inside
@@ -65,6 +67,73 @@ type confinedFileTool struct {
 	base     string
 	run      func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
 	readOnly bool
+	assigned RunInfo
+}
+
+func sameRunPath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	left, err := filepath.Abs(a)
+	if err != nil {
+		return false
+	}
+	right, err := filepath.Abs(b)
+	return err == nil && left == right
+}
+
+// checkWorkerFileRoot binds the SDK working directory to the immutable
+// assignment made when the worker's tools were assembled. Task attribution
+// and sandbox metadata, when present, must agree with the same assignment.
+func checkWorkerFileRoot(ctx context.Context, base, dir string, assigned RunInfo) error {
+	var ri RunInfo
+	if ctx != nil {
+		ri = RunInfoFrom(ctx)
+	}
+	info, sandboxed := SandboxRunInfoFromContext(ctx)
+	if assigned.IntentID > 0 {
+		if (ri.TaskID != 0 && ri.TaskID != assigned.TaskID) || (ri.IntentID != 0 && ri.IntentID != assigned.IntentID) || ri.SessionID != "" {
+			return errOutsideWorkDir
+		}
+		ri = assigned
+	}
+	var id, leaf string
+	switch {
+	case ri.IntentID > 0:
+		if ri.TaskID <= 0 {
+			return errOutsideWorkDir
+		}
+		id, leaf = strconv.FormatInt(ri.TaskID, 10), "i"+strconv.FormatInt(ri.IntentID, 10)
+	case sandboxed && info.RunDir != "" && info.RunDir != mainRunDirName:
+		if !IsRunDirName(info.RunDir) || ri.TaskID != 0 || ri.SessionID != "" {
+			return errOutsideWorkDir
+		}
+		id, leaf = info.TaskID, info.RunDir
+	default:
+		return nil
+	}
+	if base == "" || !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." {
+		return errOutsideWorkDir
+	}
+	task := filepath.Join(base, "tasks", id)
+	if sandboxed && (info.TaskID != id || !sameRunPath(info.TaskDir, task) || (info.RunDir != "" && info.RunDir != leaf)) {
+		return errOutsideWorkDir
+	}
+	if !sameRunPath(dir, filepath.Join(task, leaf)) {
+		return errOutsideWorkDir
+	}
+	return nil
+}
+
+// Worker imports use the task and owner node already bound by Worker.execute.
+// Standalone callers without a worker assignment still use the same path and
+// descriptor checks at open time.
+func (t *ToolSet) checkImportRoot(ctx context.Context, dir string) error {
+	var assigned RunInfo
+	if t.workBase != "" && t.taskID > 0 && t.ownerNode > 0 {
+		assigned = RunInfo{TaskID: t.taskID, IntentID: t.ownerNode}
+	}
+	return checkWorkerFileRoot(ctx, t.workBase, dir, assigned)
 }
 
 func isReadOnlyFileTool(name string) bool {
@@ -121,8 +190,8 @@ func pathInsideDir(root, p string) bool {
 }
 
 // mapSandboxFileInput translates paths the model saw inside the sandbox worker
-// to paths on the panel, and lets read-only file tools read this task's own
-// output spill files. The workspace path is mounted at /workspace in the
+// to paths on the panel, and grants read-only access to the assigned output
+// subtree. The workspace path is mounted at /workspace in the
 // worker while the panel file tools are rooted at the host run directory.
 func mapSandboxFileInput(ctx context.Context, base, workDir string, readOnly bool, in json.RawMessage) (json.RawMessage, bool) {
 	if !SandboxRequired() {
@@ -133,8 +202,8 @@ func mapSandboxFileInput(ctx context.Context, base, workDir string, readOnly boo
 		return in, false
 	}
 	var spillAbs string
-	if readOnly && filepath.Base(info.TaskID) == info.TaskID && info.TaskID != "." && info.TaskID != ".." {
-		if abs, err := filepath.Abs(TaskSpillDir(base, info.TaskID)); err == nil {
+	if spill := taskRunSpillDir(base, info.TaskID, workDir); readOnly && spill != "" {
+		if abs, err := filepath.Abs(spill); err == nil {
 			spillAbs = abs
 		}
 	}
@@ -175,17 +244,28 @@ func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 	if tc != nil {
 		dir = tc.WorkingDir
 	}
+	if err := checkWorkerFileRoot(ctx, t.base, dir, t.assigned); err != nil {
+		return actool.Errorf("Error: file tool working directory does not match the assigned run"), nil
+	}
+	if t.assigned.IntentID > 0 && tc != nil && tc.OutputDir != "" {
+		output := taskRunSpillDir(t.base, strconv.FormatInt(t.assigned.TaskID, 10), dir)
+		if spillDirMaker == nil && fileToolIdentity.Load() == nil {
+			output = filepath.Join(dir, "cmd-output")
+		}
+		if !sameRunPath(tc.OutputDir, output) {
+			return actool.Errorf("Error: file tool output directory does not match the assigned run"), nil
+		}
+	}
 	rootDir := dir
 	input, spillRoot := mapSandboxFileInput(ctx, t.base, dir, t.readOnly, in)
 	if spillRoot {
 		info, ok := SandboxRunInfoFromContext(ctx)
-		if ok && info.TaskID != "" && filepath.Base(info.TaskID) == info.TaskID && info.TaskID != "." && info.TaskID != ".." {
-			rootDir = TaskSpillDir(t.base, info.TaskID)
-			in = input
+		if !ok {
+			return actool.Errorf("Error: no assigned output directory"), nil
 		}
-	} else {
-		in = input
+		rootDir = taskRunSpillDir(t.base, info.TaskID, dir)
 	}
+	in = input
 	var (
 		res     actool.Result
 		err     error
@@ -257,29 +337,22 @@ func openWorkRoot(base, dir string) (*workRoot, error) {
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return nil, errors.New("the working directory is not inside the data directory")
 	}
-	realBase, err := filepath.EvalSymlinks(absBase)
+	data, err := os.OpenRoot(absBase)
 	if err != nil {
 		return nil, fmt.Errorf("data directory: %w", err)
 	}
-	// A relative symlink inside the data directory passes os.Root (it stays in the
-	// root), so the path is also required to be free of symlinks: the agent's shell
-	// can replace a run directory with a link to another run's tree or to a
-	// root-only file such as the MITM CA key.
-	want := filepath.Join(realBase, rel)
-	if got, err := filepath.EvalSymlinks(want); err != nil || got != want {
-		return nil, errors.New("the working directory path contains a symlink")
-	}
-	r, err := os.OpenRoot(realBase)
+	defer data.Close()
+	// OpenRoot alone follows a relative link to a sibling run. Pin each
+	// directory to the non-link entry observed in its already-open parent.
+	r, err := localfiles.OpenDataDir(data, rel, 0)
 	if err != nil {
-		return nil, fmt.Errorf("data directory: %w", err)
+		return nil, fmt.Errorf("open the working directory: %w", err)
 	}
-	for c := range strings.SplitSeq(rel, string(filepath.Separator)) {
-		next, err := r.OpenRoot(c)
+	// Subsequent LS, glob and edit operations walk this pinned root directly.
+	// Refuse nested bind mounts before the first tool can traverse them.
+	if err := localfiles.CheckTreeMounts(r, "."); err != nil {
 		r.Close()
-		if err != nil {
-			return nil, fmt.Errorf("open the working directory: %w", err)
-		}
-		r = next
+		return nil, fmt.Errorf("check the working directory: %w", err)
 	}
 	return &workRoot{Root: r, dir: absDir}, nil
 }
@@ -322,7 +395,7 @@ func (w *workRoot) readFile(rel string) ([]byte, error) {
 	} else if !fi.Mode().IsRegular() {
 		return nil, errNotRegular
 	}
-	f, err := w.Open(rel)
+	f, err := w.OpenFile(rel, os.O_RDONLY|fileToolOpenFlags, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +413,7 @@ func (w *workRoot) writeFile(rel string, data []byte) error {
 		return errNotRegular
 	}
 	// 0664: the executor group shares the workspace tree (server/execpriv.go).
-	f, err := w.OpenFile(rel, os.O_WRONLY|os.O_CREATE, 0o664)
+	f, err := w.OpenFile(rel, os.O_WRONLY|os.O_CREATE|fileToolOpenFlags, 0o664)
 	if err != nil {
 		return err
 	}
@@ -366,7 +439,7 @@ func checkOpened(f *os.File) error {
 		return err
 	case !fi.Mode().IsRegular():
 		return errNotRegular
-	case extraHardLinks(fi):
+	case !localfiles.SingleLink(f, fi):
 		return errHardLinked
 	}
 	return nil

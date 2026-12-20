@@ -120,7 +120,7 @@
     </style>
   </head>
   <body>
-    <main role="main" aria-live="polite">
+    <main aria-live="polite">
       <img src="/logo.svg" alt="SAFEGUARD" width="72" height="72" />
       <div class="status"><span class="dot" aria-hidden="true"></span><span id="status-text">OFFLINE</span></div>
       <h1 id="title">No connection</h1>
@@ -128,27 +128,25 @@
       <button type="button" onclick="window.location.reload()" id="retry">Retry</button>
     </main>
     <script>
-      (function () {
-        var lang = (navigator.language || "en").toLowerCase();
-        var copy = {
-          zh: ["离线", "无法连接服务器", "当前无法连接到 SAFEGUARD 服务器，请检查网络后重试。", "重试"],
+      (() => {
+        const lang = (navigator.language || "en").toLowerCase();
+        const copy = {
+          "zh-CN": ["离线", "无法连接服务器", "当前无法连接到 SAFEGUARD 服务器，请检查网络后重试。", "重试"],
           tr: ["ÇEVRİMDIŞI", "Bağlantı yok", "SAFEGUARD şu anda sunucuya ulaşamıyor. Ağınızı kontrol edip tekrar deneyin.", "Tekrar dene"],
           fr: ["HORS LIGNE", "Aucune connexion", "SAFEGUARD ne peut pas joindre le serveur pour le moment. Vérifiez votre réseau puis réessayez.", "Réessayer"],
-          pt: ["OFFLINE", "Sem conexão", "O SAFEGUARD não consegue acessar o servidor agora. Verifique sua rede e tente novamente.", "Tentar novamente"],
+          "pt-BR": ["OFFLINE", "Sem conexão", "O SAFEGUARD não consegue acessar o servidor agora. Verifique sua rede e tente novamente.", "Tentar novamente"],
           vi: ["NGOẠI TUYẾN", "Không có kết nối", "SAFEGUARD hiện không thể kết nối tới máy chủ. Hãy kiểm tra mạng và thử lại.", "Thử lại"],
         };
-        var key = lang.startsWith("zh") ? "zh" : lang.startsWith("tr") ? "tr" : lang.startsWith("fr") ? "fr" : lang.startsWith("pt") ? "pt" : lang.startsWith("vi") ? "vi" : null;
-        if (key) {
-          var c = copy[key];
-          document.documentElement.lang = key === "pt" ? "pt-BR" : key === "zh" ? "zh-CN" : key;
-          document.getElementById("status-text").textContent = c[0];
-          document.getElementById("title").textContent = c[1];
-          document.getElementById("body").textContent = c[2];
-          document.getElementById("retry").textContent = c[3];
+        const locale = Object.keys(copy).find((tag) => lang.startsWith(tag.split("-")[0]));
+        if (locale) {
+          const [status, title, body, retry] = copy[locale];
+          document.documentElement.lang = locale;
+          document.getElementById("status-text").textContent = status;
+          document.getElementById("title").textContent = title;
+          document.getElementById("body").textContent = body;
+          document.getElementById("retry").textContent = retry;
         }
-        window.addEventListener("online", function () {
-          window.location.reload();
-        });
+        window.addEventListener("online", () => window.location.reload());
       })();
     </script>
   </body>

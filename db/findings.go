@@ -20,26 +20,30 @@ type DBFinding struct {
 	ReportEvidenceVersion int64
 	TrafficBindings       []FindingTrafficBinding // populated only for export
 
-	ID                 int64
-	TaskID             *int64
-	NodeID             *int64
-	VulnClass          string
-	FindingCategory    string
-	IntelMeta          map[string]any
-	Name               string // weakness name (readable title); when empty the frontend falls back to VulnClass
-	Severity           string
-	Summary            string
-	Evidence           string
-	Worker             string
-	AssetIDs           []int64
-	Status             string
-	ReportState        string // none / submitted / accepted / rejected / duplicate; separate from Status
-	PoELevel           int    // proof level 0-4 (S1); 0 = none declared
-	VerificationStatus string // verified / unverified / blocked / not_assessed / false_positive
-	VerificationNote   string // why the status was reached; empty when verified
-	Report             string // detailed report (Markdown); only populated by GetFinding, not by list queries
-	CreatedAt          time.Time
-	TaskDescription    string // populated via LEFT JOIN on tasks
+	ID                          int64
+	TaskID                      *int64
+	NodeID                      *int64
+	VulnClass                   string
+	FindingCategory             string
+	IntelMeta                   map[string]any
+	Name                        string // weakness name (readable title); when empty the frontend falls back to VulnClass
+	Severity                    string
+	Summary                     string
+	Evidence                    string
+	Worker                      string
+	AssetIDs                    []int64
+	Status                      string
+	ReportState                 string // none / submitted / accepted / rejected / duplicate; separate from Status
+	PoELevel                    int    // proof level 0-4 (S1); 0 = none declared
+	VerificationSource          string
+	VerificationClaim           string
+	VerificationEvidenceVersion *int64
+	VerificationRevision        int64
+	VerificationStatus          string // verified / unverified / blocked / not_assessed / false_positive
+	VerificationNote            string // why the status was reached; empty when verified
+	Report                      string // detailed report (Markdown); only populated by GetFinding, not by list queries
+	CreatedAt                   time.Time
+	TaskDescription             string // populated via LEFT JOIN on tasks
 
 	Counterevidence     string // what was tested and did not work; optional, "" = not given
 	ConfidenceRationale string // why the conclusion holds; optional, "" = not given
@@ -146,6 +150,7 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.f
 	       f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), COALESCE(f.report_state, 'none'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
+           COALESCE(f.verification_source,'legacy'), COALESCE(f.verification_claim,''), f.verification_evidence_version, COALESCE(f.verification_revision,0),
 	       f.counterevidence, f.confidence_rationale,
 	       COALESCE(f.funnel_stage, 0), COALESCE(f.funnel_verdict, 'unverified'), COALESCE(f.funnel_reason, ''),
 	       COALESCE(f.verifier_key, ''), COALESCE(f.value_tier, ''), f.verified_at,
@@ -163,7 +168,7 @@ func scanFindings(rows interface {
 		var aidsJSON, intelJSON string
 		var verifiedAt sql.NullTime
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.FindingCategory, &intelJSON, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale,
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.VerificationSource, &f.VerificationClaim, &f.VerificationEvidenceVersion, &f.VerificationRevision, &f.Counterevidence, &f.ConfidenceRationale,
 			&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount); err != nil {
 			return nil, err
 		}
@@ -662,7 +667,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		var verifiedAt sql.NullTime
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.FindingCategory, &intelJSON, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale,
+			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.VerificationSource, &f.VerificationClaim, &f.VerificationEvidenceVersion, &f.VerificationRevision, &f.Counterevidence, &f.ConfidenceRationale,
 			&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount, &f.Report); err != nil {
 			return nil, err
 		}
@@ -851,7 +856,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.FindingCategory, &intelJSON, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale,
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.VerificationSource, &f.VerificationClaim, &f.VerificationEvidenceVersion, &f.VerificationRevision, &f.Counterevidence, &f.ConfidenceRationale,
 		&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1187,12 +1192,20 @@ UPDATE findings
    SET intel_meta=$2,
        severity=$3,
        value_tier=$4,
-       verification_status=$5,
-       funnel_verdict=$6,
-       evidence=$7,
-       evidence_version=CASE WHEN $8 THEN evidence_version + 1 ELSE evidence_version END
- WHERE id=$1`, findingID, string(metaBytes), nextSev, nextTier, nextVerStatus, nextFunnelVerdict, nextEvidence, bumpVersion); err != nil {
+       funnel_verdict=$5,
+       evidence=$6
+ WHERE id=$1`, findingID, string(metaBytes), nextSev, nextTier, nextFunnelVerdict, nextEvidence); err != nil {
 		return nil, err
+	}
+	if bumpVersion {
+		if err := bumpEvidenceVersionTx(tx, findingID); err != nil {
+			return nil, err
+		}
+	}
+	if nextVerStatus != curVerStatus || nextFunnelVerdict != curFunnelVerdict {
+		if _, err := recordVerificationTx(tx, findingID, verificationRecord{Source: "assessment", Claim: nextFunnelVerdict, Status: nextVerStatus}); err != nil {
+			return nil, err
+		}
 	}
 	if nodeID.Valid {
 		_, _ = tx.Exec(`UPDATE exploration_nodes SET payload = jsonb_set(payload, '{severity}', to_jsonb($2::text)) WHERE id=$1`, nodeID.Int64, nextSev)
@@ -1229,14 +1242,17 @@ type FindingMeta struct {
 type FindingQuality struct {
 	FindingMeta
 
-	PoeLevel              int
-	VerificationStatus    string
-	VerificationNote      string
-	Counterevidence       string
-	ConfidenceRationale   string
-	Report                string
-	EvidenceVersion       int64
-	ReportEvidenceVersion int64
+	PoeLevel                    int
+	VerificationStatus          string
+	VerificationSource          string
+	VerificationClaim           string
+	VerificationEvidenceVersion *int64
+	VerificationNote            string
+	Counterevidence             string
+	ConfidenceRationale         string
+	Report                      string
+	EvidenceVersion             int64
+	ReportEvidenceVersion       int64
 }
 
 // ReportStale reports whether the stored report predates the evidence it
@@ -1301,7 +1317,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		return out, nil
 	}
 	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`,
-			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
+			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''),COALESCE(verification_source,'legacy'),COALESCE(verification_claim,''),verification_evidence_version,COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
 			evidence_version, report_evidence_version, COALESCE(report,'')
 		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
@@ -1314,7 +1330,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		var q FindingQuality
 		var aidsJSON string
 		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount,
-			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.Counterevidence, &q.ConfidenceRationale,
+			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.VerificationSource, &q.VerificationClaim, &q.VerificationEvidenceVersion, &q.Counterevidence, &q.ConfidenceRationale,
 			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
 			return out, err
 		}

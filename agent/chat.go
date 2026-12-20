@@ -243,7 +243,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		sessionWorkDir = taskDir
 	}
 	// A run directory like the task ones, created the same way (makeRunDir).
-	makeRunDir(c.workDir, sessionWorkDir)
+	if err := makeRunDir(c.workDir, sessionWorkDir); err != nil {
+		return "", fmt.Errorf("prepare chat directory: %w", err)
+	}
 	ctx = intercept.WithReviewWorkingDirectory(ctx, sessionWorkDir)
 
 	// Execution chat agents start with DefaultTools + WebFetch; orchestration

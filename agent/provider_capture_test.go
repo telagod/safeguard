@@ -123,3 +123,111 @@ func TestRoundTripWithoutCaptureIsUnchanged(t *testing.T) {
 		t.Fatalf("body=%q", got)
 	}
 }
+
+// Measure just the transport's optional mirror. No HTTP connection, model
+// inference or request encoding is part of the timing.
+func BenchmarkProviderRequestMirror(b *testing.B) {
+	const size = 256 << 10
+	rt := quotaAwareTransport{base: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}
+	for _, mode := range []string{"off", "first", "retry"} {
+		b.Run(mode, func(b *testing.B) {
+			content := strings.Repeat("X", size)
+			req, err := http.NewRequestWithContext(b.Context(), http.MethodPost, "http://fixture.invalid/", strings.NewReader(content))
+			if err != nil {
+				b.Fatal(err)
+			}
+			// GetBody retains the original snapshot while the fake wire is empty.
+			req.Body = http.NoBody
+			if mode == "retry" {
+				ctx, capt := llmrec.NewCapture(b.Context())
+				capt.SetRequest(content)
+				req = req.WithContext(ctx)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				call := req
+				if mode == "first" {
+					ctx, _ := llmrec.NewCapture(b.Context())
+					call = req.WithContext(ctx)
+				}
+				resp, err := rt.RoundTrip(call)
+				if err != nil {
+					b.Fatal(err)
+				}
+				resp.Body.Close()
+			}
+		})
+	}
+}
+
+func TestRoundTripOnlySnapshotsEnabledFirstAttempt(t *testing.T) {
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://fixture.invalid/", strings.NewReader("sample"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshots := 0
+	req.GetBody = func() (io.ReadCloser, error) {
+		snapshots++
+		return io.NopCloser(strings.NewReader("copy")), nil
+	}
+	rt := quotaAwareTransport{base: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	})}
+	send := func() {
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	send()
+	if snapshots != 0 {
+		t.Error("recording disabled but transport copied the body")
+	}
+	ctx, capt := llmrec.NewCapture(req.Context())
+	req = req.WithContext(ctx)
+	send()
+	send()
+	if snapshots != 1 || capt.RawRequest() != "copy" {
+		t.Fatal("transport copied more than the first recorded request")
+	}
+}
+
+type quotaDocumentBody struct {
+	*strings.Reader
+	closed bool
+}
+
+func (q *quotaDocumentBody) Close() error { q.closed = true; return nil }
+
+func TestRoundTripKeepsOversizedQuotaDocumentStreaming(t *testing.T) {
+	content := `{"error":"insufficient_quota"}` + strings.Repeat(" ", maxQuotaDocument)
+	body := &quotaDocumentBody{Reader: strings.NewReader(content)}
+	rt := quotaAwareTransport{base: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 429, ContentLength: int64(len(content)), Body: body}, nil
+	})}
+	ctx, capt := llmrec.NewCapture(t.Context())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://fixture.invalid/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 429 || body.closed || body.Len() != len(content)-maxQuotaDocument-1 {
+		t.Fatal("the proxy buffered or classified an incomplete document")
+	}
+	all, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(all) != content || capt.RawResponse() != content {
+		t.Fatal("oversized response lost or duplicated bytes")
+	}
+	if err := resp.Body.Close(); err != nil || !body.closed {
+		t.Fatal("source was not closed")
+	}
+}

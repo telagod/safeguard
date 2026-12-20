@@ -73,6 +73,11 @@ type TaskDTO struct {
 	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
 	EngagementMode      string             `json:"engagement_mode"` // hunt | deepen | audit
 	SeedFindingIDs      []int64            `json:"seed_finding_ids,omitempty"`
+	// Detail only. Keep the database revision lossless in browser clients.
+	WorkRevision                 string `json:"work_revision,omitempty"`
+	InitializationPending        bool   `json:"initialization_pending,omitempty"`
+	InitializationRequiresReview bool   `json:"initialization_requires_review,omitempty"`
+	SettlementRequiresReview     bool   `json:"settlement_requires_review,omitempty"`
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -167,7 +172,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CreatedUnix:         t.CreatedAt,
 		CompletedAt:         completedRFC(lifecycle.CompletedAt),
 		CompletedUnix:       lifecycle.CompletedAt,
-		Paused:              lifecycle.Paused,
+		Paused:              lifecycle.Paused || status == "paused" || status == "stopping" || status == "stop_unconfirmed",
 		Queued:              lifecycle.Queued,
 		LLMProfileID:        llmState.ProfileID,
 		LLMProfileIDs:       profileIDs,
@@ -357,22 +362,25 @@ func coverageAssetRefDTO(ref db.AssetRef) CoverageAssetRefDTO {
 // ---- Finding (frontend "Finding") ----
 
 type FindingDTO struct {
-	TrafficCount          int                        `json:"traffic_count"`
-	EvidenceVersion       int64                      `json:"evidence_version"`
-	ReportEvidenceVersion int64                      `json:"report_evidence_version"`
-	ReportStale           bool                       `json:"report_stale"`
-	TrafficBindings       []db.FindingTrafficBinding `json:"traffic_bindings,omitempty"`
-	PoELevel              int                        `json:"poe_level"`
-	VerificationStatus    string                     `json:"verification_status"`
-	VerificationNote      string                     `json:"verification_note"`
-	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
-	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
-	FunnelStage           int                        `json:"funnel_stage"`
-	FunnelVerdict         string                     `json:"funnel_verdict"`
-	FunnelReason          string                     `json:"funnel_reason,omitempty"`
-	VerifierKey           string                     `json:"verifier_key,omitempty"`
-	ValueTier             string                     `json:"value_tier,omitempty"`
-	VerifiedAt            string                     `json:"verified_at,omitempty"`
+	TrafficCount                int                        `json:"traffic_count"`
+	EvidenceVersion             int64                      `json:"evidence_version"`
+	ReportEvidenceVersion       int64                      `json:"report_evidence_version"`
+	ReportStale                 bool                       `json:"report_stale"`
+	TrafficBindings             []db.FindingTrafficBinding `json:"traffic_bindings,omitempty"`
+	PoELevel                    int                        `json:"poe_level"`
+	VerificationStatus          string                     `json:"verification_status"`
+	VerificationNote            string                     `json:"verification_note"`
+	VerificationSource          string                     `json:"verification_source,omitempty"`
+	VerificationClaim           string                     `json:"verification_claim,omitempty"`
+	VerificationEvidenceVersion *int64                     `json:"verification_evidence_version,omitempty"`
+	Counterevidence             string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
+	ConfidenceRationale         string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
+	FunnelStage                 int                        `json:"funnel_stage"`
+	FunnelVerdict               string                     `json:"funnel_verdict"`
+	FunnelReason                string                     `json:"funnel_reason,omitempty"`
+	VerifierKey                 string                     `json:"verifier_key,omitempty"`
+	ValueTier                   string                     `json:"value_tier,omitempty"`
+	VerifiedAt                  string                     `json:"verified_at,omitempty"`
 
 	ID              string         `json:"id"`
 	FindingID       string         `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
@@ -527,6 +535,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		TrafficCount: f.TrafficCount, EvidenceVersion: f.EvidenceVersion, ReportEvidenceVersion: f.ReportEvidenceVersion,
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
+		VerificationSource: f.VerificationSource, VerificationClaim: f.VerificationClaim, VerificationEvidenceVersion: f.VerificationEvidenceVersion,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		FunnelStage: f.FunnelStage, FunnelVerdict: f.FunnelVerdict, FunnelReason: f.FunnelReason,
 		VerifierKey: f.VerifierKey, ValueTier: f.ValueTier,

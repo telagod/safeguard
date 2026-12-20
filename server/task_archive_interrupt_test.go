@@ -184,7 +184,7 @@ func TestRemoteArchiveInterruptionRecovery(t *testing.T) {
 			if err := m.pg.RecoverTaskArchiveJobs(); err != nil {
 				t.Fatal(err)
 			}
-			if err := recoverTaskArchiveStages(m.dir, m.pg); err != nil {
+			if err := recoverTaskArchiveStages(m.dir, m.pg, ExecPrivilege{}); err != nil {
 				t.Fatal(err)
 			}
 			if err := recoverTaskArchiveRestoreStages(m.dir, m.pg); err != nil {
@@ -217,7 +217,7 @@ func TestRemoteArchiveInterruptionRecovery(t *testing.T) {
 				}
 			}
 			// A second startup must be harmless at every boundary.
-			if err := recoverTaskArchiveStages(m.dir, m.pg); err != nil {
+			if err := recoverTaskArchiveStages(m.dir, m.pg, ExecPrivilege{}); err != nil {
 				t.Fatal(err)
 			}
 			if err := recoverTaskArchiveRestoreStages(m.dir, m.pg); err != nil {
@@ -367,7 +367,7 @@ func TestArchivePartialRecoveryRetainsJournalOnFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := recoverTaskArchiveStages(m.dir, m.pg); err == nil {
+			if err := recoverTaskArchiveStages(m.dir, m.pg, ExecPrivilege{}); err == nil {
 				t.Fatal("expected recovery obstruction")
 			}
 			if _, err := os.Stat(filepath.Join(stage.root, "journal.json")); err != nil {
@@ -384,7 +384,7 @@ func TestArchivePartialRecoveryRetainsJournalOnFailure(t *testing.T) {
 			if err := os.RemoveAll(obstruction); err != nil {
 				t.Fatal(err)
 			}
-			if err := recoverTaskArchiveStages(m.dir, m.pg); err != nil {
+			if err := recoverTaskArchiveStages(m.dir, m.pg, ExecPrivilege{}); err != nil {
 				t.Fatal(err)
 			}
 			if got, err := os.ReadFile(source); err != nil || string(got) != "original" {
@@ -395,7 +395,7 @@ func TestArchivePartialRecoveryRetainsJournalOnFailure(t *testing.T) {
 					t.Fatalf("recovery left %s: %v", path, err)
 				}
 			}
-			if err := recoverTaskArchiveStages(m.dir, m.pg); err != nil {
+			if err := recoverTaskArchiveStages(m.dir, m.pg, ExecPrivilege{}); err != nil {
 				t.Fatal(err)
 			}
 		})

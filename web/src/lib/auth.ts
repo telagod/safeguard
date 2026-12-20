@@ -1,6 +1,18 @@
 const TOKEN_KEY = "safeguard_token";
 const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 days (seconds)
 
+// A protected document is tied to the session that opened it. A different
+// tab can replace localStorage in between two asynchronous review steps.
+// Do not let the old document inherit the replacement session.
+let documentSession: string | undefined;
+export function bindSession(token: string): void {
+  documentSession ??= token;
+}
+
+export function isCurrentSession(token: string | null): boolean {
+  return documentSession === undefined || documentSession === token;
+}
+
 export interface CurrentUser {
   id: string;
   name: string;
@@ -19,8 +31,10 @@ function clearTokenCookie(): void {
 
 // clearSession ends the session after the API answered 401: it drops the
 // stored token and the route-guard cookie and sends the browser to /login.
-export function clearSession(): void {
+export function clearSession(expected?: string | null): void {
   if (typeof window === "undefined") return;
+  const current = auth.getToken();
+  if (!isCurrentSession(current) || (expected !== undefined && expected !== current)) return;
   localStorage.removeItem(TOKEN_KEY);
   clearTokenCookie();
   window.location.href = "/login";

@@ -20,7 +20,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
+import { api, PendingRevocationError } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
 
@@ -199,6 +199,11 @@ function JudgeCard() {
       toast.success(t("Model fallback config saved"));
       await load(); // read back: if the prompt was cleared, the built-in template is refilled
     } catch (e) {
+      if (e instanceof PendingRevocationError) {
+        toast.warning(e.message);
+        await load();
+        return;
+      }
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     } finally {
       dispatch({ type: "request/finished", key: "save" });
@@ -214,6 +219,11 @@ function JudgeCard() {
       dispatch({ type: "configRestored", cfg: j });
       toast.success(t("Built-in default template restored"));
     } catch (e) {
+      if (e instanceof PendingRevocationError) {
+        toast.warning(e.message);
+        await load();
+        return;
+      }
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     } finally {
       dispatch({ type: "request/finished", key: "save" });

@@ -53,7 +53,7 @@ func TestFrontierStateForOutcome(t *testing.T) {
 		want  string
 	}{
 		{"reported", CoverageEntry{Outcome: OutcomeReported}, FrontierStateVulnerable},
-		{"clean with evidence", CoverageEntry{Outcome: OutcomeNoIssueFound, Evidence: "fact#10"}, FrontierStateVerifiedClean},
+		{"clean with evidence", CoverageEntry{Outcome: OutcomeNoIssueFound, Evidence: "fact#10"}, FrontierStateReportedClean},
 		{"clean missing evidence stays untested", CoverageEntry{Outcome: OutcomeNoIssueFound}, FrontierStateUntested},
 		{"ruled_out with reason", CoverageEntry{Outcome: OutcomeRuledOut, Reason: "static asset"}, FrontierStateOutOfScope},
 		{"ruled_out missing reason stays untested", CoverageEntry{Outcome: OutcomeRuledOut}, FrontierStateUntested},
@@ -241,7 +241,7 @@ func TestFrontierActorInvariantsAndRunningLifecyclePG(t *testing.T) {
 	if rep.CountsByState[FrontierStateRunning] != marked {
 		t.Fatalf("running count = %d, want %d", rep.CountsByState[FrontierStateRunning], marked)
 	}
-	// Close one cell while running; release must leave it verified_clean and
+	// Close one cell while running; release must leave it reported_clean and
 	// return the rest to untested.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
 		Surface:  "https://api.example.test/v1/orders",
@@ -263,7 +263,7 @@ func TestFrontierActorInvariantsAndRunningLifecyclePG(t *testing.T) {
 	if rep.CountsByState[FrontierStateRunning] != 0 {
 		t.Fatalf("expected 0 running cells after release, got %d", rep.CountsByState[FrontierStateRunning])
 	}
-	if rep.CountsByState[FrontierStateVerifiedClean] < 2 {
+	if rep.CountsByState[FrontierStateReportedClean] < 2 {
 		t.Fatalf("expected closed cells preserved after release, counts=%+v", rep.CountsByState)
 	}
 

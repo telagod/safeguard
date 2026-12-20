@@ -32,11 +32,11 @@ func TestExecTimeoutStopsSiblingsButPreservesOtherTask(t *testing.T) {
 				http.Error(w, "missing command", http.StatusBadRequest)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": spec.Cmd[len(spec.Cmd)-1]})
-		case p == "/exec/sibling/start" || p == "/exec/other/start":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex(spec.Cmd[len(spec.Cmd)-1])})
+		case p == "/exec/"+sha256Hex("sibling")+"/start" || p == "/exec/"+sha256Hex("other")+"/start":
 			w.WriteHeader(http.StatusOK)
 			w.(http.Flusher).Flush()
-			if p == "/exec/sibling/start" {
+			if p == "/exec/"+sha256Hex("sibling")+"/start" {
 				close(siblingStarted)
 				select {
 				case <-workerRemoved:
@@ -49,15 +49,15 @@ func TestExecTimeoutStopsSiblingsButPreservesOtherTask(t *testing.T) {
 				case <-r.Context().Done():
 				}
 			}
-		case p == "/exec/timeout/start":
+		case p == "/exec/"+sha256Hex("timeout")+"/start":
 			time.Sleep(20 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)
-		case p == "/exec/sibling/json":
+		case p == "/exec/"+sha256Hex("sibling")+"/json":
 			http.Error(w, "worker removed", http.StatusNotFound)
-		case p == "/exec/timeout/json":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ExitCode": 124, "Running": false})
-		case p == "/exec/other/json":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ExitCode": 0, "Running": false})
+		case p == "/exec/"+sha256Hex("timeout")+"/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ID": sha256Hex("timeout"), "ContainerID": "worker-a", "ExitCode": 124, "Running": false})
+		case p == "/exec/"+sha256Hex("other")+"/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ID": sha256Hex("other"), "ContainerID": "worker-b", "ExitCode": 0, "Running": false})
 		case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 			mu.Lock()
 			removed = append(removed, p)

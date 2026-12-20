@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { Bug, LayoutDashboard, MenuIcon, MessageSquareIcon, Target } from "lucide-react";
+import { MenuIcon } from "lucide-react";
 
 import { useSidebar } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { primaryItems } from "@/navigation/sidebar/sidebar-items";
 
 function normalizePath(pathname: string) {
   let decoded = pathname;
@@ -34,12 +35,7 @@ export function shouldShowMobileNav(pathname: string) {
   return true;
 }
 
-const PRIMARY_ITEMS = [
-  { id: "dashboard", href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "tasks", href: "/function/tasks", label: "Tasks", icon: Target },
-  { id: "chat", href: "/chat", label: "Chat", icon: MessageSquareIcon },
-  { id: "findings", href: "/function/findings", label: "Findings", icon: Bug },
-] as const;
+const PRIMARY_ITEMS = primaryItems.filter((item) => ["dashboard", "tasks", "findings", "approvals"].includes(item.id));
 
 function isItemActive(path: string, href: string) {
   return path === href || path.startsWith(`${href}/`);
@@ -52,7 +48,7 @@ export function MobileBottomNav() {
   if (!shouldShowMobileNav(pathname)) return null;
 
   const path = normalizePath(pathname);
-  const anyPrimaryActive = PRIMARY_ITEMS.some((item) => isItemActive(path, item.href));
+  const anyPrimaryActive = PRIMARY_ITEMS.some((item) => isItemActive(path, item.url));
 
   return (
     <nav
@@ -62,12 +58,14 @@ export function MobileBottomNav() {
       <div className="mx-auto grid h-14 max-w-md grid-cols-5 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
         {PRIMARY_ITEMS.map((item) => {
           const Icon = item.icon;
-          const active = isItemActive(path, item.href);
+          const active = isItemActive(path, item.url);
+          const label = item.id === "dashboard" ? t("Home") : item.id === "approvals" ? t("Reviews") : item.title;
           return (
             <Link
               key={item.id}
               prefetch={false}
-              href={item.href}
+              href={item.url}
+              aria-label={label === item.title ? label : `${label} · ${item.title}`}
               aria-current={active ? "page" : undefined}
               className={cn(
                 "group relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors active:bg-muted/60",
@@ -82,7 +80,7 @@ export function MobileBottomNav() {
               >
                 <Icon className="size-[18px]" aria-hidden="true" />
               </span>
-              <span className={cn("max-w-full truncate", active && "font-semibold")}>{t(item.label)}</span>
+              <span className={cn("max-w-full truncate", active && "font-semibold")}>{label}</span>
             </Link>
           );
         })}

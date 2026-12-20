@@ -12,10 +12,19 @@ import {
 } from "@/components/_state/agent-editor.reducer";
 import {
   agentTriggersTabReducer,
+  behaviorOf,
+  changedRunLimits,
   createAgentTriggersTabState,
+  policyReceiptMatches,
+  reviewedPolicy,
+  reviewedTrigger,
+  type TriggerBehavior,
   type TriggerForm,
+  triggerCount,
+  validPolicySnapshot,
 } from "@/components/_state/agent-triggers-tab.reducer";
 import { Markdown } from "@/components/markdown";
+import { TriggerReceipts } from "@/components/trigger-receipts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -35,8 +44,9 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { snapshotLabel, useSnapshot } from "@/hooks/use-snapshot";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import type { Agent, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -52,7 +62,13 @@ const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get"]);
 // AgentEditor is the tabbed editor for one agent, used inside the agents-page
 // drawer (and reused full-page for deep links). Tabs: Config & Prompt / MCP / Skill /
 // Tools. Config + prompt save as before; visibility + tool bindings toggle live.
-export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
+type AgentEditorProps = { agentKey: string; onSaved?: () => void };
+
+export function AgentEditor(props: AgentEditorProps) {
+  return <AgentEditorInner key={props.agentKey} {...props} />;
+}
+
+function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
   const [state, dispatch] = React.useReducer(agentEditorReducer, initialAgentEditorState);
   const { detail, loaded, versions, variables, llmProfiles } = state.agent;
   const {
@@ -186,14 +202,31 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     }
   }
   async function saveConfig() {
+    if (!detail || !loaded || detail.agent?.key !== agentKey) return;
     try {
       // Only submit the fields this agent actually displays, to avoid overwriting hidden items (such as max_turns for goals) with defaults.
       const patch: Parameters<typeof api.saveAgentConfig>[1] = {
         llm_profile_id: llmProfileId === "" ? null : Number(llmProfileId),
       };
       if (showConfig) {
-        patch.max_turns = Math.max(0, Math.floor(Number(maxTurns) || 0));
-        patch.run_seconds = Math.max(0, Math.floor(Number(runSecs) || 0));
+        if (!limits) return;
+        if (
+          limits.max_turns === 0 &&
+          !window.confirm(
+            t("Remove the turn limit for {agent}? Setting it to 0 allows unlimited turns per run.", {
+              agent: agentKey,
+            }),
+          )
+        )
+          return;
+        if (
+          limits.run_seconds === 0 &&
+          !window.confirm(
+            t("Remove the time limit for {agent}? Setting it to 0 allows unlimited time per run.", { agent: agentKey }),
+          )
+        )
+          return;
+        Object.assign(patch, limits);
       }
       if (showWebSearch) patch.web_search = webSearch;
       if (showInteractiveShell) patch.interactive_shell = interactiveShell;
@@ -270,6 +303,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   // config is meaningless for the conversational main agent and the fixed-budget
   // goals decomposer; every other agent (workers, custom assistants) honors it.
   const showConfig = agentKey !== "mainagent" && agentKey !== "goals";
+  const limits = changedRunLimits(maxTurns, runSecs, detail?.agent);
   // web search applies to every conversational/executing agent except the one-shot
   // goals decomposer; it's gated by the global master switch.
   const showWebSearch = agentKey !== "goals";
@@ -282,7 +316,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
   return (
     <Tabs defaultValue="prompt" className="flex min-h-0 flex-1 flex-col">
-      <TabsList className="mx-4 mt-2 w-fit">
+      <TabsList className="mx-4 mt-2 h-auto w-fit max-w-[calc(100%-2rem)] flex-wrap">
         <TabsTrigger value="prompt">{t("Config & Prompt")}</TabsTrigger>
         <TabsTrigger value="wrapup">{t("Wrap-up Prompt")}</TabsTrigger>
         <TabsTrigger value="mcp">MCP</TabsTrigger>
@@ -337,8 +371,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                       </Label>
                       <Input
                         id="max-turns"
-                        type="number"
-                        min={0}
+                        type="text"
+                        inputMode="numeric"
+                        aria-invalid={triggerCount(maxTurns, 0) === undefined}
+                        aria-describedby={triggerCount(maxTurns, 0) === undefined ? "run-limit-error" : undefined}
                         className="h-8 w-32"
                         value={maxTurns}
                         onChange={(e) => setForm({ maxTurns: e.target.value })}
@@ -350,8 +386,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                       </Label>
                       <Input
                         id="run-seconds"
-                        type="number"
-                        min={0}
+                        type="text"
+                        inputMode="numeric"
+                        aria-invalid={triggerCount(runSecs, 0) === undefined}
+                        aria-describedby={triggerCount(runSecs, 0) === undefined ? "run-limit-error" : undefined}
                         className="h-8 w-32"
                         value={runSecs}
                         onChange={(e) => setForm({ runSecs: e.target.value })}
@@ -359,10 +397,20 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     </div>
                   </>
                 )}
-                <Button size="sm" variant="outline" onClick={saveConfig}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!loaded || detail?.agent?.key !== agentKey || (showConfig && !limits)}
+                  onClick={saveConfig}
+                >
                   <SaveIcon /> {t("Save config")}
                 </Button>
               </div>
+              {detail && showConfig && !limits && (
+                <p className="text-destructive text-xs" id="run-limit-error" role="alert">
+                  {t("Enter a whole number from 0 to 2147483647.")}
+                </p>
+              )}
               {showWebSearch && (
                 <div className="flex items-center gap-3 border-t pt-3">
                   <Switch
@@ -840,7 +888,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       {/* Triggers (P3, custom agents only) */}
       {isCustom && (
         <TabsContent value="triggers" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-          <AgentTriggersTab agentKey={agentKey} agent={detail?.agent} />
+          <AgentTriggersTab key={agentKey} agentKey={agentKey} agent={detail?.agent} />
         </TabsContent>
       )}
     </Tabs>
@@ -906,9 +954,69 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
 // in parallel with the base user message + auto context appended by the backend.
 function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent }) {
   const [state, dispatch] = React.useReducer(agentTriggersTabReducer, agent, createAgentTriggersTabState);
-  const { triggers, tools } = state;
-  // post-trigger handling policy (per agent); initial value comes from agent detail, saved on change.
-  const { runMode, mergeMode, maxParallel } = state.behavior;
+  const { tools } = state;
+  const [policyGeneration, setPolicyGeneration] = React.useState(0);
+  const policy = useSnapshot(
+    "trigger-policy:" + agentKey + ":" + agent?.id + ":" + policyGeneration,
+    async (signal) => {
+      const response = await api.agentTriggerPolicy(agentKey, signal);
+      if (!validPolicySnapshot(response, agentKey, agent?.id)) throw new Error(t("Unavailable"));
+      return response;
+    },
+    0,
+  );
+  const [draftVersion, setDraftVersion] = React.useState<string>();
+  const [policySaving, setPolicySaving] = React.useState(false);
+  const [uncertain, setUncertain] = React.useState(false);
+  const [changed, setChanged] = React.useState(false);
+  const policyLock = React.useRef(false);
+  const saved = policy.value;
+  const behavior = draftVersion ? state.behavior : behaviorOf(saved);
+  const { runMode, mergeMode, maxParallel } = behavior;
+  const expired = changed || (!!draftVersion && draftVersion !== saved?.revision);
+  const locked = policySaving || !saved || policy.refreshing || !!policy.error || expired || uncertain;
+  const request = reviewedPolicy(behavior, draftVersion, saved);
+  const invalidLimit = triggerCount(maxParallel, 0) === undefined;
+  function changeBehavior(patch: Partial<TriggerBehavior>) {
+    if (locked || !saved) return;
+    setDraftVersion(saved.revision);
+    dispatch({ type: "behaviorChanged", patch: { ...behavior, ...patch } });
+  }
+  async function saveBehavior() {
+    if (locked || policyLock.current || !saved || !request) return;
+    const unlimited = request.trigger_max_parallel === 0;
+    if (
+      unlimited &&
+      !window.confirm(
+        t("Set the concurrency limit to zero for {agent}? Parallel mode will allow unlimited concurrent sessions.", {
+          agent: agentKey,
+        }),
+      )
+    )
+      return;
+    policyLock.current = true;
+    setPolicySaving(true);
+    try {
+      const receipt = await api.saveAgentTriggerPolicy(agentKey, saved.revision, request, unlimited);
+      if (!policyReceiptMatches(saved, request, receipt)) throw new Error();
+      // The pre-write snapshot is no longer authoritative even if the read after
+      // this receipt fails. Switch readers so it cannot reappear as saved.
+      setPolicyGeneration((n) => n + 1);
+      setDraftVersion(undefined);
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 412 || error.status === 428)) {
+        setChanged(true);
+        await policy.refresh(true);
+      } else {
+        // Keep the draft bound to the reviewed version even if the response
+        // was lost after commit. Explicit refresh is required before retry.
+        setUncertain(true);
+      }
+    } finally {
+      setPolicySaving(false);
+      policyLock.current = false;
+    }
+  }
   const { editingId, form } = state.editor;
   const {
     onInterval,
@@ -930,38 +1038,17 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
   } = form;
   const saving = state.requests.save.pending;
   const setForm = (patch: Partial<TriggerForm>) => dispatch({ type: "formFieldChanged", patch });
-  React.useEffect(() => {
-    dispatch({
-      type: "behaviorSynced",
-      policy: {
-        trigger_run_mode: agent?.trigger_run_mode,
-        trigger_merge_mode: agent?.trigger_merge_mode,
-        trigger_max_parallel: agent?.trigger_max_parallel,
-      },
-    });
-  }, [agent?.trigger_run_mode, agent?.trigger_merge_mode, agent?.trigger_max_parallel]);
-
-  async function saveBehavior(patch: {
-    trigger_run_mode?: "serial" | "parallel";
-    trigger_merge_mode?: "by_task" | "all" | "none";
-    trigger_max_parallel?: number;
-  }) {
-    try {
-      await api.saveAgentConfig(agentKey, patch);
-    } catch (e) {
-      toast.error(t("Failed to save policy: {error}", { error: (e as Error).message }));
-    }
-  }
-
-  const reload = React.useCallback(() => {
-    api
-      .agentTriggers(agentKey)
-      .then((v) => dispatch({ type: "triggersLoaded", triggers: v }))
-      .catch(() => dispatch({ type: "triggersLoaded", triggers: [] }));
-  }, [agentKey]);
-  React.useEffect(() => {
-    reload();
-  }, [reload]);
+  const [cursors, setCursors] = React.useState<number[]>([]);
+  const before = cursors.at(-1) ?? 0;
+  const history = useSnapshot(
+    `agent-triggers:${agentKey}:${before}`,
+    (signal) => api.agentTriggers(agentKey, before, signal),
+    0,
+  );
+  const triggers = history.value?.triggers ?? [];
+  const reviewed = reviewedTrigger(state.editor, history);
+  const editUnavailable = editingId != null && !reviewed;
+  const reload = () => history.refresh(true);
   React.useEffect(() => {
     api
       .tools()
@@ -971,7 +1058,11 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
 
   // submit creates or saves changes based on editingId; editing keeps the trigger's enabled state.
   async function submit() {
-    const n = onInterval ? Math.max(1, Math.floor(Number(intervalSec) || 0)) : 0;
+    const n = onInterval ? triggerCount(intervalSec, 1) : 0;
+    if (n === undefined) {
+      toast.error(t("Enter whole seconds from 1 to 2147483647."));
+      return;
+    }
     if (n === 0 && !onFinding && !onGoalMet && !onTaskTimeout && !onToolCall && !onTaskCreate && !onAssetDrift) {
       toast.error(t("Select at least one trigger condition"));
       return;
@@ -1000,16 +1091,17 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     dispatch({ type: "request/started", key: "save" });
     try {
       if (editingId != null) {
-        const cur = triggers.find((x) => x.id === editingId);
-        await api.updateTrigger(editingId, { ...body, enabled: cur?.enabled ?? true });
+        if (!reviewed) throw new Error(t("Refresh and try again"));
+        await api.updateTrigger(editingId, { ...body, enabled: reviewed.enabled }, state.editor.revision);
         toast.success(t("Changes saved"));
       } else {
         await api.createTrigger(agentKey, { ...body, enabled: true });
         toast.success(t("Trigger added"));
       }
-      dispatch({ type: "formReset" });
+      dispatch({ type: "formReset", submitted: state.editor });
       reload();
     } catch (e) {
+      if (e instanceof ApiError && e.status === 412) void reload();
       const error = (e as Error).message;
       toast.error(editingId != null ? t("Save failed: {error}", { error }) : t("Add failed: {error}", { error }));
     } finally {
@@ -1018,35 +1110,41 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
   }
   async function toggleEnabled(trg: AgentTrigger) {
     try {
-      await api.updateTrigger(trg.id, {
-        enabled: !trg.enabled,
-        interval_sec: trg.interval_sec,
-        on_finding: trg.on_finding,
-        on_goal_met: trg.on_goal_met,
-        on_task_timeout: trg.on_task_timeout,
-        on_tool_call: trg.on_tool_call,
-        on_task_create: trg.on_task_create,
-        on_asset_drift: trg.on_asset_drift,
-        interval_message: trg.interval_message,
-        finding_message: trg.finding_message,
-        goal_message: trg.goal_message,
-        task_timeout_message: trg.task_timeout_message,
-        tool_call_message: trg.tool_call_message,
-        task_create_message: trg.task_create_message,
-        asset_drift_message: trg.asset_drift_message,
-        tool_names: trg.tool_names,
-      });
+      await api.updateTrigger(
+        trg.id,
+        {
+          enabled: !trg.enabled,
+          interval_sec: trg.interval_sec,
+          on_finding: trg.on_finding,
+          on_goal_met: trg.on_goal_met,
+          on_task_timeout: trg.on_task_timeout,
+          on_tool_call: trg.on_tool_call,
+          on_task_create: trg.on_task_create,
+          on_asset_drift: trg.on_asset_drift,
+          interval_message: trg.interval_message,
+          finding_message: trg.finding_message,
+          goal_message: trg.goal_message,
+          task_timeout_message: trg.task_timeout_message,
+          tool_call_message: trg.tool_call_message,
+          task_create_message: trg.task_create_message,
+          asset_drift_message: trg.asset_drift_message,
+          tool_names: trg.tool_names ?? [],
+        },
+        trg.subscription_revision,
+      );
       reload();
     } catch (e) {
+      if (e instanceof ApiError && e.status === 412) void reload();
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
   }
   async function del(id: number) {
     try {
-      await api.deleteTrigger(id);
-      if (editingId === id) dispatch({ type: "formReset" });
+      await api.deleteTrigger(id, triggers.find((item) => item.id === id)?.subscription_revision);
+      if (editingId === id) dispatch({ type: "formReset", submitted: state.editor });
       reload();
     } catch (e) {
+      if (e instanceof ApiError && e.status === 412) void reload();
       toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
     }
   }
@@ -1066,97 +1164,169 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
   return (
     <div className="grid gap-4">
       <p className="text-muted-foreground text-xs">
-        {rich(
-          t(
-            'Triggers make this custom Agent run automatically: each trigger <b>starts a new conversation</b> (visible on the Chat page). Multiple trigger conditions can be selected; the system automatically appends "why this fired + related task/finding/goal" to the base message you write.',
-          ),
+        {t(
+          "A trigger adds an event to the queue. Compatible events may share a conversation. Check the history for the input receipt.",
         )}
       </p>
 
-      {/* post-trigger handling policy */}
-      <div className="grid gap-3 rounded-md border p-3">
-        <Label className="text-muted-foreground text-xs">
-          {t("Post-trigger handling policy (how triggers are queued/merged to run)")}
-        </Label>
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="grid gap-1">
-            <Label className="text-xs">{t("Run mode")}</Label>
-            <Select
-              value={runMode}
-              onValueChange={(v) => {
-                const rm = v as "serial" | "parallel";
-                dispatch({ type: "behaviorChanged", patch: { runMode: rm } });
-                void saveBehavior({ trigger_run_mode: rm });
-              }}
-            >
-              <SelectTrigger size="sm" className="h-8 w-40">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent position="popper">
-                <SelectItem value="serial">{t("Serial (queued, one at a time)")}</SelectItem>
-                <SelectItem value="parallel">{t("Parallel (independent concurrent sessions)")}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="grid gap-1">
-            <Label className="text-xs">{t("Merge mode")}</Label>
-            <Select
-              value={mergeMode}
-              disabled={runMode === "parallel"}
-              onValueChange={(v) => {
-                const mm = v as "by_task" | "all" | "none";
-                dispatch({ type: "behaviorChanged", patch: { mergeMode: mm } });
-                void saveBehavior({ trigger_merge_mode: mm });
-              }}
-            >
-              <SelectTrigger size="sm" className="h-8 w-44">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent position="popper">
-                <SelectItem value="by_task">{t("Merge by task")}</SelectItem>
-                <SelectItem value="all">{t("Merge all into one")}</SelectItem>
-                <SelectItem value="none">{t("No merge")}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          {runMode === "parallel" && (
-            <div className="grid gap-1">
-              <Label htmlFor="tr-maxpar" className="text-xs">
-                {t("Max concurrency (0 = unlimited)")}
-              </Label>
-              <Input
-                id="tr-maxpar"
-                type="number"
-                min={0}
-                className="h-8 w-28"
-                value={maxParallel}
-                onChange={(e) => dispatch({ type: "behaviorChanged", patch: { maxParallel: e.target.value } })}
-                onBlur={() => {
-                  const n = Math.max(0, Math.floor(Number(maxParallel) || 0));
-                  dispatch({ type: "behaviorChanged", patch: { maxParallel: String(n) } });
-                  void saveBehavior({ trigger_max_parallel: n });
-                }}
-              />
-            </div>
-          )}
+      <div
+        className="grid min-w-0 gap-3 rounded-md border p-3 [overflow-wrap:anywhere]"
+        aria-busy={policySaving || policy.refreshing}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-medium">{t("Trigger policy")}</h3>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={policySaving || policy.refreshing}
+            onClick={async () => {
+              await policy.refresh(true);
+              setUncertain(false);
+            }}
+          >
+            {t("Refresh")}
+          </Button>
         </div>
-        <p className="text-muted-foreground text-xs">
-          {runMode === "parallel"
-            ? t(
-                "Parallel: each trigger immediately starts its own concurrent session, no merging; triggers beyond the max concurrency queue for a free slot.",
-              )
-            : mergeMode === "by_task"
-              ? t(
-                  "Serial · merge by task: one run at a time per agent; queued events for the same task merge into one conversation.",
-                )
-              : mergeMode === "all"
-                ? t(
-                    "Serial · merge all: one run at a time per agent; when dequeuing, all currently queued triggers merge into one conversation.",
-                  )
-                : t("Serial · no merge: one run at a time per agent; each trigger gets its own conversation.")}
+        <p role="status" className={policy.error ? "text-destructive text-xs" : "text-muted-foreground text-xs"}>
+          {snapshotLabel(policy)}
         </p>
+        {uncertain && (
+          <p role="alert" className="text-destructive text-xs">
+            {t("Save unconfirmed. Refresh and check the stored policy before trying again.")}
+          </p>
+        )}
+        {expired && (
+          <p role="alert" className="text-destructive text-xs">
+            {t("Request changed. Review it again.")}
+          </p>
+        )}
+        {saved && (
+          <>
+            {draftVersion && (
+              <p className="grid gap-1 rounded-md bg-muted p-2 text-xs">
+                <strong className="font-medium">
+                  {uncertain || policy.error ? t("Last known settings") : t("Saved trigger policy")}
+                </strong>
+                <span>
+                  {saved.trigger_run_mode === "parallel"
+                    ? t("Parallel (independent concurrent sessions)")
+                    : t("Serial (queued, one at a time)")}{" "}
+                  ·{" "}
+                  {saved.trigger_run_mode === "parallel"
+                    ? saved.trigger_max_parallel === 0
+                      ? t("Unlimited concurrency")
+                      : t("Concurrency limit {count}", { count: saved.trigger_max_parallel })
+                    : saved.trigger_merge_mode === "none"
+                      ? t("No merge")
+                      : t("Merge by task")}
+                </span>
+              </p>
+            )}
+            <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+              <div className="grid min-w-0 gap-1">
+                <Label htmlFor="tr-mode" className="text-xs">
+                  {t("Run mode")}
+                </Label>
+                <Select
+                  value={runMode}
+                  disabled={locked}
+                  onValueChange={(v) =>
+                    changeBehavior({
+                      runMode: v === "parallel" ? "parallel" : "serial",
+                      maxParallel: v === "parallel" ? maxParallel : String(saved.trigger_max_parallel),
+                    })
+                  }
+                >
+                  <SelectTrigger
+                    id="tr-mode"
+                    className="h-auto min-h-9 w-full min-w-0 whitespace-normal text-start [&_span]:line-clamp-none [&_span]:whitespace-normal"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectItem value="serial">{t("Serial (queued, one at a time)")}</SelectItem>
+                    <SelectItem value="parallel">{t("Parallel (independent concurrent sessions)")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {runMode === "parallel" ? (
+                <div className="grid min-w-0 gap-1">
+                  <Label htmlFor="tr-maxpar" className="text-xs">
+                    {t("Max concurrency (0 = unlimited)")}
+                  </Label>
+                  <Input
+                    id="tr-maxpar"
+                    type="text"
+                    inputMode="numeric"
+                    disabled={locked}
+                    value={maxParallel}
+                    aria-invalid={invalidLimit}
+                    aria-describedby={invalidLimit ? "tr-limit-error" : undefined}
+                    onChange={(e) => changeBehavior({ maxParallel: e.target.value })}
+                  />
+                </div>
+              ) : (
+                <div className="grid min-w-0 gap-1">
+                  <Label htmlFor="tr-merge" className="text-xs">
+                    {t("Merge mode")}
+                  </Label>
+                  <Select
+                    value={mergeMode}
+                    disabled={locked}
+                    onValueChange={(v) => changeBehavior({ mergeMode: v === "none" ? "none" : "by_task" })}
+                  >
+                    <SelectTrigger
+                      id="tr-merge"
+                      className="h-auto min-h-9 w-full min-w-0 whitespace-normal text-start [&_span]:line-clamp-none [&_span]:whitespace-normal"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent position="popper">
+                      <SelectItem value="by_task">{t("Merge by task")}</SelectItem>
+                      <SelectItem value="none">{t("No merge")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            </div>
+            {invalidLimit && (
+              <p id="tr-limit-error" role="alert" className="text-destructive text-xs">
+                {t("Enter a whole number from 0 to 2147483647.")}
+              </p>
+            )}
+            <p className="text-muted-foreground text-xs">
+              {runMode === "parallel"
+                ? t("Events use separate conversations. Those above the concurrency limit wait in the queue.")
+                : mergeMode !== "none"
+                  ? t("Only compatible events for the same task and scope are merged.")
+                  : t("Serial · no merge: one run at a time per agent; each trigger gets its own conversation.")}
+            </p>
+            {draftVersion && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  className="h-auto max-w-full whitespace-normal py-2"
+                  disabled={locked || !request}
+                  onClick={() => void saveBehavior()}
+                >
+                  {t("Save trigger policy")}
+                </Button>
+                <Button
+                  size="sm"
+                  className="h-auto max-w-full whitespace-normal py-2"
+                  variant="outline"
+                  disabled={policySaving || policy.refreshing}
+                  onClick={() => {
+                    setDraftVersion(undefined);
+                    setChanged(false);
+                  }}
+                >
+                  {t("Discard policy draft")}
+                </Button>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* create / edit trigger */}
@@ -1185,14 +1355,21 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 </Label>
                 <Input
                   id="tr-interval"
-                  type="number"
-                  min={1}
+                  type="text"
+                  inputMode="numeric"
+                  aria-invalid={triggerCount(intervalSec, 1) === undefined}
+                  aria-describedby={triggerCount(intervalSec, 1) === undefined ? "tr-interval-error" : undefined}
                   className="h-8 w-24"
                   value={intervalSec}
                   onChange={(e) => setForm({ intervalSec: e.target.value })}
                 />
                 <span className="text-muted-foreground text-xs">{t("seconds")}</span>
               </div>
+              {triggerCount(intervalSec, 1) === undefined && (
+                <p id="tr-interval-error" role="alert" className="text-destructive text-xs">
+                  {t("Enter whole seconds from 1 to 2147483647.")}
+                </p>
+              )}
               <Textarea
                 className="text-xs"
                 rows={2}
@@ -1371,8 +1548,17 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
           )}
         </div>
 
+        {editUnavailable && !history.refreshing && (
+          <p role="alert" className="text-destructive text-xs">
+            {history.error ? t("Refresh and try again") : t("Request changed. Review it again.")}
+          </p>
+        )}
         <div className="flex items-center gap-2">
-          <Button size="sm" onClick={submit} disabled={saving}>
+          <Button
+            size="sm"
+            onClick={submit}
+            disabled={saving || editUnavailable || (onInterval && triggerCount(intervalSec, 1) === undefined)}
+          >
             <SaveIcon /> {editingId != null ? t("Save changes") : t("Add trigger")}
           </Button>
           {editingId != null && (
@@ -1386,7 +1572,9 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       {/* existing triggers */}
       <div className="grid gap-2">
         <Label className="text-muted-foreground text-xs">{t("Existing triggers")}</Label>
-        {triggers.length === 0 && <span className="text-muted-foreground text-xs">{t("(none)")}</span>}
+        {history.value && !history.error && triggers.length === 0 && (
+          <span className="text-muted-foreground text-xs">{t("(none)")}</span>
+        )}
         {triggers.map((trg) => (
           <div
             key={trg.id}
@@ -1395,7 +1583,13 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               editingId === trg.id && "border-primary bg-primary/5",
             )}
           >
-            <Switch checked={trg.enabled} onCheckedChange={() => toggleEnabled(trg)} className="mt-0.5" />
+            <Switch
+              aria-label={`${t("Enabled")} #${trg.id}`}
+              disabled={!!history.error || history.refreshing}
+              checked={trg.enabled}
+              onCheckedChange={() => toggleEnabled(trg)}
+              className="mt-0.5"
+            />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium">{condLabel(trg)}</span>
@@ -1431,7 +1625,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 {trg.on_tool_call && (
                   <>
                     <div className="line-clamp-1">
-                      {t("Tools: {tools}", { tools: trg.tool_names.join(", ") || t("(none selected)") })}
+                      {t("Tools: {tools}", { tools: trg.tool_names?.join(", ") || t("(none selected)") })}
                     </div>
                     {trg.tool_call_message && (
                       <div className="line-clamp-1">{t("Message: {message}", { message: trg.tool_call_message })}</div>
@@ -1444,6 +1638,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               variant="ghost"
               size="icon-sm"
               className="text-muted-foreground hover:text-foreground"
+              disabled={!!history.error || history.refreshing}
               onClick={() => dispatch({ type: "editStarted", trigger: trg })}
               title={t("Edit")}
               aria-label={t("Edit")}
@@ -1454,6 +1649,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               variant="ghost"
               size="icon-sm"
               className="text-muted-foreground hover:text-destructive"
+              disabled={!!history.error || history.refreshing}
               onClick={() => del(trg.id)}
               title={t("Delete")}
               aria-label={t("Delete")}
@@ -1463,6 +1659,15 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
           </div>
         ))}
       </div>
+      <TriggerReceipts
+        rows={history.value?.deliveries}
+        label={snapshotLabel(history)}
+        loading={history.refreshing}
+        failed={!!history.error}
+        refresh={() => void reload()}
+        previous={before ? () => setCursors((prev) => prev.slice(0, -1)) : undefined}
+        next={history.value?.before ? () => setCursors((prev) => [...prev, history.value?.before ?? 0]) : undefined}
+      />
     </div>
   );
 }

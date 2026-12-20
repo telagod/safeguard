@@ -1,10 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"regexp"
@@ -76,6 +79,21 @@ func (s *Server) createActionReportHandler(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// Only the managed generator may assign a living report's update key.
+	req.ScopeKey = ""
+	req.ScopeStats = nil
+	if req.FindingID != nil {
+		f, err := pg.GetFinding(*req.FindingID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if f == nil || (req.TaskID != nil && (f.TaskID == nil || *f.TaskID != *req.TaskID)) {
+			writeErr(w, 400, db.ErrBriefingScope.Error())
+			return
+		}
+		req.TaskID = f.TaskID
+	}
 	created, err := pg.CreateActionReport(&req)
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -99,7 +117,10 @@ func (s *Server) generateFindingActionReportHandler(w http.ResponseWriter, r *ht
 		Language string `json:"language"`
 		UseLLM   *bool  `json:"use_llm"`
 	}
-	_ = decode(w, r, &req)
+	if err := decodeScopedRequest(w, r, &req); err != nil || !validBriefingAudience(req.Audience) {
+		writeErr(w, 400, "invalid report request")
+		return
+	}
 	if raw := strings.TrimSpace(req.Language); raw != "" && !strings.EqualFold(raw, lang.Follow) {
 		if _, ok := lang.ParseProcessLanguage(raw); !ok {
 			writeErr(w, 400, "invalid language")
@@ -107,10 +128,8 @@ func (s *Server) generateFindingActionReportHandler(w http.ResponseWriter, r *ht
 		}
 	}
 	repLang := lang.ResolveOverride(req.Language, s.m.EffectiveReportLanguage())
-	useLLM := true
-	if req.UseLLM != nil {
-		useLLM = *req.UseLLM
-	}
+	// A global provider is a separate recipient of the selected plaintext.
+	useLLM := req.UseLLM != nil && *req.UseLLM
 
 	f, err := pg.GetFinding(fid)
 	if err != nil {
@@ -158,6 +177,74 @@ func (s *Server) generateFindingActionReportHandler(w http.ResponseWriter, r *ht
 	writeJSON(w, 201, created)
 }
 
+func validBriefingAudience(a string) bool {
+	switch strings.ToLower(strings.TrimSpace(a)) {
+	case "", "bug_bounty", "blue_team", "executive":
+		return true
+	}
+	return false
+}
+
+// A partially decoded request must never silently widen a report or a
+// notification filter. Reject ambiguous object keys before typed decoding.
+func validateScopeFields(raw []byte, top bool) error {
+	invalid := errors.New("invalid or ambiguous scope")
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return invalid
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return invalid
+		}
+		name, ok := key.(string)
+		if !ok || seen[name] || name != strings.ToLower(name) {
+			return invalid
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil || string(value) == "null" {
+			return invalid
+		}
+		if top && ((name == "task_id" || name == "company_id") && string(value) == "0" ||
+			name == "filter" && validateScopeFields(value, false) != nil) {
+			return invalid
+		}
+	}
+	return nil
+}
+
+func decodeScopedRequest(w http.ResponseWriter, r *http.Request, dst any) error {
+	if r.Body == nil {
+		return errors.New("missing request body")
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, decodeMaxBytes))
+	if err != nil {
+		return err
+	}
+	return decodeScopedBytes(raw, dst)
+}
+
+func decodeScopedBytes(raw []byte, dst any) error {
+	if len(raw) > decodeMaxBytes {
+		return errors.New("report input is too large")
+	}
+	if err := validateScopeFields(raw, true); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return errors.New("unexpected trailing data")
+	}
+	return nil
+}
+
 func (s *Server) generateLivingBriefingHandler(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -167,12 +254,17 @@ func (s *Server) generateLivingBriefingHandler(w http.ResponseWriter, r *http.Re
 		TaskID     int64   `json:"task_id"`
 		CompanyID  int64   `json:"company_id"`
 		FindingIDs []int64 `json:"finding_ids"`
+		Global     bool    `json:"global"`
 		Title      string  `json:"title"`
 		Audience   string  `json:"audience"`
 		Language   string  `json:"language"`
 		UseLLM     *bool   `json:"use_llm"`
 	}
-	_ = decode(w, r, &req)
+	if err := decodeScopedRequest(w, r, &req); err != nil || !validBriefingAudience(req.Audience) ||
+		req.Global != (req.TaskID == 0 && req.CompanyID == 0 && req.FindingIDs == nil) {
+		writeErr(w, 400, "specify a task, company, finding selection or explicit global scope")
+		return
+	}
 	if raw := strings.TrimSpace(req.Language); raw != "" && !strings.EqualFold(raw, lang.Follow) {
 		if _, ok := lang.ParseProcessLanguage(raw); !ok {
 			writeErr(w, 400, "invalid language")
@@ -180,13 +272,17 @@ func (s *Server) generateLivingBriefingHandler(w http.ResponseWriter, r *http.Re
 		}
 	}
 	repLang := lang.ResolveOverride(req.Language, s.m.EffectiveReportLanguage())
-	useLLM := true
+	useLLM := false
 	if req.UseLLM != nil {
 		useLLM = *req.UseLLM
 	}
 	genCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 120*time.Second)
 	defer cancel()
 	rep, err := s.buildAndSaveLivingBriefing(genCtx, pg, req.TaskID, req.CompanyID, req.FindingIDs, req.Title, req.Audience, repLang, useLLM)
+	if errors.Is(err, db.ErrBriefingScope) {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -253,6 +349,10 @@ func (s *Server) updateActionReportHandler(w http.ResponseWriter, r *http.Reques
 	}
 	if strings.TrimSpace(req.Audience) == "" {
 		req.Audience = existing.Audience
+	}
+	if existing.ScopeKey != "" && req.Audience != existing.Audience {
+		writeErr(w, 400, "generate a separate report for a different audience")
+		return
 	}
 	if strings.TrimSpace(req.Severity) == "" {
 		req.Severity = existing.Severity
@@ -785,7 +885,7 @@ func (s *Server) toolGenerateActionReport() actool.CoreTool {
 		"title":      strParam("Optional custom briefing title"),
 		"audience":   strParam("Audience: bug_bounty | blue_team | executive (default bug_bounty)"),
 		"language":   strParam("Optional output language override (follow, en, zh-CN, zh-TW, ja, ko, tr, fr, pt-BR, vi)"),
-		"use_llm":    map[string]any{"type": "boolean", "description": "Whether to synthesize narrative sections with the active LLM (default true)"},
+		"use_llm":    map[string]any{"type": "boolean", "description": "Only false is accepted. Model processing requires a separate operator request."},
 	})
 	return wrTool("generate_action_report", desc, schema, func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 		var in struct {
@@ -796,8 +896,8 @@ func (s *Server) toolGenerateActionReport() actool.CoreTool {
 			Language  string `json:"language"`
 			UseLLM    *bool  `json:"use_llm"`
 		}
-		if err := json.Unmarshal(raw, &in); err != nil {
-			return actool.Errorf("invalid input: " + err.Error()), nil
+		if err := decodeScopedBytes(raw, &in); err != nil {
+			return actool.Errorf("invalid report input"), nil
 		}
 		if rawLang := strings.TrimSpace(in.Language); rawLang != "" && !strings.EqualFold(rawLang, lang.Follow) {
 			if _, ok := lang.ParseProcessLanguage(rawLang); !ok {
@@ -808,12 +908,14 @@ func (s *Server) toolGenerateActionReport() actool.CoreTool {
 		if pg == nil {
 			return actool.Errorf("database unavailable"), nil
 		}
-		useLLM := true
-		if in.UseLLM != nil {
-			useLLM = *in.UseLLM
+		if (in.TaskID <= 0 && in.CompanyID <= 0) || !validBriefingAudience(in.Audience) {
+			return actool.Errorf("a task or company and a valid audience are required"), nil
+		}
+		if in.UseLLM != nil && *in.UseLLM {
+			return actool.Errorf("model processing of report content requires an operator request"), nil
 		}
 		repLang := lang.ResolveOverride(in.Language, s.m.EffectiveReportLanguage())
-		rep, err := s.buildAndSaveLivingBriefing(ctx, pg, in.TaskID, in.CompanyID, nil, in.Title, in.Audience, repLang, useLLM)
+		rep, err := s.buildAndSaveLivingBriefing(ctx, pg, in.TaskID, in.CompanyID, nil, in.Title, in.Audience, repLang, false)
 		if err != nil {
 			return actool.Errorf("generate_action_report: " + err.Error()), nil
 		}

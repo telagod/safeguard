@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
@@ -146,14 +147,11 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// cache hits), the naming does not collide with planner/worker, and
 	// llmrec.parseSession can attribute it correctly.
 	ctx = transcript.WithSessionID(ctx, fmt.Sprintf("exp%d-goals", ts.ID()))
-	beforeIDs, err := existingGoalIDs(ts)
-	if err != nil {
-		return nil, fmt.Errorf("goal decomposition failed to read existing goals: %w", err)
-	}
+	receipt := &goalSubmission{}
 	// worker="goals" tags the goal nodes' provenance; ts/taskID let set_goals link
 	// each goal under the task root. This is the catalog's real set_goals tool, so a
 	// web-edited description/schema on it applies here too.
-	tsx := &ToolSet{as: as, ts: ts, taskID: taskID, worker: "goals"}
+	tsx := &ToolSet{as: as, ts: ts, taskID: taskID, worker: "goals", submission: receipt}
 	// Description rides in the user message (same channel as the goal), NOT via the
 	// {{.EngagementDescription}} template var — else a prompt that references the var
 	// would inject the description twice. System prompt stays pure static instructions.
@@ -203,7 +201,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	if runErr != nil {
 		return nil, fmt.Errorf("goal decomposition failed: %w", runErr)
 	}
-	out, err := readNewGoals(ts, beforeIDs)
+	out, err := receipt.read(ctx, ts)
 	if err != nil {
 		return nil, fmt.Errorf("goal decomposition failed to read persisted goals: %w", err)
 	}
@@ -221,7 +219,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	if runErr != nil {
 		return nil, fmt.Errorf("goal decomposition retry failed: %w", runErr)
 	}
-	out, err = readNewGoals(ts, beforeIDs)
+	out, err = receipt.read(ctx, ts)
 	if err != nil {
 		return nil, fmt.Errorf("goal decomposition failed to read persisted goals after retry: %w", err)
 	}
@@ -234,36 +232,48 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	return nil, fmt.Errorf("%w after retry", ErrGoalDecompositionContract)
 }
 
-func existingGoalIDs(ts *db.ExplorationStore) (map[int64]struct{}, error) {
-	nodes, err := ts.ListByKind(db.KindGoal, 10000)
-	if err != nil {
-		return nil, err
-	}
-	ids := make(map[int64]struct{}, len(nodes))
-	for _, n := range nodes {
-		ids[n.ID] = struct{}{}
-	}
-	return ids, nil
+// Record only the rows submitted by this decomposition. A simultaneous edit
+// from a different actor cannot satisfy a missing or incomplete tool receipt.
+type goalSubmission struct {
+	mu         sync.Mutex
+	ids        []int64
+	incomplete bool
 }
 
-func readNewGoals(ts *db.ExplorationStore, before map[int64]struct{}) ([]GoalSpec, error) {
-	nodes, err := ts.ListByKind(db.KindGoal, 10000)
-	if err != nil {
-		return nil, err
+func (r *goalSubmission) record(ids []int64, failed bool) {
+	if r == nil {
+		return
 	}
-	var out []GoalSpec
-	for _, n := range nodes {
-		if _, existed := before[n.ID]; existed {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.incomplete = r.incomplete || failed
+	for _, id := range ids {
+		if id <= 0 {
+			r.incomplete = true
 			continue
 		}
-		var p struct {
-			Text      string `json:"text"`
-			VulnClass string `json:"vulnclass"`
+		r.ids = append(r.ids, id)
+	}
+}
+
+func (r *goalSubmission) read(ctx context.Context, ts *db.ExplorationStore) ([]GoalSpec, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.incomplete {
+		return nil, fmt.Errorf("%w: incomplete initialization writes", ErrGoalDecompositionContract)
+	}
+	out := make([]GoalSpec, 0, len(r.ids))
+	for _, id := range r.ids {
+		n, err := ts.GetNodeContext(ctx, id)
+		if err != nil {
+			return nil, err
 		}
-		_ = json.Unmarshal(n.Payload, &p)
-		if text := strings.TrimSpace(p.Text); text != "" {
-			out = append(out, GoalSpec{Text: text, VulnClass: strings.TrimSpace(p.VulnClass)})
+		var spec GoalSpec
+		if n == nil || n.Kind != db.KindGoal || n.Origin != "goals" || n.State != "open" || json.Unmarshal(n.Payload, &spec) != nil || strings.TrimSpace(spec.Text) == "" {
+			return nil, fmt.Errorf("%w: missing or changed goal receipt", ErrGoalDecompositionContract)
 		}
+		spec.Text, spec.VulnClass = strings.TrimSpace(spec.Text), strings.TrimSpace(spec.VulnClass)
+		out = append(out, spec)
 	}
 	return out, nil
 }

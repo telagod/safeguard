@@ -285,7 +285,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the asset rules could not be read: "+err.Error())
 	}
-	ex, err := i.loadExemptions()
+	ex, err := i.loadExemptions(c.ref.TaskID)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
 	}

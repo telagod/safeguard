@@ -14,9 +14,8 @@ import (
 // Command-output spills. Norma's tool.Capture writes an oversized tool output to a
 // file in ToolOutputDir, from the server process. In <run dir>/cmd-output the
 // executor, which can write in the run directory, could turn cmd-output into a
-// symlink that root then writes through. When agent processes run as the executor
-// the server therefore owns the spill directory: one per task or chat session,
-// outside every run directory, that the executor can read and cannot change.
+// symlink that root then writes through. The server owns a separate spill
+// directory per task, worker intent and chat session outside the run tree.
 
 // spillDirMaker creates a spill directory below the data directory, and
 // spillFileSharer lets the executor read the spill files in one (Norma writes them
@@ -37,6 +36,23 @@ func SetSpillDirMaker(mkdir func(base, dir string) error, share func(dir string)
 // <base>/spill/tasks/<taskID>. It is removed and archived with the task directory.
 func TaskSpillDir(base, taskID string) string {
 	return filepath.Join(base, "spill", "tasks", taskID)
+}
+
+// taskRunSpillDir preserves the task root for main/planner review of legacy
+// and current output. A worker can only select its own output subtree.
+func taskRunSpillDir(base, taskID, runDir string) string {
+	if !filepath.IsLocal(taskID) || filepath.Base(taskID) != taskID || taskID == "." {
+		return ""
+	}
+	leaf := filepath.Base(runDir)
+	if !IsRunDirName(leaf) || !sameRunPath(runDir, filepath.Join(base, "tasks", taskID, leaf)) {
+		return ""
+	}
+	dir := TaskSpillDir(base, taskID)
+	if leaf != mainRunDirName {
+		dir = filepath.Join(dir, leaf)
+	}
+	return dir
 }
 
 // SessionSpillDir is the server-owned spill directory of a chat session:
@@ -62,7 +78,11 @@ func toolOutputDir(base, runDir, spillDir string) string {
 
 // TaskToolOutputDir is the ToolOutputDir of a task agent that works in runDir.
 func TaskToolOutputDir(base string, taskID int64, runDir string) string {
-	return toolOutputDir(base, runDir, TaskSpillDir(base, strconv.FormatInt(taskID, 10)))
+	spill := taskRunSpillDir(base, strconv.FormatInt(taskID, 10), runDir)
+	if spill == "" {
+		return ""
+	}
+	return toolOutputDir(base, runDir, spill)
 }
 
 // SessionToolOutputDir is the ToolOutputDir of a chat that works in runDir.

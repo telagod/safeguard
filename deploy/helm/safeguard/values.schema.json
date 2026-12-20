@@ -69,7 +69,7 @@
               "anyOf": [
                 { "pattern": "_([kK][eE][yY]|[tT][oO][kK][eE][nN]|[pP][aA][sS][sS][wW][oO][rR][dD]|[sS][eE][cC][rR][eE][tT])$" },
                 { "pattern": "^(SAFEGUARD_PG_|SAFEGUARD_RUNNER_|SAFEGUARD_KUBE_|PG)" },
-                { "enum": ["SAFEGUARD_SANDBOX", "SAFEGUARD_ALLOW_UNISOLATED", "SAFEGUARD_JWT_KEY_DIR"] }
+                { "enum": ["SAFEGUARD_SANDBOX", "SAFEGUARD_RUN_ISOLATION", "SAFEGUARD_ALLOW_UNISOLATED", "SAFEGUARD_JWT_KEY_DIR"] }
               ]
             }
           },
@@ -106,7 +106,9 @@
     "sandbox": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["runIsolation"],
       "properties": {
+        "runIsolation": { "type": "string", "enum": ["shared", "required"] },
         "runtimeClassName": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$" },
         "globalDefaultPriorityClass": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$" },
         "podReadyTimeout": {

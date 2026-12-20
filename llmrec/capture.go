@@ -27,9 +27,11 @@ type captureContextKey struct{}
 // The transport writes from norma's stream-reading goroutine while the Recorder
 // snapshots at stream end, so all state is mutex-guarded.
 type Capture struct {
-	mu       sync.Mutex
-	request  string
-	attempts []*attempt
+	mu              sync.Mutex
+	request         string
+	loadingRequest  bool
+	attempts        []*attempt
+	omittedAttempts bool
 }
 
 type attempt struct {
@@ -76,6 +78,32 @@ func (c *Capture) SetRequest(body string) {
 	}
 }
 
+// CaptureRequest avoids copying the outgoing body when recording is off
+// or a previous attempt already supplied the same request. Read outside the
+// shared lock so an HTTP callback never blocks the response mirror.
+func (c *Capture) CaptureRequest(snapshot func() string) {
+	if c == nil || snapshot == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.request != "" || c.loadingRequest {
+		c.mu.Unlock()
+		return
+	}
+	c.loadingRequest = true
+	c.mu.Unlock()
+	var body string
+	defer func() {
+		c.mu.Lock()
+		if c.request == "" {
+			c.request = body
+		}
+		c.loadingRequest = false
+		c.mu.Unlock()
+	}()
+	body = snapshot()
+}
+
 // TeeResponse opens a new attempt and wraps rc so everything read from it is
 // mirrored into that attempt. It tees rather than reads because a successful
 // response is an SSE stream that must keep streaming to the caller.
@@ -85,6 +113,7 @@ func (c *Capture) TeeResponse(status int, rc io.ReadCloser) io.ReadCloser {
 	}
 	c.mu.Lock()
 	if len(c.attempts) >= maxCaptureAttempts {
+		c.omittedAttempts = true
 		c.mu.Unlock()
 		return rc
 	}
@@ -102,6 +131,22 @@ func (c *Capture) RawRequest() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.request
+}
+
+// truncated reports omissions separately from the retained raw bytes, which
+// must never be annotated with extra bytes inside a response.
+func (c *Capture) truncated() (response, attempts bool) {
+	if c == nil {
+		return false, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, a := range c.attempts {
+		if a.full {
+			return true, c.omittedAttempts
+		}
+	}
+	return false, c.omittedAttempts
 }
 
 // RawResponse returns the response bytes as received. A single attempt yields

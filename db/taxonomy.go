@@ -710,29 +710,44 @@ ORDER BY id ASC`)
 			}
 		}
 		if canonVC != r.vulnclass || canonCat != r.findingCat || nextStatus != r.status {
-			if _, err := d.Exec(`UPDATE findings SET vulnclass=$2, finding_category=$3, status=$4 WHERE id=$1`,
-				r.rawID, canonVC, canonCat, nextStatus); err != nil {
+			tx, err := d.Begin()
+			if err != nil {
 				return findingsUpdated, coverageCleaned, err
 			}
-			if r.nodeID.Valid && canonVC != r.vulnclass {
-				_, _ = d.Exec(`UPDATE exploration_nodes SET payload = jsonb_set(payload, '{vulnclass}', to_jsonb($2::text)) WHERE id=$1`, r.nodeID.Int64, canonVC)
+			if _, err = tx.Exec(`UPDATE findings SET vulnclass=$2,finding_category=$3 WHERE id=$1`, r.rawID, canonVC, canonCat); err == nil && r.nodeID.Valid && canonVC != r.vulnclass {
+				_, err = tx.Exec(`UPDATE exploration_nodes SET payload=jsonb_set(payload,'{vulnclass}',to_jsonb($2::text)) WHERE id=$1`, r.nodeID.Int64, canonVC)
+			}
+			// Do not overwrite a concurrent operator decision made since the
+			// initial classification read.
+			if err == nil && nextStatus != r.status {
+				var current string
+				if err = tx.QueryRow(`SELECT status FROM findings WHERE id=$1`, r.rawID).Scan(&current); err == nil && current == r.status {
+					err = applyAutomatedDispositionTx(tx, r.rawID, nextStatus)
+				}
+			}
+			if err != nil {
+				_ = tx.Rollback()
+				return findingsUpdated, coverageCleaned, err
+			}
+			if err = tx.Commit(); err != nil {
+				return findingsUpdated, coverageCleaned, err
 			}
 			findingsUpdated++
 		}
 	}
 
-	crows, err := d.Query(`SELECT id, task_id, surface, risk_area FROM coverage_ledger ORDER BY id ASC`)
+	crows, err := d.Query(`SELECT id, task_id, surface, risk_area, actor, vector FROM coverage_ledger ORDER BY id ASC`)
 	if err != nil {
 		return findingsUpdated, 0, err
 	}
 	type covRow struct {
-		id, taskID        int64
-		surface, riskArea string
+		id, taskID                       int64
+		surface, riskArea, actor, vector string
 	}
 	var ctodo []covRow
 	for crows.Next() {
 		var r covRow
-		if err := crows.Scan(&r.id, &r.taskID, &r.surface, &r.riskArea); err != nil {
+		if err := crows.Scan(&r.id, &r.taskID, &r.surface, &r.riskArea, &r.actor, &r.vector); err != nil {
 			crows.Close()
 			return findingsUpdated, coverageCleaned, err
 		}
@@ -767,8 +782,8 @@ ORDER BY id ASC`)
 		}
 		if canonRA != r.riskArea {
 			var conflictID int64
-			err := d.QueryRow(`SELECT id FROM coverage_ledger WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND id<>$4 LIMIT 1`,
-				r.taskID, r.surface, canonRA, r.id).Scan(&conflictID)
+			err := d.QueryRow(`SELECT id FROM coverage_ledger WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND id<>$4 AND actor=$5 AND vector=$6 LIMIT 1`,
+				r.taskID, r.surface, canonRA, r.id, r.actor, r.vector).Scan(&conflictID)
 			if err == nil && conflictID > 0 {
 				if _, err := d.Exec(`DELETE FROM coverage_ledger WHERE id=$1`, r.id); err != nil {
 					return findingsUpdated, coverageCleaned, err

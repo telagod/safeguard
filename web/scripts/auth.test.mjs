@@ -54,6 +54,11 @@ const sources = {
   "@/lib/auth": output,
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
+  "@/lib/delivery-review": transpile("../src/lib/delivery-review.ts"),
+  "@/lib/schedule-review": transpile("../src/lib/schedule-review.ts"),
+  "@/lib/dispatch-settings": transpile("../src/lib/dispatch-settings.ts"),
+  "@/lib/report-localization": transpile("../src/lib/report-localization.ts"),
+  "@/lib/output-languages": transpile("../src/lib/output-languages.ts"),
 };
 
 // browser loads the API client against a fake browser with a stored session.
@@ -75,6 +80,7 @@ function browser(respond, protocol = "https:") {
         // Empty base keeps sseUrl same-origin; the test checks the constructor arguments.
         process: { env: { NEXT_PUBLIC_SSE_BASE: "" } },
         document,
+        AbortSignal,
         FormData,
         URLSearchParams,
         localStorage: {
@@ -157,6 +163,33 @@ test("apiFetch keeps credentials same-origin and refuses redirects, even if the 
   await b.apiFetch("/tasks", { credentials: "include", redirect: "follow" });
   assert.equal(b.requests[0].init.credentials, "same-origin");
   assert.equal(b.requests[0].init.redirect, "error");
+});
+
+test("a document cannot send a reviewed decision under a replacement session", async () => {
+  const b = browser(() => ({ status: 200, body: "{}" }));
+  b.bindSession(b.auth.getToken());
+  await b.api.interceptBatchDecide([1], "denied");
+  b.auth.setToken("replacement-session");
+  await assert.rejects(b.api.interceptBatchDecide([2], "denied"), /Unauthorized/);
+  await assert.rejects(b.api.interceptDecide(3, "allowed"), /Unauthorized/);
+  await assert.rejects(b.api.interceptAlwaysAllow(4), /Unauthorized/);
+  assert.equal(b.requests.length, 1);
+  assert.equal(b.auth.getToken(), "replacement-session");
+  assert.equal(b.window.location.href, "/tasks");
+});
+
+test("late responses and stream disconnects cannot clear a newer session", async () => {
+  for (const status of [200, 401]) {
+    const b = browser(() => ({ status, body: "{}" }));
+    const oldToken = b.auth.getToken();
+    const pending = b.apiFetch("/tasks");
+    b.auth.setToken("replacement-session");
+    await assert.rejects(pending, /Unauthorized/);
+    b.clearSession(oldToken);
+    assert.equal(b.auth.getToken(), "replacement-session");
+    assert.ok(b.document.cookie.startsWith("safeguard_token=1;"));
+    assert.equal(b.window.location.href, "/tasks");
+  }
 });
 
 test("clearToken expires the cookie with the attributes setToken writes", () => {

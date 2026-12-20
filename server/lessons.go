@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,12 +17,11 @@ import (
 
 // rsiLessonsMode reads the shadow-mode switch:
 //
-//	off (default)  no selection, no logging, no prompt change
+//	off (default)  no new selection or logging. Prior blocks are still removed.
 //	shadow         select lessons and log what would have been shown
 //	inject         select, log, and append the block to planner/worker prompts
 //
-// The flag is read per task-bundle build, so changing it needs a new task or a
-// task-agent invalidation, not a restart.
+// The flag is read per attempt, including retries on a cached task bundle.
 func rsiLessonsMode() string {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("SAFEGUARD_RSI_LESSONS"))) {
 	case "shadow":
@@ -33,36 +33,59 @@ func rsiLessonsMode() string {
 	}
 }
 
-// wireTaskLessons selects the lessons visible to a task and, in inject mode,
-// attaches the rendered block to the planner and worker. The block is
-// code-owned: it is appended after the rendered prompt and cannot be removed
-// by editing the prompt in the UI. Usage is logged in both modes so a later
-// comparison can tell which tasks saw which lessons.
-func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
+// taskLessonReader retains only the task ID. Recheck on every attempt,
+// including retries after an operator withdrawal. Failed reads omit the block.
+func (s *Server) taskLessonReader(id string) func(context.Context) string {
+	taskID, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || taskID <= 0 {
+		return nil
+	}
+	return func(ctx context.Context) string {
+		if s == nil || s.m == nil || s.m.PG() == nil {
+			return ""
+		}
+		return prepareLessonBlock(ctx, s.m.PG(), taskID)
+	}
+}
+
+type lessonDispatchStore interface {
+	TaskLessonBlock(context.Context, int64, []int64) (string, []int64, error)
+	LogLessonUsage(context.Context, int64, []int64, string) error
+}
+
+func prepareLessonBlock(ctx context.Context, store lessonDispatchStore, taskID int64) string {
 	mode := rsiLessonsMode()
-	if mode == "off" || t == nil {
-		return
+	if mode == "off" || ctx.Err() != nil {
+		return ""
 	}
-	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	block, ids, err := store.TaskLessonBlock(ctx, taskID, nil)
 	if err != nil {
-		return
+		if ctx.Err() == nil {
+			log.Printf("[rsi] lesson selection unavailable for task %d", taskID)
+		}
+		return ""
 	}
-	lessons, err := s.m.PG().TaskLessons(context.Background(), taskID, 8)
-	if err != nil {
-		log.Printf("[rsi] lesson selection failed for task %s: %v", t.ID, err)
-		return
+	if block == "" || ctx.Err() != nil {
+		return ""
 	}
-	block, ids := db.RenderLessons(lessons, 1800)
-	if block == "" {
-		return
+	// Usage records identify prepared candidates. They cannot establish
+	// transmission, receipt or influence on a result.
+	if err := store.LogLessonUsage(ctx, taskID, ids, mode); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("[rsi] lesson usage unavailable for task %d", taskID)
+		}
+		return ""
 	}
-	if mode == "inject" {
-		wk.SetLessonsBlock(block)
-		pl.SetLessonsBlock(block)
+	if mode != "inject" || ctx.Err() != nil {
+		return ""
 	}
-	if err := s.m.PG().LogLessonUsage(context.Background(), taskID, ids, mode); err != nil {
-		log.Printf("[rsi] lesson usage log failed for task %s: %v", t.ID, err)
+	// The usage write may have waited on another transaction. A later
+	// revocation or changed selection must win before this physical attempt.
+	current, currentIDs, err := store.TaskLessonBlock(ctx, taskID, ids)
+	if err != nil || ctx.Err() != nil || rsiLessonsMode() != "inject" || current != block || !slices.Equal(currentIDs, ids) {
+		return ""
 	}
+	return agent.FrameTaskLessons(current)
 }
 
 // taskLessons returns the lessons visible to one task plus the rendered block.
@@ -83,7 +106,7 @@ func (s *Server) taskLessons(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "lesson query failed")
 		return
 	}
-	block, _ := db.RenderLessons(lessons, 1800)
+	block, _ := db.RenderLessons(lessons[:min(8, len(lessons))], 1800)
 	writeJSON(w, 200, map[string]any{
 		"mode":    rsiLessonsMode(),
 		"lessons": lessons,

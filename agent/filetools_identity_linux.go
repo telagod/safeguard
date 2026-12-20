@@ -55,6 +55,11 @@ func runWithFileIdentity(id FileToolIdentity, fn func()) error {
 // setfsuid and setfsgid report no error: each returns the previous id, and an
 // invalid id (-1) changes nothing and returns the current one.
 func enterFileIdentity(id FileToolIdentity) error {
+	// Linux treats -1 as a query. Refuse it and root before changing any
+	// thread state, including when an identity bypasses server option parsing.
+	if id.UID == 0 || id.GID == 0 || id.UID > 1<<31-1 || id.GID > 1<<31-1 {
+		return fmt.Errorf("invalid file tool identity %d:%d", id.UID, id.GID)
+	}
 	uid, gid := int(id.UID), int(id.GID)
 	if err := unix.Setgroups([]int{gid}); err != nil {
 		return fmt.Errorf("file tool identity: setgroups: %w", err)

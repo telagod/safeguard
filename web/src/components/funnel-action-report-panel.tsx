@@ -6,13 +6,23 @@ import { CheckCircle2Icon, DownloadIcon, FileTextIcon, ShieldCheckIcon, Trash2Ic
 import { toast } from "sonner";
 
 import { Markdown } from "@/components/markdown";
+import { PlaintextNotice } from "@/components/plaintext-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { snapshotLabel, useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { OUTPUT_LANGUAGE_OPTIONS, type ReportLanguageSetting } from "@/lib/output-languages";
+import {
+  canLocalizeReport,
+  initialReportOptions,
+  isReportFindingId,
+  reportOptions,
+  reportScope,
+} from "@/lib/report-localization";
 import type { ActionReport, Finding } from "@/lib/types";
 
 const VERDICT_LABELS = new Map<string, () => string>([
@@ -36,64 +46,83 @@ function audienceLabel(aud?: string): string {
   return fn ? fn() : t("Bug Bounty");
 }
 
-export function FunnelActionReportPanel({
-  finding,
-  onUpdated,
-}: {
+type PanelProps = {
   finding: Finding;
   onUpdated: (next: Finding) => void;
-}) {
+};
+
+export function FunnelActionReportPanel(props: PanelProps) {
+  // Leave no frame in which the previous finding's consent or reports can be reused.
+  return <FindingReports key={reportScope(props.finding)} {...props} />;
+}
+
+function FindingReports({ finding, onUpdated }: PanelProps) {
   const fid = finding.finding_id ?? finding.id;
   const [verifying, setVerifying] = React.useState(false);
   const [generating, setGenerating] = React.useState(false);
-  const [audience, setAudience] = React.useState<"bug_bounty" | "blue_team" | "executive">("bug_bounty");
-  const [reportLang, setReportLang] = React.useState<ReportLanguageSetting>("follow");
-  const [reports, setReports] = React.useState<ActionReport[]>([]);
-
-  const loadReports = React.useCallback(() => {
-    if (!fid) return;
-    api
-      .actionReports(fid)
-      .then(setReports)
-      .catch(() => setReports([]));
-  }, [fid]);
+  const [notice, setNotice] = React.useState("");
+  const [{ audience, language, localize }, dispatch] = React.useReducer(reportOptions, initialReportOptions);
+  const busy = React.useRef(false);
+  const active = React.useRef(false);
+  const reports = useSnapshot(String(fid), (signal) => api.actionReports(fid, signal), 0);
+  const disabled = verifying || generating || !isReportFindingId(fid);
 
   React.useEffect(() => {
-    loadReports();
-  }, [loadReports]);
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
 
   async function verifyNow() {
-    if (!fid) return;
+    if (!fid || busy.current) return;
+    busy.current = true;
+    dispatch({ type: "consume" });
     setVerifying(true);
     try {
       const res = await api.verifyFinding(fid);
-      if (res.finding) onUpdated(res.finding);
+      if (!active.current) return;
+      if (res.finding && String(res.finding.finding_id ?? res.finding.id) === String(fid)) onUpdated(res.finding);
       toast.success(
         t("V2 verification finished: {verdict}", {
           verdict: verdictLabel(res.run?.verdict ?? res.finding?.funnel_verdict),
         }),
       );
     } catch (e) {
-      toast.error((e as Error).message);
+      if (active.current) toast.error((e as Error).message);
     } finally {
-      setVerifying(false);
+      busy.current = false;
+      if (active.current) setVerifying(false);
     }
   }
 
   async function generateReport() {
-    if (!fid) return;
+    if (disabled || busy.current) return;
+    busy.current = true;
+    // Consume consent on submission, even if the request later fails.
+    dispatch({ type: "consume" });
     setGenerating(true);
+    setNotice("");
     try {
-      const created = await api.generateActionReport(fid, audience, reportLang);
+      const created = await api.generateActionReport(fid, audience, language, localize);
+      if (!active.current) return;
       toast.success(t("Action report generated"));
-      if (created.synthesis_note) {
-        toast.warning(created.synthesis_note);
+      if (localize) {
+        setNotice(
+          created.generated_by === "finding-llm"
+            ? t("The global model localized this report.")
+            : t("Model localization was not confirmed. Plaintext may already have been sent."),
+        );
       }
-      loadReports();
+      if (created.synthesis_note) toast.warning(created.synthesis_note);
+      void reports.refresh(true);
     } catch (e) {
+      if (!active.current) return;
+      if (localize) setNotice(t("Model localization was not confirmed. Plaintext may already have been sent."));
       toast.error((e as Error).message);
     } finally {
-      setGenerating(false);
+      busy.current = false;
+      if (active.current) setGenerating(false);
     }
   }
 
@@ -112,14 +141,14 @@ export function FunnelActionReportPanel({
   async function removeReport(id: number) {
     try {
       await api.deleteActionReport(id);
-      loadReports();
+      if (active.current) void reports.refresh(true);
     } catch (e) {
-      toast.error((e as Error).message);
+      if (active.current) toast.error((e as Error).message);
     }
   }
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -134,7 +163,7 @@ export function FunnelActionReportPanel({
                   : t("Run deterministic Gate-1 and Stage-2 liveness checks with POE evidence capture.")}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={verifyNow} disabled={verifying}>
+            <Button size="sm" onClick={verifyNow} disabled={disabled}>
               <CheckCircle2Icon className="size-3.5" />
               {verifying ? t("Verifying…") : t("Verify now")}
             </Button>
@@ -152,21 +181,26 @@ export function FunnelActionReportPanel({
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <FileTextIcon className="size-4" />
-                {t("POE Action Reports")}
-              </CardTitle>
-              <CardDescription>
-                {t("Build remediation and impact deliverables tailored to your audience.")}
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Select value={audience} onValueChange={(v) => setAudience(v as typeof audience)}>
-                <SelectTrigger className="h-8 w-36 text-xs">
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <FileTextIcon className="size-4 shrink-0" />
+            {t("POE Action Reports")}
+          </CardTitle>
+          <CardDescription>
+            {t("Finding #{id}", { id: fid })} · {t("Local templates keep this request off the global model.")}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="min-w-0 space-y-3">
+          <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+            <div className="min-w-0 space-y-1">
+              <p className="font-medium text-xs">{t("Audience")}</p>
+              <Select
+                disabled={disabled}
+                value={audience}
+                onValueChange={(value) => dispatch({ type: "audience", value: value as typeof audience })}
+              >
+                <SelectTrigger className="w-full min-w-0" aria-label={t("Audience")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -175,8 +209,15 @@ export function FunnelActionReportPanel({
                   <SelectItem value="executive">{t("Executive")}</SelectItem>
                 </SelectContent>
               </Select>
-              <Select value={reportLang} onValueChange={(v) => setReportLang(v as ReportLanguageSetting)}>
-                <SelectTrigger className="h-8 w-40 text-xs" aria-label={t("Report language")}>
+            </div>
+            <div className="min-w-0 space-y-1">
+              <p className="font-medium text-xs">{t("Report language")}</p>
+              <Select
+                disabled={disabled}
+                value={language}
+                onValueChange={(value) => dispatch({ type: "language", value: value as ReportLanguageSetting })}
+              >
+                <SelectTrigger className="w-full min-w-0" aria-label={t("Report language")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -188,41 +229,140 @@ export function FunnelActionReportPanel({
                   ))}
                 </SelectContent>
               </Select>
-              <Button size="sm" onClick={generateReport} disabled={generating}>
-                {generating ? t("Generating…") : t("Generate Report")}
-              </Button>
             </div>
           </div>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {reports.length === 0 ? (
+          <LocalizationChoice
+            fid={fid}
+            language={language}
+            localize={localize}
+            disabled={disabled}
+            generating={generating}
+            notice={notice}
+            onConsent={(value) => dispatch({ type: "localize", value })}
+            onGenerate={generateReport}
+          />
+          <PlaintextNotice />
+          {reports.error && (
+            <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive text-xs">
+              <span>
+                {snapshotLabel(reports)} · {reports.error.message}
+              </span>
+              <Button size="sm" variant="outline" onClick={() => void reports.refresh()} disabled={reports.refreshing}>
+                {t("Retry")}
+              </Button>
+            </div>
+          )}
+          {!reports.value && !reports.error && (
+            <p role="status" className="text-muted-foreground text-xs">
+              {snapshotLabel(reports)}
+            </p>
+          )}
+          {!reports.error && reports.value?.length === 0 && (
             <p className="text-muted-foreground text-xs">{t("No action reports generated for this finding yet.")}</p>
-          ) : (
-            reports.map((rep) => (
-              <div key={rep.id} className="space-y-2 rounded-md border p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-sm">{rep.title}</span>
-                    <Badge variant="outline">{audienceLabel(rep.audience)}</Badge>
-                    <Badge variant="secondary">CVSS {rep.cvss_score.toFixed(1)}</Badge>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Button size="sm" variant="outline" onClick={() => downloadMD(rep)}>
-                      <DownloadIcon className="size-3.5" /> .md
-                    </Button>
-                    <Button size="icon" variant="ghost" onClick={() => removeReport(rep.id)} aria-label={t("Delete")}>
-                      <Trash2Icon className="size-3.5 text-destructive" />
-                    </Button>
-                  </div>
+          )}
+          {reports.value?.map((rep) => (
+            <div key={rep.id} className="min-w-0 space-y-2 rounded-md border p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="font-medium text-sm">{rep.title}</span>
+                  <Badge variant="outline">{audienceLabel(rep.audience)}</Badge>
+                  <Badge variant="secondary">CVSS {rep.cvss_score.toFixed(1)}</Badge>
                 </div>
-                <div className="max-h-64 overflow-auto rounded bg-muted/30 p-3 text-xs">
-                  <Markdown text={rep.body_md} />
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => downloadMD(rep)}
+                    aria-label={t("Download") + " .md · " + rep.title}
+                  >
+                    <DownloadIcon className="size-3.5" /> .md
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    onClick={() => removeReport(rep.id)}
+                    disabled={Boolean(reports.error) || reports.refreshing}
+                    aria-label={t("Delete") + " · " + rep.title}
+                  >
+                    <Trash2Icon className="size-3.5 text-destructive" />
+                  </Button>
                 </div>
               </div>
-            ))
-          )}
+              <div className="max-h-64 min-w-0 overflow-auto rounded bg-muted/30 p-3 text-xs">
+                <Markdown text={rep.body_md} />
+              </div>
+            </div>
+          ))}
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+export function LocalizationChoice({
+  fid,
+  language,
+  localize,
+  disabled,
+  generating,
+  notice,
+  onConsent,
+  onGenerate,
+}: {
+  fid: string;
+  language: ReportLanguageSetting;
+  localize: boolean;
+  disabled: boolean;
+  generating: boolean;
+  notice: string;
+  onConsent: (allow: boolean) => void;
+  onGenerate: () => void;
+}) {
+  const eligible = canLocalizeReport(language);
+  const optedIn = eligible && localize;
+  const descriptionId = React.useId();
+  const consentId = React.useId();
+  return (
+    <div className="min-w-0 space-y-2 rounded-md border p-3 text-xs leading-relaxed">
+      <div className="flex min-w-0 items-start gap-2">
+        <Checkbox
+          id={consentId}
+          className="mt-0.5"
+          aria-describedby={descriptionId}
+          disabled={disabled || !eligible}
+          checked={optedIn}
+          onCheckedChange={(value) => onConsent(value === true)}
+        />
+        <label htmlFor={consentId} className="min-w-0 font-medium">
+          {t("Use the global model once for finding #{id}", { id: fid })}
+        </label>
+      </div>
+      <div id={descriptionId} className="space-y-1">
+        {!eligible ? (
+          <p>{t("Choose a specific language other than English to enable model localization.")}</p>
+        ) : (
+          <>
+            <p>
+              {t(
+                "The global model provider receives plaintext for this finding, including its ID, title, class, severity, CVSS score and vector, verdict, verification note, summary and evidence excerpts, impact and remediation drafts, language and audience.",
+              )}
+            </p>
+            <p className="font-medium">
+              {t(
+                "Drafts may contain the full summary. Credentials and other sensitive values are sent unmasked. Leaving the page cannot recall a request.",
+              )}
+            </p>
+          </>
+        )}
+      </div>
+      <Button
+        className="h-auto min-h-9 w-full whitespace-normal py-2 sm:w-auto"
+        onClick={onGenerate}
+        disabled={disabled}
+      >
+        {generating ? t("Generating…") : optedIn ? t("Send and generate once") : t("Generate locally")}
+      </Button>
+      {notice && <p role="status">{notice}</p>}
     </div>
   );
 }

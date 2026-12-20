@@ -360,9 +360,9 @@ function AssetSheet({
                   <DetailRow label={t("Test status")}>
                     {node.in_scope ? (
                       node.tested ? (
-                        <span className="text-emerald-600 dark:text-emerald-400">{t("Tested")}</span>
+                        <span className="text-emerald-600 dark:text-emerald-400">{t("Linked to observations")}</span>
                       ) : (
-                        <span className="text-neutral-500">{t("Untested")}</span>
+                        <span className="text-neutral-500">{t("No linked observations")}</span>
                       )
                     ) : (
                       <span className="text-neutral-400">{t("Out of scope (connecting node)")}</span>
@@ -655,7 +655,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
               {coverageEnabled && (
                 <>
                   {" "}
-                  · {t("Tested")}{" "}
+                  · {t("Linked to observations")}{" "}
                   <span className="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">{tested}</span>
                 </>
               )}
@@ -702,10 +702,10 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             {coverageEnabled && (
               <>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="size-3 rounded-full bg-emerald-500" /> {t("Tested (highlighted)")}
+                  <span className="size-3 rounded-full bg-emerald-500" /> {t("Linked to observations")}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="size-3 rounded-full bg-neutral-400" /> {t("Untested")}
+                  <span className="size-3 rounded-full bg-neutral-400" /> {t("No linked observations")}
                 </span>
               </>
             )}

@@ -58,7 +58,7 @@ func coldDigestsRecent(store *db.ExplorationStore, cap int) (shown []map[string]
 			Body string `json:"body"`
 		}
 		_ = json.Unmarshal(d.Payload, &p)
-		ms, _ := store.DigestMembers(d.ID) // sorted asc → last = freshest
+		ms := d.DigestMemberIDs() // sorted asc → last = freshest
 		var fresh int64
 		if len(ms) > 0 {
 			fresh = ms[len(ms)-1]
@@ -102,12 +102,12 @@ func hiddenMembersFor(store *db.ExplorationStore) func(int64) bool {
 // source task (read-only, §2). Returns the node, its owning store, and the source
 // task id (0 = current task).
 func (t *ToolSet) resolveDigest(id int64) (*db.Node, *db.ExplorationStore, int64) {
-	if n, _ := t.ts.GetNode(id); n != nil && n.Kind == db.KindDigest {
+	if n, _ := t.ts.GetNode(id); n != nil && n.Kind == db.KindDigest && n.State == db.StateDigestActive {
 		return n, t.ts, 0
 	}
 	srcs, _ := t.ts.DirectSourceStores()
 	for _, s := range srcs {
-		if n, _ := s.Store.GetNode(id); n != nil && n.Kind == db.KindDigest {
+		if n, _ := s.Store.GetNode(id); n != nil && n.Kind == db.KindDigest && n.State == db.StateDigestActive {
 			return n, s.Store, s.Task.TaskID
 		}
 	}
@@ -140,7 +140,7 @@ func (t *ToolSet) expandDigest() actool.CoreTool {
 				Body string `json:"body"`
 			}
 			_ = json.Unmarshal(n.Payload, &p)
-			members, _ := store.DigestMembers(in.ID)
+			members := n.DigestMemberIDs()
 			list := make([]map[string]any, 0, len(members))
 			for _, m := range members {
 				entry := t.digestMemberEntry(store, m)

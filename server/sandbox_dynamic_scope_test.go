@@ -65,13 +65,23 @@ type fakeScopeConn struct {
 func (c *fakeScopeConn) Prepare(string) (driver.Stmt, error) {
 	return nil, errors.New("not supported")
 }
-func (c *fakeScopeConn) Close() error              { return nil }
-func (c *fakeScopeConn) Begin() (driver.Tx, error) { return nil, errors.New("not supported") }
+func (c *fakeScopeConn) Close() error { return nil }
+
+// The synthetic registration query always returns the same revision. There
+// are no fixture mutations to stage or undo. Real handoff is covered with PG.
+type fakeScopeTx struct{}
+
+func (fakeScopeTx) Commit() error                  { return nil }
+func (fakeScopeTx) Rollback() error                { return nil }
+func (c *fakeScopeConn) Begin() (driver.Tx, error) { return fakeScopeTx{}, nil }
 
 func (c *fakeScopeConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	c.store.mu.Lock()
 	defer c.store.mu.Unlock()
 
+	if strings.Contains(query, "sandbox_dispatch_revision") {
+		return &fakeScopeRows{cols: []string{"revision"}, data: [][]driver.Value{{int64(1)}}}, nil
+	}
 	if strings.Contains(query, "FROM task_scope ") {
 		var tid int64
 		if len(args) > 0 {

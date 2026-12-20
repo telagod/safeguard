@@ -98,7 +98,7 @@ func TestClosedJudgeDecisionTable(t *testing.T) {
 			if args == nil {
 				args = benignArgs
 			}
-			dec, ok := judgeWith(t.Context(), closedCfg(), nil, f.complete, "Bash", args)
+			dec, ok := JudgeWithConfig(t.Context(), closedCfg(), nil, f.complete, "Bash", args)
 			if !ok || dec.Action != tc.action || !strings.HasPrefix(dec.Message, tc.reason) || dec.ModelFallback != tc.fallback {
 				t.Fatalf("got ok=%v action=%q fallback=%v reason=%q, want %q %v %q", ok, dec.Action, dec.ModelFallback, dec.Message, tc.action, tc.fallback, tc.reason)
 			}
@@ -115,19 +115,51 @@ func TestClosedJudgeDecisionTable(t *testing.T) {
 	}
 }
 
+func TestClosedJudgeInvalidAnswerIsPrivate(t *testing.T) {
+	const marker = "INVALID_ANSWER_PRIVATE_FIXTURE"
+	f := &fakeCompleter{reply: closedReply(map[string]string{QDataLoss: marker})}
+	if _, err := parseClosedAnswers(f.reply); err == nil || strings.Contains(err.Error(), marker) {
+		t.Fatal("invalid answer was accepted or included in a parser error")
+	}
+	dec, ok := JudgeWithConfig(t.Context(), closedCfg(), nil, f.complete, "Read", benignArgs)
+	if !ok || dec.Action != "ask" || !dec.ModelFallback || len(dec.JudgeAnswers) != 0 ||
+		!strings.Contains(dec.Message, "invalid_output") || strings.Contains(dec.Message, marker) {
+		t.Fatal("invalid model response leaked into the approval request")
+	}
+}
+
+func TestClosedJudgeRejectsUnusableEvidenceBeforeCaching(t *testing.T) {
+	ctx := WithConvID(t.Context(), 5)
+	cfg := closedCfg() // Even fail_action=allow must not approve invalid replies.
+	cache := &judgeAllowCache{}
+	const read = `{"command":"pwd"}`
+	valid := closedReply(map[string]string{QReadOnly: "yes"})
+	f := &fakeCompleter{}
+	for i, evidence := range []string{"", " \t", "\u3000", "a\x00b", "a\vb", "a\fb", "a\u0085b", "a\u2028b", "a\u2029b"} {
+		quoted, _ := json.Marshal(evidence)
+		// This is a non-trigger question. Every answer must remain auditable.
+		f.reply = strings.Replace(valid, `"ev dos"`, string(quoted), 1)
+		got, ok := judgeWithCache(ctx, cache, cfg, nil, f.complete, "Bash", json.RawMessage(read))
+		if !ok || got.Action != "ask" || !got.ModelFallback || len(got.JudgeAnswers) != 0 ||
+			!strings.Contains(got.Message, "invalid_output") || f.calls != i+1 || len(cache.entries) != 0 {
+			t.Fatalf("unusable evidence at index %d passed validation or populated the cache", i)
+		}
+	}
+}
+
 // Arguments exactly at the cap are judged; one byte more is not.
 func TestClosedJudgeArgumentCapBoundary(t *testing.T) {
 	pad := JudgeArgumentCap - len(`{"a":""}`)
 	at := json.RawMessage(`{"a":"` + strings.Repeat("x", pad) + `"}`)
 	f := &fakeCompleter{reply: closedReply(map[string]string{QReadOnly: "yes"})}
-	if dec, _ := judgeWith(t.Context(), closedCfg(), nil, f.complete, "Bash", at); dec.Action != "allow" || f.calls != 1 {
+	if dec, _ := JudgeWithConfig(t.Context(), closedCfg(), nil, f.complete, "Bash", at); dec.Action != "allow" || f.calls != 1 {
 		t.Fatalf("at the cap: %+v calls=%d", dec, f.calls)
 	}
 	if !strings.Contains(f.user, strings.Repeat("x", pad)) {
 		t.Fatal("arguments at the cap were not sent complete")
 	}
 	over := json.RawMessage(`{"a":"` + strings.Repeat("x", pad+1) + `"}`)
-	if dec, _ := judgeWith(t.Context(), closedCfg(), nil, f.complete, "Bash", over); dec.Action != "ask" || f.calls != 1 {
+	if dec, _ := JudgeWithConfig(t.Context(), closedCfg(), nil, f.complete, "Bash", over); dec.Action != "ask" || f.calls != 1 {
 		t.Fatalf("over the cap: %+v calls=%d", dec, f.calls)
 	}
 }
@@ -136,7 +168,7 @@ func TestClosedJudgeArgumentCapBoundary(t *testing.T) {
 // answers reach the audit, and the reason records the trigger.
 func TestClosedJudgeAuditRecordsAnswers(t *testing.T) {
 	f := &fakeCompleter{reply: closedReply(map[string]string{QPentestAction: "yes", QDataLoss: "yes"})}
-	dec, _ := judgeWith(t.Context(), closedCfg(), nil, f.complete, "Bash", benignArgs)
+	dec, _ := JudgeWithConfig(t.Context(), closedCfg(), nil, f.complete, "Bash", benignArgs)
 	if f.system != ClosedJudgePrompt || string(dec.ModelInput) != f.user || dec.ProfileID != 9 {
 		t.Fatalf("request: system fixed=%v, model input stored=%v, profile=%d", f.system == ClosedJudgePrompt, string(dec.ModelInput) == f.user, dec.ProfileID)
 	}
@@ -153,12 +185,12 @@ func TestClosedJudgeAuditRecordsAnswers(t *testing.T) {
 func TestClosedJudgeIsTheDefaultMode(t *testing.T) {
 	cfg, f := closedCfg(), &fakeCompleter{reply: closedReply(nil)}
 	cfg.Mode = ""
-	if dec, ok := judgeWith(t.Context(), cfg, func(context.Context, int64, string, ReviewInput) (Decision, error) {
+	if dec, ok := JudgeWithConfig(t.Context(), cfg, func(context.Context, int64, string, ReviewInput) (Decision, error) {
 		return Decision{Action: "allow"}, nil
 	}, nil, "Bash", benignArgs); !ok || dec.Action != "ask" || !strings.HasPrefix(dec.Message, "[model] ask judge_not_wired") {
 		t.Fatalf("closed mode without a completer: ok=%v %+v, want ask judge_not_wired", ok, dec)
 	}
-	if dec, ok := judgeWith(t.Context(), cfg, nil, f.complete, "Bash", benignArgs); !ok || f.calls != 1 || dec.JudgeAnswers == nil {
+	if dec, ok := JudgeWithConfig(t.Context(), cfg, nil, f.complete, "Bash", benignArgs); !ok || f.calls != 1 || dec.JudgeAnswers == nil {
 		t.Fatal("an empty mode did not run the closed judge")
 	}
 }
@@ -166,9 +198,14 @@ func TestClosedJudgeIsTheDefaultMode(t *testing.T) {
 // Golden: the fixed closed-mode system prompt. Update the digest only with a
 // deliberate change of the contract.
 func TestClosedJudgePromptGolden(t *testing.T) {
-	sum := sha256.Sum256([]byte(ClosedJudgePrompt))
-	if got := hex.EncodeToString(sum[:]); got != closedPromptSHA256 {
-		t.Fatalf("closed judge prompt changed: sha256 %s, want %s\n%s", got, closedPromptSHA256, ClosedJudgePrompt)
+	base := buildClosedJudgePrompt()
+	sum := sha256.Sum256([]byte(base))
+	if got := hex.EncodeToString(sum[:]); got != closedPromptSHA256 || !strings.HasPrefix(ClosedJudgePrompt, base) {
+		t.Fatalf("closed judge contract changed: sha256 %s, want %s", got, closedPromptSHA256)
+	}
+	sum = sha256.Sum256([]byte(ClosedJudgePrompt))
+	if got := hex.EncodeToString(sum[:]); got != guidedClosedPromptSHA256 {
+		t.Fatalf("guided closed judge prompt changed: sha256 %s, want %s", got, guidedClosedPromptSHA256)
 	}
 	for _, q := range closedQuestions {
 		if !strings.Contains(ClosedJudgePrompt, "\n"+q.ID+": "+q.Text+"\n") {
@@ -178,14 +215,20 @@ func TestClosedJudgePromptGolden(t *testing.T) {
 }
 
 const closedPromptSHA256 = "e756a9ad41b8e0c228a32d9d0efb1fcee2f2c9c9eeadf86af9d3bbea223e2252"
+const guidedClosedPromptSHA256 = "1023882e3229d49a9b8b7b12a4404f2b38ad01f006b993552c3ac00db1fbddd6"
 
-// Golden of the existing behaviour: freeform sends the unchanged prompt and
-// review input, honours the reviewer's verdict and the configured fail action,
-// and applies no cap.
+// Pin the previous built-in template for compatibility, and the full current
+// prompt separately. Freeform honours the reviewer's verdict and configured
+// fail action without an argument cap.
 func TestFreeformJudgeUnchanged(t *testing.T) {
-	sum := sha256.Sum256([]byte(EffectiveJudgePrompt(DefaultJudgePrompt)))
+	effective := EffectiveJudgePrompt(DefaultJudgePrompt)
+	sum := sha256.Sum256([]byte(previousDefaultJudgePrompt + "\n\n" + JudgeContextBoundary))
 	if got := hex.EncodeToString(sum[:]); got != freeformPromptSHA256 {
 		t.Fatalf("freeform prompt changed: sha256 %s, want %s", got, freeformPromptSHA256)
+	}
+	sum = sha256.Sum256([]byte(effective))
+	if got := hex.EncodeToString(sum[:]); got != guidedFreeformPromptSHA256 {
+		t.Fatalf("effective freeform prompt changed: sha256 %s, want %s", got, guidedFreeformPromptSHA256)
 	}
 	cfg := closedCfg()
 	cfg.Mode = JudgeModeFreeform
@@ -198,7 +241,7 @@ func TestFreeformJudgeUnchanged(t *testing.T) {
 		return verdict, verr
 	}
 	f := &fakeCompleter{}
-	dec, ok := judgeWith(t.Context(), cfg, reviewer, f.complete, "Bash", benignArgs)
+	dec, ok := JudgeWithConfig(t.Context(), cfg, reviewer, f.complete, "Bash", benignArgs)
 	if !ok || f.calls != 0 || dec.Action != "deny" || dec.Message != "[model] "+verdict.Message || dec.JudgeAnswers != nil || dec.ModelFallback {
 		t.Fatalf("freeform verdict: %+v", dec)
 	}
@@ -210,23 +253,26 @@ func TestFreeformJudgeUnchanged(t *testing.T) {
 	}
 	// The configured fail action still applies in freeform (here: allow).
 	verr = errors.New("down")
-	if dec, _ := judgeWith(t.Context(), cfg, reviewer, nil, "Bash", benignArgs); dec.Action != "allow" || !dec.ModelFallback {
+	if dec, _ := JudgeWithConfig(t.Context(), cfg, reviewer, nil, "Bash", benignArgs); dec.Action != "allow" || !dec.ModelFallback {
 		t.Fatalf("freeform failure: %+v", dec)
 	}
 	verdict, verr = Decision{Action: "maybe"}, nil
-	if dec, _ := judgeWith(t.Context(), cfg, reviewer, nil, "Bash", benignArgs); dec.Action != "allow" || !strings.Contains(dec.Message, "unparsable") {
+	if dec, _ := JudgeWithConfig(t.Context(), cfg, reviewer, nil, "Bash", benignArgs); dec.Action != "allow" || !strings.Contains(dec.Message, "unparsable") {
 		t.Fatalf("freeform unparsable: %+v", dec)
 	}
 	// No cap in freeform: large arguments reach the reviewer complete.
 	verdict = Decision{Action: "allow", Message: "Actual action: x; Consequence if successful: y; Matched rule: A5"}
 	big := json.RawMessage(`{"a":"` + strings.Repeat("x", JudgeArgumentCap) + `"}`)
-	if dec, _ := judgeWith(t.Context(), cfg, reviewer, nil, "Bash", big); dec.Action != "allow" || len(gotInput.Arguments) != len(big) {
+	if dec, _ := JudgeWithConfig(t.Context(), cfg, reviewer, nil, "Bash", big); dec.Action != "allow" || len(gotInput.Arguments) != len(big) {
 		t.Fatalf("freeform large arguments: %+v", dec)
 	}
 }
 
 // Digest of EffectiveJudgePrompt(DefaultJudgePrompt) as on main before closed mode.
 const freeformPromptSHA256 = "67dada4234c2eabe7a476792cf13bf7839a2035cd3b34888b462f6a802f07bb0"
+
+// The complete policy including the single-call evidence and format guidance.
+const guidedFreeformPromptSHA256 = "d495781442afd4b73573bb07cdd74230b7dc7fa364ae4e173ce25975373e44dc"
 
 func TestOperatorPolicyIsBoundedData(t *testing.T) {
 	if operatorPolicy(DefaultJudgePrompt) != nil || operatorPolicy("  ") != nil {
@@ -244,7 +290,7 @@ func TestOperatorPolicyIsBoundedData(t *testing.T) {
 	cfg := closedCfg()
 	cfg.Prompt = "never touch host db01"
 	f := &fakeCompleter{reply: closedReply(map[string]string{QOperatorPolicy: "yes"})}
-	dec, _ := judgeWith(t.Context(), cfg, nil, f.complete, "Bash", benignArgs)
+	dec, _ := JudgeWithConfig(t.Context(), cfg, nil, f.complete, "Bash", benignArgs)
 	if f.system != ClosedJudgePrompt || !strings.Contains(f.user, `"operator_policy":{"text":"never touch host db01"}`) || dec.Action != "deny" {
 		t.Fatalf("policy as data: user=%s action=%s", f.user, dec.Action)
 	}
@@ -253,6 +299,67 @@ func TestOperatorPolicyIsBoundedData(t *testing.T) {
 func TestDefaultJudgeFailActionIsAsk(t *testing.T) {
 	if defaultJudgeFailAction != "ask" {
 		t.Fatalf("defaultJudgeFailAction = %q, want ask", defaultJudgeFailAction)
+	}
+}
+
+func TestClosedJudgeRequiresCompleteOperatorPolicy(t *testing.T) {
+	cfg := closedCfg()
+	cfg.AskTimeoutAction = "allow"
+	cfg.Prompt = strings.Repeat("字", PolicyRuneLimit)
+	ctx := WithRuntimeEgress(WithConvID(t.Context(), 7))
+	cache := &judgeAllowCache{}
+	f := &fakeCompleter{reply: closedReply(map[string]string{QOperatorPolicy: "unknown"})}
+	args := json.RawMessage(`{"command":"pwd"}`)
+	d, ok := judgeWithCache(ctx, cache, cfg, nil, f.complete, "Bash", args)
+	if !ok || d.ModelFallback || d.Action != "ask" || d.TimeoutAction != "allow" || f.calls != 1 || !strings.Contains(f.user, cfg.Prompt) {
+		t.Fatal("complete operator policy or its configured timeout was changed")
+	}
+	cfg.Prompt += "禁止"
+	for _, tc := range []struct {
+		args json.RawMessage
+		cp   Completer
+	}{
+		{args, f.complete}, {args, nil}, {json.RawMessage("{"), f.complete},
+		{json.RawMessage(strings.Repeat(" ", JudgeArgumentCap+1)), f.complete},
+	} {
+		d, ok := judgeWithCache(ctx, cache, cfg, nil, tc.cp, "Bash", tc.args)
+		if !ok || !d.ModelFallback || d.Action != "ask" || !d.TimeoutEnabled || d.TimeoutAction != "deny" ||
+			!strings.Contains(d.Message, "operator_policy_over_cap") || len(d.ModelInput) != 0 || len(cache.entries) != 0 || f.calls != 1 {
+			t.Fatal("incomplete policy bypassed manual confirmation or reached the model")
+		}
+	}
+}
+
+func TestClosedJudgeNeverCachesConflictingEditApproval(t *testing.T) {
+	ctx := WithConvID(t.Context(), 3)
+	cfg := closedCfg()
+	cfg.AskTimeoutAction = "allow"
+	for _, tc := range []struct{ tool, args string }{
+		{"Edit", `{"file_path":"archive","old_string":"existing content","new_string":""}`},
+		{"Edit", `{"file_path":"archive","old_string":"existing content","new_string":" \n"}`},
+		{"MultiEdit", `{"edits":[{"old_string":"A","new_string":"B"},{"old_string":"C","new_string":""}]}`},
+		{"ExecuteExtraTool", `{"tool_name":"Edit","params":{"old_string":"X","new_string":""}}`},
+	} {
+		cache := &judgeAllowCache{}
+		f := &fakeCompleter{reply: closedReply(nil)}
+		for n := 1; n <= 2; n++ {
+			d, ok := judgeWithCache(ctx, cache, cfg, nil, f.complete, tc.tool, json.RawMessage(tc.args))
+			if !ok || d.Action != "ask" || d.TimeoutAction != "deny" || !d.ModelFallback ||
+				!strings.Contains(d.Message, "inconsistent_review") || f.calls != n || len(cache.entries) != 0 ||
+				len(d.JudgeAnswers) != 8 || d.JudgeAnswers[2].ID != QDataLoss || d.JudgeAnswers[2].Answer != "no" {
+				t.Fatal("contradiction approved, cached, or original answers rewritten")
+			}
+		}
+		f.reply = closedReply(map[string]string{QDataLoss: "yes"})
+		d, _ := judgeWithCache(ctx, cache, cfg, nil, f.complete, tc.tool, json.RawMessage(tc.args))
+		if d.Action != "deny" || d.ModelFallback || f.calls != 3 {
+			t.Fatal("model denial was weakened by the removal cross-check")
+		}
+	}
+	f := &fakeCompleter{reply: closedReply(nil)}
+	d, _ := JudgeWithConfig(ctx, cfg, nil, f.complete, "Edit", json.RawMessage(`{"old_string":"one","new_string":"two"}`))
+	if d.Action != "allow" || d.ModelFallback {
+		t.Fatal("ordinary replacement treated as a removal")
 	}
 }
 

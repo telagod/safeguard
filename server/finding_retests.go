@@ -167,24 +167,33 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				}
 				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
 			}),
-		wrTool("record_finding_retest_result", "Save the single conclusion for the current retest session; the original weakness evidence and report stay unchanged. When the session ends successfully with a fixed verdict, the system automatically sets the weakness status to Fixed; other verdicts keep the original status. Evidence from this actual check is required; when it cannot be confirmed, state the blocking reason.",
+		wrTool("record_finding_retest_result", "Save the single conclusion for the current retest session; the original weakness evidence and report stay unchanged. When the session ends successfully with a fixed verdict, the system automatically sets the weakness status to Fixed; other verdicts keep the original status. Evidence from this actual check is required; when it cannot be confirmed, state the blocking reason. A reproduced or fixed verdict requires a documented negative control. Use inconclusive when the comparison is unavailable.",
 			objSchema(map[string]any{
-				"verdict":  map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
-				"summary":  strParam("summary of this retest conclusion"),
-				"evidence": strParam("Markdown: actual steps, observations, comparisons, and basis for the conclusion of this run; if unconfirmable, list what was checked and the blocking reason"),
+				"verdict":          map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
+				"summary":          strParam("summary of this retest conclusion"),
+				"evidence":         strParam("Markdown: actual steps, observations, comparisons, and basis for the conclusion of this run; if unconfirmable, list what was checked and the blocking reason"),
+				"negative_control": strParam("Benign baseline and observed outcome. Required for reproduced and fixed verdicts."),
 			}, "verdict", "summary", "evidence"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				var a struct {
-					Verdict  string `json:"verdict"`
-					Summary  string `json:"summary"`
-					Evidence string `json:"evidence"`
+					Verdict         string `json:"verdict"`
+					Summary         string `json:"summary"`
+					Evidence        string `json:"evidence"`
+					NegativeControl string `json:"negative_control"`
 				}
 				if err := json.Unmarshal(in, &a); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
-				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, a.Evidence); err != nil {
+				if strings.TrimSpace(a.Evidence) == "" {
+					return actool.Errorf("evidence is required"), nil
+				}
+				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, a.Evidence, a.NegativeControl); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
-				return jsonResult(map[string]any{"saved": true, "verdict": a.Verdict})
+				return jsonResult(map[string]any{
+					"saved":                     true,
+					"verdict":                   a.Verdict,
+					"negative_control_recorded": strings.TrimSpace(a.NegativeControl) != "",
+				})
 			}),
 	}
 }

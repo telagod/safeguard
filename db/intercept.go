@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -26,10 +27,28 @@ type InterceptRule struct {
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
+// ApprovalSummary contains only decision-facing fields. The stored context,
+// invocation output and full resolution details stay on the detail endpoint.
+type ApprovalSummary struct {
+	ReviewRevision  string           `json:"review_revision"`
+	Targets         []ApprovalTarget `json:"targets,omitempty"`
+	MergedAsk       bool             `json:"merged_ask,omitempty"`
+	TimeoutEnabled  *bool            `json:"timeout_enabled,omitempty"`
+	ExpiresAt       *time.Time       `json:"expires_at,omitempty"`
+	TimeoutAction   string           `json:"timeout_action,omitempty"`
+	EffectiveAction string           `json:"effective_action,omitempty"`
+	ExecutionStatus string           `json:"execution_status,omitempty"`
+}
+
+type ApprovalTarget struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+}
+
 // InterceptPending is one row of intercept_pending.
-// DecidedBy is the actor that settled the request: "" while pending, otherwise
-// human | rule | model | system (timeouts and cancellations).
+// DecidedBy is empty while pending, otherwise human, rule, model or system.
 type InterceptPending struct {
+	ApprovalSummary
 	ID             int64           `json:"id"`
 	RuleID         *int64          `json:"rule_id"`
 	ConversationID *int64          `json:"conversation_id"`
@@ -81,6 +100,16 @@ INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, p
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 RETURNING `+interceptRuleCols,
 		name, enabled, priority, matchTarget, matchType, pattern, action, message, timeoutEnabled, timeoutSeconds, timeoutAction)
+	return scanInterceptRule(row)
+}
+
+// The request must still match the reviewed row at the point the global
+// rule is written. Keep the row lock until the INSERT completes.
+func (d *DB) CreateReviewedAllowRule(id int64, revision, name, pattern string, priority int) (InterceptRule, error) {
+	row := d.QueryRow(`INSERT INTO intercept_rules(name,enabled,priority,match_target,match_type,pattern,action,message,timeout_enabled,timeout_seconds,timeout_action)
+ SELECT $3,true,$4,'tool_input','argv',$5,'allow','',true,60,'deny'
+ FROM intercept_pending WHERE id=$1 AND status='pending' AND xmin::text=$2 AND `+approvalUnexpired+` FOR UPDATE
+ RETURNING `+interceptRuleCols, id, revision, name, priority, pattern)
 	return scanInterceptRule(row)
 }
 
@@ -140,7 +169,17 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
 
 // DecideInterceptPending updates a pending record's status (allowed/denied/timeout).
 func (d *DB) DecideInterceptPending(id int64, status string) error {
-	_, err := d.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW() WHERE id=$1`, id, status)
+	action, actor := "deny", "human"
+	switch status {
+	case "allowed":
+		action = "allow"
+	case "timeout":
+		actor = "system"
+	case "denied":
+	default:
+		return fmt.Errorf("invalid approval status %q", status)
+	}
+	_, err := d.ResolveIntercept(id, status, action, "approval "+status, actor)
 	return err
 }
 
@@ -180,16 +219,49 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10, $11) RETURNING id`,
 	return id, err
 }
 
-const interceptPendingCols = `id, rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, status, reason, decided_at, created_at, decision_source, decided_by`
+// No deadline is distinct from a deadline with a policy of deny.
+const approvalUnexpired = `(audit->>'expires_at' IS NULL OR (audit->>'expires_at')::timestamptz > clock_timestamp())`
+
+// xmin is only an opaque compare-and-set version for this row, never an
+// authorization credential. The update also checks status and deadline.
+const approvalSummaryColumn = `jsonb_build_object(
+ 'review_revision', ip.xmin::text,
+ 'targets', ip.audit->'targets',
+ 'merged_ask', ip.audit->'merged_ask',
+ 'timeout_enabled', ip.audit->'timeout_enabled',
+ 'expires_at', ip.audit->'expires_at',
+ 'timeout_action', ip.audit->'timeout_action',
+ 'effective_action', ip.audit->'effective_action',
+ 'execution_status', ip.audit->'execution_status'
+)`
+
+const interceptPendingCols = `ip.id, ip.rule_id, ip.conversation_id, ip.task_id, ip.agent_name, ip.tool_name, ip.tool_input,
+ ip.status, ip.reason, ip.decided_at, ip.created_at, ip.decision_source, ip.decided_by, ` + approvalSummaryColumn
 
 func scanInterceptPending(s interface{ Scan(...any) error }, p *InterceptPending) error {
-	return s.Scan(&p.ID, &p.RuleID, &p.ConversationID, &p.TaskID, &p.AgentName,
-		&p.ToolName, &p.ToolInput, &p.Status, &p.Reason, &p.DecidedAt, &p.CreatedAt, &p.DecisionSource, &p.DecidedBy)
+	var summary []byte
+	if err := s.Scan(&p.ID, &p.RuleID, &p.ConversationID, &p.TaskID, &p.AgentName,
+		&p.ToolName, &p.ToolInput, &p.Status, &p.Reason, &p.DecidedAt, &p.CreatedAt, &p.DecisionSource, &p.DecidedBy, &summary); err != nil {
+		return err
+	}
+	return json.Unmarshal(summary, &p.ApprovalSummary)
 }
 
 // ListPendingIntercepts returns all unresolved approval requests, newest first.
 func (d *DB) ListPendingIntercepts() ([]InterceptPending, error) {
-	rows, err := d.Query(`SELECT ` + interceptPendingCols + ` FROM intercept_pending WHERE status='pending' ORDER BY created_at DESC`)
+	return d.ListPendingInterceptsForTask(context.Background(), "")
+}
+
+// ListPendingInterceptsForTask applies a non-empty task filter before fetching
+// request bodies. An empty filter is used only for the global review page.
+func (d *DB) ListPendingInterceptsForTask(ctx context.Context, taskID string) ([]InterceptPending, error) {
+	query := `SELECT ` + interceptPendingCols + ` FROM intercept_pending ip WHERE status='pending'`
+	var args []any
+	if taskID != "" {
+		query += " AND ip.task_id=$1"
+		args = append(args, taskID)
+	}
+	rows, err := d.QueryContext(ctx, query+" ORDER BY ip.created_at DESC, ip.id DESC", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +291,7 @@ func (d *DB) ExpireStalePendingIntercepts(olderThan time.Duration) (int64, error
 UPDATE intercept_pending
 SET status='timeout',
     decided_by='system',
+    audit=CASE WHEN audit IS NULL THEN NULL ELSE audit || '{"effective_action":"deny","decision_reason":"expired stale pending approval","execution_status":"not_executed"}'::jsonb END,
     reason=CASE WHEN COALESCE(reason,'')='' THEN 'expired stale pending approval after restart' ELSE reason || ' (expired stale pending approval)' END,
     decided_at=NOW()
 WHERE status='pending'
@@ -229,11 +302,25 @@ WHERE status='pending'
 	return res.RowsAffected()
 }
 
+// InterceptOutcome is used by waiting workers. Polling never needs the tool
+// arguments, destination addresses or contents of a review.
+func (d *DB) InterceptOutcome(id int64) (settled, allowed bool, err error) {
+	var status, action string
+	err = d.QueryRow(`SELECT status,COALESCE(audit->>'effective_action','') FROM intercept_pending WHERE id=$1`, id).Scan(&status, &action)
+	if err == sql.ErrNoRows {
+		return true, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return status != "pending", status == "allowed" && (action == "" || action == "allow") || status == "timeout" && action == "allow", nil
+}
+
 // GetInterceptPending returns one pending record (nil if absent).
 func (d *DB) GetInterceptPending(id int64) (*InterceptPending, error) {
 	var p InterceptPending
 	err := scanInterceptPending(
-		d.QueryRow(`SELECT `+interceptPendingCols+` FROM intercept_pending WHERE id=$1`, id),
+		d.QueryRow(`SELECT `+interceptPendingCols+` FROM intercept_pending ip WHERE id=$1`, id),
 		&p,
 	)
 	if err == sql.ErrNoRows {
@@ -250,12 +337,17 @@ type InterceptApprovalRow struct {
 	RuleName     string `json:"rule_name"`
 }
 
-func scanInterceptApprovalRow(rows interface{ Scan(...any) error }, r *InterceptApprovalRow) error {
-	return rows.Scan(
+func scanInterceptApprovalRow(rows interface{ Scan(...any) error }, r *InterceptApprovalRow, extra ...any) error {
+	var summary []byte
+	dest := []any{
 		&r.ID, &r.RuleID, &r.ConversationID, &r.TaskID, &r.AgentName,
 		&r.ToolName, &r.ToolInput, &r.Status, &r.Reason, &r.DecidedAt, &r.CreatedAt,
-		&r.DecisionSource, &r.DecidedBy, &r.ConvTitle, &r.ConvAgentKey, &r.RuleName,
-	)
+		&r.DecisionSource, &r.DecidedBy, &r.ConvTitle, &r.ConvAgentKey, &r.RuleName, &summary,
+	}
+	if err := rows.Scan(append(dest, extra...)...); err != nil {
+		return err
+	}
+	return json.Unmarshal(summary, &r.ApprovalSummary)
 }
 
 // ModelReasonPrefix starts every reason written by the LLM fallback judge
@@ -287,7 +379,7 @@ const approvalRowColumns = `ip.id, ip.rule_id, ip.conversation_id, ip.task_id, i
        ip.decided_by,
        COALESCE(c.title,'') AS conv_title,
        COALESCE(c.agent_key,'') AS conv_agent_key,
-       COALESCE(ir.name,'') AS rule_name`
+       COALESCE(ir.name,'') AS rule_name, ` + approvalSummaryColumn
 
 const approvalRowJoins = `
 FROM intercept_pending ip

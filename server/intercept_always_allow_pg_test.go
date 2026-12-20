@@ -45,12 +45,22 @@ func TestInterceptAlwaysAllowPG(t *testing.T) {
 		}
 		return id
 	}
-	post := func(id int64, body string) *httptest.ResponseRecorder {
+	postVersion := func(id int64, body, version string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", fmt.Sprintf("/api/intercept/pending/%d/always-allow", id), strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
+		if version != "" {
+			req.Header.Set("If-Match", fmt.Sprintf("%q", version))
+		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
+	}
+	post := func(id int64, body string) *httptest.ResponseRecorder {
+		p, err := d.GetInterceptPending(id)
+		if err != nil || p == nil {
+			t.Fatal("missing request", err)
+		}
+		return postVersion(id, body, p.ReviewRevision)
 	}
 	ruleCount := func() int {
 		t.Helper()
@@ -67,6 +77,9 @@ func TestInterceptAlwaysAllowPG(t *testing.T) {
 
 	id := pending("Bash", "gh pr list --json title")
 	before := ruleCount()
+	if r := postVersion(id, "", ""); r.Code != 428 || ruleCount() != before {
+		t.Fatalf("missing review version: %d", r.Code)
+	}
 	// The body carries dummy tokens and another command: all of it is ignored.
 	dummy := `{"pending_id":1,"command":"rm -rf /","pattern":"[\"rm\"]","token":"dummy-token","access_token":"dummy"}`
 	rec := post(id, dummy)

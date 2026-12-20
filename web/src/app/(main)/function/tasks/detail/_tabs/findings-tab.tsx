@@ -18,100 +18,174 @@ import { toast } from "sonner";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { snapshotLabel, useSnapshot } from "@/hooks/use-snapshot";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type FindingSortField = "time";
+import { FINDING_STATUSES, ReportStateBadge, VerificationBadge } from "../../../findings/_components/findings-table";
+import type { TaskTab } from "../_components/task-navigation";
+import {
+  canUpdateTaskFinding,
+  type TaskFindingFilter,
+  taskFindingHref,
+  taskFindingLists,
+} from "../_state/task-findings";
 
-const FINDING_SORT_FIELDS: readonly FindingSortField[] = ["time"];
+const FINDING_SORT_FIELDS = ["time"] as const;
 const FINDING_SORT_PREFERENCE_KEY = "safeguard_task_findings_sort";
+const FILTERS = [
+  { id: "all", label: t("All") },
+  { id: "pending", label: t("Pending") },
+  { id: "severe", label: t("High and critical") },
+] as const;
 
 function findingLabel(finding: Finding): string {
-  if (finding.name?.trim()) return finding.name;
-  if (finding.vulnclass?.trim()) return finding.vulnclass;
-  return t("Uncategorized");
+  return finding.name?.trim() || finding.vulnclass?.trim() || t("Uncategorized");
 }
 
-const FINDING_STATUSES: FindingStatus[] = [
-  "pending",
-  "in_progress",
-  "confirmed",
-  "resolved",
-  "fixed",
-  "false_positive",
-  "ignored",
-  "duplicate",
-  "risk_accepted",
-];
+function FindingEvidence({ finding }: { finding: Finding }) {
+  return (
+    <div className="grid min-w-0 gap-4 rounded-md bg-muted/40 p-3 text-sm [overflow-wrap:anywhere] @3xl/findings:grid-cols-[minmax(0,2fr)_minmax(12rem,1fr)]">
+      <div className="min-w-0 space-y-1.5">
+        <h3 className="font-medium">{t("Evidence / PoC")}</h3>
+        {finding.evidence?.trim() ? (
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border bg-background p-3 font-mono text-xs">
+            {finding.evidence}
+          </pre>
+        ) : (
+          <p className="text-muted-foreground">{t("No evidence supplied")}</p>
+        )}
+        {finding.assets?.length ? (
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {finding.assets.map((asset) => (
+              <code key={asset.id} className="max-w-full">
+                {asset.type} · {asset.label}
+              </code>
+            ))}
+          </div>
+        ) : null}
+      </div>
+      <div className="min-w-0 space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="font-medium">{t("Verification")}</h3>
+          <VerificationBadge finding={finding} showMissing />
+        </div>
+        {finding.verification_note && <p className="whitespace-pre-wrap">{finding.verification_note}</p>}
+        {finding.evidence_version != null && (
+          <p className="text-xs text-muted-foreground">
+            {t("Evidence version")} · {finding.evidence_version}
+          </p>
+        )}
+        {finding.verification_evidence_version != null && (
+          <p className="text-xs text-muted-foreground">
+            {t("Evidence version at verification")} · {finding.verification_evidence_version}
+          </p>
+        )}
+        {finding.confidence_rationale && (
+          <div>
+            <h4 className="text-xs text-muted-foreground">{t("Confidence rationale")}</h4>
+            <p className="whitespace-pre-wrap">{finding.confidence_rationale}</p>
+          </div>
+        )}
+        {finding.counterevidence && (
+          <div>
+            <h4 className="text-xs text-muted-foreground">{t("Counterevidence")}</h4>
+            <p className="whitespace-pre-wrap">{finding.counterevidence}</p>
+          </div>
+        )}
+        {finding.finding_id && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-muted-foreground">{t("Report stage")}</span>
+            <ReportStateBadge state={finding.report_state} />
+          </div>
+        )}
+        {finding.report_stale && (
+          <p className="text-xs text-amber-800 dark:text-amber-200">
+            {t("Traffic evidence has changed; the detailed report is pending an update.")}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function Row({
   f,
   contextTaskId,
   onStatus,
+  saving,
   onChat,
   chatting,
 }: {
   f: Finding;
   contextTaskId: string;
   onStatus: (f: Finding, next: FindingStatus) => void;
+  saving?: FindingStatus;
   onChat: (f: Finding) => void;
   chatting: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
+  const href = taskFindingHref(f, contextTaskId);
+  const label = findingLabel(f);
   return (
-    <div className="border-b last:border-b-0">
-      <div className="flex flex-col gap-2 px-3 py-3 text-sm hover:bg-accent/40 sm:px-4 md:flex-row md:items-center md:gap-3">
+    <li className="min-w-0 space-y-2 py-3 text-sm">
+      <div className="flex min-w-0 flex-col gap-1 @3xl/findings:flex-row @3xl/findings:items-start @3xl/findings:gap-4">
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
-          className="flex min-w-0 flex-1 items-start gap-2 text-left sm:gap-3 md:items-center"
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-start gap-2 rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ChevronRightIcon
-            className={cn(
-              "mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform md:mt-0",
-              open && "rotate-90",
-            )}
+            className={cn("mt-1 size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
           />
-          <StatusBadge domain="severity" value={f.severity} dot />
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
-              <span className="min-w-0 truncate font-medium">{findingLabel(f)}</span>
-              {f.inherited && f.source_task_id && (
-                <Badge variant="outline" className="shrink-0">
-                  {t("Source #{id} · read-only", { id: f.source_task_id })}
+          <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <span className="flex min-w-0 flex-wrap items-center gap-2">
+              <StatusBadge domain="severity" value={f.severity} />
+              <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{label}</span>
+              {f.inherited && (
+                <Badge variant="outline" className="max-w-full whitespace-normal">
+                  {t("Source #{id} · read-only", { id: f.source_task_id ?? f.task_id ?? "—" })}
                 </Badge>
               )}
-            </div>
-            <span className="line-clamp-2 text-xs text-muted-foreground sm:truncate">{f.summary}</span>
-          </div>
+            </span>
+            {f.summary && (
+              <span className={cn("text-muted-foreground [overflow-wrap:anywhere]", !open && "line-clamp-2")}>
+                {f.summary}
+              </span>
+            )}
+            <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              {!open && <VerificationBadge finding={f} />}
+              <span>{t("Traffic evidence {count}", { count: f.traffic_count ?? 0 })}</span>
+              {!open &&
+                f.assets?.slice(0, 2).map((asset) => (
+                  <code key={asset.id} className="max-w-40 truncate" title={`${asset.type} · ${asset.label}`}>
+                    {asset.label}
+                  </code>
+                ))}
+              {!open && f.assets && f.assets.length > 2 && <span>+{f.assets.length - 2}</span>}
+              <time dateTime={f.ts}>{new Date(f.ts).toLocaleString(intlLocale)}</time>
+            </span>
+          </span>
         </button>
-        <div className="flex flex-wrap items-center gap-2 pl-6 md:shrink-0 md:pl-0">
-          <Badge variant="outline">{t("Traffic evidence {count}", { count: f.traffic_count ?? 0 })}</Badge>
-          {f.assets && f.assets.length > 0 && (
-            <div className="hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">
-              {f.assets.slice(0, 2).map((a) => (
-                <code
-                  key={a.id}
-                  className="max-w-[10rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
-                  title={`${a.type} · ${a.label}`}
-                >
-                  {a.label}
-                </code>
-              ))}
-              {f.assets.length > 2 && <span className="text-xs text-muted-foreground">+{f.assets.length - 2}</span>}
-            </div>
-          )}
-          {f.finding_id && !f.inherited ? (
-            <Select value={f.status} onValueChange={(v) => onStatus(f, v as FindingStatus)}>
-              <SelectTrigger size="sm" className="h-7 w-28 shrink-0 border-none px-1 shadow-none focus-visible:ring-0">
-                <StatusBadge domain="finding" value={f.status} dot />
+        <div className="flex flex-wrap items-center gap-1.5 pl-6 @3xl/findings:shrink-0 @3xl/findings:pl-0">
+          {canUpdateTaskFinding(f, contextTaskId) ? (
+            <Select
+              value={saving ?? f.status}
+              onValueChange={(v) => onStatus(f, v as FindingStatus)}
+              disabled={Boolean(saving)}
+            >
+              <SelectTrigger
+                size="sm"
+                className="h-7 w-auto border-none px-1 shadow-none"
+                aria-label={`${t("Review status")} · ${label} · ${statusMeta("finding", saving ?? f.status).label}`}
+              >
+                <StatusBadge domain="finding" value={saving ?? f.status} />
               </SelectTrigger>
               <SelectContent position="popper" align="end">
                 <SelectGroup>
@@ -124,164 +198,183 @@ function Row({
               </SelectContent>
             </Select>
           ) : (
-            <StatusBadge domain="finding" value={f.status} dot />
+            <StatusBadge domain="finding" value={f.status} />
           )}
-          <span className="hidden shrink-0 text-xs text-muted-foreground lg:block">
-            {new Date(f.ts).toLocaleString(intlLocale)}
-          </span>
-          {f.finding_id && (
+          {href && (
             <>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 gap-1 px-2 text-xs"
-                disabled={chatting}
-                onClick={() => onChat(f)}
-              >
-                {chatting ? <Loader2Icon className="size-3 animate-spin" /> : <MessageSquareIcon className="size-3" />}
+              <Button type="button" size="sm" variant="ghost" disabled={chatting} onClick={() => onChat(f)}>
+                {chatting ? <Loader2Icon className="animate-spin" /> : <MessageSquareIcon />}
                 {t("Chat")}
               </Button>
-              <Link
-                href={
-                  f.inherited
-                    ? `/function/findings/detail?id=${f.finding_id}&context_task=${contextTaskId}&from_task=${contextTaskId}`
-                    : `/function/findings/detail?id=${f.finding_id}&from_task=${contextTaskId}`
-                }
-                className="text-muted-foreground hover:text-primary ml-auto inline-flex shrink-0 items-center gap-0.5 text-xs md:ml-0"
-                title={t("View weakness details")}
-              >
-                {t("Details")}
-                <ArrowUpRightIcon className="size-3" />
-              </Link>
+              <Button asChild size="sm" variant="ghost">
+                <Link prefetch={false} href={href} title={t("View weakness details")}>
+                  {t("Details")} <ArrowUpRightIcon />
+                </Link>
+              </Button>
             </>
           )}
         </div>
       </div>
-      {open && (
-        <div className="bg-muted/30 px-3 pb-3 sm:px-4 sm:pb-4 sm:pl-11">
-          <div className="mb-1 text-xs font-medium text-muted-foreground">{t("Evidence / PoC")}</div>
-          <pre className="overflow-x-auto rounded-md border bg-background p-3 font-mono text-xs break-words whitespace-pre-wrap">
-            {f.evidence}
-          </pre>
-        </div>
-      )}
-    </div>
+      {open && <FindingEvidence finding={f} />}
+    </li>
   );
 }
 
-export function FindingsTab({ taskId }: { taskId: string }) {
+export function FindingsTab({ taskId, onNavigate }: { taskId: string; onNavigate: (tab: TaskTab) => void }) {
   const router = useRouter();
-  const [findings, setFindings] = React.useState<Finding[]>([]);
+  const snapshot = useSnapshot(taskId, (signal) => api.findings(taskId, undefined, signal), 3000);
+  const [filter, setFilter] = React.useState<TaskFindingFilter>("all");
+  const [saving, setSaving] = React.useState<Record<string, FindingStatus>>({});
   const [chattingId, setChattingId] = React.useState<string | null>(null);
+  const chatRequest = React.useRef(0);
+  React.useEffect(() => {
+    return () => {
+      chatRequest.current++;
+    };
+  }, []);
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     FINDING_SORT_PREFERENCE_KEY,
     FINDING_SORT_FIELDS,
     "time",
     "desc",
   );
-
-  React.useEffect(() => {
-    let active = true;
-    const load = () => {
-      api
-        .findings(taskId)
-        .then((fs) => {
-          if (active) setFindings(fs);
-        })
-        .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
-        });
-    };
-    load();
-    const stopPolling = setVisibleInterval(load, 3000);
-    return () => {
-      active = false;
-      stopPolling();
-    };
-  }, [taskId]);
-
-  const onStatus = React.useCallback(async (f: Finding, next: FindingStatus) => {
-    if (f.inherited || !f.finding_id || next === f.status) return;
-    const prev = f.status;
-    setFindings((cur) => cur.map((x) => (x.id === f.id ? { ...x, status: next } : x)));
-    try {
-      await api.setFindingStatus(f.finding_id, next);
-      toast.success(t('Marked as "{status}"', { status: statusMeta("finding", next).label }));
-    } catch (e) {
-      setFindings((cur) => cur.map((x) => (x.id === f.id ? { ...x, status: prev } : x)));
-      toast.error(t("Update failed: {error}", { error: (e as Error).message }));
-    }
-  }, []);
-
-  const onChat = React.useCallback(
-    async (f: Finding) => {
-      if (!f.finding_id) return;
-      setChattingId(f.finding_id);
-      try {
-        const res = await api.startFindingChat(f.finding_id);
-        router.push(`/chat?c=${res.conversation.id}`);
-      } catch (e) {
-        toast.error((e as Error).message);
-      } finally {
-        setChattingId((prev) => (prev === f.finding_id ? null : prev));
-      }
-    },
-    [router],
+  const lists = React.useMemo(
+    () => taskFindingLists(snapshot.value ?? [], taskId, sortPreference.direction),
+    [snapshot.value, taskId, sortPreference.direction],
   );
 
-  const items = findings
-    .filter((f) => f.task_id === taskId || f.inherited)
-    .sort((a, b) => {
-      const compared = Date.parse(a.ts) - Date.parse(b.ts);
-      if (compared !== 0) return sortPreference.direction === "asc" ? compared : -compared;
-      return b.id.localeCompare(a.id, undefined, { numeric: true });
-    });
+  async function onStatus(f: Finding, next: FindingStatus) {
+    const id = f.finding_id;
+    if (!id || !canUpdateTaskFinding(f, taskId) || saving[id] || next === f.status) return;
+    setSaving((current) => ({ ...current, [id]: next }));
+    try {
+      await api.setFindingStatus(id, next);
+      toast.success(t('Marked as "{status}"', { status: statusMeta("finding", next).label }));
+      await snapshot.refresh(true);
+    } catch (e) {
+      toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setSaving((current) => {
+        const remaining = { ...current };
+        delete remaining[id];
+        return remaining;
+      });
+    }
+  }
 
+  async function onChat(f: Finding) {
+    if (!f.finding_id) return;
+    const request = ++chatRequest.current;
+    setChattingId(f.finding_id);
+    try {
+      const res = await api.startFindingChat(f.finding_id);
+      if (request === chatRequest.current) router.push(`/chat?c=${res.conversation.id}`);
+    } catch (e) {
+      if (request === chatRequest.current) toast.error((e as Error).message);
+    } finally {
+      if (request === chatRequest.current) setChattingId(null);
+    }
+  }
+
+  const ascending = sortPreference.direction === "asc";
+  const items = lists[filter];
   return (
-    <Card className="overflow-hidden py-0">
-      <CardContent className="px-0">
-        <div className="flex items-center border-b px-4 py-2 text-xs text-muted-foreground">
-          <span className="min-w-0 flex-1">{t("Weaknesses")}</span>
-          <button
-            type="button"
-            className="inline-flex items-center gap-1 outline-none focus-visible:underline"
-            aria-label={
-              sortPreference.direction === "asc"
-                ? t("Discovery time currently ascending, click to toggle sort direction")
-                : t("Discovery time currently descending, click to toggle sort direction")
-            }
-            onClick={() =>
-              setSortPreference((current) => ({
-                field: "time",
-                direction: current.direction === "asc" ? "desc" : "asc",
-              }))
-            }
-          >
-            <span>{t("Discovery time")}</span>
-            {sortPreference.direction === "asc" ? (
-              <ArrowUpIcon className="size-3.5" />
-            ) : (
-              <ArrowDownIcon className="size-3.5" />
-            )}
-          </button>
+    <section className="@container/findings min-w-0" aria-label={t("Weaknesses")}>
+      {snapshot.error && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 pb-3 text-sm text-destructive">
+          {t("Failed to load task weaknesses: {error}", { error: snapshotLabel(snapshot) })}
+          <Button size="sm" variant="outline" disabled={snapshot.refreshing} onClick={() => void snapshot.refresh()}>
+            {t("Retry")}
+          </Button>
         </div>
-        {items.map((f) => (
-          <Row
-            key={f.id}
-            f={f}
-            contextTaskId={taskId}
-            onStatus={onStatus}
-            onChat={onChat}
-            chatting={Boolean(f.finding_id && chattingId === f.finding_id)}
-          />
-        ))}
-        {items.length === 0 && (
-          <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+      )}
+      {!snapshot.value && !snapshot.error && (
+        <p role="status" className="py-12 text-center text-sm text-muted-foreground">
+          {t("Loading…")}
+        </p>
+      )}
+      {snapshot.value && lists.all.length === 0 && !snapshot.error && (
+        <div className="flex flex-col items-center gap-3 py-14 text-center">
+          <h2 className="font-medium">{t("No findings yet")}</h2>
+          <p className="max-w-md text-muted-foreground">
             {t("No confirmed findings yet for this task or its directly linked tasks.")}
           </p>
-        )}
-      </CardContent>
-    </Card>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button size="sm" onClick={() => onNavigate("overview")}>
+              {t("View progress")}
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => onNavigate("sessions")}>
+              {t("Sessions")}
+            </Button>
+          </div>
+        </div>
+      )}
+      {lists.all.length > 0 && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+            <fieldset aria-label={t("Findings")} className="flex min-w-0 flex-wrap gap-1">
+              {FILTERS.map(({ id, label }) => (
+                <Button
+                  key={id}
+                  size="sm"
+                  variant={id === filter ? "secondary" : "ghost"}
+                  aria-pressed={id === filter}
+                  onClick={() => setFilter(id)}
+                >
+                  {label}
+                  <span className="text-xs text-muted-foreground tabular-nums">{lists[id].length}</span>
+                </Button>
+              ))}
+            </fieldset>
+            <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={
+                  ascending
+                    ? t("Discovery time currently ascending, click to toggle sort direction")
+                    : t("Discovery time currently descending, click to toggle sort direction")
+                }
+                onClick={() =>
+                  setSortPreference((current) => ({
+                    field: "time",
+                    direction: current.direction === "asc" ? "desc" : "asc",
+                  }))
+                }
+              >
+                {t("Discovery time")}
+                {ascending ? <ArrowUpIcon /> : <ArrowDownIcon />}
+              </Button>
+              <Button size="sm" variant="ghost" asChild>
+                <Link prefetch={false} href={`/function/findings?view=inbox&task=${encodeURIComponent(taskId)}`}>
+                  {t("Open in all findings")} <ArrowUpRightIcon />
+                </Link>
+              </Button>
+            </div>
+          </div>
+          <ul className="divide-y">
+            {items.map((f) => (
+              <Row
+                key={`${f.source_task_id ?? f.task_id}:${f.id}`}
+                f={f}
+                contextTaskId={taskId}
+                onStatus={onStatus}
+                saving={f.finding_id ? saving[f.finding_id] : undefined}
+                onChat={onChat}
+                chatting={Boolean(f.finding_id && chattingId === f.finding_id)}
+              />
+            ))}
+          </ul>
+          {!items.length && (
+            <div className="flex flex-wrap items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+              {t("No matching findings.")}
+              <Button size="sm" variant="outline" onClick={() => setFilter("all")}>
+                {t("Clear filters")}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }

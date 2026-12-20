@@ -1,107 +1,167 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { ShieldAlertIcon } from "lucide-react";
-import { toast } from "sonner";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { snapshotLabel } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
-import { pendingScopeApprovals, type ScopeApproval } from "@/lib/scope-approval";
-import type { TaskScopeRow } from "@/lib/types";
+import { api, PendingRevocationError } from "@/lib/api";
+import { matchesScopeSelection, pendingScopeApprovals, type ScopeApproval } from "@/lib/scope-approval";
 
-// Agent-added scope rows only cover the task until an operator promotes them;
-// without this banner the worker just 403s.
-export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
-  const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
+import type { TaskScopeState } from "./scope-review-dialog";
+
+export function ScopeApprovalBanner({ state }: { state: TaskScopeState }) {
+  const { taskId, scope, historical, select } = state;
+  const [review, setReview] = useState<ScopeApproval[]>([]);
   const [busy, setBusy] = useState(false);
-  const loadedTaskID = useRef<string | null>(null);
+  const [results, setResults] = useState<string[]>([]);
+  const pending = useMemo(() => pendingScopeApprovals(scope.value?.scope ?? [], taskId), [scope.value, taskId]);
+  const changed = !!scope.error || !matchesScopeSelection(review, pending);
 
-  useEffect(() => {
-    let live = true;
-    if (loadedTaskID.current !== taskId) {
-      loadedTaskID.current = taskId;
-      setRows(null);
-    }
-    const load = () => {
-      api
-        .taskScope(taskId)
-        .then((result) => {
-          if (live) setRows(Array.isArray(result.scope) ? result.scope : []);
-        })
-        // A 503 without an asset store is expected; an unknown list renders nothing.
-        .catch(() => {
-          if (live) setRows([]);
-        });
-    };
-    void load();
-    const stop = setVisibleInterval(load, 15_000);
-    return () => {
-      live = false;
-      stop();
-    };
-  }, [taskId]);
-
-  const pending = rows ? pendingScopeApprovals(rows, taskId) : [];
-  if (!rows || pending.length === 0) return null;
-
-  const approve = async (targets: ScopeApproval[]) => {
+  async function approve() {
+    if (busy || changed || !review.length) return;
     setBusy(true);
+    let saved = 0;
+    const receipts: string[] = [];
     try {
-      for (const target of targets) await api.addTaskScope(taskId, target.kind, target.value);
-      toast.success(t("Scope approved. Worker egress opens on the task's next command."));
+      const latest = await api.taskScope(taskId, AbortSignal.timeout(15000));
+      if (!matchesScopeSelection(review, pendingScopeApprovals(latest.scope ?? [], taskId))) {
+        setResults([t("Request changed. Review it again.")]);
+        return;
+      }
+      for (const item of review) {
+        try {
+          await api.addTaskScope(taskId, item.kind, item.value);
+          receipts.push(item.label + " · " + t("Decision saved"));
+          saved++;
+        } catch (e) {
+          receipts.push(item.label + " · " + (e instanceof PendingRevocationError ? e.message : t("Receipt unknown")));
+          for (const rest of review.slice(saved + 1)) receipts.push(rest.label + " · " + t("Not sent"));
+          break;
+        }
+      }
+      if (saved) receipts.push(t("Saved scope · active version unconfirmed"));
+      setResults(receipts);
     } catch {
-      toast.error(t("Failed to approve scope."));
+      setResults([t("Unavailable") + " · " + t("Not sent")]);
     } finally {
-      // Approve all can fail part way; always show what the server now holds, and a
-      // failed refresh must not turn a successful approval into an error toast.
-      await api.taskScope(taskId).then(
-        (result) => setRows(Array.isArray(result.scope) ? result.scope : []),
-        () => undefined,
-      );
+      setReview([]);
+      await scope.refresh(true);
       setBusy(false);
     }
-  };
+  }
+
+  if (!scope.error && !historical.length && !pending.length && !results.length && !review.length && scope.value)
+    return null;
 
   return (
-    <div
-      role="alert"
-      className="fade-in slide-in-from-top-1 flex shrink-0 animate-in flex-wrap items-center gap-x-2 gap-y-1 border-amber-500/40 border-b bg-amber-500/10 px-4 py-1.5 text-amber-900 text-xs duration-200 dark:text-amber-200"
-    >
-      <ShieldAlertIcon className="size-3.5 shrink-0" />
-      <span className="font-semibold">{t("Scope approval needed")}</span>
-      <span>
-        {t(
-          "Unapproved scope entries: {count}. Worker egress is deny-by-default, and an unapproved entry grants nothing until an operator approves it.",
-          { count: pending.length },
-        )}
-      </span>
-      <div className="flex max-h-24 min-w-0 flex-wrap items-center gap-1 overflow-y-auto">
-        {pending.map((target) => (
-          <span
-            key={target.key}
-            className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/60 py-0.5 pr-0.5 pl-1.5"
-          >
-            <span className="font-mono">{target.label}</span>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={busy}
-              aria-label={t("Approve {value}", { value: target.label })}
-              onClick={() => void approve([target])}
-            >
-              {t("Approve")}
-            </Button>
-          </span>
-        ))}
-      </div>
-      {pending.length > 1 && (
-        <Button size="xs" disabled={busy} onClick={() => void approve(pending)}>
-          {t("Approve all")}
+    <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+      <ShieldAlertIcon className="size-4 shrink-0" />
+      <strong>
+        {t("Task scope")} · {t("Task #{id}", { id: taskId })}
+      </strong>
+      <span role="status">{snapshotLabel(scope)}</span>
+      {scope.error && (
+        <Button size="xs" variant="outline" disabled={scope.refreshing} onClick={() => void scope.refresh()}>
+          {t("Retry")}
         </Button>
       )}
+      {historical.length > 0 && (
+        <Button
+          size="sm"
+          className="h-auto whitespace-normal py-1.5"
+          disabled={busy || !!scope.error}
+          onClick={() => select("list")}
+        >
+          {t("Review historical access")} ({historical.length})
+        </Button>
+      )}
+      {pending.length > 0 && (
+        <Button size="sm" variant="outline" disabled={busy || !!scope.error} onClick={() => setReview(pending)}>
+          {t("Review scope ({count})", { count: pending.length })}
+        </Button>
+      )}
+      {results.length > 0 && (
+        <>
+          <ul role="status" className="max-h-20 min-w-0 overflow-auto [overflow-wrap:anywhere]">
+            {results.map((receipt) => (
+              <li key={receipt}>{receipt}</li>
+            ))}
+          </ul>
+          <Button size="xs" variant="ghost" onClick={() => setResults([])}>
+            {t("Close")}
+          </Button>
+        </>
+      )}
+      <AlertDialog
+        open={!!review.length}
+        onOpenChange={(open) => {
+          if (!open && !busy) setReview([]);
+        }}
+      >
+        <AlertDialogContent className="max-h-[88dvh] overflow-y-auto">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("Add scope to task #{id}", { id: taskId })}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("Approval grants network access to the selected scope. Company grants use current members.")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {changed && <p role="alert">{t("Request changed. Review it again.")}</p>}
+          <ul className="space-y-2 text-sm">
+            {review.map((item) => (
+              <li key={item.key} className="flex items-center gap-2 rounded-lg border p-2">
+                <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  <strong>
+                    {item.kind} · {item.label}
+                  </strong>
+                  {item.label !== item.value && <code> · {item.value}</code>}
+                  {(item.kind === "root_domain" || item.kind === "subdomain") && (
+                    <p className="text-muted-foreground text-xs">{t("Includes this domain and its subdomains.")}</p>
+                  )}
+                  <div>
+                    {item.inherited ? t("Source #{id}", { id: item.sourceTaskId }) : t("Task #{id}", { id: taskId })} →{" "}
+                    {t("Task #{id}", { id: taskId })}
+                  </div>
+                </div>
+                {review.length > 1 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => setReview(review.filter((row) => row.key !== item.key))}
+                  >
+                    {t("Remove")}
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>{t("Cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busy || changed}
+              onClick={(event) => {
+                event.preventDefault();
+                void approve();
+              }}
+            >
+              {t("Approve {count} request(s)?", { count: review.length })}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

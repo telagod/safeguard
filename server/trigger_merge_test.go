@@ -16,14 +16,15 @@ func sameTaskFires(n int) []triggeredRun {
 	for i := range items {
 		items[i] = triggeredRun{
 			agentKey: "tec_benchmark", taskID: 72, taskDesc: "f2-05 reverse engineering", taskGoal: longGoal,
-			message: "[Triggered by tool call]\nTool: submit_flag\nArgs: {...}\nResult: {correct:false}", mergeable: true,
+			sourceTaskIDs: []int64{72}, message: "[Triggered by tool call]\nTool: submit_flag\nArgs: {...}\nResult: {correct:false}", mergeable: true,
 		}
 	}
 	return items
 }
 
 func TestMergeAllRunsWritesTaskGoalOnce(t *testing.T) {
-	out := mergeAllRuns(sameTaskFires(39))
+	s := &Server{triggerQ: map[string][]triggeredRun{"a": sameTaskFires(39)}}
+	out := s.nextTriggerRun("a", triggerBehavior{runMode: "serial", mergeMode: "all"})
 	if got := strings.Count(out.message, longGoal); got != 1 {
 		t.Fatalf("same-task goal should appear exactly once in a merged-all run, got %d", got)
 	}
@@ -39,24 +40,55 @@ func TestMergeAllRunsWritesTaskGoalOnce(t *testing.T) {
 	}
 }
 
-func TestMergeAllRunsGroupsInterleavedTasks(t *testing.T) {
-	// Fires from two tasks arriving interleaved (A,B,A,B) must still carry each
-	// task's context exactly once — grouping, not per-event repetition.
-	mk := func(id int64, goal string) triggeredRun {
-		return triggeredRun{agentKey: "a", taskID: id, taskDesc: "d", taskGoal: goal, message: "body", mergeable: true}
+func TestTriggerBurstNeverExpandsAuthority(t *testing.T) {
+	for _, mode := range []string{"all", "by_task"} {
+		t.Run(mode, func(t *testing.T) {
+			fires := sameTaskFires(8)
+			for i := range fires {
+				fires[i].message = string(rune('A' + i))
+			}
+			fires[1].taskID, fires[1].sourceTaskIDs, fires[1].taskGoal = 99, []int64{99}, "other-task-goal"
+			fires[2].mergeable = false
+			fires[3].findingID, fires[3].findingContextKey = 11, "thread-11"
+			fires[4].targetGate = true
+			fires[5].sourceTaskIDs = []int64{72, 99}
+			fires[6].taskGoal = "changed"
+			s := &Server{triggerQ: map[string][]triggeredRun{"a": fires}}
+			cfg := triggerBehavior{runMode: "serial", mergeMode: mode}
+			first := s.nextTriggerRun("a", cfg)
+			if len(first.sourceTaskIDs) != 1 || first.sourceTaskIDs[0] != 72 || first.targetGate ||
+				strings.Contains(first.message, "other-task-goal") || !strings.Contains(first.message, "── trigger 1 ──\nA\n") ||
+				!strings.Contains(first.message, "── trigger 2 ──\nH\n") || strings.Count(first.message, "── trigger ") != 2 {
+				t.Fatalf("incorrect merged scope: %+v", first)
+			}
+			for i := 1; i <= 6; i++ {
+				if len(s.triggerQ["a"]) == 0 {
+					t.Fatal("lost a non-mergeable trigger")
+				}
+				got := s.nextTriggerRun("a", cfg)
+				want := fires[i]
+				if got.message != want.message || got.targetGate != want.targetGate || got.findingID != want.findingID || got.findingContextKey != want.findingContextKey || got.taskID != want.taskID {
+					t.Fatalf("fire %d lost identity: %+v", i, got)
+				}
+			}
+			if len(s.triggerQ["a"]) != 0 {
+				t.Fatal("duplicated trigger")
+			}
+		})
 	}
-	out := mergeAllRuns([]triggeredRun{mk(1, "GOAL_A"), mk(2, "GOAL_B"), mk(1, "GOAL_A"), mk(2, "GOAL_B")})
-	if got := strings.Count(out.message, "GOAL_A"); got != 1 {
-		t.Fatalf("task #1 goal should appear once despite interleaving, got %d", got)
-	}
-	if got := strings.Count(out.message, "GOAL_B"); got != 1 {
-		t.Fatalf("task #2 goal should appear once despite interleaving, got %d", got)
-	}
-	if !strings.Contains(out.message, "across 2 tasks") {
-		t.Fatalf("header should report 2 tasks: %q", out.message)
-	}
-	if got := strings.Count(out.message, "── trigger "); got != 4 {
-		t.Fatalf("all 4 event bodies should be present, got %d", got)
+}
+
+func TestFindingThreadAndUnscopedTriggerStaySeparate(t *testing.T) {
+	for _, tt := range []struct {
+		task, finding int64
+		merge         bool
+	}{{1, 11, false}, {1, 11, true}, {0, 0, true}, {1, 0, false}} {
+		q := []triggeredRun{{taskID: tt.task, findingID: tt.finding, mergeable: tt.merge, sourceTaskIDs: []int64{tt.task}, message: "first"}, {taskID: tt.task, findingID: tt.finding, mergeable: true, sourceTaskIDs: []int64{tt.task}, message: "second"}}
+		s := &Server{triggerQ: map[string][]triggeredRun{"a": q}}
+		got := s.nextTriggerRun("a", triggerBehavior{runMode: "serial", mergeMode: "all"})
+		if got.message != "first" || len(s.triggerQ["a"]) != 1 || got.findingID != tt.finding {
+			t.Errorf("scope changed: %+v", got)
+		}
 	}
 }
 

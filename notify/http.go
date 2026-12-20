@@ -19,15 +19,8 @@ import (
 // allowLocalTargets decides whether delivering messages to loopback / link-local
 // addresses is allowed.
 //
-// Default is deny. These address ranges are not where IM bots or public mail
-// servers live, and what they can reach is very sensitive: the admin port of
-// another service on the same machine, and the cloud metadata endpoint
-// (169.254.169.254, which gives out instance credentials). Delivery addresses
-// are configured by admins, but an admin session hijacked via XSS/CSRF, or a
-// second person sharing the same JWT, can change the configuration to read
-// response content back — doJSON writes the first 200 bytes of a 4xx/5xx
-// response body into last_error, and the delivery history API echoes it back,
-// which amounts to a half-blind read primitive.
+// Default is deny. Loopback and link-local addresses can reach sensitive
+// endpoints such as local admin ports and cloud metadata services.
 //
 // However, a "local SMTP relay" (postfix on 127.0.0.1:25) is a common setup for
 // self-hosted email, and an across-the-board ban would strand people. So there
@@ -73,10 +66,8 @@ func isBlockedDialIP(ip net.IP) bool {
 //
 // Why at dial time instead of only validating when the configuration is saved:
 // this is the final point of enforcement. It covers both ways of bypassing
-// configuration-time validation — DNS rebinding (resolving to a public IP at
-// validation time but to an intranet IP at connection time) and redirects
-// (cross-host redirects are already refused, but a same-host redirect can still
-// point the path elsewhere).
+// configuration-time validation, including DNS changes between validation
+// and delivery or between connections.
 func blockInternalDial(_, address string, _ syscall.RawConn) error {
 	if allowLocalTargets() {
 		return nil
@@ -112,6 +103,48 @@ var notifyTransport = func() *http.Transport {
 	return clone
 }()
 
+// A notification may have reached the receiver before a redirect response.
+// Support just one existing convention: a 307 adding the final slash to a
+// replayable POST. Check the wire representation before net/http parses the
+// Location. Even a malformed Location can contain a credential or be echoed by
+// a parsing error. Exact comparison also rejects dot segments and empty '#'.
+func slashRedirect(req *http.Request, resp *http.Response) bool {
+	u := req.URL
+	if resp.StatusCode != http.StatusTemporaryRedirect || req.Response != nil ||
+		req.Method != http.MethodPost || req.GetBody == nil || req.ContentLength <= 0 ||
+		u.User != nil || u.Fragment != "" || u.Opaque != "" || u.Host == "" ||
+		(u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	locations := resp.Header.Values("Location")
+	path := u.EscapedPath()
+	if len(locations) != 1 || path == "" || strings.HasPrefix(path, "//") || strings.HasSuffix(u.Path, "/") {
+		return false
+	}
+	target := path + "/"
+	if u.ForceQuery || u.RawQuery != "" {
+		target += "?" + u.RawQuery
+	}
+	return locations[0] == target || locations[0] == u.Scheme+"://"+u.Host+target
+}
+
+type deliveryTransport struct{ *http.Transport }
+
+type blockedRedirect int
+
+func (status blockedRedirect) Error() string {
+	return fmt.Sprintf("delivery unconfirmed (HTTP %d redirect blocked)", int(status))
+}
+
+func (t deliveryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.Transport.RoundTrip(req)
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 && !slashRedirect(req, resp) {
+		resp.Body.Close()
+		return nil, blockedRedirect(resp.StatusCode)
+	}
+	return resp, err
+}
+
 // httpClient is the client shared by all channel deliveries.
 //
 // It deliberately does **not** reuse the project's global egress proxy (the
@@ -120,30 +153,44 @@ var notifyTransport = func() *http.Transport {
 // hostage to jitter in the destination network. IM pushes go direct. The timeout is
 // 15 seconds — a peer slower than that is effectively down.
 //
-// Cross-host redirects are refused: delivery endpoints in this feature all take
-// the shape of "one fixed endpoint" and would not normally redirect to another
-// host; and the credentials of these platforms (DingTalk's access_token, WeCom's
-// key, Telegram's bot token) **are in the URL** — following a cross-host redirect
-// means handing the credentials to the redirect target. Same-host redirects
-// (such as adding a trailing slash) are still allowed.
+// Recheck the resolved URL and body before sending the one allowed request.
 var httpClient = &http.Client{
 	Timeout:   15 * time.Second,
-	Transport: notifyTransport,
+	Transport: deliveryTransport{notifyTransport},
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("too many redirects")
+		if len(via) != 1 || req.Response == nil || !slashRedirect(via[0], req.Response) {
+			return errors.New("delivery unconfirmed (redirect blocked)")
 		}
-		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-			return fmt.Errorf("refusing cross-host redirect (%s → %s)", via[0].URL.Host, req.URL.Host)
+		from, to := via[0].URL, req.URL
+		if req.Method != http.MethodPost || req.Body == nil || req.Body == http.NoBody ||
+			req.ContentLength != via[0].ContentLength || to.User != nil || to.Fragment != "" ||
+			to.Scheme != from.Scheme || to.Host != from.Host || to.EscapedPath() != from.EscapedPath()+"/" ||
+			to.RawQuery != from.RawQuery || to.ForceQuery != from.ForceQuery {
+			return errors.New("delivery unconfirmed (redirect changed request)")
 		}
+		// net/http generates a Referer containing the original path and query.
+		req.Header.Del("Referer")
 		return nil
 	},
 }
 
 // respBodyLimit caps how much of the response body is read. An abnormal peer may
-// spit back oversized content, while all we need is the error code and a short
-// error description to show in the delivery history.
+// return oversized content. Platform acknowledgements must fit in this limit.
 const respBodyLimit = 8 << 10
+
+type deliveryReply struct {
+	body       []byte
+	redirected bool
+}
+
+// A rejection from the second endpoint cannot establish what the first did.
+// Never let a platform-level rejection authorize another POST in that case.
+func (r *deliveryReply) rejection(err error) error {
+	if r.redirected {
+		return fmt.Errorf("delivery unconfirmed after redirect (%v)", err)
+	}
+	return err
+}
 
 // doJSON sends one request and returns the response body (length-capped).
 //
@@ -151,10 +198,9 @@ const respBodyLimit = 8 << 10
 // body). Key-value pairs in headers are appended verbatim, for the generic
 // webhook's custom headers.
 //
-// Error classification is a core responsibility of this function: network-layer
-// failures and 5xx/408/429 are "retryable"; the remaining 4xx are "permanent
-// failures" — retrying a 403 just logs the same error 3 times.
-func doJSON(ctx context.Context, method, url string, headers map[string]string, payload any) ([]byte, error) {
+// A failure after request transmission can leave delivery uncertain.
+// Identify only explicit rejections and pre-send failures as retryable.
+func doJSON(ctx context.Context, method, url string, headers map[string]string, payload any) (*deliveryReply, error) {
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -178,46 +224,46 @@ func doJSON(ctx context.Context, method, url string, headers map[string]string, 
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := httpClient.Do(req)
+	client := *httpClient
+	redirected := false
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		redirected = true
+		return httpClient.CheckRedirect(req, via)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		// Connection refused, DNS failure, timeout — mostly transient, handed to
-		// backoff retries.
-		//
-		// The error text must be redacted before being passed on. Reason:
-		// http.Client.Do returns a *url.Error whose Error() is
-		// `Op "full URL": underlying error`, and the credentials of these
-		// platforms **are in the URL** (DingTalk access_token, WeCom key, Feishu
-		// hook id, Telegram /bot<token>/). Without redaction, the credentials
-		// ride this error string to four places: the last_error column of
-		// notification_deliveries (stored in plaintext), the delivery history
-		// API response (**bypassing the channel config masking**), server logs,
-		// and the 502 text the test-send API returns to the frontend.
-		return nil, fmt.Errorf("request failed: %s", redactTransportError(err))
+		// A *url.Error can include both the full address and peer text such as
+		// a malformed status line. Keep only locally generated diagnostics.
+		var blocked blockedRedirect
+		if errors.As(err, &blocked) {
+			return nil, blocked
+		}
+		// Only an initial dial failure proves that no request reached the peer.
+		var op *net.OpError
+		if !redirected && errors.As(err, &op) && op.Op == "dial" {
+			return nil, retryableRejection{fmt.Errorf("request failed: %s", redactTransportError(err))}
+		}
+		return nil, errors.New("request failed (delivery unconfirmed)")
 	}
 	defer resp.Body.Close()
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, respBodyLimit))
-	if readErr != nil {
-		return nil, fmt.Errorf("failed to read response: %w", readErr)
-	}
+	// Never copy response text into delivery history. Peers can echo the
+	// endpoint, headers, and message in any error, including a rate limit.
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return raw, nil
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, respBodyLimit+1))
+		if readErr != nil || len(raw) > respBodyLimit {
+			return nil, fmt.Errorf("delivery unconfirmed (HTTP %d incomplete or oversized response)", resp.StatusCode)
+		}
+		return &deliveryReply{body: raw, redirected: redirected}, nil
 	}
-	// 429 (rate limit) and 408 (timeout) are worth retrying; the remaining 4xx
-	// are configuration or permission problems, and retrying is pointless.
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout {
-		return nil, fmt.Errorf("peer rate limit or timeout (HTTP %d): %s", resp.StatusCode, snippet(raw))
+	// A timeout can follow successful acceptance. Only a rate limit is
+	// an explicit transient rejection.
+	if !redirected && resp.StatusCode == http.StatusTooManyRequests {
+		return nil, retryableRejection{fmt.Errorf("peer rate limit (HTTP %d)", resp.StatusCode)}
 	}
-	if resp.StatusCode >= 500 {
-		return nil, fmt.Errorf("peer server error (HTTP %d): %s", resp.StatusCode, snippet(raw))
+	if redirected || resp.StatusCode < 400 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
+		return nil, fmt.Errorf("delivery unconfirmed (HTTP %d)", resp.StatusCode)
 	}
-	return nil, Permanent(fmt.Errorf("peer rejected the request (HTTP %d): %s", resp.StatusCode, snippet(raw)))
-}
-
-// snippet compresses a response body into a one-line short text for error
-// messages. Responses can carry newlines and lots of whitespace, and stuffing
-// them raw into last_error would wreck the layout of the delivery history page.
-func snippet(raw []byte) string {
-	return OneLine(string(raw), 200)
+	return nil, Permanent(fmt.Errorf("peer rejected the request (HTTP %d)", resp.StatusCode))
 }
 
 // redactRequestTarget compresses a delivery address into "scheme://host/…" for
@@ -311,7 +357,7 @@ func redactURLsInText(s string) string {
 func NewGuardedClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:       timeout,
-		Transport:     notifyTransport,
+		Transport:     httpClient.Transport,
 		CheckRedirect: httpClient.CheckRedirect,
 	}
 }

@@ -2,13 +2,8 @@
 
 package agent
 
-import (
-	"io/fs"
-	"syscall"
-)
+import "syscall"
 
-// extraHardLinks reports a file that has a name besides the one being opened.
-func extraHardLinks(fi fs.FileInfo) bool {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && st.Nlink > 1
-}
+// A FIFO or terminal swapped in after Stat must not block a file tool or
+// become its controlling terminal. checkOpened verifies the descriptor.
+const fileToolOpenFlags = syscall.O_NONBLOCK | syscall.O_NOCTTY

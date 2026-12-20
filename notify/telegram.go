@@ -68,17 +68,16 @@ func (c telegramChannel) Send(ctx context.Context, cfg map[string]any, m Message
 		"parse_mode":               "HTML",
 		"disable_web_page_preview": false,
 	}
-	raw, err := doJSON(ctx, "POST", endpoint, nil, payload)
+	reply, err := doJSON(ctx, "POST", endpoint, nil, payload)
 	if err != nil {
 		return 0, err
 	}
 	var res struct {
-		OK          bool   `json:"ok"`
-		ErrorCode   int    `json:"error_code"`
-		Description string `json:"description"`
+		OK        bool `json:"ok"`
+		ErrorCode int  `json:"error_code"`
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return 0, fmt.Errorf("failed to parse Telegram response: %w (%s)", err, snippet(raw))
+	if err := json.Unmarshal(reply.body, &res); err != nil {
+		return 0, errors.New("invalid Telegram acknowledgement")
 	}
 	if res.OK {
 		return kept, nil
@@ -86,10 +85,13 @@ func (c telegramChannel) Send(ctx context.Context, cfg map[string]any, m Message
 	// 429 is rate limiting and retries after backoff work; the rest (400 bad
 	// parameters, 401 bad token, 403 blocked, 404 chat not found) are
 	// configuration problems that retries will not fix.
-	if res.ErrorCode == 429 {
-		return 0, fmt.Errorf("Telegram rate limit: %s", res.Description)
+	if res.ErrorCode == 0 {
+		return 0, errors.New("Telegram acknowledgement has no result")
 	}
-	return 0, Permanent(fmt.Errorf("Telegram returned error %d: %s", res.ErrorCode, res.Description))
+	if res.ErrorCode == 429 {
+		return 0, reply.rejection(retryableRejection{fmt.Errorf("Telegram rate limit %d", res.ErrorCode)})
+	}
+	return 0, reply.rejection(Permanent(fmt.Errorf("Telegram returned error %d", res.ErrorCode)))
 }
 
 // telegramEndpoint builds the sendMessage URL. An empty base_url uses the

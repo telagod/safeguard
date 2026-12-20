@@ -77,8 +77,7 @@ const (
 
 // ValidateTaskID verifies a task ID is safe for Docker names, labels, and workspace paths.
 func ValidateTaskID(id string) error {
-	id = strings.TrimSpace(id)
-	if !isValidTaskID(id) {
+	if id != strings.TrimSpace(id) || !isValidTaskID(id) {
 		return fmt.Errorf("%w: invalid task id %q", ErrBadRequest, id)
 	}
 	return nil
@@ -187,10 +186,10 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if len(req.ScopeDomains) > MaxScopeEntries || len(req.ScopeCIDRs) > MaxScopeEntries {
 		return fmt.Errorf("%w: more than %d scope entries", ErrBadRequest, MaxScopeEntries)
 	}
-	var d1, d2 []string
-	req.ScopeDomains, d1 = filterScope(req.ScopeDomains, canonScopeDomain)
+	var d1, d2 int
+	req.ScopeDomains, d1 = filterScope(req.ScopeDomains, canonScopeDomainEntry)
 	req.ScopeCIDRs, d2 = filterScope(req.ScopeCIDRs, canonScopeCIDR)
-	req.droppedScope = append(d1, d2...)
+	req.droppedScope = d1 + d2
 	if joinedLen(req.ScopeDomains) > MaxScopeBytes || joinedLen(req.ScopeCIDRs) > MaxScopeBytes {
 		return fmt.Errorf("%w: scope lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
 	}
@@ -205,19 +204,19 @@ func ValidateExecRequest(req *ExecRequest) error {
 }
 
 // filterScope keeps the canonical form of each entry canon accepts and returns
-// the dropped ones. Backends join scope entries with commas into the egress
+// the number rejected. Backends join scope entries with commas into the egress
 // proxy's environment, so only the canonical form (which never holds a comma,
 // space or IPv6 zone) is passed on, and an invalid entry is dropped whole,
 // never split. The panel builds scope from free-text fields, so one odd entry
 // must not fail every command: a narrower scope fails closed at the
 // deny-by-default proxy.
-func filterScope(entries []string, canon func(string) (string, bool)) (kept, dropped []string) {
+func filterScope(entries []string, canon func(string) (string, bool)) (kept []string, dropped int) {
 	kept = make([]string, 0, len(entries))
 	for _, e := range entries {
 		if c, ok := canon(e); ok {
 			kept = append(kept, c)
 		} else {
-			dropped = append(dropped, e)
+			dropped++
 		}
 	}
 	return kept, dropped
@@ -229,6 +228,23 @@ func joinedLen(entries []string) int {
 		n += len(e) + 1
 	}
 	return n
+}
+
+// Exact hosts use a non-DNS prefix on the existing scope wire (including
+// MCP, proxy environment and policy fingerprint). Older runners drop the
+// unrecognised entry rather than granting the parent suffix.
+const ExactDomainPrefix = "="
+
+func canonScopeDomainEntry(d string) (string, bool) {
+	host, exact := strings.CutPrefix(d, ExactDomainPrefix)
+	if !exact {
+		return canonScopeDomain(d)
+	}
+	if strings.HasPrefix(host, "*.") {
+		return d, false
+	}
+	name, ok := canonScopeDomain(host)
+	return ExactDomainPrefix + name, ok
 }
 
 func canonScopeDomain(d string) (string, bool) {

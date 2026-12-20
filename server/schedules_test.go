@@ -47,11 +47,14 @@ func TestAssetsTriageDriftAndSchedulesEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := func(method, path, body string) *httptest.ResponseRecorder {
+	req := func(method, path, body string, reviewed ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("Content-Type", "application/json")
+		for _, revision := range reviewed {
+			r.Header.Add("If-Match", revision)
+		}
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, r)
 		return w
@@ -67,13 +70,26 @@ func TestAssetsTriageDriftAndSchedulesEndpoints(t *testing.T) {
 		t.Fatalf("GET /api/assets/drift failed: %d %s", w.Code, w.Body.String())
 	}
 
+	for _, body := range []string{
+		`{"name":"reject","goal_template":"review","interval_minutes":60,"agent_key":"ignored"}`,
+		`{"name":"reject","goal_template":"review","interval_minutes":60,"verify_funnel":false}`,
+		`{"name":"reject","goal_template":"review","cron_expr":"0 9 * * 1"}`,
+		`{"name":"reject","goal_template":"review","interval_minutes":15,"timezone":"UTC"}`,
+		`{"name":"reject","goal_template":"review","interval_minutes":1440,"cron_expr":"0 */6 * * *"}`,
+		`{"name":"reject","goal_template":"review","interval_minutes":0}`,
+	} {
+		if bad := req(http.MethodPost, "/api/schedules", body); bad.Code != 400 {
+			t.Fatalf("invalid interval HTTP %d: %s", bad.Code, bad.Body.String())
+		}
+	}
 	// Create schedule -> run now -> list runs
 	w := req(http.MethodPost, "/api/schedules", `{"name":"server-test-sweep","interval_minutes":60,"goal_template":"Audit all services"}`)
 	if w.Code != 201 {
 		t.Fatalf("POST /api/schedules failed: %d %s", w.Code, w.Body.String())
 	}
 	var created struct {
-		ID int64 `json:"id"`
+		ID        int64  `json:"id"`
+		UpdatedAt string `json:"updated_at"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &created)
 	jobID = created.ID
@@ -81,7 +97,43 @@ func TestAssetsTriageDriftAndSchedulesEndpoints(t *testing.T) {
 		t.Fatalf("expected positive schedule id, got %s", w.Body.String())
 	}
 
-	wRun := req(http.MethodPost, "/api/schedules/"+strconv.FormatInt(jobID, 10)+"/run", `{}`)
+	path := "/api/schedules/" + strconv.FormatInt(jobID, 10)
+	revision := strconv.Quote(created.UpdatedAt)
+	first := revision
+	for _, op := range []struct{ method, route string }{{http.MethodPut, path}, {http.MethodDelete, path}, {http.MethodPost, path + "/run"}} {
+		if w := req(op.method, op.route, `{}`); w.Code != http.StatusPreconditionRequired {
+			t.Fatalf("missing schedule precondition %s: %d", op.method, w.Code)
+		}
+	}
+	for _, tags := range [][]string{{revision, revision}, {"W/" + revision}, {revision + " "}, {revision + "," + revision}, {strings.Trim(revision, "\\\"")}} {
+		if w := req(http.MethodDelete, path, "", tags...); w.Code != http.StatusPreconditionFailed {
+			t.Fatalf("ambiguous review headers %q: %d", tags, w.Code)
+		}
+	}
+	for _, edit := range []struct{ body, expected string }{
+		{`{"cron_expr":"0 */6 * * *"}`, `"interval_minutes":360`},
+		{`{"interval_minutes":17}`, `"interval_minutes":17`},
+	} {
+		resp := req(http.MethodPut, path, edit.body, revision)
+		if resp.Code != 200 || !strings.Contains(resp.Body.String(), edit.expected) {
+			t.Fatalf("schedule edit %d: %s", resp.Code, resp.Body.String())
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil {
+			t.Fatal(err)
+		}
+		revision = strconv.Quote(created.UpdatedAt)
+	}
+	for _, old := range []string{first, "*", "invalid"} {
+		for _, op := range []struct{ method, route string }{{http.MethodPut, path}, {http.MethodDelete, path}, {http.MethodPost, path + "/run"}} {
+			if w := req(op.method, op.route, `{}`, old); w.Code != http.StatusPreconditionFailed {
+				t.Fatalf("unsafe %s accepted for stale job: %d", op.method, w.Code)
+			}
+		}
+	}
+	if got := req(http.MethodDelete, path, "", revision, revision); got.Code != http.StatusPreconditionFailed {
+		t.Fatalf("ambiguous schedule precondition: %d", got.Code)
+	}
+	wRun := req(http.MethodPost, path+"/run", `{}`, revision)
 	if wRun.Code != 202 {
 		t.Fatalf("POST /api/schedules/{id}/run failed: %d %s", wRun.Code, wRun.Body.String())
 	}
@@ -96,7 +148,18 @@ func TestAssetsTriageDriftAndSchedulesEndpoints(t *testing.T) {
 	if runResp.TaskID == nil || *runResp.TaskID <= 0 || runResp.Status != "launched" {
 		t.Fatalf("unexpected run response: %+v (%s)", runResp, wRun.Body.String())
 	}
-	if wRuns := req(http.MethodGet, "/api/schedules/"+strconv.FormatInt(jobID, 10)+"/runs", ""); wRuns.Code != 200 || !strings.Contains(wRuns.Body.String(), "launched") {
+	loaded, err := m.pg.GetScheduledJob(jobID)
+	if err != nil || loaded == nil {
+		t.Fatalf("reload job %v", err)
+	}
+	rev, err := json.Marshal(loaded.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := req(http.MethodDelete, path, "", string(rev)); w.Code != http.StatusConflict {
+		t.Fatalf("delete with unconfirmed receipt: %d", w.Code)
+	}
+	if wRuns := req(http.MethodGet, "/api/schedules/"+strconv.FormatInt(jobID, 10)+"/runs", ""); wRuns.Code != 200 || !strings.Contains(wRuns.Body.String(), `"comparison_status":"pending"`) || strings.Contains(wRuns.Body.String(), `"finished_at"`) || strings.Contains(wRuns.Body.String(), `"finding_diff"`) {
 		t.Fatalf("GET /api/schedules/{id}/runs failed: %d %s", wRuns.Code, wRuns.Body.String())
 	}
 }

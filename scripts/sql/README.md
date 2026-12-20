@@ -1,9 +1,9 @@
 # Online task-query indexes
 
-`20261115-task-query-indexes.sql` adds two PostgreSQL indexes for existing queries:
+`20261115-task-query-indexes.sql` creates two PostgreSQL indexes. Check whether both still benefit your workload before applying this optional script.
 
 - `activity(tool_use_id) INCLUDE (is_error) WHERE kind = 'tool_result'` supports the tool-result join in `db/commands.go` (`LEFT JOIN activity r ON r.tool_use_id = u.tool_use_id AND r.kind = 'tool_result'`). That join does not constrain the result row's exploration ID, so the existing `idx_act_tool_call (exploration_id, tool_use_id, id)` has the wrong leading key for it.
-- `llm_usage((COALESCE(task_id, '')), model) INCLUDE (task_id, input_tokens, output_tokens, cache_read, cache_write)` covers the per-task model aggregation in `db/llm_usage.go` (`TokenByModel`). That query filters on `COALESCE(task_id,'') = $1` and groups by `model`. The expression matches that predicate; the existing `idx_llm_usage_model (task_id, model)` cannot serve it.
+- `llm_usage((COALESCE(task_id, '')), model) INCLUDE (task_id, input_tokens, output_tokens, cache_read, cache_write)` matches the older `COALESCE(task_id,'') = $1` predicate. Current `TokenByModel` in `db/llm_usage.go` uses `task_id = $1` for named tasks and `task_id IS NULL OR task_id = ''` for unassigned usage. For named tasks, PostgreSQL can use the existing `idx_llm_usage_model (task_id, model)` index. Check query plans and the extra storage and write costs before adding the expression index.
 
 ## Apply
 

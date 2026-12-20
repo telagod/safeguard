@@ -60,11 +60,17 @@ func (e *vm) callPkg(pkg, fn string, args []any) any {
 				return strings.TrimSuffix(e.str(args[0]), e.str(args[1]))
 			case "Split":
 				a, sep := e.str(args[0]), e.str(args[1])
-				parts := strings.Split(a, sep)
-				e.alloc(int64(len(a)) + int64(len(parts))*16)
-				out := make([]any, len(parts))
-				for i, p := range parts {
-					out[i] = p
+				// Bound the result slice before Split allocates its headers.
+				count := strings.Count(a, sep) + 1
+				if sep == "" {
+					count -= 2 // Count includes both ends. Split emits runes only.
+				}
+				// Reserve both the interface and the boxed string header.
+				// SplitSeq avoids an intermediate []string of the same size.
+				e.alloc(int64(len(a)) + int64(count)*32)
+				out := make([]any, 0, count)
+				for p := range strings.SplitSeq(a, sep) {
+					out = append(out, p)
 				}
 				return out
 			case "Join":
@@ -227,16 +233,23 @@ func (e *vm) callPkg(pkg, fn string, args []any) any {
 		case "ReplaceAllString":
 			need(3)
 			repl := e.str(args[2])
-			// Each match becomes at most the template with every $ reference
-			// expanded to the whole match, which bounds the result before it is built.
-			var n, matched int64
+			// Reserve the template and an upper bound for substitutions at
+			// each match. Stop as soon as the budget runs out, before scanning
+			// the remaining matches or allocating the expanded result.
+			refs := int64(strings.Count(repl, "$"))
+			unmatched := int64(len(s))
 			re.ReplaceAllStringFunc(s, func(m string) string {
-				n++
-				matched += int64(len(m))
+				e.step()
+				e.alloc(int64(len(repl)))
+				size := int64(len(m))
+				if refs > 0 && size > (e.memLimit-e.memUsed)/refs {
+					e.fail(ErrMemoryLimit)
+				}
+				e.alloc(refs * size)
+				unmatched -= size
 				return ""
 			})
-			refs := int64(strings.Count(repl, "$"))
-			e.alloc(int64(len(s)) - matched + n*int64(len(repl)) + refs*matched)
+			e.alloc(unmatched)
 			return re.ReplaceAllString(s, repl)
 		}
 	case "crypto/sha256":

@@ -106,8 +106,12 @@ func (s *Server) rebuildBriefingFromScope(rep *db.ActionReport, langCode string)
 			return nil, false
 		}
 		companyID = id
-	case scope == "global" || scope == "":
-		// global scope resolves all active findings.
+	case scope == "global":
+		// Only explicit global scope resolves all active findings.
+	case scope == "" || strings.HasPrefix(scope, "selection:"):
+		// The exact selection is represented by a digest. Never fall back to
+		// every finding in its task when rebuilding from stored material.
+		return nil, false
 	default:
 		if rep.FindingID != nil && *rep.FindingID > 0 {
 			findingIDs = []int64{*rep.FindingID}

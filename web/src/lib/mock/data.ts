@@ -56,6 +56,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
   {
     id: "t-acme-web",
     name: "Acme external web & admin",
+    company_ids: [1],
     category_id: 1,
     category_name: "External assessment",
     description: "External assessment of the Acme official site and admin (acme.com)",
@@ -85,6 +86,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
   {
     id: "t-acme-api",
     name: "Acme API authz & injection",
+    company_ids: [1],
     category_id: 2,
     category_name: "API focus",
     description: "Authorization bypass and injection testing on api.acme.com",

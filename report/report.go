@@ -1,5 +1,5 @@
 // Package report renders a deliverable Markdown report from the exploration
-// graph: confirmed findings (with severity/evidence) (docs §15 P5).
+// graph, keeping triage separate from inclusion and evidence checks.
 package report
 
 import (
@@ -14,13 +14,14 @@ import (
 
 // Input bundles what the report needs.
 type Input struct {
-	Title       string
-	Goal        string
-	Lang        string
-	GeneratedAt time.Time
-	AssetCounts map[string]int
-	Findings    []*db.Node
-	Coverage    *db.CoverageLedger // nil when the task's coverage feature is off
+	Title              string
+	Goal               string
+	Lang               string
+	GeneratedAt        time.Time
+	GoalsPendingReview int
+	AssetCounts        map[string]int
+	Findings           []*db.Node
+	Coverage           *db.CoverageLedger // nil when the task's coverage feature is off
 
 	// Quality carries the standalone findings-row data (poe level, verification
 	// state, the two attestations, both evidence versions and the reporter-written
@@ -88,24 +89,36 @@ func Markdown(in Input) string {
 	// weakness of this task (the same rule as findings_total and goal
 	// proof), so the deliverable neither counts nor lists it.
 	fs := make([]findingView, 0, len(in.Findings))
-	excluded := 0
+	excluded, confirmed, pending := 0, 0, 0
 	for _, n := range in.Findings {
 		v := parseFinding(n)
 		v.Q = qualityFromRows(n.ID, in.Quality)
 		status := v.Status
-		if row, ok := in.Quality[n.ID]; ok && strings.TrimSpace(status) == "" {
+		if row, ok := in.Quality[n.ID]; ok && strings.TrimSpace(row.Status) != "" {
 			status = row.Status
 		}
 		if db.FindingStatusInvalidatesGoal(status) {
 			excluded++
 			continue
 		}
+		v.Status = strings.ToLower(strings.TrimSpace(status))
+		// Keep this disposition split aligned with db.TaskOutcome.
+		switch v.Status {
+		case db.FindingConfirmed, db.FindingResolved, db.FindingFixed:
+			confirmed++
+		case db.FindingPending, db.FindingInProgress:
+			pending++
+		}
 		fs = append(fs, v)
 	}
 
 	// summary
 	b.WriteString(d.SummaryHeading)
-	fmt.Fprintf(&b, d.ConfirmedFindingsLine, len(fs))
+	if in.GoalsPendingReview > 0 {
+		fmt.Fprintf(&b, d.PendingGoalReviewLine, in.GoalsPendingReview)
+	}
+	fmt.Fprintf(&b, d.FindingCountsLine, len(fs), pending, len(fs)-confirmed-pending)
+	fmt.Fprintf(&b, d.ConfirmedFindingsLine, confirmed)
 	if excluded > 0 {
 		fmt.Fprintf(&b, d.ExcludedTriageLine, excluded)
 	}
@@ -132,6 +145,9 @@ func Markdown(in Input) string {
 		for i, f := range fs {
 			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, d.Uncategorized)))
 			fmt.Fprintf(&b, "%s\n\n", nz(f.Summary, ""))
+			if f.Status != "" {
+				fmt.Fprintf(&b, d.StatusLabel, oneLine(f.Status))
+			}
 			b.WriteString(qualityBulletsLang(f.Q, true, d)) // honest proof strength, including its gaps
 			if f.PoC != "" {
 				fmt.Fprintf(&b, "%s\n\n%s\n", d.PoCEvidenceLabel, fencedBlock(f.PoC))
@@ -149,7 +165,26 @@ func Markdown(in Input) string {
 		if c.Completeness != nil {
 			fmt.Fprintf(&b, d.CompletenessLine, c.Completeness.State, c.Completeness.Caveat)
 		}
-		fmt.Fprintf(&b, d.LedgerEntriesLine, len(c.Entries), len(c.Gaps))
+		if a := c.Assessment; a != nil {
+			basis := a.Assets
+			registered := basis.ApprovedLocal + basis.ApprovedSourceOnly + basis.UnapprovedOnly + basis.FactOnly
+			fmt.Fprintf(&b, d.CoverageBasisLine, registered, basis.ApprovedLocal, basis.ApprovedSourceOnly, basis.UnapprovedOnly, basis.FactOnly, basis.LocalFactsInApproved, basis.WithoutCell, basis.DirectSources, basis.UnavailableSources)
+			if basis.MissingExploration {
+				b.WriteString(d.MissingExplorationLine)
+			}
+			fmt.Fprintf(&b, d.CoverageSourceLine, a.Ledger.TaskLinked, a.Ledger.Missing, a.Ledger.Unavailable, a.Ledger.TextOnly, a.Ledger.None)
+			fmt.Fprintf(&b, d.CoverageCellLine, a.Cells.LinkedResults, a.Cells.UnmatchedResults, a.Cells.MissingAssets)
+		}
+		if s := c.Disposition; s != nil {
+			fmt.Fprintf(&b, d.FrontierDispositionLine, s.Total, s.Waived, s.OutOfScope, s.ReportedClean, s.OpenStatic, s.OpenDevice)
+			if s.Total >= db.MaxFrontierCellsPerTask {
+				b.WriteString(d.FrontierLimitLine)
+			}
+		}
+		fmt.Fprintf(&b, d.LedgerEntriesLine, len(c.Entries)+c.EntriesOmitted, len(c.Gaps)+c.GapsOmitted)
+		if c.EntriesOmitted > 0 || c.GapsOmitted > 0 {
+			fmt.Fprintf(&b, d.CoveragePreviewLine, c.EntriesOmitted, c.GapsOmitted)
+		}
 		for i, g := range c.Gaps {
 			if i == reportMaxGaps {
 				fmt.Fprintf(&b, d.MoreGapsLine, len(c.Gaps)-reportMaxGaps)

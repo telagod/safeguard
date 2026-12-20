@@ -40,13 +40,10 @@ func (s *Server) initVerificationFunnel() {
 		},
 		false,
 	)
+	// Bind shutdown to the exact service lifetime and dispatcher created
+	// here. A delayed callback must never target a replacement instance.
 	if s.ctx != nil {
-		go func() {
-			<-s.ctx.Done()
-			if s.verifierDispatcher != nil {
-				s.verifierDispatcher.Close()
-			}
-		}()
+		context.AfterFunc(s.ctx, s.verifierDispatcher.Close)
 	}
 }
 
@@ -752,6 +749,20 @@ func extractReportFindingIDs(toolOutput string) (findingID, nodeID int64) {
 }
 
 func (s *Server) triggerReporterForFinding(findingID, taskID int64, triggerReason string) {
+	s.triggerReporterForDelivery(findingID, taskID, triggerReason, nil)
+}
+
+func (s *Server) triggerReporterForDelivery(findingID, taskID int64, triggerReason string, receipt []int64) {
+	// A declined report must not leave an audit record indefinitely open.
+	// Once forwarded, the same IDs follow the ordinary transactional input.
+	handedOff := false
+	if len(receipt) > 0 && s != nil && s.m != nil && s.m.pg != nil {
+		defer func() {
+			if !handedOff {
+				s.finishTrigger(triggeredRun{deliveryIDs: receipt}, "skipped", "report_not_admitted", 0)
+			}
+		}()
+	}
 	if s == nil || s.m == nil || s.m.pg == nil || s.chatAgentRef() == nil || findingID <= 0 {
 		return
 	}
@@ -834,7 +845,9 @@ func (s *Server) triggerReporterForFinding(findingID, taskID int64, triggerReaso
 		fmt.Sprintf("Tool: report_finding\nOutput: finding recorded: %d\n%s", nodeID, string(payload)),
 	)
 	title := fmt.Sprintf("Report · finding#%d", f.ID)
-	s.StartTriggeredFindingRun(db.ReporterAgentKey, title, msg, effTaskID, f.ID, "", false, taskDesc, taskGoal)
+	handedOff = true
+	s.enqueueTriggeredRun(triggeredRun{agentKey: db.ReporterAgentKey, title: title, message: msg, taskID: effTaskID,
+		findingID: f.ID, taskDesc: taskDesc, taskGoal: taskGoal, deliveryIDs: receipt})
 }
 
 func (s *Server) enqueueFindingVerification(findingID int64) {

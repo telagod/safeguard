@@ -308,14 +308,14 @@ func TestNetworkAccessReviewerDecisions(t *testing.T) {
 		},
 	})
 
-	// 1. allow persists via AddOperatorScope and immediately returns in_scope.
+	// 1. A recommendation remains pending even on a store with operator methods.
 	opStore := &networkOperatorScopeRecorder{}
 	decision = NetworkAccessDecision{Action: "allow", Reason: "public OSINT search source"}
 	res, err := declareNetworkAccess(ctx, 7, opStore, []byte(`{"host":"github.com","reason":"search leaked keys"}`))
-	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"in_scope"`) || !strings.Contains(res.Flatten(), `"approved_by":"ai_judge"`) {
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"approval_pending"`) || strings.Contains(res.Flatten(), `"approved_by"`) || !strings.Contains(res.Flatten(), `"review_recommendation":"allow"`) {
 		t.Fatalf("allow verdict: err=%v out=%s", err, res.Flatten())
 	}
-	if calls != 1 || len(opStore.rows) != 1 || !opStore.rows[0].ApprovedByOperator {
+	if calls != 1 || len(opStore.rows) != 1 || opStore.rows[0].ApprovedByOperator || opStore.rows[0].Source != "agent" {
 		t.Fatalf("allow persistence mismatch: calls=%d rows=%+v", calls, opStore.rows)
 	}
 
@@ -372,7 +372,7 @@ func TestNetworkAccessReviewerDecisions(t *testing.T) {
 		t.Fatalf("reviewer invoked on pre-checked hosts: before=%d after=%d", callsBefore, calls)
 	}
 
-	// 5. allow verdict on store without AddOperatorScope fails safe to approval_pending.
+	// 5. A coverage-only store returns the same pending status.
 	basicStore := &networkScopeRecorder{}
 	decision = NetworkAccessDecision{Action: "allow", Reason: "ok"}
 	res, err = declareNetworkAccess(ctx, 7, basicStore, []byte(`{"host":"example.org","reason":"need docs"}`))
@@ -381,6 +381,89 @@ func TestNetworkAccessReviewerDecisions(t *testing.T) {
 	}
 	if len(basicStore.rows) != 1 || basicStore.rows[0].ApprovedByOperator {
 		t.Fatalf("missing operator store should record unapproved agent row: %+v", basicStore.rows)
+	}
+}
+
+func TestNetworkAccessFailurePolicyAttribution(t *testing.T) {
+	previous := CurrentSandboxExecutor()
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+
+	for _, action := range []string{"allow", "ask", "deny"} {
+		t.Run(action, func(t *testing.T) {
+			decision := NetworkAccessDecision{Action: action, Reason: "review unavailable", ModelFallback: true}
+			ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{
+				TaskID:             "7",
+				NetworkAccessRules: func(context.Context) ([]db.AssetInterceptRule, error) { return nil, nil },
+				NetworkAccessReviewer: func(context.Context, int64, string, string, string, []string, []string) NetworkAccessDecision {
+					return decision
+				},
+			})
+			store := &networkOperatorScopeRecorder{}
+			res, err := declareNetworkAccess(ctx, 7, store, []byte(`{"host":"docs.lab.example","reason":"read public documentation"}`))
+			if err != nil || res.IsError {
+				t.Fatalf("declaration failed: %v %s", err, res.Flatten())
+			}
+			var result map[string]any
+			if err := json.Unmarshal([]byte(res.Flatten()), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result["model_fallback"] != true || result["fail_action"] != action || result["review_reason"] != decision.Reason ||
+				result["review_recommendation"] != nil || result["connection_attempted"] != false {
+				t.Fatalf("incorrect failure policy attribution: %v", result)
+			}
+			if action == "deny" {
+				if result["status"] != "denied" || result["decided_by"] != "failure_policy" ||
+					!strings.Contains(res.Flatten(), "denied by scope review failure policy") || len(store.rows) != 0 {
+					t.Fatalf("policy denial: result=%v rows=%+v", result, store.rows)
+				}
+				return
+			}
+			want := "Network access requested (scope review failure policy " + action + ", operator review pending): read public documentation [review unavailable]"
+			if result["status"] != "approval_pending" || result["decided_by"] != nil || len(store.rows) != 1 ||
+				store.rows[0].ApprovedByOperator || store.rows[0].Source != "agent" || store.rows[0].Reason != want {
+				t.Fatalf("pending request: result=%v rows=%+v", result, store.rows)
+			}
+		})
+	}
+}
+
+func TestTaskScopeReviewAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		action   string
+		fallback bool
+		want     string
+	}{
+		{"allow", true, "Task scope requested (scope review failure policy allow, operator review pending): docs [detail]"},
+		{"ask", true, "Task scope requested (scope review failure policy ask, operator review pending): docs [detail]"},
+		{"deny", true, "denied by scope review failure policy: detail"},
+		{"allow", false, "Task scope requested (AI recommendation, operator review pending): docs [detail]"},
+		{"ask", false, "docs"},
+		{"deny", false, "denied by AI scope judge: detail"},
+		{"", false, "docs"},
+	} {
+		t.Run(fmt.Sprintf("%s/fallback=%t", tc.action, tc.fallback), func(t *testing.T) {
+			store := &networkOperatorScopeRecorder{}
+			verdict := NetworkAccessDecision{Action: tc.action, Reason: "detail", ModelFallback: tc.fallback}
+			entry, err := recordTaskScopeEntry(store, 7, "subdomain", "docs.lab.example", "docs", verdict)
+			if tc.action == "deny" {
+				if err == nil || err.Error() != tc.want || entry != nil || len(store.rows) != 0 {
+					t.Fatalf("denial: err=%v entry=%v rows=%+v", err, entry, store.rows)
+				}
+				return
+			}
+			if err != nil || len(store.rows) != 1 || store.rows[0].Reason != tc.want || store.rows[0].Source != "agent" ||
+				entry["reason"] != tc.want || entry["approval_pending"] != true || entry["approved_by_operator"] != false {
+				t.Fatalf("pending request: err=%v entry=%v rows=%+v", err, entry, store.rows)
+			}
+			if tc.fallback {
+				if entry["model_fallback"] != true || entry["fail_action"] != tc.action {
+					t.Fatalf("missing failure policy details: %v", entry)
+				}
+			} else if entry["model_fallback"] != nil || entry["fail_action"] != nil {
+				t.Fatalf("unexpected failure policy details: %v", entry)
+			}
+		})
 	}
 }
 

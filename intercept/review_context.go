@@ -1,10 +1,13 @@
 package intercept
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"io"
 	"strings"
+	"unicode/utf8"
 )
 
 const reviewTextLimit = 4000
@@ -55,19 +58,78 @@ func WithReviewWorkingDirectory(ctx context.Context, workingDir string) context.
 }
 
 func BuildReviewInput(ctx context.Context, tool string, arguments json.RawMessage) (ReviewInput, error) {
-	if !json.Valid(arguments) {
-		return ReviewInput{}, fmt.Errorf("tool arguments are not valid JSON")
+	if !utf8.ValidString(tool) || !utf8.Valid(arguments) {
+		return ReviewInput{}, errors.New("invalid UTF-8 in tool call")
+	}
+	d := json.NewDecoder(bytes.NewReader(arguments))
+	d.UseNumber()
+	if !readReviewValue(d, 0) {
+		return ReviewInput{}, errors.New("malformed or ambiguous tool arguments")
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return ReviewInput{}, errors.New("extra data after tool arguments")
 	}
 	in := ReviewInput{Version: 4, Tool: tool, Arguments: append(json.RawMessage(nil), arguments...)}
 	if env, ok := ctx.Value(reviewContextKey{}).(reviewEnvironment); ok {
 		in.WorkingDir = env.workingDir
+		if !utf8.ValidString(in.WorkingDir) {
+			return ReviewInput{}, errors.New("invalid UTF-8 in working directory")
+		}
 		background := env.background
 		if background.Source == BackgroundUserMessage && strings.TrimSpace(background.Text) != "" {
 			var cut bool
 			background.Text, cut = bounded(background.Text, reviewTextLimit)
+			if !utf8.ValidString(background.Text) {
+				return ReviewInput{}, errors.New("invalid UTF-8 in review background")
+			}
 			background.Truncated = background.Truncated || cut
 			in.Background = &background
 		}
 	}
 	return in, nil
+}
+
+// Do not let a last-key-wins decoder show the reviewer a different operation.
+// Outer tool fields can bind to Go struct tags case-insensitively. Nested
+// maps (for example environment variables) retain case-sensitive names.
+func readReviewValue(d *json.Decoder, depth int) bool {
+	if depth > 128 {
+		return false
+	}
+	tok, err := d.Token()
+	if err != nil {
+		return false
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := make(map[string]struct{})
+		for d.More() {
+			v, err := d.Token()
+			name, ok := v.(string)
+			if err != nil || !ok {
+				return false
+			}
+			if depth == 0 {
+				name = strings.ToUpper(name)
+			}
+			if _, exists := seen[name]; exists {
+				return false
+			}
+			seen[name] = struct{}{}
+			if !readReviewValue(d, depth+1) {
+				return false
+			}
+		}
+		end, err := d.Token()
+		return err == nil && end == json.Delim('}')
+	case json.Delim('['):
+		for d.More() {
+			if !readReviewValue(d, depth+1) {
+				return false
+			}
+		}
+		end, err := d.Token()
+		return err == nil && end == json.Delim(']')
+	}
+	return true
 }

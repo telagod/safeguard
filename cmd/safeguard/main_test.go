@@ -3,11 +3,30 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/telagod/safeguard/agent"
+	"github.com/telagod/safeguard/server"
 )
+
+func TestWorkspaceLocksNoMigrationOnDevelopmentBuild(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "untouched")
+	locks, err := acquireWorkspaceLocks(dir, server.ExecPrivilege{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locks.Close()
+	if err := locks.Check(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("disabled permission migration affected a development directory", err)
+	}
+}
 
 // The snapshot must be serializable and must not add fields. Password masking
 // itself is config.Redact's contract, covered by config/config_test.go;

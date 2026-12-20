@@ -55,7 +55,9 @@ Support for a routing field does not prove that every model caches or that a par
 
 ## Request and recovery behavior
 
-The existing logical transcript session ID remains stable. Where enabled, the request-level `prompt_cache_key` is its 64-character SHA-256 digest; it does not include prompts, credentials or a freshly generated per-call identifier. The transport adds the key only to eligible Chat and Responses generation requests with a session ID. Other JSON values, including token limits and tool data, are preserved as raw JSON. Anthropic serialization is unchanged.
+Ordinary conversations use their stable transcript session ID for routing. Each independent judge call gets a fresh random routing ID, including freeform, closed and scope reviews. SDK retries keep the same ID for that call. Local accounting retains the parent transcript ID.
+
+Where enabled, the request-level `prompt_cache_key` is the 64-character SHA-256 digest of the routing ID before any recovery. The transport adds the key only to eligible Chat and Responses generation requests with a session ID. Other JSON values, including token limits and tool data, are preserved as raw JSON. Anthropic serialization is unchanged.
 
 With an explicitly selected policy, headers are applied only to generation POST requests. TokenHub recovery requires HTTP 410 plus structured code `410001`, the actual `X-Session-ID` header, a replayable body, an active context, and an unused per-invocation recovery budget. It changes only the routing header, retries once with the same body/deadline, and preserves the logical conversation, body cache key and output-token limit. The wrapper forwards `MaxTokens` unchanged, including zero (let the SDK/provider choose); it does not reduce the configured cap or change the selected token-limit field. The budget is shared across SDK HTTP retries. Generic 410 responses, 429/5xx, ordinary network errors and cache misses do not rotate the session.
 

@@ -14,36 +14,20 @@ import (
 	"github.com/telagod/safeguard/notify"
 )
 
-// Global setting keys (stored in the settings key-value table, no dedicated table needed).
 const (
-	// settingNotifyEnabled is the master switch for delivery. Default on: it exists
-	// as a one-shot kill switch during maintenance, not as the enable condition for
-	// the feature — the real enable condition is "whether any channel is configured".
-	settingNotifyEnabled = "notify_enabled"
-	// settingNotifyPublicBaseURL is the externally reachable address used to build
-	// detail back-links for weaknesses (e.g. https://safeguard.example.com). If left
-	// empty, messages carry no back-link button. There is no reusable external-address
-	// setting in the project, so a new one is added here.
-	settingNotifyPublicBaseURL = "notify_public_base_url"
-	// settingNotifyDigestMinutes is the digest-mode period (minutes).
-	settingNotifyDigestMinutes = "notify_digest_interval_min"
-	// settingNotifySummaryMaxRunes is how many characters the summary of a single
-	// push is cut to, and settingNotifyAssetsMaxShown how many asset names a
-	// message lists. 0 means no truncation; unset means the notify package
-	// defaults (120 / 3).
-	settingNotifySummaryMaxRunes = "notify_summary_max_runes"
-	settingNotifyAssetsMaxShown  = "notify_assets_max_shown"
+	settingNotifyEnabled         = db.NotifyEnabledKey
+	settingNotifyPublicBaseURL   = db.NotifyBaseURLKey
+	settingNotifyDigestMinutes   = db.NotifyDigestKey
+	settingNotifySummaryMaxRunes = db.NotifySummaryKey
+	settingNotifyAssetsMaxShown  = db.NotifyAssetsKey
 )
 
 const (
-	// notifyTick is the delivery engine's polling interval. 3 seconds is the upper
-	// bound of this engine's realtimeness, and also the main source of latency
-	// between "weakness persisted" and "message arrives at the IM".
+	// A tick is a polling interval. Channel latency and earlier batches
+	// determine when an individual delivery can start.
 	notifyTick = 3 * time.Second
-	// notifyLease is the lease duration when claiming deliveries. It must be
-	// significantly longer than the worst-case duration of a single delivery
-	// (the notify package's HTTP client timeout is 15 seconds), otherwise the
-	// same row could be delivered by two dispatchers at the same time.
+	// A claim covers local preparation. After the durable send fence is
+	// stored, expiry requires review instead of granting another attempt.
 	notifyLease = 3 * time.Minute
 	// notifyFanOutPerTick limits the number of events fanned out per tick, so that
 	// enabling a channel for the first time does not expand the entire historical
@@ -63,20 +47,9 @@ const (
 	// notifyMaxSendsPerChannelPerTick is the maximum number of deliveries per tick
 	// for a single channel.
 	//
-	// This cap is derived backwards from the **lease duration**: claiming marks rows
-	// with a lease (notifyLease = 3 minutes); if one tick serially delivers so many
-	// rows that the worst-case duration exceeds the lease, the lease on the later
-	// rows expires before they are even sent. Within a single process this is
-	// harmless (Run is a single serial goroutine, ticks never re-enter), but with
-	// **two processes on the same database**, the peer will reclaim rows whose
-	// leases expired and resend them, double-increment attempts, and mark them
-	// failed while the original process is still delivering.
-	//
-	// Value: 3-minute lease / 30-second per-send timeout = 6, which **consumes the
-	// lease exactly** with zero headroom, so it cannot be used; 5 leaves a 30-second
-	// margin on a 150-second worst case. This relationship is pinned down by
-	// TestNotifyTickBudgetFitsWithinLease — changing any of notifyLease,
-	// notifySendTimeout, or this value will fail that assertion.
+	// Five serial sends leave 30 seconds of headroom within the three-minute
+	// lease. Expiry before the fence would consume an attempt without sending.
+	// TestNotifyTickBudgetFitsWithinLease checks that there is headroom.
 	notifyMaxSendsPerChannelPerTick = 5
 	// notifySendTimeout is the timeout for a single delivery. It also determines
 	// the value of the constant above; the two multiplied together must not exceed
@@ -149,19 +122,33 @@ func (n *Notifier) Run(ctx context.Context) {
 // notification system must never escalate into a process-level problem. Every
 // tick is independent, and the next round will naturally retry.
 func (n *Notifier) step(ctx context.Context) {
-	if !n.enabled() {
+	if ctx.Err() != nil || !n.s.ownsDispatch() {
+		return
+	}
+	if _, err := n.pg.SweepUnconfirmedNotifications(ctx); err != nil {
+		log.Printf("[notify] cannot move expired acknowledgements to review: %v", err)
+		return
+	}
+	settings, err := n.pg.NotificationSettings(ctx)
+	if err != nil {
+		log.Printf("[notify] failed to read notification settings: %v", err)
+		return
+	}
+	if !settings.Enabled {
 		return
 	}
 	if _, _, err := n.pg.FanOutPendingEvents(ctx, notifyFanOutPerTick); err != nil {
 		log.Printf("[notify] failed to fan out events: %v", err)
 		return
 	}
-	channels, err := n.pg.ListNotificationChannels(ctx)
+	channels, err := n.pg.DueNotificationChannels(ctx)
 	if err != nil {
 		log.Printf("[notify] failed to read channels: %v", err)
 		return
 	}
-	baseURL := n.publicBaseURL()
+	if len(channels) == 0 {
+		return
+	}
 	for _, ch := range channels {
 		if !ch.IsEnabled() {
 			continue
@@ -180,14 +167,14 @@ func (n *Notifier) step(ctx context.Context) {
 			if n.takeTokens(ch.ID, ch.RatePerMin, tokens, now) <= 0 {
 				continue
 			}
-			n.stepDigest(ctx, ch, claimLimit, baseURL)
+			n.stepDigest(ctx, ch, claimLimit, settings)
 			continue
 		}
 		allow := n.takeTokens(ch.ID, ch.RatePerMin, notifyMaxSendsPerChannelPerTick, now)
 		if allow <= 0 {
 			continue
 		}
-		n.stepRealtime(ctx, ch, allow, baseURL)
+		n.stepRealtime(ctx, ch, allow, settings)
 	}
 }
 
@@ -221,7 +208,7 @@ func digestTickPlan() (tokens, claimLimit int) {
 
 // stepRealtime claims and delivers a channel's realtime tasks, one message per
 // weakness.
-func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel, allow int, baseURL string) {
+func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel, allow int, settings db.NotificationSettings) {
 	deliveries, err := n.pg.ClaimRealtimeDeliveries(ctx, ch.ID, allow, notifyLease)
 	if err != nil {
 		log.Printf("[notify] failed to claim realtime deliveries channel=%d: %v", ch.ID, err)
@@ -230,27 +217,24 @@ func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel,
 	if len(deliveries) == 0 {
 		return
 	}
-	channel, cfg, ok := n.adapt(ch)
-	if !ok {
-		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), fmt.Sprintf("channel type %q is not registered", ch.Kind))
-		return
-	}
-	limits := notifyLimits(n.pg)
+
+	limits := notificationRenderLimits(settings)
+	baseURL := trimTrailingSlash(settings.BaseURL)
 	for _, dl := range deliveries {
 		msg, err := n.renderSingle(ctx, dl, baseURL, limits)
 		if err != nil {
 			// A render failure is a local data problem; retrying will not help.
-			_ = n.pg.FailDeliveries(ctx, []int64{dl.ID}, err.Error())
+			_ = n.pg.FailUnsentNotifications(ctx, []*db.NotificationDelivery{dl}, err.Error())
 			continue
 		}
-		n.send(ctx, channel, cfg, msg, []*db.NotificationDelivery{dl})
+		n.send(ctx, msg, []*db.NotificationDelivery{dl}, settings)
 	}
 }
 
 // stepDigest aggregates a channel's pending deliveries into one message and sends
 // it when the batch is due.
-func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, allow int, baseURL string) {
-	window := n.digestInterval()
+func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, allow int, settings db.NotificationSettings) {
+	window := time.Duration(notificationIntervalMinutes(settings)) * time.Minute
 	due, err := n.pg.DigestBatchDue(ctx, ch.ID, window)
 	if err != nil {
 		log.Printf("[notify] failed to check digest batch channel=%d: %v", ch.ID, err)
@@ -267,14 +251,10 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	if len(deliveries) == 0 {
 		return
 	}
-	channel, cfg, ok := n.adapt(ch)
-	if !ok {
-		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), fmt.Sprintf("channel type %q is not registered", ch.Kind))
-		return
-	}
-	msg, included, err := n.renderBatch(ctx, deliveries, baseURL, int(window.Minutes()), notifyLimits(n.pg))
+
+	msg, included, err := n.renderBatch(ctx, deliveries, trimTrailingSlash(settings.BaseURL), int(window.Minutes()), notificationRenderLimits(settings))
 	if err != nil {
-		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), err.Error())
+		_ = n.pg.FailUnsentNotifications(ctx, deliveries, err.Error())
 		return
 	}
 	// Deliveries whose snapshots were broken and did not make it into the message
@@ -284,7 +264,7 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	// forever until their leases expire and they get reclaimed over and over.
 	if skipped := excludeDeliveries(deliveries, included); len(skipped) > 0 {
 		reason := "event snapshot could not be parsed; this weakness cannot be rendered into a message"
-		if fErr := n.pg.FailDeliveries(ctx, deliveryIDs(skipped), reason); fErr != nil {
+		if fErr := n.pg.FailUnsentNotifications(ctx, skipped, reason); fErr != nil {
 			log.Printf("[notify] failed to mark broken-snapshot deliveries failed channel=%s ids=%v: %v", ch.Kind, deliveryIDs(skipped), fErr)
 		}
 		log.Printf("[notify] skipped %d deliveries with unparseable snapshots channel=%d", len(skipped), ch.ID)
@@ -293,107 +273,45 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	// corresponds strictly to msg.Items[i], and send relies on this correspondence
 	// to attribute "the channel reported fitting the first K entries" to the
 	// correct delivery rows.
-	n.send(ctx, channel, cfg, msg, included)
+	n.send(ctx, msg, included, settings)
 }
 
-// send delivers and transitions state according to the result.
-//
-// A batch of deliveries (possibly dozens in digest mode) shares a single send
-// result: either delivered, or retried as a whole batch. There is no per-item
-// retry — a digest message is one message, and resending part of it would corrupt
-// the batch semantics.
-//
-// The only exception is **segmentation caused by the channel's length limit**: if
-// the channel reports that only the first K entries actually fit, then from entry
-// K+1 onward must be left for the next batch instead of being marked succeeded
-// along with the rest. Otherwise the truncated weaknesses would be neither
-// in the message nor in the failure list — they would disappear entirely.
-func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[string]any, msg notify.Message, deliveries []*db.NotificationDelivery) {
-	// Cap the duration of a single delivery so one stuck channel cannot hold up
-	// all remaining channels in this round.
-	sendCtx, cancel := context.WithTimeout(ctx, notifySendTimeout)
-	defer cancel()
-	delivered, err := channel.Send(sendCtx, cfg, msg)
-	if err == nil && delivered > 0 {
-		if delivered > len(deliveries) {
-			// The channel cannot possibly report more delivered entries than there
-			// are deliveries; if it does, the render layer miscounted. Treat it as
-			// fully delivered and record the problem — better than corrupting the
-			// records.
-			log.Printf("[notify] channel reported %d delivered entries, more than the %d deliveries channel=%s; treating as fully delivered",
-				delivered, len(deliveries), channel.Kind())
-			delivered = len(deliveries)
-		}
-		sent, rest := deliveries[:delivered], deliveries[delivered:]
-		if err := n.pg.MarkDeliveriesSent(ctx, deliveryIDs(sent)); err != nil {
-			log.Printf("[notify] failed to mark as sent channel=%s ids=%v: %v", channel.Kind(), deliveryIDs(sent), err)
-		}
-		if len(rest) > 0 {
-			// This message has reached the channel's length limit: the remainder
-			// re-queues immediately and the next tick continues sending. Use
-			// DeferDeliveries rather than RescheduleDeliveries — this is not a
-			// failure and must not consume the retry budget (claiming already
-			// optimistically incremented attempts by +1, which this will undo).
-			if err := n.pg.DeferDeliveries(ctx, deliveryIDs(rest),
-				fmt.Sprintf("this message reached the channel length limit; only the first %d entries were delivered, the rest are left for the next batch", delivered)); err != nil {
-				log.Printf("[notify] failed to queue segmented continuation channel=%s ids=%v: %v", channel.Kind(), deliveryIDs(rest), err)
-			}
-		}
+// Only a positive prefix or an explicit rejection can release the send fence.
+// A timeout or an invalid acknowledgement must never trigger automatic replay.
+func (n *Notifier) send(ctx context.Context, msg notify.Message, deliveries []*db.NotificationDelivery, settings db.NotificationSettings) {
+	if ctx.Err() != nil || !n.s.ownsDispatch() {
 		return
 	}
-	if err == nil {
-		// The channel neither reported an error nor said how many entries were
-		// delivered. Treat it as a failure (with backoff), so this delivery is not
-		// repeatedly claimed yet never marked.
-		err = fmt.Errorf("channel did not report a delivered count (delivered=%d)", delivered)
-	}
-
-	// Failure handling is decided **per delivery**, not by the maximum attempt
-	// count of the whole batch.
-	//
-	// A previous version failed the entire batch with
-	// `if maxAttempts(deliveries) >= MaxNotifyAttempts`, but the attempt counts of
-	// items in a batch differ: an old delivery already retried twice (attempts=2)
-	// would drag a brand-new delivery (attempts=1) in the same batch into failed —
-	// a new weakness permanently lost without using a single retry, the exact
-	// opposite of the intent of "don't let old rows sink new rows".
-	permanent := notify.IsPermanent(err)
-	var failIDs, exhaustedIDs []int64
-	byDelay := map[time.Duration][]int64{}
-	for _, dl := range deliveries {
-		switch {
-		case permanent:
-			failIDs = append(failIDs, dl.ID)
-		case dl.Attempts >= db.MaxNotifyAttempts:
-			exhaustedIDs = append(exhaustedIDs, dl.ID)
-		default:
-			delay := notifyBackoff[min(dl.Attempts, len(notifyBackoff)-1)]
-			byDelay[delay] = append(byDelay[delay], dl.ID)
+	sendCtx, cancel := context.WithTimeout(ctx, notifySendTimeout)
+	defer cancel()
+	attempted := false
+	guardErr := n.pg.DeliverRenderedNotification(sendCtx, deliveries, settings, func(live *db.NotificationChannel) db.NotificationReceipt {
+		channel, cfg, ok := n.adapt(live)
+		if !ok {
+			return db.NotificationReceipt{Rejected: true, Permanent: true, Reason: fmt.Sprintf("channel type %q is not registered", live.Kind)}
 		}
-	}
-
-	if len(failIDs) > 0 {
-		if fErr := n.pg.FailDeliveries(ctx, failIDs, err.Error()); fErr != nil {
-			log.Printf("[notify] error marking failed state channel=%s ids=%v: %v", channel.Kind(), failIDs, fErr)
+		if sendCtx.Err() != nil || !n.s.ownsDispatch() {
+			return db.NotificationReceipt{}
 		}
-	}
-	if len(exhaustedIDs) > 0 {
-		reason := fmt.Sprintf("still failing after %d retries: %s", db.MaxNotifyAttempts, err)
-		if fErr := n.pg.FailDeliveries(ctx, exhaustedIDs, reason); fErr != nil {
-			log.Printf("[notify] error marking failed state channel=%s ids=%v: %v", channel.Kind(), exhaustedIDs, fErr)
+		attempted = true
+		delivered, err := channel.Send(sendCtx, cfg, msg)
+		if err == nil {
+			return db.NotificationReceipt{Delivered: delivered}
 		}
-	}
-	// Reschedule grouped by delay: with only 3 backoff tiers the number of groups
-	// is inherently small, so there is no need to issue a separate UPDATE per row
-	// (which would turn a 500-row batch into 500 round trips).
-	for delay, group := range byDelay {
-		if rErr := n.pg.RescheduleDeliveries(ctx, group, delay, err.Error()); rErr != nil {
-			log.Printf("[notify] failed to reschedule deliveries channel=%s ids=%v: %v", channel.Kind(), group, rErr)
+		if delivered != 0 || (!notify.IsPermanent(err) && !notify.SafeToRetry(err)) {
+			return db.NotificationReceipt{}
 		}
-	}
-	if len(failIDs)+len(exhaustedIDs) > 0 {
-		log.Printf("[notify] delivery failed channel=%d kind=%s permanent=%d retries-exhausted=%d pending-retry=%d: %s",
-			deliveries[0].ChannelID, channel.Kind(), len(failIDs), len(exhaustedIDs), len(byDelay), err)
+		return db.NotificationReceipt{Rejected: true, Permanent: notify.IsPermanent(err), Reason: err.Error(), Backoff: notifyBackoff}
+	})
+	if guardErr != nil {
+		log.Printf("[notify] failed to verify audience or record receipt ids=%v: %v", deliveryIDs(deliveries), guardErr)
+		// If we never entered the callback, another owner may already be
+		// sending this batch. Let the sweep reconcile any expired fences.
+		if attempted {
+			if err := n.pg.HoldNotificationClaims(ctx, deliveries); err != nil {
+				log.Printf("[notify] unable to hold unconfirmed deliveries ids=%v: %v", deliveryIDs(deliveries), err)
+			}
+		}
 	}
 }
 
@@ -567,42 +485,18 @@ func (n *Notifier) takeTokens(channelID int64, ratePerMin, want int, now time.Ti
 	return take
 }
 
-// enabled reads the master switch.
-func (n *Notifier) enabled() bool {
-	return n.pg.GetBool(settingNotifyEnabled, true)
+func notificationIntervalMinutes(settings db.NotificationSettings) int {
+	n, err := strconv.Atoi(strings.TrimSpace(settings.DigestMinutes))
+	if err != nil || n < 1 || n > 1440 {
+		return notifyDefaultDigestMinutes
+	}
+	return n
 }
 
-// publicBaseURL returns the external address for back-links, with trailing
-// slashes removed.
-func (n *Notifier) publicBaseURL() string {
-	v, ok, err := n.pg.GetSetting(settingNotifyPublicBaseURL)
-	if err != nil || !ok {
-		return ""
-	}
-	return trimTrailingSlash(v)
-}
-
-// digestInterval returns the digest period, falling back to the default when the
-// value is invalid or not configured.
-func (n *Notifier) digestInterval() time.Duration {
-	v, ok, err := n.pg.GetSetting(settingNotifyDigestMinutes)
-	if err != nil || !ok {
-		return time.Duration(notifyDefaultDigestMinutes) * time.Minute
-	}
-	m := 0
-	if _, err := fmt.Sscanf(v, "%d", &m); err != nil || m <= 0 {
-		return time.Duration(notifyDefaultDigestMinutes) * time.Minute
-	}
-	return time.Duration(m) * time.Minute
-}
-
-// notifyLimits reads the summary/asset render limits from the settings.
-func notifyLimits(pg *db.DB) notify.Limits {
-	summary, sOK, _ := pg.GetSetting(settingNotifySummaryMaxRunes)
-	assets, aOK, _ := pg.GetSetting(settingNotifyAssetsMaxShown)
+func notificationRenderLimits(settings db.NotificationSettings) notify.Limits {
 	return notify.Limits{
-		SummaryRunes: notifyLimitValue(summary, sOK, notify.DefaultMaxSummaryRunes, notifySummaryMaxRunesCap),
-		AssetsShown:  notifyLimitValue(assets, aOK, notify.DefaultMaxAssetsShown, notifyAssetsMaxShownCap),
+		SummaryRunes: notifyLimitValue(settings.SummaryRunes, settings.SummaryRunes != "", notify.DefaultMaxSummaryRunes, notifySummaryMaxRunesCap),
+		AssetsShown:  notifyLimitValue(settings.AssetsShown, settings.AssetsShown != "", notify.DefaultMaxAssetsShown, notifyAssetsMaxShownCap),
 	}
 }
 

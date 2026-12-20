@@ -14,6 +14,7 @@ import (
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/internal/localfiles"
 )
 
 // scanMaxFileBytes caps the scanner output file read by ingest_scan_output.
@@ -34,7 +35,7 @@ var scanReaders = map[string]func(io.Reader, *scanIngest) error{
 
 // openScanOutputFromWorkRoot opens rel under w with the same confinement as
 // openBbotOutput: refuses any symlink component (even internal), non-regular
-// files, hard-linked files (checkOpened after open), and files over scanMaxFileBytes.
+// files, hard-linked files and files over scanMaxFileBytes.
 func openScanOutputFromWorkRoot(w *workRoot, path string) (*os.File, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("path is required")
@@ -49,32 +50,8 @@ func openScanOutputFromWorkRoot(w *workRoot, path string) (*os.File, error) {
 	if rel == "." {
 		return nil, errNotRegular
 	}
-	// Refuse any symlink along the path (including internal symlinks).
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	cur := ""
-	for i, part := range parts {
-		if i == 0 {
-			cur = part
-		} else {
-			cur = filepath.Join(cur, part)
-		}
-		fi, err := w.Lstat(cur)
-		if err != nil {
-			return nil, err
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return nil, errors.New("symlinks are not allowed")
-		}
-		if i == len(parts)-1 && !fi.Mode().IsRegular() {
-			return nil, errNotRegular
-		}
-	}
-	f, err := w.Open(rel)
+	f, err := localfiles.OpenRegular(w.Root, rel, nil)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkOpened(f); err != nil {
-		f.Close()
 		return nil, err
 	}
 	st, err := f.Stat()
@@ -115,12 +92,17 @@ func openScanOutput(root, path string) (*os.File, error) {
 }
 
 func openScanOutputInBase(base, dir, path string) (f *os.File, err error) {
-	if strings.TrimSpace(base) == "" {
-		return openScanOutput(dir, path)
-	}
 	// The open runs as the executor when the privilege drop is active
 	// (filetools_identity.go); the descriptor is then read by the server.
 	idErr := RunAsFileToolIdentity(func() {
+		if strings.TrimSpace(base) == "" {
+			if fileToolIdentity.Load() != nil {
+				err = errors.New("no data directory for this run")
+				return
+			}
+			f, err = openScanOutput(dir, path)
+			return
+		}
 		w, oerr := openWorkRoot(base, dir)
 		if oerr != nil {
 			err = oerr
@@ -181,6 +163,9 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 	root := ""
 	if tc != nil {
 		root = tc.WorkingDir
+	}
+	if err := t.checkImportRoot(ctx, root); err != nil {
+		return actool.Errorf(err.Error()), nil
 	}
 	f, err := openScanOutputInBase(t.workBase, root, a.Path)
 	if err != nil {

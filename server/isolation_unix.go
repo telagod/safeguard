@@ -66,8 +66,11 @@ func IsolationSelfTest(p ExecPrivilege, t IsolationTargets) error {
 	if !p.Enabled {
 		return errors.New("agent processes run with the server's identity: the privilege drop is off (the server is not root, or -exec-uid is negative)")
 	}
+	if err := validateExecutorIDs(int(p.UID), int(p.GID)); err != nil {
+		return err
+	}
 	spec := isolationSpec(p, t)
-	failures := fileToolIsolationFailures(spec.Unreadable)
+	failures := fileToolIsolationFailures(spec)
 	if t.DSN != "" && len(spec.DB) == 0 {
 		failures = append(failures, "the database DSN names no host the self-test can check")
 	}
@@ -174,6 +177,9 @@ func isolationSpec(p ExecPrivilege, t IsolationTargets) isolationProbeSpec {
 	}
 	if t.DataDir != "" {
 		spec.Unreadable = append(spec.Unreadable, filepath.Join(t.DataDir, "traffic", "_ca", "mitmproxy-ca.pem"))
+		for _, dir := range append([]string{execPermissionCacheDir}, privateDataDirs...) {
+			spec.Unreadable = append(spec.Unreadable, filepath.Join(t.DataDir, dir))
+		}
 	}
 	// The directories of the keys, the config and the data: an agent process that
 	// can create an entry there can plant a key, a config or a whole data tree that
@@ -222,29 +228,46 @@ func configDir(configPath string) string {
 	return filepath.Dir(configPath)
 }
 
-// replaceableDirFailures reports each directory whose parent lets the executor
-// rename it and put another in its place: the parent is owned by the executor, or
-// the executor can write in it and it is not sticky. The probe checks the
-// directories themselves; their parents are checked here from the owners and mode
-// bits, since a sticky world-writable parent such as /tmp is writable yet safe.
+// A protected direct parent is insufficient if the executor can replace a
+// higher ancestor. Account for sticky directories such as /tmp, and for
+// executor-owned directories whose current mode hides the owner's chmod right.
 func replaceableDirFailures(dirs []string, execUID, execGID uint32) []string {
 	var failures []string
 	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
 		abs, err := filepath.Abs(dir)
 		if err != nil {
+			failures = append(failures, fmt.Sprintf("cannot check %s: %v", dir, err))
 			continue
 		}
-		parent := filepath.Dir(abs)
-		fi, err := os.Stat(parent)
-		if err != nil {
-			continue
-		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok {
-			continue
-		}
-		if why := parentReplaceable(fi.Mode(), st.Uid, st.Gid, execUID, execGID); why != "" {
-			failures = append(failures, fmt.Sprintf("an agent process can replace %s: its parent %s %s", dir, parent, why))
+		for path := abs; ; path = filepath.Dir(path) {
+			fi, err := os.Lstat(path)
+			if errors.Is(err, fs.ErrNotExist) && path != filepath.Dir(path) {
+				continue
+			}
+			if err != nil || !fi.IsDir() {
+				failures = append(failures, fmt.Sprintf("cannot verify a real directory at %s for %s", path, dir))
+				break
+			}
+			st, ok := fi.Sys().(*syscall.Stat_t)
+			if !ok {
+				failures = append(failures, fmt.Sprintf("cannot verify ownership of %s for %s", path, dir))
+				break
+			}
+			if path == abs {
+				if why := normaTaskDirExecWrite(fi.Mode().Perm(), st.Uid, st.Gid, execUID, execGID); why != "" {
+					failures = append(failures, fmt.Sprintf("an agent process can change %s: %s", dir, why))
+					break
+				}
+			} else if why := parentReplaceable(fi.Mode(), st.Uid, st.Gid, execUID, execGID); why != "" {
+				failures = append(failures, fmt.Sprintf("an agent process can replace %s: its parent %s %s", dir, path, why))
+				break
+			}
+			if path == filepath.Dir(path) {
+				break
+			}
 		}
 	}
 	return failures
@@ -328,22 +351,23 @@ func secretOpenFailure(actor, path string) string {
 }
 
 // fileToolIsolationFailures checks each secret through the file tool identity.
-func fileToolIsolationFailures(secrets []string) []string {
+func fileToolIsolationFailures(spec isolationProbeSpec) []string {
 	if !agent.FileToolIdentitySupported() {
 		return []string{"the agent's file tools run with the server's identity on this platform"}
 	}
+	if !agent.FileToolIdentityMatches(agent.FileToolIdentity{UID: spec.UID, GID: spec.GID}) {
+		return []string{"the file tools do not have the configured executor identity"}
+	}
 	var failures []string
-	for _, path := range secrets {
-		var failure string
-		if err := agent.RunAsFileToolIdentity(func() {
-			failure = secretOpenFailure("the file tools", path)
-		}); err != nil {
-			failures = append(failures, fmt.Sprintf("the file tool identity cannot be applied: %v", err))
-			break
+	err := agent.RunAsFileToolIdentity(func() {
+		for _, path := range spec.Unreadable {
+			if failure := secretOpenFailure("the file tools", path); failure != "" {
+				failures = append(failures, failure)
+			}
 		}
-		if failure != "" {
-			failures = append(failures, failure)
-		}
+	})
+	if err != nil {
+		failures = append(failures, fmt.Sprintf("the file tool identity cannot be applied: %v", err))
 	}
 	return failures
 }
@@ -404,8 +428,8 @@ func checkIsolationAsExecutor(spec isolationProbeSpec) []string {
 	if uid, euid := os.Getuid(), os.Geteuid(); uid != int(spec.UID) || euid != int(spec.UID) {
 		fail("Bash runs as uid %d (effective %d), not the executor uid %d", uid, euid, spec.UID)
 	}
-	if gid := os.Getgid(); gid != int(spec.GID) {
-		fail("Bash runs as gid %d, not the executor gid %d", gid, spec.GID)
+	if gid, egid := os.Getgid(), os.Getegid(); gid != int(spec.GID) || egid != int(spec.GID) {
+		fail("Bash runs as gid %d (effective %d), not the executor gid %d", gid, egid, spec.GID)
 	}
 	if groups, err := os.Getgroups(); err != nil || len(groups) != 1 || groups[0] != int(spec.GID) {
 		fail("Bash has the supplementary groups %v, want only the executor gid %d", groups, spec.GID)

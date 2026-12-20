@@ -51,7 +51,7 @@ func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 func (c *taskMCPClient) Close() error { return nil }
 
 func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sandbox.MCPResponse, error) {
-	info, ok := agent.ResolveSandboxRunInfo(ctx)
+	info, ok := agent.SandboxRunInfoFromContext(ctx)
 	if !ok || info.TaskID != c.taskID {
 		return sandbox.MCPResponse{}, fmt.Errorf("MCP client cannot cross task boundary")
 	}
@@ -60,6 +60,11 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	if err := ctx.Err(); err != nil {
 		return sandbox.MCPResponse{}, err
 	}
+	info, rev, err := agent.SandboxDispatchInfo(ctx)
+	if err != nil {
+		return sandbox.MCPResponse{}, err
+	}
+	req.PolicyRevision = rev
 	req.Server, req.TimeoutMS = c.name, c.timeout
 	req.ScopeDomains, req.ScopeCIDRs = info.ScopeDomains, info.ScopeCIDRs
 	req.AllowPublicEgress, req.DenyRules = info.AllowPublicEgress, info.DenyRules

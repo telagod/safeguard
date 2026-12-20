@@ -22,12 +22,12 @@ func finishWorker(l *BudgetLedger, n int) {
 
 func TestEffectiveBudgetNeverExceedsParent(t *testing.T) {
 	for _, c := range []struct{ own, parent, want Budget }{
-		{NewBudget(50, 5), NewBudget(100, 10), Budget{50, 5}},
-		{NewBudget(200, 20), NewBudget(100, 10), Budget{100, 10}},
-		{NewBudget(0, 0), NewBudget(100, 10), Budget{100, 10}}, // own unlimited
-		{NewBudget(70, 7), NewBudget(0, 0), Budget{70, 7}},     // parent unlimited
-		{NewBudget(0, 0), NewBudget(0, 0), Budget{Unlimited, Unlimited}},
-		{NewBudget(70, 7), Budget{0, 0}, Budget{0, 0}}, // parent exhausted
+		{NewBudget(50, 5), NewBudget(100, 10), Budget{50, 5, Unlimited}},
+		{NewBudget(200, 20), NewBudget(100, 10), Budget{100, 10, Unlimited}},
+		{NewBudget(0, 0), NewBudget(100, 10), Budget{100, 10, Unlimited}}, // own unlimited
+		{NewBudget(70, 7), NewBudget(0, 0), Budget{70, 7, Unlimited}},     // parent unlimited
+		{NewBudget(0, 0), NewBudget(0, 0), Budget{Unlimited, Unlimited, Unlimited}},
+		{NewBudget(70, 7), Budget{0, 0, Unlimited}, Budget{0, 0, Unlimited}}, // parent exhausted
 	} {
 		if got := EffectiveBudget(c.own, c.parent); got != c.want || got.Tokens > c.parent.Tokens || got.Turns > c.parent.Turns {
 			t.Fatalf("EffectiveBudget(%+v, %+v) = %+v, want %+v", c.own, c.parent, got, c.want)
@@ -36,9 +36,12 @@ func TestEffectiveBudgetNeverExceedsParent(t *testing.T) {
 	// Through the meter: intent 100k is cut to the task's remaining above the
 	// reserve (task 100k, reserve 20k, 70k spent → 10k); intent turns clamp MaxTurns.
 	l := NewBudgetLedger(NewBudget(100_000, 0), NewBudget(100_000, 5))
-	spend(l, 70_000)
 	m := l.StartIntent()
-	if got := m.Remaining(); got != (Budget{10_000, 5}) {
+	spend(l, 70_000)
+	if l.StartIntent() != nil {
+		t.Fatal("new intent admitted without room above reserve")
+	}
+	if got := m.Remaining(); got != (Budget{10_000, 5, Unlimited}) {
 		t.Fatalf("intent remaining = %+v, want {10000 5}", got)
 	}
 	if got := (&Worker{maxTurns: 40}).turnCap(WithIntentMeter(context.Background(), m)); got != 5 {
@@ -50,21 +53,28 @@ func TestEffectiveBudgetNeverExceedsParent(t *testing.T) {
 }
 
 func TestWrapupMarginTriggersOnceAndStopsDispatch(t *testing.T) {
-	if a, b := WrapupMargin(NewBudget(1_000_000, 100)), WrapupMargin(NewBudget(100_000, 10)); a != (Budget{50_000, 5}) || b != (Budget{20_000, 2}) {
+	if a, b := WrapupMargin(NewBudget(1_000_000, 100)), WrapupMargin(NewBudget(100_000, 10)); a != (Budget{50_000, 5, 0}) || b != (Budget{20_000, 2, 0}) {
 		t.Fatalf("margins %+v %+v, want 5%% then the floors", a, b)
 	}
 	l := NewBudgetLedger(NewBudget(100_000, 0), NewBudget(0, 0))
-	finishWorker(l, 10) // tiny estimate: only the reserve can stop dispatch here
-	spend(l, 100_000-10-20_001)
+	finishWorker(l, 1) // one token is enough for exactly one estimated run
+	spend(l, 100_000-1-20_001)
 	if st := l.State(); st.AtMargin || !st.Dispatch {
 		t.Fatalf("one token above the reserve: %+v, want dispatch", st)
 	}
-	spend(l, 1) // remaining == reserve
+	running := l.StartIntent()
+	if running == nil {
+		t.Fatal("last reservation denied")
+	}
+	if l.StartIntent() != nil {
+		t.Fatal("double-spent reserved token")
+	}
+	running.Record(llm.Usage{InputTokens: 1}) // remaining == reserve
 	st := l.State()
 	if !st.AtMargin || st.Dispatch {
 		t.Fatalf("at the reserve: %+v, want AtMargin and no dispatch", st)
 	}
-	running, wrapups := l.StartIntent(), 0
+	wrapups := 0
 	for range 3 { // several planner wake-ups at the reserve
 		if l.BeginWrapup() {
 			wrapups++
@@ -85,9 +95,9 @@ func TestWrapupMarginTriggersOnceAndStopsDispatch(t *testing.T) {
 func TestDispatchStopsUnderOneWorkerEstimate(t *testing.T) {
 	// No worker finished yet: the default estimate applies.
 	l := NewBudgetLedger(NewBudget(200_000, 0), NewBudget(0, 0))
-	spend(l, 200_000-DefaultWorkerEstimateTokens)
+	spend(l, 200_000-BudgetMarginMinTokens-DefaultWorkerEstimateTokens)
 	if st := l.State(); !st.Dispatch {
-		t.Fatalf("remaining == default estimate: %+v, want dispatch", st)
+		t.Fatalf("available above reserve == default estimate: %+v, want dispatch", st)
 	}
 	if spend(l, 1); l.State().Dispatch || l.State().AtMargin {
 		t.Fatalf("below the default estimate, above the reserve: %+v, want no dispatch", l.State())
@@ -96,7 +106,7 @@ func TestDispatchStopsUnderOneWorkerEstimate(t *testing.T) {
 	l = NewBudgetLedger(NewBudget(300_000, 0), NewBudget(0, 0))
 	finishWorker(l, 90_000)
 	finishWorker(l, 30_000)
-	spend(l, 120_000) // remaining 60k
+	spend(l, 100_000) // 60k above the reserve
 	if st := l.State(); st.Estimate.Tokens != 60_000 || !st.Dispatch {
 		t.Fatalf("average estimate: %+v, want 60000 and dispatch", st)
 	}
@@ -142,7 +152,7 @@ func TestBudgetCountsMatchUsageFixture(t *testing.T) {
 	}
 	m.Finish()
 	const want = 12_000 + 800 + 15_500 + 1_200 + 4_000 + 300 + 6_100
-	if st := l.State(); st.Spent != (Spend{want, 5}) || st.Remaining != (Budget{1_000_000 - want, 995}) || st.Estimate != (Spend{10_400, 3}) {
+	if st := l.State(); st.Spent != (Spend{want, 5, 0}) || st.Remaining != (Budget{1_000_000 - want, 995, Unlimited}) || st.Estimate != (Spend{10_400, 3, 0}) {
 		t.Fatalf("spent %+v remaining %+v estimate %+v, want {%d 5}, remaining, {10400 3}", st.Spent, st.Remaining, st.Estimate, want)
 	}
 }
@@ -151,7 +161,7 @@ func TestRestoreSpendCountsTowardCap(t *testing.T) {
 	l := NewBudgetLedger(NewBudget(100, 10), NewBudget(0, 0))
 	l.RestoreSpend(Spend{Tokens: 40, Turns: 4})
 	st := l.State()
-	if st.Spent != (Spend{40, 4}) || st.Remaining != (Budget{60, 6}) {
+	if st.Spent != (Spend{40, 4, 0}) || st.Remaining != (Budget{60, 6, Unlimited}) {
 		t.Fatalf("spent=%+v remaining=%+v", st.Spent, st.Remaining)
 	}
 	var none *BudgetLedger
@@ -175,7 +185,7 @@ func TestPlannerRoundReservationAndMetering(t *testing.T) {
 	pm.Finish() // idempotent
 
 	st := l.State()
-	if st.PlannerEstimate != (Spend{35_000, 3}) {
+	if st.PlannerEstimate != (Spend{35_000, 3, 0}) {
 		t.Fatalf("PlannerEstimate = %+v, want {35000 3}", st.PlannerEstimate)
 	}
 
@@ -188,8 +198,14 @@ func TestPlannerRoundReservationAndMetering(t *testing.T) {
 			st.Dispatch, st.AtMargin, st.Plan)
 	}
 
-	// Normal planner round meter stops at the 20k wrap-up reserve (35k available above reserve).
-	pm2 := l.StartPlannerRound(false)
+	// No new planner can spend the worker estimate or the wrap-up reserve.
+	if l.StartPlannerRound(false) != nil {
+		t.Fatal("unaffordable planner round admitted")
+	}
+	// A round already running before other usage arrived sees 35k above reserve.
+	running := NewBudgetLedger(NewBudget(250_000, 150), NewBudget(30_000, 10))
+	pm2 := running.StartPlannerRound(false)
+	spend(running, 195_000)
 	if got := pm2.Remaining(); got.Tokens != 35_000 || pm2.Exhausted() {
 		t.Fatalf("normal planner remaining = %+v exhausted=%v, want 35000 tokens", got, pm2.Exhausted())
 	}
@@ -209,6 +225,7 @@ func TestPlannerRoundReservationAndMetering(t *testing.T) {
 		t.Fatal("BeginWrapup must exhaust in-flight normal planner meter")
 	}
 
+	spend(l, 35_000) // only the wrap-up allowance remains
 	// Wrap-up round meter does not alter PlannerEstimate, and HardExhausted flips
 	// once lifetime spend crosses task + wrap-up reserve (250k + 20k = 270k).
 	wm := l.StartPlannerRound(true)
@@ -224,7 +241,7 @@ func TestPlannerRoundReservationAndMetering(t *testing.T) {
 		t.Fatalf("at 270k (task+margin): HardExhausted=false, want true")
 	}
 	wm.Finish()
-	if got := l.State().PlannerEstimate; got != (Spend{35_000, 3}) {
+	if got := l.State().PlannerEstimate; got != (Spend{35_000, 3, 0}) {
 		t.Fatalf("wrap-up Finish modified PlannerEstimate to %+v, want {35000 3}", got)
 	}
 }
@@ -330,5 +347,219 @@ func TestPlanningProviderHardExhaustedRefusesBeforeTransport(t *testing.T) {
 	}
 	if inner.calls != 1 {
 		t.Fatalf("hard-exhausted provider still invoked inner transport: calls=%d, want 1", inner.calls)
+	}
+}
+
+func TestParseCostMicros(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int64
+	}{
+		{"5", 5_000_000},
+		{"0.05", 50_000},
+		{"2.5", 2_500_000},
+		{"2.50", 2_500_000},
+		{"1.123456", 1_123_456},
+		{"10.123456", 10_123_456},
+		{" 2.50 ", 2_500_000},
+		{".5", 500_000},
+		{"5.", 5_000_000},
+		{"1.5000000", 1_500_000},
+		{"00000000000000000005.25", 5_250_000},
+		{"9223372036854.775806", Unlimited - 1},
+		{"9223372036854.775807", 0}, // collides with Unlimited
+		{"999999999999999", 0},      // overflow
+		{"", 0},
+		{"0", 0},
+		{"0.00", 0},
+		{"-1", 0},
+		{"-0.05", 0},
+		{"+1", 0},
+		{"NaN", 0},
+		{"Inf", 0},
+		{"+Inf", 0},
+		{"-Inf", 0},
+		{"abc", 0},
+		{"1e5", 0},
+		{"1.2.3", 0},
+		{".", 0},
+		{"1.1234567", 0},
+	}
+	for _, tc := range cases {
+		if got := parseCostMicros(tc.in); got != tc.want {
+			t.Errorf("parseCostMicros(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestBudgetsFromEnvCostAndAliases(t *testing.T) {
+	clearAll := func(t *testing.T) {
+		t.Helper()
+		for _, k := range []string{
+			"SAFEGUARD_TASK_BUDGET_TOKENS", "SAFEGUARD_TASK_BUDGET_TURNS",
+			"SAFEGUARD_INTENT_BUDGET_TOKENS", "SAFEGUARD_INTENT_BUDGET_TURNS",
+			"SAFEGUARD_TASK_BUDGET_COST", "SAFEGUARD_TASK_BUDGET_USD",
+			"SAFEGUARD_INTENT_BUDGET_COST", "SAFEGUARD_INTENT_BUDGET_USD",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	t.Run("primary cost vars", func(t *testing.T) {
+		clearAll(t)
+		t.Setenv("SAFEGUARD_TASK_BUDGET_COST", "5.00")
+		t.Setenv("SAFEGUARD_INTENT_BUDGET_COST", "0.75")
+		task, intent := BudgetsFromEnv()
+		if task != NewBudgetWithCost(0, 0, 5_000_000) || intent != NewBudgetWithCost(0, 0, 750_000) {
+			t.Fatalf("got task=%+v intent=%+v", task, intent)
+		}
+		if l := NewBudgetLedger(task, intent); l == nil || !l.HasCostBudget() {
+			t.Fatalf("expected active cost ledger, got %v", l)
+		}
+	})
+
+	t.Run("usd fallback aliases", func(t *testing.T) {
+		clearAll(t)
+		t.Setenv("SAFEGUARD_TASK_BUDGET_USD", "2.5")
+		t.Setenv("SAFEGUARD_INTENT_BUDGET_USD", "0.25")
+		task, intent := BudgetsFromEnv()
+		if task != NewBudgetWithCost(0, 0, 2_500_000) || intent != NewBudgetWithCost(0, 0, 250_000) {
+			t.Fatalf("got task=%+v intent=%+v", task, intent)
+		}
+	})
+
+	t.Run("cost overrides usd alias", func(t *testing.T) {
+		clearAll(t)
+		t.Setenv("SAFEGUARD_TASK_BUDGET_COST", "1.50")
+		t.Setenv("SAFEGUARD_TASK_BUDGET_USD", "9.99")
+		t.Setenv("SAFEGUARD_INTENT_BUDGET_COST", "0")
+		t.Setenv("SAFEGUARD_INTENT_BUDGET_USD", "0.50")
+		task, intent := BudgetsFromEnv()
+		if task.CostMicros != 1_500_000 || intent.CostMicros != Unlimited {
+			t.Fatalf("got task=%+v intent=%+v, want task=1500000 intent=Unlimited", task, intent)
+		}
+	})
+}
+
+func TestCostBudgetHierarchyMarginWrapupAndLine(t *testing.T) {
+	// WrapupMargin: 5% above floor, floor 0.02, clamped to half for tiny budgets.
+	if got := WrapupMargin(NewBudgetWithCost(0, 0, 5_000_000)).CostMicros; got != 250_000 {
+		t.Fatalf("margin(5.00) = %d, want 250000", got)
+	}
+	if got := WrapupMargin(NewBudgetWithCost(0, 0, 100_000)).CostMicros; got != 20_000 {
+		t.Fatalf("margin(0.10) = %d, want 20000", got)
+	}
+	if got := WrapupMargin(NewBudgetWithCost(0, 0, 30_000)).CostMicros; got != 15_000 {
+		t.Fatalf("margin(0.03) = %d, want 15000 (clamped to half)", got)
+	}
+	if got := WrapupMargin(NewBudgetWithCost(0, 0, 10_000)).CostMicros; got != 5_000 {
+		t.Fatalf("margin(0.01) = %d, want 5000 (clamped to half)", got)
+	}
+	if got := WrapupMargin(NewBudget(100_000, 10)).CostMicros; got != 0 {
+		t.Fatalf("margin(unlimited cost) = %d, want 0", got)
+	}
+
+	// Small cap (0.10, margin 0.02): dispatches cleanly until spent >= 0.08.
+	small := NewBudgetLedger(NewBudgetWithCost(0, 0, 100_000), NewBudget(0, 0))
+	if st := small.State(); !st.Dispatch || !st.Plan || st.AtMargin {
+		t.Fatalf("fresh small cap 0.10 must dispatch: %+v", st)
+	}
+	small.RecordWithCost(llm.Usage{InputTokens: 1_000}, 79_999)
+	if st := small.State(); !st.Dispatch || st.AtMargin {
+		t.Fatalf("one micro above reserve must still dispatch: %+v", st)
+	}
+	small.RecordWithCost(llm.Usage{InputTokens: 100}, 1)
+	if st := small.State(); !st.AtMargin || st.Dispatch || st.Plan {
+		t.Fatalf("at reserve must stop dispatch/plan: %+v", st)
+	}
+
+	// Tiny cap (0.03, clamped margin 0.015): still allows starting a run.
+	tiny := NewBudgetLedger(NewBudgetWithCost(0, 0, 30_000), NewBudget(0, 0))
+	if st := tiny.State(); !st.Dispatch || !st.Plan || st.AtMargin {
+		t.Fatalf("fresh tiny cap 0.03 must dispatch: %+v", st)
+	}
+
+	// Hierarchical intent cap + worker moving average + BeginWrapup + HardExhausted.
+	l := NewBudgetLedger(NewBudgetWithCost(0, 0, 5_000_000), NewBudgetWithCost(0, 0, 1_000_000))
+	// Worker 1 spends 0.60, Worker 2 spends 0.80 -> average 0.70 (total spent 1.40).
+	w1 := l.StartIntent()
+	w1.RecordWithCost(llm.Usage{InputTokens: 10_000}, 600_000)
+	if got := w1.Remaining().CostMicros; got != 400_000 {
+		t.Fatalf("w1 remaining cost = %d, want 400000", got)
+	}
+	w1.Finish()
+	w2 := l.StartIntent()
+	w2.RecordWithCost(llm.Usage{InputTokens: 10_000}, 800_000)
+	w2.Finish()
+
+	// Planner round spends 0.02 -> total spent 1.42 / 5.00.
+	pm := l.StartPlannerRound(false)
+	pm.RecordWithCost(llm.Usage{InputTokens: 1_000}, 20_000)
+	pm.Finish()
+
+	st := l.State()
+	if st.Estimate.CostMicros != 700_000 || st.PlannerEstimate.CostMicros != 20_000 {
+		t.Fatalf("estimates = worker:%d planner:%d, want 700000 / 20000", st.Estimate.CostMicros, st.PlannerEstimate.CostMicros)
+	}
+	line := st.Line()
+	if !strings.Contains(line, "cost 1.42/5.00") || !strings.Contains(line, "remaining 3.58") {
+		t.Fatalf("cost-only Line() = %q, want cost 1.42/5.00 and remaining 3.58", line)
+	}
+
+	// Combined cost + tokens line includes both dimensions.
+	both := NewBudgetLedger(NewBudgetWithCost(100_000, 10, 5_000_000), NewBudget(0, 0))
+	both.RecordWithCost(llm.Usage{InputTokens: 10_000}, 1_420_000)
+	bothLine := both.State().Line()
+	if !strings.Contains(bothLine, "tokens 90000 of 100000") || !strings.Contains(bothLine, "cost 1.42/5.00") {
+		t.Fatalf("combined Line() = %q", bothLine)
+	}
+
+	// Token-only line stays completely unchanged (no "cost").
+	tokOnly := NewBudgetLedger(NewBudget(100_000, 0), NewBudget(0, 0))
+	tokOnly.Record(llm.Usage{InputTokens: 80_000})
+	tokLine := tokOnly.State().Line()
+	wantTokLine := "[Task budget] remaining: tokens 20000 of 100000, turns unlimited (wrap-up reserve: 20000 tokens, 0 turns, spent: 80000 tokens / 1 turns, outstanding reservations: 0 tokens / 0 turns)"
+	if tokLine != wantTokLine {
+		t.Fatalf("token-only Line() = %q, want %q", tokLine, wantTokLine)
+	}
+
+	// Intent meter capped by parent remaining above reserve (5.00 - 0.25 = 4.75).
+	l.RecordWithCost(llm.Usage{InputTokens: 1_000}, 3_030_000) // total spent 4.45 -> remaining above reserve 0.30
+	// This fork reserves the observed per-worker average before admission.
+	if l.StartIntent() != nil || l.State().Dispatch {
+		t.Fatal("a new worker cannot reserve its estimate above the remaining balance")
+	}
+	// A restored ledger starts cold. Cap this call by the parent's remaining funds.
+	l = NewBudgetLedger(NewBudgetWithCost(0, 0, 5_000_000), NewBudgetWithCost(0, 0, 1_000_000))
+	l.RestoreSpend(Spend{CostMicros: 4_450_000})
+	w3 := l.StartIntent()
+	if got := w3.Remaining().CostMicros; got != 300_000 {
+		t.Fatalf("w3 remaining above reserve = %d, want 300000", got)
+	}
+	w3.RecordWithCost(llm.Usage{InputTokens: 1_000}, 300_000) // total spent 4.75 -> at reserve
+	if !w3.Exhausted() {
+		t.Fatal("w3 must be exhausted once parent remaining above reserve reaches 0")
+	}
+	w3.Finish()
+
+	if !l.BeginWrapup() || l.BeginWrapup() {
+		t.Fatal("BeginWrapup must return true exactly once")
+	}
+	wm := l.StartPlannerRound(true)
+	if got := wm.Remaining().CostMicros; got != 250_000 {
+		t.Fatalf("wrap-up remaining cost = %d, want 250000", got)
+	}
+	wm.RecordWithCost(llm.Usage{InputTokens: 1_000}, 250_000) // total spent 5.00
+	if !wm.Exhausted() || wm.HardExhausted() {
+		t.Fatalf("at 5.00: exhausted=%v hard=%v, want true/false", wm.Exhausted(), wm.HardExhausted())
+	}
+	// Wrap-up turn cap clamps when cost is 0.
+	wrapCtx := WithBudgetRound(context.Background(), BudgetRound{WrapUp: true, Meter: wm})
+	if got := (&Planner{maxTurns: 0}).turnCap(wrapCtx); got != BudgetMarginMinTurns {
+		t.Fatalf("wrap-up turnCap at 0 cost = %d, want %d", got, BudgetMarginMinTurns)
+	}
+	wm.RecordWithCost(llm.Usage{InputTokens: 1_000}, 250_000) // total spent 5.25 == task + reserve
+	if !wm.HardExhausted() || !l.State().HardExhausted {
+		t.Fatal("expected HardExhausted at task + reserve (5.25)")
 	}
 }

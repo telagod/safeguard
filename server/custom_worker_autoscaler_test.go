@@ -299,7 +299,7 @@ func TestWorkerAutoscalerReconcileHysteresisAndFixedMode(t *testing.T) {
 	pm.latest.Host.DiskPercent = 96
 	pm.mu.Unlock()
 	stDown := as.Reconcile()
-	if stDown.Tasks[0].DesiredWorkers != 1 {
+	if stDown.Tasks[0].DesiredWorkers != 1 || stDown.DispatchLimit != 0 {
 		t.Fatalf("critical pressure should scale down immediately to 1, got %d", stDown.Tasks[0].DesiredWorkers)
 	}
 }
@@ -341,14 +341,10 @@ func TestWorkerAutoscalerSettingsHTTPAndPG(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
+	defer resetDispatchForTest(t, m.pg)()
 	if err := m.SetWorkerScaleConfig(defaultWorkerScaleConfig()); err != nil {
 		t.Fatalf("reset worker scale config: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1,$2,$3,$4,$5,$6)`,
-			settingWorkerScaleMode, settingWorkerAutoMin, settingWorkerAutoMax,
-			settingWorkerAutoCPUHigh, settingWorkerAutoMemHigh, settingWorkers)
-	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	td := t.TempDir()
@@ -380,11 +376,20 @@ func TestWorkerAutoscalerSettingsHTTPAndPG(t *testing.T) {
 	if code != 200 || out["worker_scale_mode"] != "auto" || out["worker_auto_min"] != float64(1) || out["worker_auto_max"] != float64(8) {
 		t.Fatalf("initial GET /api/settings = %d %v", code, out)
 	}
+	version, _ := out["dispatch_revision"].(string)
+	code, small := do(http.MethodGet, "/api/settings?dispatch=1", nil)
+	if code != 200 || len(small) != 9 || version == "" || small["dispatch_revision"] != version {
+		t.Fatal("authenticated dispatch snapshot missing or too broad")
+	}
 
 	// Partial PUT updates only max while keeping min/mode.
 	code, out = do(http.MethodPut, "/api/settings", map[string]any{"worker_auto_max": 10})
 	if code != 200 || out["worker_scale_mode"] != "auto" || out["worker_auto_min"] != float64(1) || out["worker_auto_max"] != float64(10) {
 		t.Fatalf("partial PUT /api/settings = %d %v", code, out)
+	}
+	code, _ = do(http.MethodPut, "/api/settings", map[string]any{"dispatch_revision": version, "task_concurrency_limit": 1})
+	if code != http.StatusPreconditionFailed {
+		t.Fatalf("stale edit from second settings window returned %d", code)
 	}
 
 	// Invalid min > max must return 400 and leave persisted values untouched.
@@ -667,8 +672,8 @@ func TestWorkerAutoscaler128CapBudgetAndBurstStep(t *testing.T) {
 	critHost := host
 	critHost.DiskPercent = 96
 	critCaps, critTier, _ := allocateDemandAwareCaps(critHost, true, []*Task{{ID: "1"}}, []int{128}, []bool{true}, []int{128}, cfg)
-	if critTier != "critical" || critCaps[0] != 1 {
-		t.Fatalf("critical pressure should clamp to 1, got %v / %q", critCaps, critTier)
+	if critTier != "critical" || critCaps[0] != 0 {
+		t.Fatalf("critical pressure must stop new dispatch, got %v / %q", critCaps, critTier)
 	}
 
 	now := time.Unix(1_700_000_000, 0)

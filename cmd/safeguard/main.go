@@ -146,6 +146,32 @@ func run() int {
 		return runExportEgressGuardScope(*exportEgressGuardTasks, os.Stdout)
 	}
 
+	// Permission migration precedes the isolation self-test and therefore the
+	// database lease. Protect shared directories before any startup writes,
+	// including the boot counter. Keep these locks through manager shutdown.
+	priv, err := server.ResolveExecPrivilege(*execUID, *execGID, flagWasSet("exec-uid") || flagWasSet("exec-gid"))
+	if err != nil {
+		slog.Error("[config] resolve exec privilege failed", "err", err)
+		return 1
+	}
+	if priv.Enabled {
+		if *dataDir == "" {
+			slog.Error("[config] empty workspace data directory")
+			return 1
+		}
+		*dataDir, err = filepath.Abs(*dataDir)
+		if err != nil {
+			slog.Error("[config] resolve workspace directory failed", "err", err)
+			return 1
+		}
+	}
+	workspaces, err := acquireWorkspaceLocks(*dataDir, priv)
+	if err != nil {
+		slog.Error("[config] exclusive workspace startup failed", "err", err)
+		return 1
+	}
+	defer workspaces.Close()
+
 	// hand the build version and source revision to the server package so
 	// GET /api/health can report them to the frontend top bar.
 	server.BuildVersion = version
@@ -225,11 +251,8 @@ func run() int {
 		TrustedProxies:    trustedAddrs,
 	})
 
-	// Agent processes run as the executor identity, never as the server's root (see
-	// server/execpriv.go). An explicit option that cannot be applied stops the start.
-	priv, err := server.ResolveExecPrivilege(*execUID, *execGID, flagWasSet("exec-uid") || flagWasSet("exec-gid"))
-	if err != nil {
-		slog.Error("[config] resolve exec privilege failed", "err", err)
+	if err := workspaces.Check(); err != nil {
+		slog.Error("[config] lost workspace before permission migration", "err", err)
 		return 1
 	}
 	if err := server.PrepareExecPrivilege(&priv, *dataDir, config.KeyDir(), config.Path()); err != nil {
@@ -260,17 +283,49 @@ func run() int {
 		slog.Error("[config] enforce isolation failed", "err", err)
 		return 1
 	}
+	if err := workspaces.Check(); err != nil {
+		slog.Error("[config] lost workspace during startup", "err", err)
+		return 1
+	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, shutdown := shutdownContext(sigCtx)
-	defer shutdown(agent.AbortShutdown)
 
-	mgr, err := server.NewManager(*dataDir, *proxy)
+	mgr, lease, err := server.NewActiveManagerWithPrivilege(ctx, *dataDir, *proxy, priv)
 	if err != nil {
-		log.Fatalf("open stores: %v", err)
+		shutdown(agent.AbortShutdown)
+		slog.Error("cannot start exclusive panel manager", "err", err)
+		return 1
 	}
+	// Keep ownership through the entire shutdown drain and manager cleanup.
+	defer lease.Close()
 	defer mgr.Close()
+	defer shutdown(agent.AbortShutdown)
+	if priv.Enabled {
+		go func() {
+			tick := time.NewTicker(2 * time.Second)
+			defer tick.Stop()
+			for {
+				if err := workspaces.Check(); err != nil {
+					slog.Error("[config] workspace ownership lost, stopping", "err", err)
+					shutdown(db.ErrDispatchLost)
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+			}
+		}()
+	}
+	go func() {
+		if err := lease.Watch(ctx); err != nil {
+			slog.Error("task dispatch ownership lost, stopping", "err", err)
+			shutdown(db.ErrDispatchLost)
+		}
+	}()
 
 	// This log is a startup snapshot. The operator UI reads current posture through
 	// the authenticated API, so later task changes never rely on this old count.
@@ -293,7 +348,22 @@ func run() int {
 	}
 	var sandboxClient server.SandboxClient
 	if sandboxCfg.Mode == sandbox.ModeRequired {
-		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)
+		sandboxClient, err = sandbox.NewPolicyClient(sandboxCfg, func(check context.Context, id string, rev int64) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := lease.Check(); err != nil {
+				return err
+			}
+			return mgr.PG().CheckSandboxLease(check, id, rev)
+		})
+		if err != nil {
+			slog.Error("[sandbox] cannot enforce execution leases", "err", err)
+			return 1
+		}
+		if sandboxCfg.RunIsolation == sandbox.IsolationShared {
+			slog.Warn("[sandbox] explicit shared workspace compatibility mode, no per-run isolation")
+		}
 		hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
 		h, herr := sandboxClient.Health(hctx)
 		hcancel()
@@ -306,7 +376,7 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithShutdownFunc(shutdown))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithDispatchLease(lease), server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithShutdownFunc(shutdown))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -348,7 +418,7 @@ func run() int {
 	// The health writer flushes on ctx.Done(). Wait for it before the deferred
 	// store close, so the last cooling window is not written at a closed database.
 	srv.FlushLLMHealth()
-	if httpErr != nil || drainErr != nil {
+	if httpErr != nil || drainErr != nil || errors.Is(context.Cause(ctx), db.ErrDispatchLost) {
 		return 1
 	}
 	if srv.UpdateRestartRequested() {

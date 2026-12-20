@@ -97,7 +97,7 @@ func (e *kubeAPIError) Error() string {
 
 var kubeReasonRE = regexp.MustCompile(`^[A-Za-z]{1,64}$`)
 
-func newKubeAPIError(code int, body io.Reader) (*kubeAPIError, string) {
+func newKubeAPIError(code int, body io.Reader) *kubeAPIError {
 	raw, _ := io.ReadAll(io.LimitReader(body, 4096))
 	var st struct {
 		Reason string `json:"reason"`
@@ -106,12 +106,57 @@ func newKubeAPIError(code int, body io.Reader) (*kubeAPIError, string) {
 	if !kubeReasonRE.MatchString(st.Reason) {
 		st.Reason = ""
 	}
-	return &kubeAPIError{Code: code, Reason: st.Reason}, string(raw)
+	return &kubeAPIError{Code: code, Reason: st.Reason}
 }
 
 func isKubeStatus(err error, code int) bool {
 	var ae *kubeAPIError
 	return errors.As(err, &ae) && ae.Code == code
+}
+
+// Bound the decoded HTTP body, including chunked and compressed responses.
+// LIST uses a separate limit, and streams its items to avoid allocating a
+// large slice of typed pod structs from many tiny JSON values.
+const (
+	kubeMaxObjectBytes = 4 << 20
+	kubeMaxListBytes   = 32 << 20
+	kubeMaxListItems   = 16384
+)
+
+type kubeListDecoder interface {
+	decodeList(*json.Decoder) error
+}
+
+func readKubeResponse(resp *http.Response, out any) error {
+	limit := int64(kubeMaxObjectBytes)
+	list, isList := out.(kubeListDecoder)
+	if isList {
+		limit = kubeMaxListBytes
+	}
+	if resp.ContentLength > limit {
+		return errors.New("Kubernetes API response exceeds size limit")
+	}
+	body := &io.LimitedReader{R: resp.Body, N: limit + 1}
+	if out == nil {
+		if _, err := io.Copy(io.Discard, body); err != nil {
+			return err
+		}
+	} else {
+		dec := json.NewDecoder(body)
+		var err error
+		if isList {
+			err = list.decodeList(dec)
+		} else {
+			err = dec.Decode(out)
+		}
+		if err != nil || dec.Decode(new(struct{})) != io.EOF {
+			return errors.New("incomplete or ambiguous Kubernetes API response")
+		}
+	}
+	if body.N == 0 {
+		return errors.New("Kubernetes API response exceeds size limit")
+	}
+	return nil
 }
 
 func (c *kubeClient) do(ctx context.Context, method, apiPath string, body, out any) error {
@@ -147,17 +192,14 @@ func (c *kubeClient) do(ctx context.Context, method, apiPath string, body, out a
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		ae, raw := newKubeAPIError(resp.StatusCode, resp.Body)
+		ae := newKubeAPIError(resp.StatusCode, resp.Body)
 		if ae.Code != http.StatusNotFound && ae.Code != http.StatusConflict {
-			log.Printf("[runner] kubernetes API %s %s: HTTP %d: %.512s", method, apiPath, ae.Code, raw)
+			// Admission errors may echo environment variables or command data.
+			log.Printf("[runner] kubernetes API %s %s: %v", method, apiPath, ae)
 		}
 		return ae
 	}
-	if out != nil {
-		return json.NewDecoder(resp.Body).Decode(out)
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	return nil
+	return readKubeResponse(resp, out)
 }
 
 func (c *kubeClient) nsPath(kind string) string {
@@ -179,12 +221,12 @@ func (c *kubeClient) create(ctx context.Context, kind string, obj, out any) erro
 // they are dead, so waiting for 404 proves its processes are gone. A non-empty
 // uid makes the API server refuse (409) to delete a different object reusing the name.
 func (c *kubeClient) deleteObj(ctx context.Context, kind, name, uid string) (bool, error) {
-	body := map[string]any{"propagationPolicy": "Background"}
+	if uid == "" || name == "" {
+		return false, fmt.Errorf("refusing to delete %s without a name and UID", kind)
+	}
+	body := map[string]any{"propagationPolicy": "Background", "preconditions": map[string]any{"uid": uid}}
 	if kind == "pods" {
 		body["gracePeriodSeconds"] = 1
-	}
-	if uid != "" {
-		body["preconditions"] = map[string]any{"uid": uid}
 	}
 	err := c.do(ctx, http.MethodDelete, c.nsPath(kind)+"/"+url.PathEscape(name), body, nil)
 	if isKubeStatus(err, http.StatusNotFound) {
@@ -193,7 +235,73 @@ func (c *kubeClient) deleteObj(ctx context.Context, kind, name, uid string) (boo
 	return err == nil, err
 }
 
+// A partial list cannot prove an object absent. Lifecycle operations issue
+// unpaginated LIST requests and must reject unexpected continuation tokens.
+type kubeInventory[T any] struct {
+	Metadata struct {
+		Continue  string `json:"continue"`
+		Remaining int64  `json:"remainingItemCount"`
+	} `json:"metadata"`
+	Items []T `json:"items"`
+}
+
+func (l kubeInventory[T]) complete() bool {
+	return l.Items != nil && l.Metadata.Continue == "" && l.Metadata.Remaining == 0
+}
+
+func (l *kubeInventory[T]) decodeList(dec *json.Decoder) error {
+	invalid := errors.New("invalid Kubernetes inventory")
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return invalid
+	}
+	var next kubeInventory[T]
+	var metadata bool
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return invalid
+		}
+		switch key {
+		case "metadata":
+			if metadata || dec.Decode(&next.Metadata) != nil {
+				return invalid
+			}
+			metadata = true
+		case "items":
+			if token, err := dec.Token(); next.Items != nil || err != nil || token != json.Delim('[') {
+				return invalid
+			}
+			next.Items = []T{}
+			for dec.More() {
+				var item T
+				if len(next.Items) >= kubeMaxListItems || dec.Decode(&item) != nil {
+					return invalid
+				}
+				next.Items = append(next.Items, item)
+			}
+			if token, err := dec.Token(); err != nil || token != json.Delim(']') {
+				return invalid
+			}
+		default:
+			if dec.Decode(new(json.RawMessage)) != nil {
+				return invalid
+			}
+		}
+	}
+	if token, err := dec.Token(); err != nil || token != json.Delim('}') || !next.complete() {
+		return invalid
+	}
+	*l = next
+	return nil
+}
+
+type kubeMetadataOnly struct {
+	Metadata kubeObjectMeta `json:"metadata"`
+}
+
 type kubeObjectMeta struct {
+	Namespace       string            `json:"namespace,omitempty"`
+	OwnerReferences []struct{}        `json:"ownerReferences,omitempty"`
 	Name            string            `json:"name"`
 	UID             string            `json:"uid,omitempty"`
 	ResourceVersion string            `json:"resourceVersion,omitempty"`
@@ -204,7 +312,29 @@ type kubeObjectMeta struct {
 
 type kubePod struct {
 	Metadata kubeObjectMeta `json:"metadata"`
-	Status   struct {
+	Spec     struct {
+		Containers []struct {
+			Name         string `json:"name"`
+			VolumeMounts []struct {
+				Name    string `json:"name"`
+				Path    string `json:"mountPath"`
+				SubPath string `json:"subPath"`
+				Expr    string `json:"subPathExpr"`
+			} `json:"volumeMounts"`
+		} `json:"containers"`
+		InitContainers      []struct{} `json:"initContainers"`
+		EphemeralContainers []struct{} `json:"ephemeralContainers"`
+		Volumes             []struct {
+			Name     string `json:"name"`
+			EmptyDir *struct {
+				Medium string `json:"medium"`
+			} `json:"emptyDir"`
+			Claim *struct {
+				Name string `json:"claimName"`
+			} `json:"persistentVolumeClaim"`
+		} `json:"volumes"`
+	} `json:"spec"`
+	Status struct {
 		Phase             string `json:"phase"`
 		ContainerStatuses []struct {
 			Ready bool `json:"ready"`
@@ -305,7 +435,7 @@ func (c *kubeClient) containerExec(ctx context.Context, pod, container string, a
 	conn, resp, err := dialer.DialContext(ctx, u, hdr)
 	if err != nil {
 		if resp != nil {
-			ae, _ := newKubeAPIError(resp.StatusCode, resp.Body)
+			ae := newKubeAPIError(resp.StatusCode, resp.Body)
 			resp.Body.Close()
 			if ae.Code == http.StatusNotFound {
 				return "", "", false, -1, fmt.Errorf("%w: pod %s", ErrNotFound, pod)

@@ -25,22 +25,104 @@
 # The default docker-compose.yml is left untouched, so native-Linux installs,
 # where host bind mounts work, keep their ./data, ./keys and ./skills directories.
 #
-# Named volumes persist across rebuilds. /app/skills is seeded from the image's
-# baked skills the first time the volume is created; later image skill updates do
-# not overwrite it. Inspect or refresh the volumes from the host with, e.g.:
-#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp safeguard:/app/data ./data
-#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. safeguard:/app/skills
+# Keep the original data volume. Each shared subtree has its own named
+# volume so a runtime that lacks volume.subpath support cannot expose the
+# rest of data to the runner or router. Volume entries merge by target.
+# Upgrade instructions and backups are in README, Docker Desktop section.
+x-desktop-tasks: &desktop-tasks
+  type: volume
+  source: desktop-tasks
+  target: /app/data/tasks
+  volume:
+    nocopy: true
+x-desktop-audit: &desktop-audit
+  type: volume
+  source: desktop-egress-audit
+  target: /app/data/egress-audit
+  volume:
+    nocopy: true
+x-desktop-router: &desktop-router
+  type: volume
+  source: desktop-egress-router
+  target: /app/data/egress-router
+  volume:
+    nocopy: true
+x-desktop-check: &desktop-check
+  condition: service_completed_successfully
+
 services:
+  # Old Desktop releases could have two different histories. Never copy,
+  # overwrite or select a winner. Inspect directory occupancy only. Empty
+  # host paths are created by Compose on first use of the short bind syntax.
+  desktop-storage-check:
+    image: debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+    network_mode: none
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - data:/legacy-volume:ro
+      - ./data/tasks:/legacy-host/tasks:ro
+      - ./data/egress-audit:/legacy-host/egress-audit:ro
+      - ./data/egress-router:/legacy-host/egress-router:ro
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        refuse() {
+          echo "Desktop storage check failed at $$1. Back up and reconcile legacy directories offline before startup. See README, Docker Desktop." >&2
+          exit 1
+        }
+        for root in /legacy-volume /legacy-host ; do
+          [ -d "$$root" ] && [ -x "$$root" ] || refuse "$$root"
+          for part in tasks egress-audit egress-router ; do
+            dir="$$root/$$part"
+            [ ! -L "$$dir" ] || refuse "$$dir"
+            if [ ! -e "$$dir" ] && [ "$$root" = /legacy-volume ] ; then
+              continue
+            fi
+            [ -d "$$dir" ] || refuse "$$dir"
+            occupied=$$(find "$$dir" -mindepth 1 -maxdepth 1 -printf 1 -quit 2>/dev/null) || refuse "$$dir"
+            [ -z "$$occupied" ] || refuse "$$dir"
+          done
+        done
+
   safeguard:
-    # Overrides the base safeguard bind mounts by container path: these three named
-    # volumes replace ./data, ./keys and ./skills. pgdata and everything else are
-    # inherited from the base file unchanged.
+    depends_on:
+      desktop-storage-check: *desktop-check
     volumes:
       - data:/app/data
       - keys:/app/keys
       - skills:/app/skills
+      - *desktop-tasks
+      - *desktop-audit
+      - *desktop-router
+
+  safeguard-runner:
+    depends_on:
+      desktop-storage-check: *desktop-check
+    environment:
+      # Never inherit a host bind override from an older deployment.
+      SAFEGUARD_HOST_WORKSPACE_ROOT: /app/data/tasks
+      SAFEGUARD_HOST_AUDIT_ROOT: /app/data/egress-audit
+      SAFEGUARD_REQUIRE_MOUNT_INSPECTION: "true"
+    volumes:
+      - *desktop-tasks
+      - *desktop-audit
+      - *desktop-router
+
+  safeguard-egress-router:
+    depends_on:
+      desktop-storage-check: *desktop-check
+    volumes:
+      - <<: *desktop-audit
+        read_only: true
+      - *desktop-router
 
 volumes:
   data:
   keys:
   skills:
+  desktop-tasks:
+  desktop-egress-audit:
+  desktop-egress-router:

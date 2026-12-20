@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -41,22 +42,38 @@ func (f *fakeShellRunner) recorded() []sandbox.ExecRequest {
 	return out
 }
 
-// realTmuxRunner executes tmux directly on the host for real-tmux integration
-// tests (replacing containerWorkdir "/workspace" with a test temp dir).
+// The real tmux client, server and shells share only this test's home and socket.
 type realTmuxRunner struct {
-	workDir string
+	workDir, taskID  string
+	tmux, bash, path string
 }
 
-func (r *realTmuxRunner) Exec(ctx context.Context, _ string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
-	argv := make([]string, len(req.Argv))
-	copy(argv, req.Argv)
+func (r *realTmuxRunner) command(ctx context.Context, args ...string) *exec.Cmd {
+	argv := []string{"-S", filepath.Join(r.workDir, "tmux.sock"), "-f", os.DevNull}
+	cmd := exec.CommandContext(ctx, r.tmux, append(argv, args...)...)
+	cmd.Dir = r.workDir
+	cmd.Env = []string{"HOME=" + r.workDir, "TMPDIR=" + r.workDir, "SHELL=" + r.bash,
+		"PATH=" + r.path, "TERM=xterm", "LANG=C.UTF-8"}
+	return cmd
+}
+
+func (r *realTmuxRunner) Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	if taskID != r.taskID || len(req.Argv) < 4 || !slices.Equal(req.Argv[:3], []string{"tmux", "-S", sandboxShellSocket(r.taskID)}) {
+		return sandbox.ExecResponse{}, fmt.Errorf("tmux test received a command outside its task socket")
+	}
+	argv := slices.Clone(req.Argv[3:])
+	if len(argv) >= 2 && argv[0] == "-f" && argv[1] == os.DevNull {
+		argv = argv[2:]
+	}
+	if len(argv) == 0 || strings.HasPrefix(argv[0], "-") {
+		return sandbox.ExecResponse{}, fmt.Errorf("unexpected tmux test client options")
+	}
 	for i := 0; i < len(argv)-1; i++ {
-		if argv[i] == "-c" && strings.HasPrefix(argv[i+1], "/workspace") {
+		if argv[i] == "-c" && argv[i+1] == "/workspace" {
 			argv[i+1] = r.workDir
 		}
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = r.workDir
+	cmd := r.command(ctx, argv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -174,6 +191,13 @@ func TestSandboxShellRejectsBadSessionIDsKeysAndModes(t *testing.T) {
 	readTool := findShellTool(t, "shell_read")
 	closeTool := findShellTool(t, "shell_close")
 	openTool := findShellTool(t, "shell_open")
+
+	for _, input := range []string{`{"mode":"interactive"}`, `{"mode":"interactive","command":"  "}`} {
+		res, err := openTool.Call(ctx, json.RawMessage(input), nil)
+		if err != nil || !res.IsError || len(runner.recorded()) != 0 {
+			t.Fatal("empty interactive command reached the runner")
+		}
+	}
 
 	for _, badID := range []string{"", "-t", "s1:0.0", "s1;id", "../s1", "foo"} {
 		for _, tl := range []actool.CoreTool{readTool, closeTool} {
@@ -346,6 +370,90 @@ func TestSandboxShellFullLifecycleUsesExactTargetsAndHexSend(t *testing.T) {
 	}
 }
 
+func TestSandboxShellPaneState(t *testing.T) {
+	const unknown = -1
+	for _, tc := range []struct {
+		name, snapshot string
+		running        bool
+		code           int
+	}{
+		{"running_ignores_pending_status", "0\t\t\t7\n", true, unknown},
+		{"native_wins", "1\t7\t\t0\n", false, 7},
+		{"native_zero", "1\t0\t\t7\n", false, 0},
+		{"signal_wins", "1\t\t15\t0\n", false, 143},
+		{"unknown_signal", "1\t\tinvalid\t0\n", false, unknown},
+		{"native_unparseable", "1\tbad\t\t0\n", false, unknown},
+		{"native_overflow", "1\t256\t\t0\n", false, unknown},
+		{"missing", "1\t\t\t\n", false, unknown},
+		{"saved", "1\t\t\t7\n", false, 7},
+		{"saved_zero", "1\t\t\t0\n", false, 0},
+		{"saved_max", "1\t\t\t255\n", false, 255},
+		{"saved_overflow", "1\t\t\t256\n", false, unknown},
+		{"saved_negative", "1\t\t\t-1\n", false, unknown},
+		{"saved_extra_field", "1\t\t\t0\t7\n", false, unknown},
+		{"saved_multiline", "1\t\t\t0\n7\n", false, unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			running, code, err := sandboxTmuxPaneState(tc.snapshot)
+			got := unknown
+			if code != nil {
+				got = *code
+			}
+			if err != nil || running != tc.running || got != tc.code {
+				t.Fatalf("unexpected state for %q, running=%v, exit=%d, err=%v", tc.snapshot, running, got, err)
+			}
+		})
+	}
+	if _, code, err := sandboxTmuxPaneState("unknown\t0\t\t0\n"); err == nil || code != nil {
+		t.Fatal("malformed pane state supplied an exit code")
+	}
+}
+
+func TestSandboxShellReadRejectsPrivateStatusText(t *testing.T) {
+	const canary = "synthetic-private-value"
+	prev := CurrentSandboxExecutor()
+	t.Cleanup(func() { SetSandboxExecutor(prev) })
+	runner := &fakeShellRunner{fn: func(_ string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+		if len(req.Argv) < 4 || req.Argv[0] != "tmux" || strings.Contains(strings.Join(req.Argv, " "), canary) {
+			t.Fatal("read exposed private status data or invoked a different executable")
+		}
+		switch req.Argv[3] {
+		case "has-session":
+			return sandbox.ExecResponse{}, nil
+		case "display-message":
+			return sandbox.ExecResponse{Stdout: "1\t\t\tpassword=" + canary + "\n"}, nil
+		case "capture-pane":
+			return sandbox.ExecResponse{Stdout: "finished"}, nil
+		default:
+			t.Fatal("read attempted to modify or replay a session")
+			return sandbox.ExecResponse{}, nil
+		}
+	}}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "test", TaskDir: "/data/tasks/test"})
+	res, err := findShellTool(t, "shell_read").Call(ctx, json.RawMessage(`{"session_id":"s1"}`), nil)
+	body := resultText(res)
+	if err != nil || res.IsError || !strings.Contains(body, "finished") || strings.Contains(body, canary) ||
+		strings.Contains(body, "exit_code") || len(runner.recorded()) != 3 {
+		t.Fatal("invalid private status must be discarded without replaying the command")
+	}
+}
+
+// Exercise the fixture's containment without starting a process or needing tmux.
+func TestSyntheticTmuxClientIsolation(t *testing.T) {
+	dir := t.TempDir()
+	r := realTmuxRunner{workDir: dir, tmux: filepath.Join(dir, "tmux"), bash: filepath.Join(dir, "bash"), path: dir}
+	t.Setenv("TMUX_TEST_CANARY", "private-parent-value")
+	cmd := r.command(t.Context(), "list-sessions")
+	if cmd.Dir != dir || !slices.Equal(cmd.Args, []string{r.tmux, "-S", filepath.Join(dir, "tmux.sock"), "-f", os.DevNull, "list-sessions"}) {
+		t.Fatal("tmux client escaped the private working directory, configuration or socket")
+	}
+	if len(cmd.Env) != 6 || !slices.Contains(cmd.Env, "HOME="+dir) || !slices.Contains(cmd.Env, "TMPDIR="+dir) ||
+		!slices.Contains(cmd.Env, "PATH="+dir) || slices.Contains(cmd.Environ(), "TMUX_TEST_CANARY=private-parent-value") {
+		t.Fatal("tmux client environment was not isolated")
+	}
+}
+
 // TestSandboxShellRealTmuxIntegration runs against the real tmux binary when
 // installed, proving:
 //  1. Trailing ';' in shell_send.text is preserved verbatim (SELECT 1;).
@@ -355,25 +463,35 @@ func TestSandboxShellFullLifecycleUsesExactTargetsAndHexSend(t *testing.T) {
 //  4. A command that exits immediately stays readable with running=false and
 //     its exact exit_code via remain-on-exit.
 func TestSandboxShellRealTmuxIntegration(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("tmux not installed on this host")
-	}
-	if _, err := exec.LookPath("base64"); err != nil {
-		t.Skip("base64 not installed on this host")
+	bins := map[string]string{}
+	var dirs []string
+	for _, name := range []string{"tmux", "bash", "base64", "cat"} {
+		bin, err := exec.LookPath(name)
+		if err != nil {
+			t.Skipf("%s not installed on this host", name)
+		}
+		bins[name] = bin
+		if !slices.Contains(dirs, filepath.Dir(bin)) {
+			dirs = append(dirs, filepath.Dir(bin))
+		}
 	}
 
 	prev := CurrentSandboxExecutor()
 	t.Cleanup(func() { SetSandboxExecutor(prev) })
 
 	workDir := t.TempDir()
-	taskID := fmt.Sprintf("realtmux-%d", time.Now().UnixNano())
-	sock := sandboxShellSocket(taskID)
+	const taskID = "realtmux"
+	runner := &realTmuxRunner{workDir: workDir, taskID: taskID, tmux: bins["tmux"],
+		bash: bins["bash"], path: strings.Join(dirs, string(os.PathListSeparator))}
 	t.Cleanup(func() {
-		_ = exec.Command("tmux", "-S", sock, "kill-server").Run()
-		_ = os.Remove(sock)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := runner.command(ctx, "kill-server").Run(); err != nil && !t.Failed() {
+			t.Errorf("stop private tmux server: %v", err)
+		}
 	})
 
-	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: &realTmuxRunner{workDir: workDir}})
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
 	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: taskID, TaskDir: workDir})
 	tc := &actool.ToolContext{WorkingDir: workDir}
 
@@ -400,8 +518,12 @@ func TestSandboxShellRealTmuxIntegration(t *testing.T) {
 	if imm.Running || imm.State != "exited" || imm.ExitCode == nil || *imm.ExitCode != 7 {
 		t.Fatalf("expected exited with code 7, got %+v", imm)
 	}
-	if !strings.Contains(imm.Output, `esc=ok\;`) {
-		t.Fatalf("trailing backslash-semicolon lost in shell_open.command: %q", imm.Output)
+	saved, err := runner.command(ctx, "display-message", "-p", "-t", "="+imm.SessionID+":", "#{@safeguard_exit_status}").Output()
+	if err != nil || string(saved) != "7\n" {
+		t.Fatalf("pane did not retain just the numeric exit status: %v", err)
+	}
+	if n := strings.Count(imm.Output, `esc=ok\;`); n != 1 {
+		t.Fatalf("expected a single intact backslash-semicolon result, got %d", n)
 	}
 
 	// 2. Open cat session and verify trailing ';' in shell_send.text is preserved verbatim.
@@ -412,7 +534,9 @@ func TestSandboxShellRealTmuxIntegration(t *testing.T) {
 	var catSess struct {
 		SessionID string `json:"session_id"`
 	}
-	_ = json.Unmarshal([]byte(resultText(catRes)), &catSess)
+	if err := json.Unmarshal([]byte(resultText(catRes)), &catSess); err != nil || !validSandboxSessionID(catSess.SessionID) {
+		t.Fatalf("invalid cat session: %v", err)
+	}
 
 	sendRes, err := sendTool.Call(ctx, json.RawMessage(`{"session_id":"`+catSess.SessionID+`","text":"SELECT 1;","submit":true,"quiet_ms":400,"timeout_ms":4000}`), tc)
 	if err != nil || sendRes.IsError {
@@ -424,11 +548,14 @@ func TestSandboxShellRealTmuxIntegration(t *testing.T) {
 
 	// 3. Exact target isolation: create s9001 directly on the same socket, ensure
 	// closed/nonexistent s900 cannot read, send to, or kill s9001.
-	if err := exec.Command("tmux", "-S", sock, "new-session", "-d", "-s", "s9001", "-x", "80", "-y", "24", "--", "cat").Run(); err != nil {
+	if err := runner.command(ctx, "new-session", "-d", "-s", "s9001", "-x", "80", "-y", "24", "--", "cat").Run(); err != nil {
 		t.Fatalf("spawn s9001: %v", err)
 	}
-	_ = exec.Command("tmux", "-S", sock, "kill-session", "-t", "=s900").Run()
+	_ = runner.command(ctx, "kill-session", "-t", "=s900").Run()
 
+	if r, _ := readTool.Call(ctx, json.RawMessage(`{"session_id":"s900"}`), tc); !r.IsError {
+		t.Fatalf("stale session s900 read s9001: %+v", r)
+	}
 	if r, _ := sendTool.Call(ctx, json.RawMessage(`{"session_id":"s900","text":"SHOULD_NOT_HIT_S9001","submit":true,"wait":false}`), tc); !r.IsError {
 		t.Fatalf("stale session s900 wrote to s9001: %+v", r)
 	}

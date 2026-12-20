@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -338,12 +339,22 @@ func TestClaimSkipsDisabledChannel(t *testing.T) {
 	}
 }
 
+func addOwnedNotificationEvent(t *testing.T, d *DB) {
+	t.Helper()
+	var fid int64
+	if err := d.QueryRow(`INSERT INTO findings(severity) VALUES ('high') RETURNING id`).Scan(&fid); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Exec("DELETE FROM findings WHERE id=$1", fid) })
+	addTestEvent(t, d, notify.EventFindingCreated, fid, notify.Snapshot{Severity: "high"})
+}
+
 func TestDigestBatchDueAndStableBatchID(t *testing.T) {
 	d := notifyTestDB(t)
 	ctx := context.Background()
 	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeDigest, `{}`)
-	for i := range 3 {
-		addTestEvent(t, d, notify.EventFindingCreated, int64(6000+i), notify.Snapshot{Severity: "high"})
+	for range 3 {
+		addOwnedNotificationEvent(t, d)
 	}
 	if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
 		t.Fatal(err)
@@ -395,11 +406,9 @@ func TestDigestBatchDueAndStableBatchID(t *testing.T) {
 	// delivery engine handles digest messages (one message represents the whole batch,
 	// succeeding or failing together). Rescheduling only one row would leave the rest
 	// inside their lease, and the re-claim would naturally get only that one row.
-	allIDs := make([]int64, 0, len(batch))
-	for _, dl := range batch {
-		allIDs = append(allIDs, dl.ID)
-	}
-	if err := d.RescheduleDeliveries(ctx, allIDs, time.Second, "simulated failure"); err != nil {
+	if err := d.DeliverToNotificationAudience(ctx, batch, func(*NotificationChannel) NotificationReceipt {
+		return NotificationReceipt{Rejected: true, Reason: "simulated failure", Backoff: []time.Duration{time.Second}}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	// Push the lease into the past to simulate the backoff having elapsed.
@@ -422,7 +431,7 @@ func TestDeliveryStateTransitions(t *testing.T) {
 	d := notifyTestDB(t)
 	ctx := context.Background()
 	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeRealtime, `{}`)
-	addTestEvent(t, d, notify.EventFindingCreated, 7001, notify.Snapshot{Severity: "high"})
+	addOwnedNotificationEvent(t, d)
 	if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +441,9 @@ func TestDeliveryStateTransitions(t *testing.T) {
 	}
 	id := got[0].ID
 
-	if err := d.RescheduleDeliveries(ctx, []int64{id}, time.Second, "network jitter"); err != nil {
+	if err := d.DeliverToNotificationAudience(ctx, got, func(*NotificationChannel) NotificationReceipt {
+		return NotificationReceipt{Rejected: true, Reason: "network jitter", Backoff: []time.Duration{0}}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var state, lastErr string
@@ -443,7 +454,15 @@ func TestDeliveryStateTransitions(t *testing.T) {
 		t.Fatalf("after reschedule should be pending with the reason recorded, got state=%s err=%q", state, lastErr)
 	}
 
-	if err := d.FailDeliveries(ctx, []int64{id}, "retries exhausted"); err != nil {
+	nextClaim := func() []*NotificationDelivery {
+		t.Helper()
+		ds, err := d.ClaimRealtimeDeliveries(ctx, ch.ID, 1, time.Minute)
+		if err != nil || len(ds) != 1 || ds[0].ID != id {
+			t.Fatal("claim after rejection", err)
+		}
+		return ds
+	}
+	if err := d.FailUnsentNotifications(ctx, nextClaim(), "retries exhausted"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.QueryRow(`SELECT state FROM notification_deliveries WHERE id=$1`, id).Scan(&state); err != nil {
@@ -471,7 +490,7 @@ func TestDeliveryStateTransitions(t *testing.T) {
 	}
 
 	// A delivered delivery must not be resendable.
-	if err := d.MarkDeliveriesSent(ctx, []int64{id}); err != nil {
+	if err := d.WithNotificationAudience(ctx, nextClaim(), func(*NotificationChannel) int { return 1 }); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.RetryNotificationDelivery(ctx, id); err == nil {
@@ -511,7 +530,9 @@ func TestListNotificationDeliveriesPagingAndFilter(t *testing.T) {
 	if len(page2) != 2 || page2[0].ID >= page1[0].ID {
 		t.Fatalf("paging order should be newest first, got page1[0]=%d page2[0]=%d", page1[0].ID, page2[0].ID)
 	}
-	// The render context must come back with the history, otherwise the list cannot show "what was pushed".
+	if page1[0].Channel != nil || page1[0].Snapshot != nil || page1[0].HistoryTitle != "paging test" || page1[0].HistorySeverity != "high" {
+		t.Fatal("history should include display fields without loading delivery payloads or credentials")
+	}
 	if page1[0].ChannelName == "" || page1[0].FindingID == 0 {
 		t.Fatalf("history item lacks display fields: %+v", page1[0])
 	}
@@ -758,15 +779,33 @@ func TestNotificationChannelCRUDRoundTrip(t *testing.T) {
 	if after.Name != "renamed" || after.IsEnabled() {
 		t.Fatalf("update did not take effect: %+v", after)
 	}
+	if !after.UpdatedAt.After(ch.UpdatedAt) || !after.UpdatedAt.Equal(got.UpdatedAt) {
+		t.Fatal("update did not advance the reviewed channel timestamp")
+	}
+	for _, stale := range []time.Time{{}, ch.UpdatedAt} {
+		copy := *after
+		copy.UpdatedAt = stale
+		if _, err := d.SaveNotificationChannel(ctx, &copy); err != ErrNotificationChannelChanged {
+			t.Fatal("missing or stale update accepted", err)
+		}
+		if err := d.DeleteNotificationChannel(ctx, id, stale); err != ErrNotificationChannelChanged {
+			t.Fatal("missing or stale delete accepted", err)
+		}
+		if err := d.WithNotificationTestChannel(ctx, id, stale, func(*NotificationChannel, NotificationSettings) {
+			t.Fatal("missing or stale version reached the test callback")
+		}); err != ErrNotificationChannelChanged {
+			t.Fatal("missing or stale test accepted", err)
+		}
+	}
 
 	// After deletion it should report "not found" instead of silently succeeding.
-	if err := d.DeleteNotificationChannel(ctx, id); err != nil {
+	if err := d.DeleteNotificationChannel(ctx, id, after.UpdatedAt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.NotificationChannelByID(ctx, id); err != ErrNotificationChannelNotFound {
 		t.Fatalf("want ErrNotificationChannelNotFound, got %v", err)
 	}
-	if err := d.DeleteNotificationChannel(ctx, id); err != ErrNotificationChannelNotFound {
+	if err := d.DeleteNotificationChannel(ctx, id, after.UpdatedAt); err != ErrNotificationChannelNotFound {
 		t.Fatalf("repeated delete should report not found, got %v", err)
 	}
 }
@@ -836,7 +875,7 @@ func TestDeleteChannelCascadesDeliveries(t *testing.T) {
 	if before == 0 {
 		t.Fatal("precondition not met: no deliveries created")
 	}
-	if err := d.DeleteNotificationChannel(ctx, ch.ID); err != nil {
+	if err := d.DeleteNotificationChannel(ctx, ch.ID, ch.UpdatedAt); err != nil {
 		t.Fatal(err)
 	}
 	var after int
@@ -852,6 +891,100 @@ func TestDeleteChannelCascadesDeliveries(t *testing.T) {
 	}
 	if !evExists {
 		t.Fatal("deleting a channel must not delete the event itself")
+	}
+}
+
+func TestNotificationDeleteSerializesWithClaimsAndHolds(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeRealtime, `{}`)
+	addTestEvent(t, d, notify.EventFindingCreated, 720219, notify.Snapshot{Severity: "high"})
+	if _, _, err := d.FanOutPendingEvents(ctx, 500); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.ClaimRealtimeDeliveries(ctx, ch.ID, 1, time.Minute)
+	if err != nil || len(rows) != 1 {
+		t.Fatal("missing active local claim", err)
+	}
+	if err := d.DeleteNotificationChannel(ctx, ch.ID, ch.UpdatedAt); err != ErrNotificationReviewRequired {
+		t.Fatal("active claim removed", err)
+	}
+	if _, err := d.ExecContext(ctx, `UPDATE notification_deliveries SET next_attempt_at=now()-interval '1 minute' WHERE id=$1`, rows[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	// A concurrent archive can put an unfenced delivery on hold without
+	// updating its channel. The old row is still visible until commit.
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET held=true,state='skipped' WHERE id=$1`, rows[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DeleteNotificationChannel(ctx, ch.ID, ch.UpdatedAt); err != ErrNotificationChannelBusy {
+		t.Fatal("delete did not reject a concurrent hold", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DeleteNotificationChannel(ctx, ch.ID, ch.UpdatedAt); err != ErrNotificationReviewRequired {
+		t.Fatal("committed hold removed before review", err)
+	}
+}
+
+func TestNotificationTestCancellationRespectsSendBoundary(t *testing.T) {
+	d := notifyTestDB(t)
+	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeRealtime, `{}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	d.SetMaxOpenConns(1)
+	conn, err := d.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	wait, abandon := context.WithCancel(ctx)
+	defer abandon()
+	initial := d.Stats().WaitCount
+	done := make(chan error, 1)
+	go func() {
+		done <- d.WithNotificationTestChannel(wait, ch.ID, ch.UpdatedAt, func(*NotificationChannel, NotificationSettings) {
+			t.Error("canceled test reached the callback")
+		})
+	}()
+	for d.Stats().WaitCount == initial && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	abandon()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("unexpected canceled operation", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("cancellation did not interrupt the connection wait")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d.SetMaxOpenConns(2)
+	active, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	called := false
+	err = d.WithNotificationTestChannel(active, ch.ID, ch.UpdatedAt, func(*NotificationChannel, NotificationSettings) {
+		called = true
+		disconnect()
+		if err := d.DeleteNotificationChannel(ctx, ch.ID, ch.UpdatedAt); err != ErrNotificationChannelBusy {
+			t.Fatal("browser disconnect released the channel before the transport returned", err)
+		}
+	})
+	if err != nil || !called {
+		t.Fatal("test callback did not finish", err)
+	}
+	if err := d.DeleteNotificationChannel(ctx, ch.ID, ch.UpdatedAt); err != nil {
+		t.Fatal("test failed to release its channel", err)
 	}
 }
 
@@ -925,7 +1058,7 @@ func TestFinishFindingRetestEmitsStatusChange(t *testing.T) {
 	if ok, err := d.StartFindingRetest(ctx, rt.ID); err != nil || !ok {
 		t.Fatalf("failed to start retest: ok=%v err=%v", ok, err)
 	}
-	if err := d.RecordFindingRetestResult(ctx, *rt.ConversationID, "fixed", "Fixed", "evidence"); err != nil {
+	if err := d.RecordFindingRetestResult(ctx, *rt.ConversationID, "fixed", "Fixed", "evidence", "benign control request returned 200"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.FinishFindingRetest(rt.ID, "completed", ""); err != nil {
@@ -957,5 +1090,37 @@ func TestFinishFindingRetestEmitsStatusChange(t *testing.T) {
 	// The snapshot must carry the fields needed for rendering, otherwise the push is an empty shell.
 	if snap.Name != "retest destination" || snap.Severity != "high" {
 		t.Fatalf("snapshot lacks render fields: %+v", snap)
+	}
+}
+
+func TestNotificationHistoryRejectsOverflowBeforeQuery(t *testing.T) {
+	for _, tc := range [][2]int{{int(^uint(0) >> 1), 200}, {1, 201}} {
+		if _, _, err := (*DB)(nil).ListNotificationDeliveries(t.Context(), NotificationDeliveryFilter{}, tc[0], tc[1]); err == nil {
+			t.Errorf("accepted invalid page %v", tc)
+		}
+	}
+}
+
+// A channel undergoing maintenance must not block an idle polling round.
+func TestNotificationIdleFanOutAvoidsChannelLocks(t *testing.T) {
+	d, err := Open(scratchDSN(t, "idle_notification"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeRealtime, "{}")
+	tx, err := d.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var id int64
+	if err := tx.QueryRow("SELECT id FROM notification_channels WHERE id=$1 FOR UPDATE", ch.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if events, deliveries, err := d.FanOutPendingEvents(ctx, 200); err != nil || events != 0 || deliveries != 0 {
+		t.Fatalf("idle poll: events=%d deliveries=%d err=%v", events, deliveries, err)
 	}
 }

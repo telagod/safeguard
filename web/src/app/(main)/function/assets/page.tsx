@@ -64,15 +64,18 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
+import { snapshotLabel, useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { priorityTierClass, priorityTierForScore, surfaceCategoryMeta } from "@/lib/finding-taxonomy-meta";
 import { httpHref } from "@/lib/http-href";
+import { updateQuery } from "@/lib/navigation";
 import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { useActiveCompanyID } from "@/stores/company/company-store";
+import { isAssetID, isAssetTab } from "@/navigation/sidebar/links";
+import { useActiveCompanyID, useCompanyStore } from "@/stores/company/company-store";
 
 import { assetsPageReducer, initialAssetsPageState } from "./_state/assets-page.reducer";
 
@@ -119,20 +122,46 @@ const TAB_KEYS = TABS.map((item) => item.key);
 export default function AssetsPage() {
   // The sidebar's company switcher narrows the data tabs to that company.
   const companyId = useActiveCompanyID();
-  const [urlTab, setUrlTab] = useQueryState("tab", "company", TAB_KEYS);
-  const [state, dispatch] = React.useReducer(assetsPageReducer, urlTab, (initialTab) => ({
+  React.useEffect(
+    () =>
+      useCompanyStore.subscribe((next, previous) => {
+        if (next.companyId !== previous.companyId) updateQuery({ asset_id: null, company_ref: null }, "replace");
+      }),
+    [],
+  );
+  return <CompanyAssets key={companyId ?? "all"} companyId={companyId} />;
+}
+
+function CompanyAssets({ companyId }: { companyId: number | null }) {
+  const [tab] = useQueryState("tab", "company", TAB_KEYS);
+  const [assetID] = useQueryState("asset_id", "");
+  const [companyRef] = useQueryState("company_ref", "");
+  const linked = assetID !== "";
+  const invalidLink = linked && (!isAssetID(assetID) || !isAssetTab(tab));
+  // Treat a deep link as its own list so same-tab navigation and Back/Forward
+  // reset the page and selection without ever showing another record.
+  const listKey = linked ? `${tab}#${assetID}` : tab;
+  const [state, dispatch] = React.useReducer(assetsPageReducer, listKey, (initialTab) => ({
     ...initialAssetsPageState,
     filters: { ...initialAssetsPageState.filters, tab: initialTab },
   }));
   React.useEffect(() => {
-    dispatch({ type: "tabChanged", tab: urlTab });
-  }, [urlTab]);
-  const tab = urlTab;
-  const { query } = state.filters;
-  const { page, size } = state.pagination;
-  const { items: rows, total, loading, loaded } = state.list;
+    dispatch({ type: "tabChanged", tab: listKey });
+  }, [listKey]);
+  const query = linked ? `asset_id=${assetID}` : state.filters.tab === listKey ? state.filters.query : "";
+  const page = state.filters.tab === listKey ? state.pagination.page : 0;
+  const { size } = state.pagination;
+  const { items: rows, loading } = state.list;
   const { rowsTab, dslError, refreshKey } = state.listInfo;
-  const { companies, counts } = state.meta;
+  const loaded = rowsTab === listKey && state.list.loaded;
+  const total = loaded ? state.list.total : 0;
+  const companyRead = useSnapshot("companies", api.companies, 0);
+  const countRead = useSnapshot(String(companyId), (signal) => api.assetCounts("", signal, companyId), 0);
+  const companies = companyRead.value ?? [];
+  const visibleCompanies = companyRef ? companies.filter((company) => String(company.id) === companyRef) : companies;
+  const counts = countRead.value ?? {};
+  const refreshCompanies = companyRead.refresh;
+  const refreshCounts = countRead.refresh;
   const assetsRequestRef = React.useRef(0);
 
   // asset selection & delete
@@ -147,7 +176,16 @@ export default function AssetsPage() {
   } = state.companyDelete;
 
   // Stable callbacks with the setter signatures the children expect.
-  const setQuery = React.useCallback((q: string) => dispatch({ type: "queryChanged", query: q }), []);
+  const setQuery = React.useCallback(
+    (q: string) => {
+      if (assetID) {
+        updateQuery({ asset_id: null }, "replace");
+        dispatch({ type: "tabChanged", tab });
+      }
+      dispatch({ type: "queryChanged", query: q });
+    },
+    [assetID, tab],
+  );
   const setPage = React.useCallback(
     (p: React.SetStateAction<number>) => dispatch({ type: "pageChanged", page: p }),
     [],
@@ -157,27 +195,11 @@ export default function AssetsPage() {
     [],
   );
 
-  // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
-  const loadMeta = React.useCallback(() => {
-    api
-      .companies()
-      .then((c) => dispatch({ type: "companiesLoaded", companies: c }))
-      .catch(() => {
-        /* Keep the last successful company snapshot on a transient failure. */
-      });
-    api
-      .assetCounts()
-      .then((c) => dispatch({ type: "countsLoaded", counts: c }))
-      .catch(() => {
-        /* Keep the last successful counters on a transient failure. */
-      });
-  }, []);
-
-  // Manual refresh: reload counts/companies and re-fetch the current page.
   const refresh = React.useCallback(() => {
-    loadMeta();
+    void refreshCompanies(true);
+    void refreshCounts(true);
     dispatch({ type: "refreshRequested" });
-  }, [loadMeta]);
+  }, [refreshCompanies, refreshCounts]);
 
   const toggleSelect = (id: number) => {
     dispatch({ type: "selection/toggled", id });
@@ -223,21 +245,12 @@ export default function AssetsPage() {
     }
   };
 
-  React.useEffect(() => {
-    loadMeta();
-  }, [loadMeta]);
-
-  // Switching tabs resets query + page + selection, and tab, size and query changes reset the page,
-  // inside the reducer. The company switcher lives outside it, so its page reset stays here.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a company change intentionally resets server pagination.
-  React.useEffect(() => dispatch({ type: "pagination/pageChanged", page: 0 }), [companyId]);
-
   const dslMode = query.trim() !== "";
 
   // Server-side paginated page loader for the active data tab (company tab excluded).
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
   React.useEffect(() => {
-    if (tab === "company" || tab === "surface" || tab === "drift" || tab === "schedules") return;
+    if (invalidLink || !isAssetTab(tab)) return;
     const request = ++assetsRequestRef.current;
     const dsl = query.trim();
     dispatch({ type: "list/loadStarted" });
@@ -245,28 +258,41 @@ export default function AssetsPage() {
     const run = async () => {
       try {
         const r = dsl
-          ? await api.searchAssets(dsl, tab, size, offset, companyId)
+          ? await api.searchAssets(dsl, tab, linked ? 1 : size, offset, companyId)
           : await api.assets(tab, size, offset, companyId);
         if (assetsRequestRef.current !== request) return;
-        dispatch({ type: "listLoaded", tab, rows: r.assets, total: r.total });
+        if (linked) {
+          const hit = r.assets.find(
+            (a) => String(a.id) === assetID && a.type === tab && (companyId === null || a.company_id === companyId),
+          );
+          dispatch({ type: "listLoaded", tab: listKey, rows: hit ? [hit] : [], total: hit ? 1 : 0 });
+        } else {
+          dispatch({ type: "listLoaded", tab: listKey, rows: r.assets, total: r.total });
+        }
       } catch (e) {
         if (assetsRequestRef.current !== request) return;
-        dispatch({ type: "listLoadFailed", tab, error: String((e as Error)?.message ?? e) });
+        let error = String((e as Error)?.message ?? e);
+        if (linked) {
+          error = t("Failed to load");
+          if (e instanceof ApiError && e.status === 403) error = t("You do not have permission to view this asset.");
+          if (e instanceof ApiError && e.status === 404) error = t("Asset not found in the current company view.");
+        }
+        dispatch({ type: "listLoadFailed", tab: listKey, error });
       } finally {
         if (assetsRequestRef.current === request) {
           dispatch({ type: "list/loadFinished" });
         }
       }
     };
-    const tid = setTimeout(run, dsl ? 400 : 0);
+    const tid = setTimeout(run, dsl && !linked ? 400 : 0);
     return () => {
       clearTimeout(tid);
       if (assetsRequestRef.current === request) assetsRequestRef.current++;
     };
-  }, [tab, page, size, query, refreshKey, companyId]);
+  }, [tab, page, size, query, refreshKey, companyId, assetID, listKey, linked, invalidLink]);
 
   React.useEffect(() => {
-    if (tab === "company" || tab === "surface" || tab === "drift" || tab === "schedules") return;
+    if (!isAssetTab(tab)) return;
     const lastPage = Math.max(0, Math.ceil(total / size) - 1);
     if (page > lastPage) setPage(lastPage);
   }, [page, size, tab, total, setPage]);
@@ -279,22 +305,45 @@ export default function AssetsPage() {
 
   const companyName = (id?: number) => (id ? (companyById.get(id) ?? "") : "");
 
-  const tabCounts: Record<string, number> = { ...counts, company: companies.length };
+  const tabCounts: Record<string, number> = countRead.error ? {} : { ...counts };
+  if (!companyRead.error && companyRead.value) tabCounts.company = visibleCompanies.length;
   const totalAssets = Object.values(counts).reduce((a, b) => a + b, 0);
 
   // rows are already the current server-side page.
-  const tabData = (type: string): Asset[] => (rowsTab === type ? rows : []);
+  const tabData = (type: string): Asset[] => (tab === type && rowsTab === listKey ? rows : []);
   const currentRows = tabData(tab);
   const slice = <T,>(list: T[]) => list;
 
+  if (invalidLink) {
+    return (
+      <div className="flex items-center gap-3">
+        <p role="alert" className="text-destructive text-sm">
+          {t("Invalid asset ID")}
+        </p>
+        <Button variant="outline" size="sm" onClick={() => setQuery("")}>
+          {t("Clear filters")}
+        </Button>
+      </div>
+    );
+  }
+
   const searchBox = (
-    <AssetDslSearch
-      query={query}
-      onChange={setQuery}
-      loading={loading}
-      error={dslError}
-      count={dslMode ? total : undefined}
-    />
+    <div className="flex items-start gap-2">
+      <div className="min-w-0 max-w-lg flex-1">
+        <AssetDslSearch
+          query={query}
+          onChange={setQuery}
+          loading={loading || (linked && !loaded)}
+          error={loaded ? dslError || (linked && !total ? t("Asset not found in the current company view.") : "") : ""}
+          count={dslMode ? total : undefined}
+        />
+      </div>
+      {linked && (
+        <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
+          {t("Clear filters")}
+        </Button>
+      )}
+    </div>
   );
 
   return (
@@ -305,7 +354,9 @@ export default function AssetsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <span className="text-xs text-muted-foreground tabular-nums sm:text-sm">
-            {t("{count} assets in total", { count: totalAssets })}
+            {countRead.error || !countRead.value
+              ? snapshotLabel(countRead)
+              : t("{count} assets in total", { count: totalAssets })}
           </span>
           {selected.size > 0 && (
             <Button variant="destructive" size="sm" onClick={() => openDelete(Array.from(selected) as number[])}>
@@ -322,7 +373,7 @@ export default function AssetsPage() {
       <Tabs
         value={tab}
         onValueChange={(v) => {
-          setUrlTab(v);
+          updateQuery({ tab: v, asset_id: null, company_ref: null });
           dispatch({ type: "tabChanged", tab: v });
         }}
         className="flex min-h-0 flex-1 flex-col gap-4"
@@ -343,6 +394,22 @@ export default function AssetsPage() {
 
         {/* Companies */}
         <TabsContent value="company" className="mt-0 flex min-h-0 flex-1 flex-col">
+          {companyRef && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              {isAssetID(companyRef) ? t("Company #{id}", { id: companyRef }) : t("No company found")}
+              <Button variant="ghost" size="sm" onClick={() => updateQuery({ company_ref: null })}>
+                {t("Clear filters")}
+              </Button>
+            </div>
+          )}
+          {companyRead.error && (
+            <div role="alert" className="flex items-center justify-between gap-2 text-sm text-destructive">
+              {t("Failed to load companies")} · {snapshotLabel(companyRead)}
+              <Button variant="outline" size="sm" disabled={companyRead.refreshing} onClick={refresh}>
+                {t("Retry")}
+              </Button>
+            </div>
+          )}
           <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
             <div className="min-h-0 flex-1 overflow-auto">
               <Table>
@@ -355,7 +422,7 @@ export default function AssetsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {companies.map((c) => (
+                  {visibleCompanies.map((c) => (
                     <TableRow key={c.id}>
                       <TableCell>
                         <div className="flex items-center gap-2">
@@ -396,12 +463,16 @@ export default function AssetsPage() {
                       </TableCell>
                     </TableRow>
                   ))}
-                  {companies.length === 0 && (
+                  {!companyRead.error && visibleCompanies.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
-                        {t(
-                          'No companies yet. Click "Add company" in the top-right corner and fill in the asset scope; the system will automatically claim matching assets.',
-                        )}
+                        {!companyRead.value
+                          ? t("Loading…")
+                          : companyRef
+                            ? t("No company found")
+                            : t(
+                                'No companies yet. Click "Add company" in the top-right corner and fill in the asset scope; the system will automatically claim matching assets.',
+                              )}
                       </TableCell>
                     </TableRow>
                   )}
@@ -750,11 +821,11 @@ export default function AssetsPage() {
         </TabsContent>
 
         <TabsContent value="drift" className="mt-0 flex min-h-0 flex-1 flex-col overflow-auto">
-          <AssetDriftPanel />
+          <AssetDriftPanel key={companyId ?? "all"} companyId={companyId ?? undefined} />
         </TabsContent>
 
         <TabsContent value="schedules" className="mt-0 flex min-h-0 flex-1 flex-col overflow-auto">
-          <ScheduledSweepsPanel />
+          <ScheduledSweepsPanel key={companyId ?? "all"} companyId={companyId ?? undefined} />
         </TabsContent>
 
         <TabsContent value="surface" className="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden">

@@ -20,12 +20,15 @@ func TestUniqueRootUploadPathSuffixesCollisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	rel, name, err := uniqueRootUploadPath(root, ".", "note.txt")
+	name, err := writeUniqueChatUpload(root, "note.txt", strings.NewReader("c"), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name != "note-2.txt" || rel != "note-2.txt" {
-		t.Fatalf("got %s (%s)", name, rel)
+	if name != "note-2.txt" {
+		t.Fatalf("got %s", name)
+	}
+	if data, err := root.ReadFile(name); err != nil || string(data) != "c" {
+		t.Fatalf("new upload: %q %v", data, err)
 	}
 }
 
@@ -39,7 +42,7 @@ func TestUniqueRootUploadPathSkipsDanglingSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	_, name, err := uniqueRootUploadPath(root, ".", "note.txt")
+	name, err := writeUniqueChatUpload(root, "note.txt", strings.NewReader("a"), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +57,7 @@ func TestUniqueRootUploadPathStopsOnUnstorableName(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if _, _, err := uniqueRootUploadPath(root, ".", strings.Repeat("a", 300)+".txt"); err == nil {
+	if _, err := writeUniqueChatUpload(root, strings.Repeat("a", 300)+".txt", strings.NewReader("a"), 1); err == nil {
 		t.Fatal("an overlong file name must not be searched forever")
 	}
 }

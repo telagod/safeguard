@@ -4,9 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/telagod/safeguard/agent"
@@ -111,6 +113,83 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 	}
 	if err := extractTaskArchivePackage(archivePath, "deadbeef", filepath.Join(dataDir, "bad-checksum")); err == nil {
 		t.Fatal("checksum mismatch was accepted")
+	}
+}
+
+func TestTaskArchivePackageRestoreLimits(t *testing.T) {
+	dataDir := t.TempDir()
+	note := filepath.Join(dataDir, "tasks", "42", "note.txt")
+	if err := os.MkdirAll(filepath.Dir(note), archiveDirMode); err != nil {
+		t.Fatal(err)
+	}
+	const body = "keep this note"
+	if err := os.WriteFile(note, []byte(body), archiveFileMode); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := stageTaskArchiveFiles(dataDir, 1, "42", 73)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := &pgdb.TaskArchiveSnapshot{FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: 42}
+	manifest, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// files/, tasks/, 42/, note.txt and manifest.json (including Encoder's newline).
+	const entries = 5
+	size := int64(len(body) + len(manifest) + 1)
+	path := taskArchivePath(dataDir, 1, "42")
+	for _, tc := range []struct {
+		name   string
+		budget taskArchiveBudget
+	}{
+		{"one entry over", taskArchiveBudget{entriesLeft: entries - 1, bytesLeft: size}},
+		{"one byte over", taskArchiveBudget{entriesLeft: entries, bytesLeft: size - 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, _, err := packTaskArchiveWithBudget(path, stage.payload, snapshot, nil, nil, tc.budget)
+			if err == nil || err.Error() != "task archive exceeds extraction safety limits" {
+				t.Fatalf("expected archive limit error, got %v", err)
+			}
+			for _, output := range []string{path, path + ".partial"} {
+				if _, err := os.Stat(output); !os.IsNotExist(err) {
+					t.Fatalf("expected no package at %s, got %v", output, err)
+				}
+			}
+		})
+	}
+	// The same staged payload must still be usable at both exact limits.
+	exact := taskArchiveBudget{entriesLeft: entries, bytesLeft: size}
+	original, _, checksum, _, err := packTaskArchiveWithBudget(path, stage.payload, snapshot, nil, nil, exact)
+	if err != nil || original != size {
+		t.Fatalf("packing at exact limits: size=%d, want %d, err=%v", original, size, err)
+	}
+	if err := extractTaskArchivePackage(path, checksum, filepath.Join(dataDir, "restore")); err != nil {
+		t.Fatalf("restore at exact limits: %v", err)
+	}
+	if err := stage.rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(note); err != nil || string(got) != body {
+		t.Fatalf("note after rollback = %q, %v", got, err)
+	}
+}
+
+func TestTaskArchiveBudget(t *testing.T) {
+	budget := newTaskArchiveBudget()
+	if err := budget.consume(1); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int64{-1, math.MaxInt64, maxArchiveBytes} {
+		if err := budget.consume(size); err == nil {
+			t.Fatalf("accepted size %d after one byte", size)
+		}
+	}
+	if err := budget.consume(maxArchiveBytes - 1); err != nil {
+		t.Fatalf("exact byte limit: %v", err)
+	}
+	if err := budget.consume(0); err != nil {
+		t.Fatalf("empty entry at byte limit: %v", err)
 	}
 }
 
@@ -272,5 +351,38 @@ func TestTaskArchivePackageRejectsTraversal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "escape.txt")); !os.IsNotExist(err) {
 		t.Fatalf("traversal wrote outside destination: %v", err)
+	}
+}
+
+func TestArchiveGeneratedEntriesShareRestoreLimits(t *testing.T) {
+	report := &customArchiveSkipReport{TaskID: "42", SkippedFiles: 1}
+	var records archiveRecords
+	defer records.Close()
+	if _, err := records.Write([]byte("[]")); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.seal(); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	tw := &budgetedArchiveWriter{Writer: tar.NewWriter(&buf), budget: taskArchiveBudget{entriesLeft: 1, bytesLeft: 2}}
+	if _, err := report.WriteManifestToTar(tw); err == nil {
+		t.Fatal("oversized exclusion report bypassed the byte cap")
+	}
+	if tw.budget.entriesLeft != 1 || tw.budget.bytesLeft != 2 || buf.Len() != 0 {
+		t.Fatal("rejection consumed budget or wrote a partial header")
+	}
+	if err := records.appendTo(tw, time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if tw.budget.entriesLeft != 0 || tw.budget.bytesLeft != 0 {
+		t.Fatalf("model history not charged %+v", tw.budget)
+	}
+	tw.budget.bytesLeft = 1 << 20
+	if _, err := report.WriteManifestToTar(tw); err == nil {
+		t.Fatal("generated report bypassed the entry count cap")
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

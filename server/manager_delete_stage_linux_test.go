@@ -5,21 +5,46 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 )
 
-// mountTmpfs mounts a private tmpfs on dir, or skips the test when this process
-// may not mount (an unprivileged run outside a mount namespace).
-func mountTmpfs(t *testing.T, dir string) {
+// Mount all fixtures for a test together on one private thread. Leave the
+// thread locked until the test goroutine exits so Go discards its namespace.
+func mountTmpfs(t *testing.T, dirs ...string) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if os.Getenv("SAFEGUARD_ISOLATED_MOUNT_TEST") != "1" {
+		t.Skip("requires an explicitly enabled disposable Linux VM")
+	}
+	if os.Geteuid() != 0 {
+		t.Fatal("isolated mount tests require root")
+	}
+	runtime.LockOSThread()
+	tid := syscall.Gettid()
+	if err := syscall.Unshare(syscall.CLONE_NEWNS); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mount("tmpfs", dir, "tmpfs", 0, "size=8m"); err != nil {
-		t.Skipf("cannot mount a tmpfs to simulate separate mounts: %v", err)
+	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = syscall.Unmount(dir, syscall.MNT_DETACH) })
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mount("tmpfs", dir, "tmpfs", 0, "size=8m"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if syscall.Gettid() != tid {
+				t.Error("mount cleanup left its private namespace")
+				return
+			}
+			if err := syscall.Unmount(dir, syscall.MNT_DETACH); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 }
 
 func writeStageFixture(t *testing.T, path, body string) {
@@ -45,9 +70,7 @@ var stageFixtureFiles = map[string]string{
 // Staging, rollback and commit must stay on each source mount (no EXDEV).
 func TestStageTaskFilesAcrossMounts(t *testing.T) {
 	dataDir := t.TempDir()
-	for _, sub := range []string{"tasks", filepath.Join("spill", "tasks"), "transcripts"} {
-		mountTmpfs(t, filepath.Join(dataDir, sub))
-	}
+	mountTmpfs(t, filepath.Join(dataDir, "tasks"), filepath.Join(dataDir, "spill", "tasks"), filepath.Join(dataDir, "transcripts"))
 	for rel, body := range stageFixtureFiles {
 		writeStageFixture(t, filepath.Join(dataDir, rel), body)
 	}
@@ -137,4 +160,52 @@ func TestShareRunDirsSkipsDeleteStagingAsRoot(t *testing.T) {
 	}
 	// A real task directory is still shared.
 	checkDir(t, filepath.Join(dataDir, "tasks", "79", "main"), uint32(os.Getgid()), leafDirMode)
+}
+
+func TestRecoverTaskFileStagesRefusesSubmountsAsRoot(t *testing.T) {
+	data := t.TempDir()
+	tasks := filepath.Join(data, "tasks")
+	chat := filepath.Join(data, "spill", "sessions")
+	mountTmpfs(t, tasks, chat)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind := func(volume, dir string, f func() error) {
+		t.Helper()
+		source := filepath.Join(volume, ".source")
+		target := filepath.Join(dir, "nested")
+		writeStageFixture(t, filepath.Join(source, "body"), "private")
+		writeStageFixture(t, filepath.Join(target, "body"), "original")
+		writeStageFixture(t, filepath.Join(dir, "before"), "keep")
+		must(syscall.Mount(source, target, "", syscall.MS_BIND, ""))
+		func() {
+			defer func() { must(syscall.Unmount(target, syscall.MNT_DETACH)) }()
+			if err := f(); err == nil {
+				t.Errorf("unexpectedly accepted a nested mount under %s", dir)
+			}
+			if got, err := os.ReadFile(filepath.Join(source, "body")); err != nil || string(got) != "private" {
+				t.Fatal("mounted source changed")
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, "before")); err != nil || string(got) != "keep" {
+				t.Fatal("partially removed the tree")
+			}
+		}()
+	}
+	bind(chat, filepath.Join(chat, "conv-1"), func() error { return removeSessionSpill(data, "conv-1") })
+	must(removeSessionSpill(data, "conv-1"))
+	assertPathMissing(t, filepath.Join(chat, "conv-1"))
+	bind(tasks, filepath.Join(tasks, "78"), func() error { _, err := stageTaskFiles(data, "78", 5); return err })
+	stage, err := stageTaskFiles(data, "78", 5)
+	must(err)
+	dir := stage.moves[0].staged
+	bind(tasks, dir, stage.commit)
+	bind(tasks, dir, func() error { return recoverTaskFileStages(data, ExecPrivilege{}, taskAliveFunc(nil)) })
+	bind(tasks, dir, func() error {
+		return recoverTaskFileStages(data, ExecPrivilege{}, taskAliveFunc(map[int64]bool{78: true}))
+	})
+	must(recoverTaskFileStages(data, ExecPrivilege{}, taskAliveFunc(map[int64]bool{78: true})))
+	assertPathExists(t, filepath.Join(tasks, "78", "nested", "body"))
 }

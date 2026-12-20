@@ -91,11 +91,19 @@ func Kinds() []string {
 }
 
 // PermanentError marks a delivery failure that must not be retried: bad
-// credentials, destination refusal, invalid request body, etc. Retries only make
-// sense for transient failures (network blips, rate limiting, peer 5xx); backing
-// off and retrying a permanent failure never succeeds and buries the real error
-// in retry logs.
+// credentials, destination refusal, invalid request body, etc. An unmarked
+// error can also mean unknown delivery. Only SafeToRetry permits another send.
 type PermanentError struct{ Err error }
+
+// retryableRejection is a proven pre-send failure or explicit temporary
+// rejection. The default for any unclassified transport error is unknown.
+type retryableRejection struct{ error }
+
+func (e retryableRejection) Unwrap() error { return e.error }
+func SafeToRetry(err error) bool {
+	var rejected retryableRejection
+	return errors.As(err, &rejected)
+}
 
 func (e *PermanentError) Error() string { return e.Err.Error() }
 func (e *PermanentError) Unwrap() error { return e.Err }

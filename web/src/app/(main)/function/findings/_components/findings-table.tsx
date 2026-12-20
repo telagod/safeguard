@@ -51,6 +51,8 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { findingEvidenceChanged } from "../_state/findings-inbox";
+
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 
 export const FINDING_STATUSES: FindingStatus[] = [
@@ -103,16 +105,33 @@ export const VERIFICATION_META: Record<VerificationStatus, { label: string; tone
   verified: { label: t("Verified"), tone: "green" },
   unverified: { label: t("Unverified"), tone: "slate" },
   blocked: { label: t("Blocked"), tone: "amber" },
-  not_assessed: { label: t("Not assessed"), tone: "red" },
+  not_assessed: { label: t("Not assessed"), tone: "neutral" },
   false_positive: { label: t("False positive"), tone: "neutral" },
 };
 
-// VerificationBadge shows the automated verification outcome ("Verified L3" when a
-// proof level is declared). It renders nothing when the finding carries
-// no verification status (in-task nodes, bodies from before the column existed).
-export function VerificationBadge({ finding }: { finding: Pick<Finding, "verification_status" | "poe_level"> }) {
+// Outdated evidence and quote-only checks override the historical outcome.
+// Compact lists may omit the badge when verification metadata is absent.
+export function VerificationBadge({
+  finding,
+  showMissing = false,
+}: {
+  finding: Pick<
+    Finding,
+    "verification_status" | "poe_level" | "verification_claim" | "evidence_version" | "verification_evidence_version"
+  >;
+  showMissing?: boolean;
+}) {
+  if (findingEvidenceChanged(finding))
+    return (
+      <Badge className="text-amber-700 dark:text-amber-400" variant="outline">
+        {t("Evidence changed")}
+      </Badge>
+    );
+  if (finding.verification_claim === "quotes_unconfirmed")
+    return <Badge variant="outline">{t("Quotes unconfirmed")}</Badge>;
+  if (finding.verification_claim === "quotes_matched") return <Badge variant="outline">{t("Quotes matched")}</Badge>;
   const meta = finding.verification_status ? VERIFICATION_META[finding.verification_status] : undefined;
-  if (!meta) return null;
+  if (!meta) return showMissing ? <span className="text-muted-foreground text-xs">{t("Not assessed")}</span> : null;
   const label =
     finding.verification_status === "verified" && finding.poe_level
       ? `${meta.label} L${finding.poe_level}`
@@ -154,9 +173,10 @@ export function isSameFinding(left: Finding, right: Finding): boolean {
 
 const COLUMN_COUNT = 10;
 
-interface FindingsTableProps {
+export interface FindingsTableProps {
   items: Finding[];
   selectedIds: Set<string>;
+  pendingIds: ReadonlySet<string>;
   onToggleSelected: (id: string, checked: boolean) => void;
   onToggleSelectedPage: (ids: string[], checked: boolean) => void;
   /** The expanded row's findingRowKey; null = all collapsed. */
@@ -178,11 +198,222 @@ interface FindingsTableProps {
   selectAllLabel?: string;
 }
 
+export function pageSelection(items: Finding[], selectedIds: Set<string>) {
+  const selectableIds = items
+    .filter((item) => !item.inherited)
+    .map((finding) => finding.finding_id)
+    .filter((id): id is string => Boolean(id));
+  const selectedCount = selectableIds.filter((id) => selectedIds.has(id)).length;
+  let headerChecked: boolean | "indeterminate" = false;
+  if (selectableIds.length > 0 && selectedCount === selectableIds.length) {
+    headerChecked = true;
+  } else if (selectedCount > 0) {
+    headerChecked = "indeterminate";
+  }
+
+  return { selectableIds, headerChecked };
+}
+
+export function FindingStatusControl({
+  finding: f,
+  onStatusChange,
+  pendingIds,
+}: Pick<FindingsTableProps, "onStatusChange" | "pendingIds"> & { finding: Finding }) {
+  return f.finding_id && !f.inherited ? (
+    <Select
+      disabled={pendingIds.has(f.finding_id)}
+      value={f.status}
+      onValueChange={(v) => onStatusChange(f, v as FindingStatus)}
+    >
+      <SelectTrigger size="sm" aria-label={t("Triage status")} className="h-7 w-full border-none px-1 shadow-none">
+        <StatusBadge domain="finding" value={f.status} dot />
+      </SelectTrigger>
+      <SelectContent position="popper" align="end">
+        {FINDING_STATUSES.map((st) => (
+          <SelectItem key={st} value={st}>
+            {statusMeta("finding", st).label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  ) : (
+    <StatusBadge domain="finding" value={f.status} dot />
+  );
+}
+
+export function FindingReportControl({
+  finding: f,
+  onReportStateChange,
+  pendingIds,
+}: Pick<FindingsTableProps, "onReportStateChange" | "pendingIds"> & { finding: Finding }) {
+  return f.finding_id && !f.inherited ? (
+    <Select
+      disabled={pendingIds.has(f.finding_id)}
+      value={f.report_state ?? "none"}
+      onValueChange={(v) => onReportStateChange(f, v as FindingReportState)}
+    >
+      <SelectTrigger size="sm" aria-label={t("Report stage")} className="h-7 w-full border-none px-1 shadow-none">
+        <ReportStateBadge state={f.report_state} />
+      </SelectTrigger>
+      <SelectContent position="popper" align="end">
+        {FINDING_REPORT_STATES.map((st) => (
+          <SelectItem key={st} value={st}>
+            {REPORT_STATE_META[st].label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  ) : (
+    <ReportStateBadge state={f.report_state} />
+  );
+}
+
+export function FindingActions({
+  finding: f,
+  activeRetests,
+  onRetest,
+  onChat,
+  onDeepen,
+  onDelete,
+  children,
+}: Pick<FindingsTableProps, "activeRetests" | "onRetest" | "onChat" | "onDeepen" | "onDelete"> & {
+  finding: Finding;
+  children?: React.ReactNode;
+}) {
+  const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {children}
+      {retest ? (
+        <Button asChild size="sm" variant="ghost">
+          <Link href={`/chat?c=${retest.conversation_id}`} title={t("View the retest in progress")}>
+            <Spinner data-icon="inline-start" />
+            {t("Retesting")}
+          </Link>
+        </Button>
+      ) : null}
+      {!retest && f.finding_id && !f.inherited ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => onRetest(f)}
+          title={t("Retest this weakness in a separate conversation")}
+        >
+          <RotateCcwIcon data-icon="inline-start" />
+          {t("Retest")}
+        </Button>
+      ) : null}
+      {f.finding_id && onChat && (
+        <Button size="sm" variant="ghost" onClick={() => onChat(f)}>
+          <MessageSquareIcon data-icon="inline-start" />
+          {t("Chat")}
+        </Button>
+      )}
+      {f.finding_id && !f.inherited && (
+        <Button size="sm" variant="ghost" onClick={() => onDeepen(f)}>
+          <FlaskConicalIcon data-icon="inline-start" />
+          {t("Deepen")}
+        </Button>
+      )}
+      {f.finding_id && !f.inherited && (
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-7 text-muted-foreground hover:text-destructive"
+              aria-label={t("Delete weakness")}
+            >
+              <Trash2Icon className="size-4" />
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("Delete this weakness?")}</AlertDialogTitle>
+              <AlertDialogDescription className="[overflow-wrap:anywhere]">
+                {t(
+                  '"{name}" will be permanently deleted and removed from the findings list, the task findings tab, and the exploration graph. This action cannot be undone.',
+                  { name: f.name || f.vulnclass || f.summary || `#${f.finding_id}` },
+                )}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+              <AlertDialogAction onClick={() => onDelete(f)}>{t("Delete")}</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+    </div>
+  );
+}
+
+export function FindingEditor({
+  finding: f,
+  edit,
+  onEditChange,
+  saving,
+  onSave,
+}: Pick<FindingsTableProps, "edit" | "onEditChange" | "saving" | "onSave"> & { finding: Finding }) {
+  const id = React.useId();
+  if (!edit || f.inherited || !f.finding_id) return null;
+  return (
+    <div className="flex flex-wrap items-end gap-3 rounded-md border bg-background px-3 py-2.5">
+      <div className="flex min-w-0 grow basis-48 flex-col gap-1">
+        <Label htmlFor={`${id}-name`} className="text-xs text-muted-foreground">
+          {t("Weakness")}
+        </Label>
+        <Input
+          id={`${id}-name`}
+          value={edit.name}
+          onChange={(e) => onEditChange((s) => (s ? { ...s, name: e.target.value } : s))}
+          placeholder={t("Readable title; falls back to category when empty")}
+        />
+      </div>
+      <div className="flex min-w-0 grow basis-40 flex-col gap-1">
+        <Label htmlFor={`${id}-vulnclass`} className="text-xs text-muted-foreground">
+          {t("Category")}
+        </Label>
+        <Input
+          id={`${id}-vulnclass`}
+          value={edit.vulnclass}
+          onChange={(e) => onEditChange((s) => (s ? { ...s, vulnclass: e.target.value } : s))}
+          placeholder={t("e.g. SQL Injection")}
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <Label htmlFor={`${id}-severity`} className="text-xs text-muted-foreground">
+          {t("Severity")}
+        </Label>
+        <Select
+          value={edit.severity}
+          onValueChange={(v) => onEditChange((s) => (s ? { ...s, severity: v as Severity } : s))}
+        >
+          <SelectTrigger id={`${id}-severity`} size="sm" className="w-28">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {SEVERITIES.map((sv) => (
+              <SelectItem key={sv} value={sv}>
+                {statusMeta("severity", sv).label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <Button size="sm" disabled={saving} onClick={() => onSave(f)}>
+        {saving ? t("Saving…") : t("Save")}
+      </Button>
+    </div>
+  );
+}
+
 // FindingsTable is the findings list's table body; the flat view and the grouped-by-task view share the same row rendering
 // (selection / inline expand / rename & status change / retest / deepen / delete), differing only in the outer container and pagination.
 export function FindingsTable({
   items,
   selectedIds,
+  pendingIds,
   onToggleSelected,
   onToggleSelectedPage,
   expandedKey,
@@ -201,14 +432,7 @@ export function FindingsTable({
   onDelete,
   selectAllLabel = t("Select all on this page"),
 }: FindingsTableProps) {
-  const selectableIds = items.map((finding) => finding.finding_id).filter((id): id is string => Boolean(id));
-  const selectedCount = selectableIds.filter((id) => selectedIds.has(id)).length;
-  let headerChecked: boolean | "indeterminate" = false;
-  if (selectableIds.length > 0 && selectedCount === selectableIds.length) {
-    headerChecked = true;
-  } else if (selectedCount > 0) {
-    headerChecked = "indeterminate";
-  }
+  const { selectableIds, headerChecked } = pageSelection(items, selectedIds);
 
   return (
     /* Fixed column widths keep expanded content from stretching the table; narrow screens scroll horizontally inside the table only. */
@@ -218,6 +442,7 @@ export function FindingsTable({
           <TableHead className="w-8">
             <Checkbox
               checked={headerChecked}
+              disabled={!selectableIds.length}
               onCheckedChange={(checked) => onToggleSelectedPage(selectableIds, checked === true)}
               aria-label={selectAllLabel}
             />
@@ -237,7 +462,6 @@ export function FindingsTable({
         {items.map((f) => {
           const rowKey = findingRowKey(f);
           const open = expandedKey === rowKey;
-          const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
           return (
             <React.Fragment key={rowKey}>
               <TableRow
@@ -253,7 +477,7 @@ export function FindingsTable({
                 }}
               >
                 <TableCell onClick={(e) => e.stopPropagation()}>
-                  {f.finding_id && (
+                  {f.finding_id && !f.inherited && (
                     <Checkbox
                       checked={selectedIds.has(f.finding_id)}
                       onCheckedChange={(c) => onToggleSelected(f.finding_id as string, c === true)}
@@ -334,43 +558,10 @@ export function FindingsTable({
                   )}
                 </TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
-                  {f.finding_id ? (
-                    <Select value={f.status} onValueChange={(v) => onStatusChange(f, v as FindingStatus)}>
-                      <SelectTrigger size="sm" className="h-7 w-full border-none px-1 shadow-none focus-visible:ring-0">
-                        <StatusBadge domain="finding" value={f.status} dot />
-                      </SelectTrigger>
-                      <SelectContent position="popper" align="end">
-                        {FINDING_STATUSES.map((st) => (
-                          <SelectItem key={st} value={st}>
-                            {statusMeta("finding", st).label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <StatusBadge domain="finding" value={f.status} dot />
-                  )}
+                  <FindingStatusControl finding={f} pendingIds={pendingIds} onStatusChange={onStatusChange} />
                 </TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
-                  {f.finding_id ? (
-                    <Select
-                      value={f.report_state ?? "none"}
-                      onValueChange={(v) => onReportStateChange(f, v as FindingReportState)}
-                    >
-                      <SelectTrigger size="sm" className="h-7 w-full border-none px-1 shadow-none focus-visible:ring-0">
-                        <ReportStateBadge state={f.report_state} />
-                      </SelectTrigger>
-                      <SelectContent position="popper" align="end">
-                        {FINDING_REPORT_STATES.map((st) => (
-                          <SelectItem key={st} value={st}>
-                            {REPORT_STATE_META[st].label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <ReportStateBadge state={f.report_state} />
-                  )}
+                  <FindingReportControl finding={f} pendingIds={pendingIds} onReportStateChange={onReportStateChange} />
                 </TableCell>
                 <TableCell>
                   {f.task_id ? (
@@ -391,68 +582,14 @@ export function FindingsTable({
                   {formatShortDateTime(f.ts, { seconds: false })}
                 </TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
-                  <div className="flex items-center gap-1">
-                    {retest ? (
-                      <Button asChild size="sm" variant="ghost">
-                        <Link href={`/chat?c=${retest.conversation_id}`} title={t("View the retest in progress")}>
-                          <Spinner data-icon="inline-start" />
-                          {t("Retesting")}
-                        </Link>
-                      </Button>
-                    ) : null}
-                    {!retest && f.finding_id && !f.inherited ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => onRetest(f)}
-                        title={t("Retest this weakness in a separate conversation")}
-                      >
-                        <RotateCcwIcon data-icon="inline-start" />
-                        {t("Retest")}
-                      </Button>
-                    ) : null}
-                    {f.finding_id && onChat && (
-                      <Button size="sm" variant="ghost" onClick={() => onChat(f)}>
-                        <MessageSquareIcon data-icon="inline-start" />
-                        {t("Chat")}
-                      </Button>
-                    )}
-                    {f.finding_id && (
-                      <Button size="sm" variant="ghost" onClick={() => onDeepen(f)}>
-                        <FlaskConicalIcon data-icon="inline-start" />
-                        {t("Deepen")}
-                      </Button>
-                    )}
-                    {f.finding_id && (
-                      <AlertDialog>
-                        <AlertDialogTrigger asChild>
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="size-7 text-muted-foreground hover:text-destructive"
-                            aria-label={t("Delete weakness")}
-                          >
-                            <Trash2Icon className="size-4" />
-                          </Button>
-                        </AlertDialogTrigger>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>{t("Delete this weakness?")}</AlertDialogTitle>
-                            <AlertDialogDescription className="[overflow-wrap:anywhere]">
-                              {t(
-                                '"{name}" will be permanently deleted and removed from the findings list, the task findings tab, and the exploration graph. This action cannot be undone.',
-                                { name: f.name || f.vulnclass || f.summary || `#${f.finding_id}` },
-                              )}
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <AlertDialogFooter>
-                            <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-                            <AlertDialogAction onClick={() => onDelete(f)}>{t("Delete")}</AlertDialogAction>
-                          </AlertDialogFooter>
-                        </AlertDialogContent>
-                      </AlertDialog>
-                    )}
-                  </div>
+                  <FindingActions
+                    finding={f}
+                    activeRetests={activeRetests}
+                    onRetest={onRetest}
+                    onChat={onChat}
+                    onDeepen={onDeepen}
+                    onDelete={onDelete}
+                  />
                 </TableCell>
               </TableRow>
               {open && (
@@ -463,45 +600,13 @@ export function FindingsTable({
                     <div className="flex flex-col gap-2 px-2 py-1">
                       {/* Inline edit: name/category/severity, editable and savable (standalone finding rows only). */}
                       {f.finding_id && edit && (
-                        <div className="flex flex-wrap items-end gap-3 rounded-md border bg-background px-3 py-2.5">
-                          <div className="flex min-w-[12rem] flex-1 flex-col gap-1">
-                            <Label className="text-xs text-muted-foreground">{t("Weakness")}</Label>
-                            <Input
-                              value={edit.name}
-                              onChange={(e) => onEditChange((s) => (s ? { ...s, name: e.target.value } : s))}
-                              placeholder={t("Readable title; falls back to category when empty")}
-                            />
-                          </div>
-                          <div className="flex min-w-[10rem] flex-col gap-1">
-                            <Label className="text-xs text-muted-foreground">{t("Category")}</Label>
-                            <Input
-                              value={edit.vulnclass}
-                              onChange={(e) => onEditChange((s) => (s ? { ...s, vulnclass: e.target.value } : s))}
-                              placeholder={t("e.g. SQL Injection")}
-                            />
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <Label className="text-xs text-muted-foreground">{t("Severity")}</Label>
-                            <Select
-                              value={edit.severity}
-                              onValueChange={(v) => onEditChange((s) => (s ? { ...s, severity: v as Severity } : s))}
-                            >
-                              <SelectTrigger size="sm" className="w-28">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {SEVERITIES.map((sv) => (
-                                  <SelectItem key={sv} value={sv}>
-                                    {statusMeta("severity", sv).label}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <Button size="sm" disabled={saving} onClick={() => onSave(f)}>
-                            {saving ? t("Saving…") : t("Save")}
-                          </Button>
-                        </div>
+                        <FindingEditor
+                          finding={f}
+                          edit={edit}
+                          saving={saving}
+                          onEditChange={onEditChange}
+                          onSave={onSave}
+                        />
                       )}
                       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                         <ShieldAlertIcon className="size-3.5" />

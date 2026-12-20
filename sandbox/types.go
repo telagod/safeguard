@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/telagod/safeguard/sandbox/leasepolicy"
 )
 
 // Pinned environment variables, defaults, limits, and labels from CONTRACT.md.
 const (
-	ModeRequired = "required"
-	ModeOff      = "off"
+	ModeRequired    = "required"
+	ModeOff         = "off"
+	IsolationShared = "shared"
+	EnvRunIsolation = "SAFEGUARD_RUN_ISOLATION"
 
 	EnvSandboxMode    = "SAFEGUARD_SANDBOX"
 	EnvRunnerURL      = "SAFEGUARD_RUNNER_URL"
@@ -56,7 +60,7 @@ const (
 	DefaultSocksPort = 1080
 
 	DefaultTimeoutMS = 600000
-	MaxTimeoutMS     = 3600000
+	MaxTimeoutMS     = leasepolicy.MaxTimeoutMS
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream
 	MaxEnvValueBytes = 8192
 
@@ -99,6 +103,11 @@ type EgressDenyRule struct {
 
 // ExecRequest is the request body for POST /v1/tasks/{id}/exec.
 type ExecRequest struct {
+	// RunDir is the scheduler-assigned run leaf, independent of Workdir.
+	RunDir            string `json:"run_dir,omitempty"`
+	restrictRun       bool   // set by runner policy, never from JSON
+	leased            bool
+	PolicyRevision    int64             `json:"policy_revision,omitempty"`
 	Argv              []string          `json:"argv"`
 	Workdir           string            `json:"workdir,omitempty"`
 	TimeoutMS         int               `json:"timeout_ms,omitempty"`
@@ -108,9 +117,8 @@ type ExecRequest struct {
 	AllowPublicEgress bool              `json:"allow_public_egress,omitempty"`
 	DenyRules         []EgressDenyRule  `json:"deny_rules,omitempty"`
 
-	// droppedScope holds the scope entries ValidateExecRequest dropped as
-	// invalid, for the runner's log.
-	droppedScope []string
+	// Keep only a count. Invalid entries can include private input.
+	droppedScope int
 }
 
 // ExecResponse is the response body for POST /v1/tasks/{id}/exec.
@@ -125,27 +133,45 @@ type ExecResponse struct {
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.
 type KillResponse struct {
-	Killed bool `json:"killed"`
+	Killed   bool   `json:"killed"`
+	Consumer string `json:"consumer,omitempty"`
 }
 
 // DeleteResponse is the response body for DELETE /v1/tasks/{id}.
 type DeleteResponse struct {
-	Deleted bool `json:"deleted"`
+	Deleted  bool   `json:"deleted"`
+	Consumer string `json:"consumer,omitempty"`
 }
 
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
-	OK      bool   `json:"ok"`
-	Docker  bool   `json:"docker"`
-	Workers int    `json:"workers"`
-	Version string `json:"version"`
+	RunIsolation  string `json:"run_isolation,omitempty"`
+	LeaseProtocol int    `json:"lease_protocol,omitempty"`
+	OK            bool   `json:"ok"`
+	Docker        bool   `json:"docker"`
+	Workers       int    `json:"workers"`
+	Version       string `json:"version"`
 }
 
 // PanelConfig holds panel-side sandbox configuration parsed from env.
 type PanelConfig struct {
-	Mode        string
-	RunnerURL   string
-	RunnerToken string
+	Mode         string
+	RunIsolation string
+	RunnerURL    string
+	RunnerToken  string
+}
+
+// RunIsolationFromEnv is shared by the panel and runner. Compatibility
+// requires an explicit opt-in on both sides.
+func RunIsolationFromEnv() (string, error) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvRunIsolation))) {
+	case "", ModeRequired:
+		return ModeRequired, nil
+	case IsolationShared:
+		return IsolationShared, nil
+	default:
+		return "", fmt.Errorf("invalid %s (use required or shared)", EnvRunIsolation)
+	}
 }
 
 // ModeFromEnv reads SAFEGUARD_SANDBOX. Unset/empty defaults to "required".
@@ -167,14 +193,19 @@ func PanelConfigFromEnv() (PanelConfig, error) {
 	if err != nil {
 		return PanelConfig{}, err
 	}
+	isolation, err := RunIsolationFromEnv()
+	if err != nil {
+		return PanelConfig{}, err
+	}
 	u := strings.TrimSpace(os.Getenv(EnvRunnerURL))
 	if u == "" {
 		u = DefaultRunnerURL
 	}
 	return PanelConfig{
-		Mode:        mode,
-		RunnerURL:   strings.TrimRight(u, "/"),
-		RunnerToken: strings.TrimSpace(os.Getenv(EnvRunnerToken)),
+		Mode:         mode,
+		RunIsolation: isolation,
+		RunnerURL:    strings.TrimRight(u, "/"),
+		RunnerToken:  strings.TrimSpace(os.Getenv(EnvRunnerToken)),
 	}, nil
 }
 

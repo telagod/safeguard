@@ -28,6 +28,7 @@ type goalSpec struct {
 // Asynchronous (goroutine) so the caller returns immediately; both paths behave the same: the task exists in seconds and goals decompose in the background.
 func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
+		_ = s.failAdmission(t, errors.New("startup interrupted"))
 		return
 	}
 	s.seed(t, seedText)
@@ -37,6 +38,7 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	}
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
+		_ = s.failAdmission(t, err)
 		log.Printf("[concurrency] task %s failed to start: %v", t.ID, err)
 	}
 }
@@ -44,6 +46,18 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 func (s *Server) startTaskEngine(t *Task) {
 	ctx := s.engine.execContextFor(s.ctx, t.ID)
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
+		return
+	}
+	id, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		_ = s.failAdmission(t, err)
+		return
+	}
+	attempt, err := s.m.pg.BeginTaskInitialization(id)
+	if err != nil {
+		if !errors.Is(err, db.ErrTaskInitializationPending) {
+			_ = s.failAdmission(t, err)
+		}
 		return
 	}
 	s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
@@ -63,11 +77,15 @@ func (s *Server) startTaskEngine(t *Task) {
 			Summary: "Goal decomposition failed: " + err.Error(),
 			Detail:  err.Error(),
 		})
-		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", ""); ferr != nil {
-			log.Printf("[goals] task %s failed to persist failed status: %v", t.ID, ferr)
-		} else if won {
+		if won, ferr := s.m.setTaskTerminal(t.ID, "failed", "", &attempt); won {
 			go s.reconcileConcurrency()
+		} else {
+			s.blockInitialization(t, attempt, errors.Join(err, ferr))
 		}
+		return
+	}
+	if err := s.m.pg.ConfirmTaskInitialization(id, attempt, len(goals)); err != nil {
+		s.blockInitialization(t, attempt, err)
 		return
 	}
 	for _, g := range goals {
@@ -80,7 +98,28 @@ func (s *Server) startTaskEngine(t *Task) {
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
-	s.engine.Run(s.ctx, t)
+	if err := s.engine.Run(s.ctx, t); err != nil {
+		s.failAdmission(t, err)
+	}
+}
+
+// A partial attempt must not enter normal execution, even if one goal exists.
+// Compare the attempt in the pause itself to protect a new owner or FIFO hold.
+func (s *Server) blockInitialization(t *Task, attempt int64, cause error) {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	s.m.taskStateMu.Lock()
+	err := s.m.applyTaskPauseForAttemptLocked(t.ID, false, &attempt)
+	s.m.taskStateMu.Unlock()
+	if errors.Is(err, db.ErrTaskInitializationPending) {
+		return
+	}
+	s.engine.paused.Store(t.ID, true)
+	s.engine.cancelExec(t.ID, cause)
+	if err != nil {
+		log.Printf("[goals] task %s failed to persist initialization hold: %v", t.ID, err)
+	}
+	s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "result", IsError: true, Summary: "Task initialization incomplete. Check submitted goals and constraints before retrying.", Detail: cause.Error()})
 }
 
 func (s *Server) occupiesConcurrencySlot(t *Task) bool {
@@ -146,7 +185,25 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	}
 	defer s.engine.decInflight(t.ID)
 	lifecycle := t.lifecycleSnapshot()
+	if mode == "bootstrap" && lifecycle.Paused && !requirePaused {
+		return false, errors.New("initial admission was interrupted by a pause")
+	}
+	if s.engine.StopUnconfirmed(t.ID) {
+		return false, errStopUnconfirmed
+	}
+	if !s.engine.dispatchAllowed() {
+		return false, db.ErrDispatchLost
+	}
+	if err := s.engine.settlementReview(t, lifecycle.Paused); err != nil {
+		return false, err
+	}
+	if s.engine.budgetUnavailable(t.ID) {
+		return false, errBudgetUnknown
+	}
 	if requirePaused {
+		if lifecycle.Paused && s.taskStillStopping(t.ID, 1) {
+			return false, errors.New("task is still stopping")
+		}
 		if isTerminalStatus(lifecycle.Status) {
 			return false, fmt.Errorf("a terminal task cannot be resumed")
 		}
@@ -156,7 +213,10 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		if !lifecycle.Paused && (!s.engine.IsPaused(t.ID) || lifecycle.Queued) {
 			return false, fmt.Errorf("only a paused task can be resumed")
 		}
-		mode = s.resumeAdmissionMode(t)
+		mode, err = s.resumeAdmissionMode(t)
+		if err != nil {
+			return false, err
+		}
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
 	if !wasTerminal && s.engine.isSettling(t.ID) {
@@ -165,13 +225,19 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if blockTimeoutRevive && lifecycle.Status == "timeout" {
 		return false, fmt.Errorf("task %s is timed out and cannot be revived automatically", t.ID)
 	}
-	if wasTerminal && s.engine.budgetBlocksPlan(t.ID) {
-		return false, fmt.Errorf("task %s run budget is exhausted", t.ID)
+	if wasTerminal {
+		if err := s.engine.budgetReadmissionError(t.ID, lifecycle.Status == "timeout" && !blockTimeoutRevive); err != nil {
+			return false, fmt.Errorf("task %s %w", t.ID, err)
+		}
 	}
 	wasPaused := lifecycle.Paused || s.engine.IsPaused(t.ID)
 	wasQueued := lifecycle.Queued
 	engineWasPaused := s.engine.IsPaused(t.ID)
-	enabled, limit := s.m.ConcurrencyLimit()
+	dispatch, err := s.m.dispatchSettings(context.Background())
+	if err != nil {
+		return false, err
+	}
+	enabled, limit := dispatch.ConcurrencyEnabled, dispatch.ConcurrencyLimit
 	ready := s.engine.ReadyFor(t)
 
 	// Work added to a task that is already admitted only needs a wake-up. This
@@ -181,11 +247,10 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	// status: a concurrent terminal transition must win instead of being silently
 	// reported as a successful follow-up admission.
 	if !wasTerminal && !wasPaused && !wasQueued && s.engine.Started(t.ID) && (!enabled || ready) {
-		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false); err != nil {
+		if err := s.m.applyTaskAdmission(t.ID, lifecycle, lifecycle.Status, false, "resume", false, false); err != nil {
 			return false, err
 		}
-		s.startAdmittedTask(t, "resume")
-		return false, nil
+		return false, s.startAdmittedTask(t, "resume")
 	}
 
 	// Preserve the original first-run mode across repeated admissions. Legacy
@@ -195,7 +260,10 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		case "bootstrap":
 			mode = "bootstrap"
 		case "":
-			mode = s.resumeAdmissionMode(t)
+			mode, err = s.resumeAdmissionMode(t)
+			if err != nil {
+				return false, err
+			}
 		}
 	}
 
@@ -207,15 +275,17 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	// this ordering, its already-running worker loops can claim the newly-opened
 	// intent in the gap between status=running and queued=true.
 	if shouldQueue || wasTerminal || wasPaused || wasQueued {
-		s.engine.Pause(t.ID, agent.Causef("queued_for_admission", "task waiting for admission to run",
-			"the task is waiting on the concurrency queue or for its admission status to commit; this execution has stopped, and intents are claimed again only once it holds a run slot"))
+		if err := s.engine.Pause(t.ID, agent.Causef("queued_for_admission", "task waiting for admission to run",
+			"the task is waiting on the concurrency queue or for its admission status to commit; this execution has stopped, and intents are claimed again only once it holds a run slot")); err != nil {
+			return false, s.failAdmission(t, errStopUnconfirmed)
+		}
 	}
 
 	status := lifecycle.Status
 	if wasTerminal {
 		status = "running"
 	}
-	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued); err != nil {
+	if err := s.m.applyTaskAdmission(t.ID, lifecycle, status, shouldQueue, mode, wasQueued, requirePaused); err != nil {
 		if !engineWasPaused && !wasPaused && !wasQueued {
 			s.engine.Resume(t)
 		}
@@ -249,8 +319,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		}
 		return true, nil
 	}
-	s.startAdmittedTask(t, mode)
-	return false, nil
+	return false, s.startAdmittedTask(t, mode)
 }
 
 func (s *Server) hasReadyQueuedTask(excludeID string) bool {
@@ -263,10 +332,30 @@ func (s *Server) hasReadyQueuedTask(excludeID string) bool {
 	return false
 }
 
-func (s *Server) startAdmittedTask(t *Task, mode string) {
+// Keep the durable task state consistent with an engine that refused to
+// start. Never compensate a failed health check by waking the old loops.
+func (s *Server) failAdmission(t *Task, cause error) error {
+	s.engine.paused.Store(t.ID, true)
+	s.engine.cancelExec(t.ID, cause)
+	if !t.lifecycleSnapshot().Paused && !s.engine.IsDeleting(t.ID) {
+		if err := s.m.ApplyTaskPause(t.ID); err != nil {
+			log.Printf("[concurrency] task %s could not persist blocked startup: %v", t.ID, err)
+			return errors.Join(cause, err)
+		}
+	}
+	return cause
+}
+
+func (s *Server) startAdmittedTask(t *Task, mode string) error {
+	if s.engine.StopUnconfirmed(t.ID) {
+		return s.failAdmission(t, errStopUnconfirmed)
+	}
 	if mode == "bootstrap" {
+		if err := s.checkSandboxReady(s.ctx); err != nil {
+			return s.failAdmission(t, err)
+		}
 		if !s.engine.beginTaskOperation(t.ID) {
-			return
+			return errors.New("task cannot start during shutdown or deletion")
 		}
 		// A first-run task may have kept the Engine pause barrier while waiting
 		// in the concurrency queue. Clear it only after operation admission, or
@@ -279,20 +368,27 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 			defer s.engine.decInflight(t.ID)
 			s.startTaskEngine(t)
 		}()
-		return
+		return nil
 	}
-	s.engine.Run(s.ctx, t)
+	if err := s.engine.Run(s.ctx, t); err != nil {
+		return s.failAdmission(t, err)
+	}
 	s.engine.Resume(t)
 	// Run returns early for an already-started task. Explicitly ensure a timeout
 	// coordinator exists after resume; resetTimeoutRevival cleared the completed
 	// coordinator's marker and the next real call will stamp a fresh deadline.
 	s.engine.startDeadlineCoordinator(s.ctx, t)
+	return nil
 }
 
 func (s *Server) reconcileConcurrency() {
 	s.concMu.Lock()
 	defer s.concMu.Unlock()
-	enabled, limit := s.m.ConcurrencyLimit()
+	dispatch, err := s.m.dispatchSettings(context.Background())
+	if err != nil {
+		return // Preserve the queue and existing tasks until the policy is known.
+	}
+	enabled, limit := dispatch.ConcurrencyEnabled, dispatch.ConcurrencyLimit
 
 	// A task whose provider chain becomes unavailable cannot do useful work and
 	// must not reserve a limited running slot forever. Park it persistently so a
@@ -304,9 +400,16 @@ func (s *Server) reconcileConcurrency() {
 				isTerminalStatus(lifecycle.Status) || s.engine.ReadyFor(task) || s.engine.ActiveLLMCalls(task.ID) > 0 {
 				continue
 			}
-			mode := s.resumeAdmissionMode(task)
-			s.engine.Pause(task.ID, agent.Causef("llm_unavailable_queued", "LLM unavailable, task moved to the wait queue",
-				"the task currently cannot resolve a runnable Planner/Worker LLM and has released its concurrency slot; it continues in queue order once the configuration recovers"))
+			mode, modeErr := s.resumeAdmissionMode(task)
+			if modeErr != nil {
+				_ = s.failAdmission(task, modeErr)
+				continue
+			}
+			if stopErr := s.engine.Pause(task.ID, agent.Causef("llm_unavailable_queued", "LLM unavailable, task moved to the wait queue",
+				"the task currently cannot resolve a runnable Planner/Worker LLM and has released its concurrency slot; it continues in queue order once the configuration recovers")); stopErr != nil {
+				_ = s.failAdmission(task, stopErr)
+				continue
+			}
 			if err := s.m.EnqueueTask(task.ID, mode); err != nil {
 				s.engine.Resume(task)
 				log.Printf("[concurrency] task %s failed to enqueue due to LLM unavailability: %v", task.ID, err)
@@ -362,12 +465,17 @@ func (s *Server) reconcileConcurrency() {
 		// Keep FIFO order, but do not consume a concurrency slot for a task
 		// whose explicit chain/global provider is unavailable. It will be retried
 		// after the user configures or resets its LLM chain.
-		if lifecycle.Paused || (enabled && !s.engine.ReadyFor(task)) {
+		if lifecycle.Paused || s.engine.StopUnconfirmed(task.ID) || (enabled && !s.engine.ReadyFor(task)) {
 			continue
 		}
 		mode := lifecycle.QueueMode
-		if mode != "bootstrap" && mode != "resume" {
-			mode = s.resumeAdmissionMode(task)
+		if mode != "resume" {
+			var modeErr error
+			mode, modeErr = s.resumeAdmissionMode(task)
+			if modeErr != nil {
+				_ = s.failAdmission(task, modeErr)
+				continue
+			}
 		}
 		if mode != "bootstrap" {
 			mode = "resume"
@@ -375,12 +483,16 @@ func (s *Server) reconcileConcurrency() {
 		if !s.engine.beginTaskOperation(task.ID) {
 			continue
 		}
-		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false); err != nil {
+		if err := s.m.applyTaskAdmission(task.ID, lifecycle, lifecycle.Status, false, mode, false, false); err != nil {
 			s.engine.decInflight(task.ID)
 			continue
 		}
-		s.startAdmittedTask(task, mode)
+		err := s.startAdmittedTask(task, mode)
 		s.engine.decInflight(task.ID)
+		if err != nil {
+			log.Printf("[concurrency] task %s failed to start: %v", task.ID, err)
+			continue
+		}
 		slots--
 	}
 }
@@ -445,13 +557,18 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 			// from an actual model remain strict and fail the task.
 			g := strings.TrimSpace(t.Goal)
 			log.Printf("[goals] task %s: no LLM provider configured, seeding raw goal as a single goal", t.ID)
-			origin, _ := t.Store.OriginFactID()
+			origin, originErr := t.Store.OriginFactID()
+			if originErr != nil {
+				return nil, fmt.Errorf("read task root: %w", originErr)
+			}
 			id, addErr := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
 			if addErr != nil {
 				return nil, fmt.Errorf("seed raw goal: %w", addErr)
 			}
 			if origin > 0 && id > 0 {
-				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
+				if linkErr := t.Store.Link(origin, db.RelSpawns, id); linkErr != nil {
+					return nil, fmt.Errorf("link initial goal: %w", linkErr)
+				}
 			}
 			return []goalSpec{{Text: g}}, nil
 		}

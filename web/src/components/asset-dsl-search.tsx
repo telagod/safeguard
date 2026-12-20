@@ -146,6 +146,11 @@ const DSL_FIELDS: { name: string; desc: string; ops: { op: string; desc: string 
     ],
   },
   {
+    name: "asset_id",
+    desc: t("Asset ID"),
+    ops: [{ op: "=", desc: t("exact match") }],
+  },
+  {
     name: "port",
     desc: t("Port number (integer)"),
     ops: [
@@ -375,7 +380,7 @@ export function AssetDslSearch({
         )}
       </div>
       {query.trim() && !open && (
-        <p className="pl-1 text-[11px] text-muted-foreground">
+        <p role="status" className="pl-1 text-xs text-muted-foreground">
           {loading ? (
             t("Searching…")
           ) : error ? (

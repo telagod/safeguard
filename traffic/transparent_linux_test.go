@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,34 +19,112 @@ import (
 
 const transparentRedirectChildEnv = "SAFEGUARD_TRANSPARENT_REDIRECT_CHILD"
 
+var redirectNamespaceKinds = [...]string{"user", "net"}
+
+func redirectNamespacesChanged(parent, child [2]string) bool {
+	for i, kind := range redirectNamespaceKinds {
+		if !strings.HasPrefix(parent[i], kind+":[") || !strings.HasPrefix(child[i], kind+":[") || parent[i] == child[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestSyntheticTransparentRedirectNamespaceGuard(t *testing.T) {
+	parent := [2]string{"user:[11]", "net:[12]"}
+	for _, tc := range []struct {
+		name string
+		ns   [2]string
+		want bool
+	}{
+		{"missing_handles", [2]string{}, false},
+		{"inherited", parent, false},
+		{"only_net", [2]string{"user:[11]", "net:[22]"}, false},
+		{"only_user", [2]string{"user:[21]", "net:[12]"}, false},
+		{"wrong_handles", [2]string{"net:[22]", "user:[21]"}, false},
+		{"isolated", [2]string{"user:[21]", "net:[22]"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if redirectNamespacesChanged(parent, tc.ns) != tc.want {
+				t.Fatalf("unexpected isolation check for %v", tc.ns)
+			}
+		})
+	}
+}
+
 // TestTransparentTCPLinuxRealIptablesRedirect exercises real Linux kernel
 // iptables REDIRECT + getsockopt(SOL_IP, SO_ORIGINAL_DST) inside an isolated
 // user+network namespace (unshare -rn) so the host firewall is never touched.
 // Skips cleanly when unshare/ip/iptables are unavailable in the environment.
 func TestTransparentTCPLinuxRealIptablesRedirect(t *testing.T) {
-	if os.Getenv(transparentRedirectChildEnv) != "1" {
+	phase := os.Getenv(transparentRedirectChildEnv)
+	if phase == "" {
 		for _, bin := range []string{"unshare", "ip", "iptables"} {
 			if _, err := exec.LookPath(bin); err != nil {
 				t.Skipf("skipping real iptables REDIRECT test: %s not found: %v", bin, err)
 			}
 		}
-		probe := exec.Command("unshare", "-rn", "sh", "-c", "ip link set lo up && iptables -t nat -L OUTPUT -n >/dev/null")
-		if out, err := probe.CombinedOutput(); err != nil {
+		var parents []*os.File
+		for _, kind := range redirectNamespaceKinds {
+			ns, err := os.Open("/proc/self/ns/" + kind)
+			if err != nil {
+				t.Skipf("cannot check %s namespace isolation: %v", kind, err)
+			}
+			defer ns.Close()
+			parents = append(parents, ns)
+		}
+		dir := t.TempDir()
+		run := func(phase string) ([]byte, error) {
+			cmd := exec.CommandContext(t.Context(), "unshare", "-rn", os.Args[0], "-test.v", "-test.run", "^TestTransparentTCPLinuxRealIptablesRedirect$")
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, transparentRedirectChildEnv + "=" + phase}
+			cmd.ExtraFiles = parents
+			return cmd.CombinedOutput()
+		}
+		if out, err := run("probe"); err != nil {
 			t.Skipf("skipping real iptables REDIRECT test: isolated netns/iptables unavailable: %v (%s)", err, bytes.TrimSpace(out))
 		}
 
-		cmd := exec.Command("unshare", "-rn", os.Args[0], "-test.v", "-test.run", "^TestTransparentTCPLinuxRealIptablesRedirect$")
-		cmd.Env = append(os.Environ(), transparentRedirectChildEnv+"=1")
-		out, err := cmd.CombinedOutput()
+		out, err := run("1")
 		if err != nil {
 			t.Fatalf("isolated netns iptables REDIRECT test failed: %v\n%s", err, string(out))
 		}
 		return
 	}
 
-	// Inside isolated user+network namespace: bring up loopback.
+	// An inherited environment marker alone must never authorize a change to
+	// loopback or the firewall. Check both inherited namespace handles before
+	// the availability probe and again before the integration test.
+	if (phase != "probe" && phase != "1") || os.Geteuid() != 0 {
+		t.Fatal("invalid isolated child")
+	}
+	var parent, child [2]string
+	for i, kind := range redirectNamespaceKinds {
+		var err error
+		parent[i], err = os.Readlink(fmt.Sprintf("/proc/self/fd/%d", 3+i))
+		if err != nil {
+			t.Fatalf("missing parent %s namespace handle", kind)
+		}
+		child[i], err = os.Readlink("/proc/self/ns/" + kind)
+		if err != nil {
+			t.Fatalf("cannot verify %s namespace", kind)
+		}
+	}
+	if !redirectNamespacesChanged(parent, child) {
+		t.Fatal("refusing network operations without new user and network namespaces")
+	}
+	for i, kind := range redirectNamespaceKinds {
+		if err := os.NewFile(uintptr(3+i), kind).Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if out, err := exec.Command("ip", "link", "set", "lo", "up").CombinedOutput(); err != nil {
 		t.Fatalf("ip link set lo up: %v (%s)", err, string(out))
+	}
+	if phase == "probe" {
+		if out, err := exec.Command("iptables", "-t", "nat", "-L", "OUTPUT", "-n").CombinedOutput(); err != nil {
+			t.Fatalf("isolated iptables unavailable: %v (%s)", err, bytes.TrimSpace(out))
+		}
+		return
 	}
 
 	prev := egress.CurrentProfile()

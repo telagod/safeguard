@@ -1,3 +1,4 @@
+import { isDispatchSnapshot } from "@/lib/dispatch-settings";
 import {
   normalizeOutputLanguage,
   normalizeReportLanguage,
@@ -45,6 +46,7 @@ export type ApiKeyProvider = "brave" | "tavily" | "keenable" | "shodan";
 export type ApiKeyField = { set: boolean; input: string };
 
 export type RuntimeSettings = {
+  dispatchAvailable: boolean;
   pythonInterpreter: string;
   workers: string;
   workerScaleMode: "auto" | "fixed";
@@ -78,7 +80,6 @@ export type SettingsRequest =
   | "globalProxyTest"
   | "privateEgress"
   | "proxyRotation"
-  | "workers"
   | "language"
   | "test";
 
@@ -149,6 +150,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
   proxyIsolationError: "",
   runtime: {
     pythonInterpreter: "",
+    dispatchAvailable: false,
     workers: "3",
     workerScaleMode: "auto",
     workerAutoMin: "1",
@@ -172,7 +174,6 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     "globalProxyTest",
     "privateEgress",
     "proxyRotation",
-    "workers",
     "language",
     "test",
   ]),
@@ -269,6 +270,7 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
     "runtime",
     mergePatch(next.runtime, {
       pythonInterpreter: s.python_interpreter ?? "",
+      dispatchAvailable: isDispatchSnapshot(s),
       workers: String(s.workers ?? 3),
       workerScaleMode: s.worker_scale_mode === "fixed" ? "fixed" : "auto",
       workerAutoMin: String(s.worker_auto_min ?? 1),

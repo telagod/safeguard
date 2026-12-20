@@ -22,7 +22,7 @@ func bigintArray(ids ...int64) string {
 // so the restore tests start from realistic archive JSON.
 func archivedAssetRows(t *testing.T, d *DB, ids ...int64) []map[string]any {
 	t.Helper()
-	raw, _, err := queryArchiveRows(d, `SELECT asset.* FROM assets asset WHERE asset.id = ANY($1::bigint[]) ORDER BY asset.id`, bigintArray(ids...))
+	raw, _, err := (&archiveRowBudget{left: 8 << 20}).read(d, `SELECT asset.* FROM assets asset WHERE asset.id = ANY($1::bigint[]) ORDER BY asset.id`, bigintArray(ids...))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -99,7 +99,7 @@ func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportEgressGuardScope: %v", err)
 	}
-	wantDomains := []string{opDom, otherDom, ruleDom}
+	wantDomains := []string{opDom, otherDom}
 	if strings.Join(got.Domains, ",") != strings.Join(wantDomains, ",") {
 		t.Fatalf("Domains = %v, want %v", got.Domains, wantDomains)
 	}
@@ -110,8 +110,9 @@ func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
 	if len(got.TaskIDs) != 2 {
 		t.Fatalf("TaskIDs = %v, want the two tasks once each", got.TaskIDs)
 	}
-	if len(got.Skipped) != 1 || !strings.Contains(got.Skipped[0], "2001:db8::7/128") || !strings.Contains(got.Skipped[0], "IPv6") {
-		t.Fatalf("Skipped = %v, want the IPv6 entry", got.Skipped)
+	skipped := strings.Join(got.Skipped, "\n")
+	if len(got.Skipped) != 2 || !strings.Contains(skipped, "2001:db8::7/128") || !strings.Contains(skipped, "IPv6") || !strings.Contains(skipped, ruleDom) || !strings.Contains(skipped, "exact grant") {
+		t.Fatalf("Skipped = %v, want IPv6 and an exact-only host", got.Skipped)
 	}
 
 	// No second derivation: every exported entry is one the proxy policy of one
@@ -124,7 +125,9 @@ func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
 			t.Fatalf("NewEgressPolicy: %v", err)
 		}
 		for _, d := range pol.Domains {
-			inProxy[d] = true
+			if !strings.HasPrefix(d, sandbox.ExactDomainPrefix) {
+				inProxy[d] = true
+			}
 		}
 		for _, p := range pol.CIDRs {
 			if p.Addr().Is4() {
@@ -156,7 +159,7 @@ func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
 			t.Fatalf("rendered export lacks %q:\n%s", want, out)
 		}
 	}
-	if !strings.HasSuffix(out, "# end domains=3 cidrs=2\n") {
+	if !strings.HasSuffix(out, "# end domains=2 cidrs=2\n") {
 		t.Fatalf("rendered export lacks the trailer:\n%s", out)
 	}
 
@@ -287,12 +290,20 @@ func TestEgressGuardExportFailsClosed(t *testing.T) {
 		}
 	})
 
+	t.Run("invalid exact grant", func(t *testing.T) {
+		bad := newEgressGuardExportTask(t, pg, "egress-export-exact-"+sfx)
+		if _, err := pg.Exec(`INSERT INTO task_intercept_rules(task_id,enabled,action,kind,pattern,note) VALUES ($1,true,'allow','exact_domain','not/a/domain','test')`, bad); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ExportEgressGuardScope(pg, []int64{good, bad})
+		assertEmpty(t, got, err)
+	})
 	// A pattern that is not a hostname must never reach the overlay's dnsmasq
 	// configuration, where the suffix is written into an "ipset=/<suffix>/" line.
 	t.Run("pattern that is not a hostname", func(t *testing.T) {
 		odd := newEgressGuardExportTask(t, pg, "egress-export-odd-"+sfx)
 		pattern := "x-" + sfx + ".test/safeguard_allow\nipset=/"
-		if _, err := pg.Exec(`INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note) VALUES ($1,true,'allow','exact_domain',$2,'test')`, odd, pattern); err != nil {
+		if _, err := pg.Exec(`INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note) VALUES ($1,true,'allow','domain_suffix',$2,'test')`, odd, pattern); err != nil {
 			t.Fatalf("insert rule: %v", err)
 		}
 		if _, err := as.AddOperatorScope(odd, "subdomain", okDom, "operator"); err != nil {

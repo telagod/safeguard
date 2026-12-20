@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -63,6 +64,12 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return TaskCredential{}, err
 	}
+	return upsertTaskCredential(d, taskID, in)
+}
+
+// The caller has normalized the input. Both task creation and ordinary
+// edits use the same storage convention and conflict handling.
+func upsertTaskCredential(d interface{ QueryRow(string, ...any) *sql.Row }, taskID int64, in TaskCredentialInput) (TaskCredential, error) {
 	pass, err := sealSecret(colCredPass, in.Password)
 	if err != nil {
 		return TaskCredential{}, err

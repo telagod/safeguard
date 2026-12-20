@@ -94,36 +94,54 @@ jobs:
           GOOS=darwin  GOARCH=amd64 go build ./...
           GOOS=windows GOARCH=amd64 go build ./...
       - run: go vet ./...
-      - name: root permission migration regressions
-        # These tests otherwise skip under the ordinary non-root Go test job.
+      - name: isolated Linux root permission and mount regressions
+        # Only run as root on a disposable GitHub-hosted Ubuntu VM.
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
+          set -euo pipefail
           root_test_dir=$(mktemp -d)
-          chmod 755 "$root_test_dir"
-          trap 'sudo rm -rf "$root_test_dir"' EXIT
-          go test -race -c -o "$root_test_dir/server.test" ./server
-          sudo env -u SAFEGUARD_PG_DSN "$root_test_dir/server.test" -test.v \
-            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown)'
+          trap 'rm -rf -- "$root_test_dir"' EXIT
+          for pkg in server agent sandbox cmd/safeguard-exec-wrap; do
+            GOPROXY=off go test -race -c -o "$root_test_dir/${pkg##*/}.test" "./$pkg"
+          done
+          SAFEGUARD_ISOLATED_MOUNT_TEST=1 bash scripts/test-isolated-root.sh "$root_test_dir"
       - name: online index scripts
-        # Apply and roll back scripts/sql on a database built here from
-        # db/schema.sql and db/migrations. The job-level safeguardtest database
-        # never gets the schema (packages use suffixed databases), and cached
-        # test results mean no test database is guaranteed to exist.
+        # Use db.Open's embedded migration runner, including schema_migrations
+        # and per-version transactions, before testing standalone index scripts.
         env:
           SQL_DSN: postgres://safeguard:testpass@localhost:5432/safeguardtest_sqlscripts?sslmode=disable
         run: |
-          psql "$SAFEGUARD_PG_DSN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE safeguardtest_sqlscripts'
-          psql "$SQL_DSN" -X -q -v ON_ERROR_STOP=1 -f db/schema.sql
-          for f in db/migrations/*.sql; do psql "$SQL_DSN" -X -q -v ON_ERROR_STOP=1 -f "$f"; done
-          psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.sql
-          psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.rollback.sql
+          set -euo pipefail
+          # TestMain appends _db to the database name. Force an uncached
+          # Open so migration history exists even on an empty service.
+          if ! SAFEGUARD_PG_DSN="$SQL_DSN" go test -count=1 -v -run '^TestOpenSeed$' ./db \
+            | grep -E '^--- PASS: TestOpenSeed \('; then
+            echo 'TestOpenSeed must pass before running the index checks.' >&2
+            exit 1
+          fi
+          sql_database="${SQL_DSN/\/safeguardtest_sqlscripts/\/safeguardtest_sqlscripts_db}"
+          [[ "$sql_database" != "$SQL_DSN" ]]
+          pg=(psql -X -q -v ON_ERROR_STOP=1 -d "$sql_database")
+          migrations=(db/migrations/*.sql)
+          [[ $("${pg[@]}" -Atc 'SELECT count(*) FROM schema_migrations') == "${#migrations[@]}" ]]
+          indexes="SELECT count(*) FROM pg_index i JOIN pg_class c ON i.indexrelid = c.oid
+            WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN
+            ('idx_activity_tool_result_lookup', 'idx_llm_usage_task_model_tokens',
+             'idx_expnodes_planning_continuations')"
+          [[ $("${pg[@]}" -Atc "$indexes") == 0 ]]
+          "${pg[@]}" -f scripts/sql/20261115-task-query-indexes.sql
+          "${pg[@]}" -f scripts/sql/planning-continuations-index.sql
+          [[ $("${pg[@]}" -Atc "$indexes AND i.indisvalid AND i.indisready") == 3 ]]
+          "${pg[@]}" -f scripts/sql/rollback-planning-continuations-index.sql
+          "${pg[@]}" -f scripts/sql/20261115-task-query-indexes.rollback.sql
+          [[ $("${pg[@]}" -Atc "$indexes") == 0 ]]
       - name: go test -race
         # -p 1: package test suites share the single postgres service; running
         # them in parallel makes packages delete each other's rows (observed
         # as rotating failures in the agent package). Serial package execution
         # keeps the database state deterministic.
-        # traffic/hookvm runs without -race: its memory-budget test counts the
-        # race detector's own allocations.
-        run: go test -race -p 1 $(go list ./... | grep -v '/traffic/hookvm$')
+        # Exercise the same hook memory ceiling with and without instrumentation.
+        run: go test -race -p 1 ./...
       - run: go test ./traffic/hookvm
 
   # The go job above tests the version go.mod pins. A newer Go can break the

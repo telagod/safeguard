@@ -24,8 +24,8 @@ import (
 //     tables and runs no filter matching. Any read introduced here could pollute
 //     or even abort the finding-write transaction because of a misconfigured
 //     user filter.
-//  2. Filter matching never fails: malformed config is treated as a "hit" (see
-//     notify.Match). Better to over-deliver than to miss a delivery.
+//  2. Every queued delivery records the audience selected during fan-out.
+//     Ambiguous recipients or filters must never silently broaden delivery.
 
 // ErrNotificationChannelNotFound indicates the channel does not exist.
 var ErrNotificationChannelNotFound = errors.New("notification channel does not exist")
@@ -63,10 +63,14 @@ type NotificationChannel struct {
 	Filter json.RawMessage `json:"filter"`
 	// Enabled is a pointer to distinguish "field not sent" from "explicitly false" —
 	// the frontend toggle control only submits changed fields.
-	Enabled    *bool     `json:"enabled,omitempty"`
-	RatePerMin int       `json:"rate_per_min"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	Enabled         *bool     `json:"enabled,omitempty"`
+	RatePerMin      int       `json:"rate_per_min"`
+	AudienceVersion int64     `json:"-"`
+	AudienceSince   time.Time `json:"-"`
+	PendingCount    int64     `json:"pending_count"`
+	HeldCount       int64     `json:"held_count"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // IsEnabled reports whether the channel is enabled; a nil Enabled (not loaded) is treated as enabled.
@@ -81,12 +85,21 @@ type NotificationEvent struct {
 	CreatedAt time.Time       `json:"created_at"`
 }
 
-const notificationChannelCols = `id, name, kind, enabled, config, mode, filter, rate_per_min, created_at, updated_at`
+const notificationChannelBaseCols = `id, name, kind, enabled, config, mode, filter, rate_per_min, created_at, updated_at,
+ audience_version, audience_since`
+const notificationChannelLockedCols = notificationChannelBaseCols + `,0,0`
+
+// Use one predicate for the overview, each channel and the review page.
+// Completed decisions leave the delivery held, but it is no longer pending.
+const notificationPendingReview = `d.held AND NOT EXISTS (SELECT 1 FROM notification_delivery_reviews nr WHERE nr.delivery_id=d.id)`
+const notificationChannelCols = notificationChannelBaseCols + `,
+ (SELECT count(*) FROM notification_deliveries d WHERE d.channel_id=notification_channels.id AND d.state IN ('pending','sending') AND NOT d.held),
+ (SELECT count(*) FROM notification_deliveries d WHERE d.channel_id=notification_channels.id AND ` + notificationPendingReview + `)`
 
 func scanNotificationChannel(sc interface{ Scan(...any) error }) (*NotificationChannel, error) {
 	var c NotificationChannel
 	var enabled bool
-	if err := sc.Scan(&c.ID, &c.Name, &c.Kind, &enabled, &c.Config, &c.Mode, &c.Filter, &c.RatePerMin, &c.CreatedAt, &c.UpdatedAt); err != nil {
+	if err := sc.Scan(&c.ID, &c.Name, &c.Kind, &enabled, &c.Config, &c.Mode, &c.Filter, &c.RatePerMin, &c.CreatedAt, &c.UpdatedAt, &c.AudienceVersion, &c.AudienceSince, &c.PendingCount, &c.HeldCount); err != nil {
 		return nil, err
 	}
 	cfg, err := openSecret(colNotifConfig, string(c.Config))
@@ -96,6 +109,29 @@ func scanNotificationChannel(sc interface{ Scan(...any) error }) (*NotificationC
 	c.Config = json.RawMessage(cfg)
 	c.Enabled = &enabled
 	return &c, nil
+}
+
+// DueNotificationChannels returns dispatch settings only. Polling must not
+// load credentials or count all historical deliveries every three seconds.
+func (d *DB) DueNotificationChannels(ctx context.Context) ([]*NotificationChannel, error) {
+	rows, err := d.QueryContext(ctx, `SELECT c.id,c.mode,c.rate_per_min FROM notification_channels c
+		WHERE c.enabled AND EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.channel_id=c.id
+			AND d.audience_version=c.audience_version AND NOT d.held AND d.send_fenced_at IS NULL
+			AND d.state IN ('pending','sending') AND d.next_attempt_at<=now())
+		ORDER BY c.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var channels []*NotificationChannel
+	for rows.Next() {
+		ch := new(NotificationChannel)
+		if err := rows.Scan(&ch.ID, &ch.Mode, &ch.RatePerMin); err != nil {
+			return nil, err
+		}
+		channels = append(channels, ch)
+	}
+	return channels, rows.Err()
 }
 
 // ListNotificationChannels returns all channel instances, enabled ones first,
@@ -128,6 +164,62 @@ func (d *DB) NotificationChannelByID(ctx context.Context, id int64) (*Notificati
 	return c, err
 }
 
+// NotificationChannelVersion lets callers check a review without decrypting
+// the destination or counting the channel's history. A subsequent operation
+// must compare the same value again under the appropriate row lock.
+func (d *DB) NotificationChannelVersion(ctx context.Context, id int64) (time.Time, error) {
+	var version time.Time
+	err := d.QueryRowContext(ctx, `SELECT updated_at FROM notification_channels WHERE id=$1`, id).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrNotificationChannelNotFound
+	}
+	return version, err
+}
+
+// WithNotificationTestChannel pins the reviewed destination for exactly one
+// synchronous test. No queue entry or retry is created. The caller uses its
+// own request context for I/O. Keep the row lock until the transport returns
+// even if the browser disconnects while a bounded SMTP session winds down.
+func (d *DB) WithNotificationTestChannel(ctx context.Context, id int64, version time.Time, send func(*NotificationChannel, NotificationSettings)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	lockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	defer cancel()
+	// Cancellation must still interrupt a queued connection or lock wait.
+	cancelWait := context.AfterFunc(ctx, cancel)
+	defer cancelWait()
+	tx, err := d.beginDispatchTx(lockCtx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ch, err := scanNotificationChannel(tx.QueryRowContext(ctx, `SELECT `+notificationChannelLockedCols+`
+		FROM notification_channels WHERE id=$1 FOR SHARE`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotificationChannelNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if version.IsZero() || !version.Equal(ch.UpdatedAt) {
+		return ErrNotificationChannelChanged
+	}
+	settings, err := lockedNotificationSettings(ctx, tx, false)
+	if err != nil {
+		return err
+	}
+	cancelWait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := lockCtx.Err(); err != nil {
+		return err
+	}
+	send(ch, settings)
+	return nil
+}
+
 // SaveNotificationChannel creates or updates a channel.
 //
 // On update only fields explicitly given by the caller (non-nil / non-empty) are
@@ -158,6 +250,9 @@ func (d *DB) SaveNotificationChannel(ctx context.Context, c *NotificationChannel
 	if c.Filter == nil {
 		c.Filter = json.RawMessage(`{}`)
 	}
+	if _, _, err := notificationAudience(c); err != nil {
+		return 0, err
+	}
 	cfg, err := sealSecret(colNotifConfig, string(c.Config))
 	if err != nil {
 		return 0, err
@@ -167,59 +262,77 @@ func (d *DB) SaveNotificationChannel(ctx context.Context, c *NotificationChannel
 	if c.ID == 0 {
 		var id int64
 		err := d.QueryRowContext(ctx, `INSERT INTO notification_channels(name,kind,enabled,config,mode,filter,rate_per_min)
-VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-			c.Name, c.Kind, enabled, string(cfg), c.Mode, string(c.Filter), c.RatePerMin).Scan(&id)
+VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,updated_at`,
+			c.Name, c.Kind, enabled, string(cfg), c.Mode, string(c.Filter), c.RatePerMin).Scan(&id, &c.UpdatedAt)
 		return id, err
 	}
-	res, err := d.ExecContext(ctx, `UPDATE notification_channels
-SET name=$2, kind=$3, enabled=$4, config=$5, mode=$6, filter=$7, rate_per_min=$8
-WHERE id=$1`,
-		c.ID, c.Name, c.Kind, enabled, string(cfg), c.Mode, string(c.Filter), c.RatePerMin)
-	if err != nil {
-		return 0, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return 0, ErrNotificationChannelNotFound
-	}
-	return c.ID, nil
+	return d.updateNotificationChannel(ctx, c, cfg)
 }
 
-// SetNotificationChannelEnabled toggles a channel on/off.
-//
-// Disabling a channel also marks its undelivered deliveries as skipped: otherwise
-// re-enabling would suddenly emit a batch of old findings "backlogged while disabled",
-// long stale and easily misread as new.
+// Disabling and updating use the same transaction and invalidate outstanding
+// work before a channel can be re-enabled.
 func (d *DB) SetNotificationChannelEnabled(ctx context.Context, id int64, enabled bool) error {
-	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE notification_channels SET enabled=$2 WHERE id=$1`, id, enabled)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrNotificationChannelNotFound
-		}
-		if !enabled {
-			if _, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET state=$2, last_error=$3
-WHERE channel_id=$1 AND state IN ($4,$5)`,
-				id, NotifyStateSkipped, "channel disabled", NotifyStatePending, NotifyStateSending); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	channel, err := d.NotificationChannelByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	channel.Enabled = &enabled
+	_, err = d.SaveNotificationChannel(ctx, channel)
+	return err
 }
 
-// DeleteNotificationChannel deletes a channel. Its delivery history is removed by
-// the foreign-key cascade (with the channel config gone, the history is uninterpretable).
-func (d *DB) DeleteNotificationChannel(ctx context.Context, id int64) error {
-	res, err := d.ExecContext(ctx, `DELETE FROM notification_channels WHERE id=$1`, id)
+// DeleteNotificationChannel removes the reviewed channel and its delivery
+// history. Independent reviews survive. Never wait behind a live send and
+// then erase its receipt as part of an older delete request.
+func (d *DB) DeleteNotificationChannel(ctx context.Context, id int64, version time.Time) error {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var locked time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT updated_at FROM notification_channels WHERE id=$1 FOR UPDATE NOWAIT`, id).Scan(&locked); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotificationChannelNotFound
+	} else if err != nil {
+		return notificationDeleteLockError(err)
+	}
+	if version.IsZero() || !version.Equal(locked) {
+		return ErrNotificationChannelChanged
+	}
+	// The parent lock blocks new fan-out and send fences. Also lock mutable
+	// deliveries against concurrent claims and archive holds until the
+	// cascade. An expired local preparation with no send fence is unsent.
+	var pending bool
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(bool_or(
+		(d.state='sending' AND d.next_attempt_at>clock_timestamp()) OR
+		((d.held OR d.send_fenced_at IS NOT NULL) AND NOT EXISTS
+		 (SELECT 1 FROM notification_delivery_reviews nr WHERE nr.delivery_id=d.id))
+	), false) FROM (
+		SELECT id,state,next_attempt_at,held,send_fenced_at FROM notification_deliveries
+		WHERE channel_id=$1 AND (state<>'sent' OR held OR send_fenced_at IS NOT NULL)
+		ORDER BY id FOR UPDATE NOWAIT
+	) d`, id).Scan(&pending); err != nil {
+		return notificationDeleteLockError(err)
+	}
+	if pending {
+		return ErrNotificationReviewRequired
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM notification_channels WHERE id=$1`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotificationChannelNotFound
 	}
-	return nil
+	return tx.Commit()
+}
+
+func notificationDeleteLockError(err error) error {
+	var pgErr interface{ SQLState() string }
+	if errors.As(err, &pgErr) && pgErr.SQLState() == "55P03" {
+		return ErrNotificationChannelBusy
+	}
+	return err
 }
 
 // RecordNotificationEventTx makes a **best-effort** write of one delivery event
@@ -302,7 +415,14 @@ func (d *DB) FanOutPendingEvents(ctx context.Context, limit int) (eventCount, de
 	if limit <= 0 {
 		limit = 200
 	}
-	tx, err := d.BeginTx(ctx, nil)
+	// The partial index answers this without locking or decrypting any
+	// channels on an idle poll. A concurrent commit waits for the next tick.
+	// For actual work, still lock channels before events to match deletion.
+	var pending bool
+	if err := d.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM notification_events WHERE NOT fanned_out)`).Scan(&pending); err != nil || !pending {
+		return 0, 0, err
+	}
+	tx, err := d.beginDispatchTx(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -312,7 +432,7 @@ func (d *DB) FanOutPendingEvents(ctx context.Context, limit int) (eventCount, de
 	if err != nil {
 		return 0, 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, kind, finding_id, snapshot FROM notification_events
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, finding_id, snapshot,created_at FROM notification_events
 WHERE NOT fanned_out ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
 	if err != nil {
 		return 0, 0, err
@@ -323,18 +443,16 @@ WHERE NOT fanned_out ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
 	)
 	for rows.Next() {
 		var ev NotificationEvent
-		if err := rows.Scan(&ev.ID, &ev.Kind, &ev.FindingID, &ev.Snapshot); err != nil {
+		if err := rows.Scan(&ev.ID, &ev.Kind, &ev.FindingID, &ev.Snapshot, &ev.CreatedAt); err != nil {
 			rows.Close()
 			return 0, 0, err
 		}
 		var snap notify.Snapshot
-		// The snapshot was written by us, so it must parse in theory; a parse failure does not
-		// block the delivery flow, but this event will be skipped by every filtered channel
-		// because all its fields are empty — better to drop one delivery than to let one bad
-		// row jam the whole queue.
-		_ = json.Unmarshal(ev.Snapshot, &snap)
-		// kind follows the row value: the copy inside the snapshot is for rendering and may
-		// have been written by an old version.
+		// Invalid rows become visible held deliveries. They must never
+		// inherit the defaults of a partially decoded snapshot.
+		if err := json.Unmarshal(ev.Snapshot, &snap); err != nil || (snap.Kind != "" && snap.Kind != ev.Kind) {
+			snap = notify.Snapshot{}
+		}
 		snap.Kind = ev.Kind
 		events = append(events, ev)
 		parsedSnaps = append(parsedSnaps, snap)
@@ -347,52 +465,54 @@ WHERE NOT fanned_out ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
 		return 0, 0, tx.Commit()
 	}
 
-	type pending struct {
-		eventID   int64
-		channelID int64
-	}
-	var toInsert []pending
-	for i, snap := range parsedSnaps {
-		for _, ch := range channels {
-			if !notify.Match(notify.ParseFilter(ch.Filter), snap) {
+	for _, ch := range channels {
+		hash, filter, scopeErr := notificationAudience(ch)
+		var eventIDs []int64
+		var holds []bool
+		for i, snap := range parsedSnaps {
+			ev := events[i]
+			// New recipients and filters cannot claim even a history
+			// entry for an older event. Keep only the original event.
+			if ev.CreatedAt.Before(ch.CreatedAt) || ev.CreatedAt.Before(ch.AudienceSince) {
 				continue
 			}
-			toInsert = append(toInsert, pending{eventID: events[i].ID, channelID: ch.ID})
+			invalid := scopeErr != nil || snap.FindingID <= 0 || snap.FindingID != ev.FindingID
+			if !invalid && !notify.Match(filter, snap) {
+				continue
+			}
+			eventIDs = append(eventIDs, ev.ID)
+			holds = append(holds, invalid)
 		}
-	}
-	if len(toInsert) > 0 {
-		var (
-			vals []string
-			args []any
-		)
-		for _, p := range toInsert {
-			vals = append(vals, fmt.Sprintf("($%d,$%d)", len(args)+1, len(args)+2))
-			args = append(args, p.eventID, p.channelID)
+		if len(eventIDs) == 0 {
+			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO notification_deliveries(event_id,channel_id) VALUES `+strings.Join(vals, ","), args...); err != nil {
+		// One statement per channel, including any held rows.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO notification_deliveries
+			(event_id,channel_id,audience_version,audience_hash,held,state,last_error)
+			SELECT e.id,$1,$2,$3,e.held,CASE WHEN e.held THEN 'skipped' ELSE 'pending' END,
+			       CASE WHEN e.held THEN $4 ELSE '' END
+			FROM unnest($5::bigint[],$6::boolean[]) AS e(id,held) ORDER BY e.id`,
+			ch.ID, ch.AudienceVersion, hash, heldNotificationReason, eventIDs, holds); err != nil {
 			return 0, 0, err
 		}
+		deliveryCount += len(eventIDs)
 	}
-
-	// Mark this round's events as dispatched. Events that hit no channel are marked too (see the function comment).
-	ids := make([]string, 0, len(events))
-	markArgs := make([]any, 0, len(events))
+	ids := make([]int64, 0, len(events))
 	for _, ev := range events {
-		markArgs = append(markArgs, ev.ID)
-		ids = append(ids, fmt.Sprintf("$%d", len(markArgs)))
+		ids = append(ids, ev.ID)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE notification_events SET fanned_out=true WHERE id IN (`+strings.Join(ids, ",")+`)`, markArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE notification_events SET fanned_out=true WHERE id=ANY($1::bigint[])`, ids); err != nil {
 		return 0, 0, err
 	}
-	return len(events), len(toInsert), tx.Commit()
+	return len(events), deliveryCount, tx.Commit()
 }
 
 // listEnabledNotificationChannelsTx fetches enabled channels inside a transaction.
 // There are very few, so no pagination and no cache — a cache would introduce the
 // extra timing question of "when does a config change take effect".
 func listEnabledNotificationChannelsTx(ctx context.Context, tx *sql.Tx) ([]*NotificationChannel, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, name, kind, config, mode, filter, rate_per_min
-FROM notification_channels WHERE enabled ORDER BY id`)
+	rows, err := tx.QueryContext(ctx, `SELECT id, name, kind, config, mode, filter, rate_per_min,audience_version,audience_since,created_at
+FROM notification_channels WHERE enabled ORDER BY id FOR SHARE`)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +520,7 @@ FROM notification_channels WHERE enabled ORDER BY id`)
 	out := []*NotificationChannel{}
 	for rows.Next() {
 		var c NotificationChannel
-		if err := rows.Scan(&c.ID, &c.Name, &c.Kind, &c.Config, &c.Mode, &c.Filter, &c.RatePerMin); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.Kind, &c.Config, &c.Mode, &c.Filter, &c.RatePerMin, &c.AudienceVersion, &c.AudienceSince, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		cfg, err := openSecret(colNotifConfig, string(c.Config))
@@ -582,16 +702,39 @@ func FindingStatusInvalidatesGoal(status string) bool {
 // inside the caller's transaction, unless another valid proof still exists for
 // that goal (a finding whose status is not in GoalInvalidatingFindingStatuses,
 // or an observed non-target_response non-unverified fact matching prove_goal's
-// gate). All proves edges are preserved for history; only the goal state changes.
+// gate). Preserve withdrawn edges as history.
 func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) error {
+	return withdrawGoalProofsTx(ctx, tx, nodeID, false)
+}
+
+// If a binding was removed, keep a proof while any of the matching exchanges
+// originally recorded with this proof still exist. An old edge without an
+// attested set can be kept only until its bindings are removed.
+func withdrawGoalProofsTx(ctx context.Context, tx *sql.Tx, nodeID int64, checkBindings bool) error {
+	// Lock the affected goals in a stable order before rechecking alternatives.
+	// A concurrent withdrawal can otherwise see another uncommitted proof.
+	if _, err := tx.ExecContext(ctx, `SELECT g.id FROM exploration_nodes g
+        JOIN exploration_edges e ON e.dst_id=g.id AND e.exploration_id=g.exploration_id
+        WHERE e.src_id=$1 AND e.rel='proves' AND g.kind='goal' ORDER BY g.id FOR UPDATE OF g`, nodeID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE exploration_edges SET proof_revoked_at=now()
+        WHERE src_id=$1 AND rel='proves' AND proof_revoked_at IS NULL AND
+        (NOT $2::boolean OR NOT EXISTS(
+            SELECT 1 FROM findings f JOIN finding_traffic_bindings b ON b.finding_id=f.id
+            JOIN traffic_evidence_snapshots s ON s.id=b.snapshot_id
+            WHERE f.node_id=$1 AND (proof_traffic_ids IS NULL OR proof_traffic_ids ? s.source_traffic_id)
+        ))`, nodeID, checkBindings); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `
 		UPDATE exploration_nodes g
 		SET state = 'open',
-		    blocked_reason = NULL,
+		    blocked_reason = 'proof_withdrawn',
 		    content_version = content_version + 1
 		FROM exploration_edges e
 		WHERE e.src_id = $1
-		  AND e.rel = $2
+		  AND e.rel = $2 AND e.proof_revoked_at IS NOT NULL
 		  AND g.id = e.dst_id
 		  AND g.kind = $3
 		  AND g.state = 'met'
@@ -600,7 +743,10 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 			FROM exploration_edges pe
 			JOIN exploration_nodes src ON src.id = pe.src_id
 			WHERE pe.dst_id = g.id
-			  AND pe.rel = $2
+			  AND pe.rel = $2 AND pe.proof_revoked_at IS NULL
+              AND pe.exploration_id=g.exploration_id AND src.exploration_id=g.exploration_id
+              AND COALESCE(pe.proof_goal_revision,0)=COALESCE(g.goal_revision,0)
+              AND src.state='confirmed'
 			  AND src.id <> $1
 			  AND (
 				(src.kind = $4 AND EXISTS (
@@ -649,18 +795,17 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 		return "", false, false, false, scanErr
 	}
 	found = true
-	if from == status {
-		// No event when the status did not really change: resubmitting the same value or
-		// idempotent replays must not produce push noise.
-		return from, true, false, false, nil
+	if from != status {
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET status=$2 WHERE id=$1`, id, status); err != nil {
+			return from, true, false, false, err
+		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE findings SET status=$2 WHERE id=$1`, id, status); err != nil {
-		return from, true, false, false, err
-	}
+	// Even a no-op replay repairs a stale graph projection. It never publishes
+	// a second status-change event.
 	if nodeID.Valid {
 		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
 			SET payload = jsonb_set(payload, '{status}', to_jsonb($1::text))
-			WHERE id = $2`, status, nodeID.Int64); err != nil {
+			WHERE id = $2 AND payload->>'status' IS DISTINCT FROM $1`, status, nodeID.Int64); err != nil {
 			return from, true, false, false, err
 		}
 		if FindingStatusInvalidatesGoal(status) {
@@ -668,6 +813,9 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 				return from, true, false, false, err
 			}
 		}
+	}
+	if from == status {
+		return from, true, false, false, nil
 	}
 	var assets []int64
 	_ = json.Unmarshal(assetIDs, &assets)
@@ -688,12 +836,13 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 
 // NotificationStats is the overview counter row at the top of the notification page.
 type NotificationStats struct {
-	Channels     int   `json:"channels"`
-	ChannelsOn   int   `json:"channels_on"`
-	Pending      int   `json:"pending"`
-	Failed       int   `json:"failed"`
-	SentToday    int   `json:"sent_today"`
-	BacklogAgeMS int64 `json:"backlog_age_ms"` // milliseconds since the oldest pending delivery was created
+	Channels      int   `json:"channels"`
+	ChannelsOn    int   `json:"channels_on"`
+	Pending       int   `json:"pending"`
+	PendingReview int   `json:"pending_review"`
+	Failed        int   `json:"failed"`
+	SentToday     int   `json:"sent_today"`
+	BacklogAgeMS  int64 `json:"backlog_age_ms"` // milliseconds since the oldest pending delivery was created
 }
 
 // NotificationStatsSnapshot summarizes the health of the notification system.
@@ -704,13 +853,31 @@ func (d *DB) NotificationStatsSnapshot(ctx context.Context) (*NotificationStats,
 	if err := d.QueryRowContext(ctx, `SELECT
     (SELECT count(*) FROM notification_channels),
     (SELECT count(*) FROM notification_channels WHERE enabled),
-    (SELECT count(*) FROM notification_deliveries WHERE state IN ($1,$2)),
-    (SELECT count(*) FROM notification_deliveries WHERE state=$3),
+    (SELECT count(*) FROM notification_deliveries WHERE state IN ($1,$2) AND NOT held),
+    (SELECT count(*) FROM notification_deliveries d WHERE `+notificationPendingReview+`),
+    (SELECT count(*) FROM notification_deliveries WHERE state=$3 AND NOT held),
     (SELECT count(*) FROM notification_deliveries WHERE state=$4 AND sent_at >= date_trunc('day', now())),
-    COALESCE((SELECT EXTRACT(EPOCH FROM (now() - min(created_at))) * 1000 FROM notification_deliveries WHERE state=$1), 0)::bigint`,
+    COALESCE((SELECT EXTRACT(EPOCH FROM (now() - min(created_at))) * 1000 FROM notification_deliveries WHERE state=$1 AND NOT held), 0)::bigint`,
 		NotifyStatePending, NotifyStateSending, NotifyStateFailed, NotifyStateSent).
-		Scan(&s.Channels, &s.ChannelsOn, &s.Pending, &s.Failed, &s.SentToday, &s.BacklogAgeMS); err != nil {
+		Scan(&s.Channels, &s.ChannelsOn, &s.Pending, &s.PendingReview, &s.Failed, &s.SentToday, &s.BacklogAgeMS); err != nil {
 		return nil, err
 	}
 	return &s, nil
+}
+
+// applyAutomatedDispositionTx gives automated changes the same graph,
+// withdrawal, delivery and derived-record semantics as manual triage.
+func applyAutomatedDispositionTx(tx *sql.Tx, id int64, status string) error {
+	ctx := context.Background()
+	_, found, changed, _, err := SetFindingStatusTx(ctx, tx, id, status)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrFindingNotFound
+	}
+	if changed {
+		return syncLessonsForFindingTx(ctx, tx, id)
+	}
+	return nil
 }

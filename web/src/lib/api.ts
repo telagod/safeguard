@@ -8,7 +8,11 @@ import { t } from "@/i18n";
 import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
+import { reviewReason, validDeliveryRevision } from "@/lib/delivery-review";
+import { type DispatchValues, isDispatchRevision } from "@/lib/dispatch-settings";
 import { MOCK } from "@/lib/mock/enabled";
+import { canLocalizeReport, isReportFindingId } from "@/lib/report-localization";
+import { validScheduleRevision } from "@/lib/schedule-review";
 import { SSEStream } from "@/lib/sse";
 import type {
   ActiveFindingRetest,
@@ -40,6 +44,7 @@ import type {
   DeepenFindingInput,
   DeleteTaskOptions,
   DeleteTaskResult,
+  DestinationPin,
   Edge,
   EngagementMode,
   EvidenceBodyPreview,
@@ -49,6 +54,7 @@ import type {
   FindingAssetTree,
   FindingDeepenResponse,
   FindingGroupsPage,
+  FindingPreview,
   FindingQuery,
   FindingReportState,
   FindingRetest,
@@ -63,6 +69,7 @@ import type {
   InterceptApprovalRow,
   InterceptDetail,
   InterceptPending,
+  InterceptPreview,
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
@@ -81,6 +88,7 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  PinScope,
   PromptVar,
   PromptVersion,
   ProxyPoolCheckAllResult,
@@ -118,6 +126,7 @@ import type {
   TaskGoal,
   TaskLLMResolutions,
   TaskNode,
+  TaskPreview,
   TaskScopeRow,
   TaskTemplate,
   TokenTotal,
@@ -167,7 +176,12 @@ function changesTargetGatePosture(method: string | undefined, path: string): boo
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   if (MOCK) {
     const { mockHandle } = await import("@/lib/mock/handler");
-    const result = await mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+    const result = await mockHandle<T>(
+      init?.method ?? "GET",
+      path,
+      init?.body ?? null,
+      init?.headers ? new Headers(init.headers).get("If-Match") : null,
+    );
     if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
       window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
     }
@@ -181,6 +195,21 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!r.ok) {
+    if (r.status === 409) {
+      const receipt = await r.json().catch(() => null);
+      if (receipt?.saved === true && receipt?.revocation_pending === true) throw new PendingRevocationError();
+      if (receipt?.status === "stop_unconfirmed") {
+        throw new ApiError(
+          [t("Stop unconfirmed"), receipt.stop_error || receipt.error].filter(Boolean).join(" · "),
+          409,
+        );
+      }
+      const message =
+        typeof receipt?.error === "string" && receipt.error.trim()
+          ? receipt.error.trim()
+          : `${init?.method ?? "GET"} ${path}: 409`;
+      throw new ApiError(message, 409);
+    }
     throw new ApiError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`), r.status);
   }
   // The global posture banner reads the committed state immediately after task
@@ -248,9 +277,30 @@ export function openSSE(path: string): SSEStream {
   return new SSEStream(sseUrl(path), getToken, clearSession);
 }
 
-const get = <T>(p: string) => http<T>(p);
-const post = <T>(p: string, body?: unknown) =>
-  http<T>(p, { method: "POST", body: body ? JSON.stringify(body) : undefined });
+export type TriggerPolicySettings = Required<
+  Pick<Agent, "trigger_run_mode" | "trigger_merge_mode" | "trigger_max_parallel">
+>;
+export type TriggerPolicySnapshot = TriggerPolicySettings & Pick<Agent, "id" | "key"> & { revision: string };
+
+function triggerHeaders(revision?: number) {
+  if (!revision || !Number.isSafeInteger(revision) || revision < 1) throw new Error(t("Refresh and try again"));
+  return { "If-Match": JSON.stringify(String(revision)) };
+}
+
+function channelHeaders(revision: string) {
+  if (!validScheduleRevision(revision)) throw new Error(t("Refresh and try again"));
+  return { "If-Match": JSON.stringify(revision) };
+}
+
+function scheduleHeaders(revision: string) {
+  if (!validScheduleRevision(revision)) throw new Error(t("Refresh the schedule and review its scope."));
+  // Preserve the exact timestamp, including PostgreSQL microseconds.
+  return { "If-Match": JSON.stringify(revision) };
+}
+
+const get = <T>(p: string, signal?: AbortSignal) => http<T>(p, { signal });
+const post = <T>(p: string, body?: unknown, signal?: AbortSignal) =>
+  http<T>(p, { method: "POST", signal, body: body ? JSON.stringify(body) : undefined });
 const put = <T>(p: string, body?: unknown) =>
   http<T>(p, { method: "PUT", body: body ? JSON.stringify(body) : undefined });
 const patch = <T>(p: string, body?: unknown) =>
@@ -262,8 +312,13 @@ const del = <T>(p: string, body?: unknown) =>
 const arr = <T>(x: T[] | null | undefined): T[] => x ?? [];
 const tq = (task?: string, sep: "?" | "&" = "?") => (task ? `${sep}task=${encodeURIComponent(task)}` : "");
 
-// findingFilterParams serializes the findings page filters into a query string. List /
-// groups / asset tree / export all share this one copy; add new filters only here (the backend parses only this one too).
+function summaryQuery(company?: string) {
+  const params = new URLSearchParams({ view: "summary" });
+  if (company !== undefined) params.set("company", company);
+  return params.toString();
+}
+
+// The findings list, groups, asset tree and export share these filters.
 function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSearchParams {
   const p = new URLSearchParams();
   if (q.severity && q.severity !== "all") p.set("severity", q.severity);
@@ -321,11 +376,21 @@ export type TaskEgressEntry = {
   bytes: number;
 };
 
+export class PendingRevocationError extends ApiError {
+  constructor() {
+    super(t("Scope saved. Stop unconfirmed. Retry pause before resuming."), 409);
+    this.name = "PendingRevocationError";
+  }
+}
+
 export type TaskEgressView = {
+  revocation_pending?: boolean;
+  revocation_confirmed_at?: string;
   sandbox_mode: string;
   allow_public_egress?: boolean;
   deny_rule_count?: number;
   domains: string[] | null;
+  exact_domains?: string[] | null;
   cidrs: string[] | null;
   allow_rule_count: number;
   scope_error: string;
@@ -341,8 +406,8 @@ export const api = {
   // Backend application version (injected via ldflags at release, default "dev").
   // build.commit fills in the source revision for local builds, so the top bar
   // can show `dev (abc1234)` instead of a version that identifies nothing.
-  // isolation: result of the startup agent isolation self-test; "degraded" shows a banner on every page.
-  health: () =>
+  // The startup isolation self-test and the optional update check are shown in System settings.
+  health: (signal?: AbortSignal) =>
     get<{
       ok: boolean;
       service: string;
@@ -356,7 +421,7 @@ export const api = {
       };
       latest_version?: string;
       isolation?: { mode: "isolated" | "degraded"; reason?: string };
-    }>("/health"),
+    }>("/health", signal),
   targetGatePosture: (signal?: AbortSignal) =>
     http<{
       ungated_unfinished_tasks: number;
@@ -365,7 +430,7 @@ export const api = {
     }>("/target-gate/posture", { signal }),
 
   // ---- auth ----
-  authStatus: () => get<{ initialized: boolean }>("/auth/status"),
+  authStatus: (signal?: AbortSignal) => get<{ initialized: boolean }>("/auth/status", signal),
   login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
   initPassword: (password: string, setupToken: string) =>
     post<{ token: string }>("/auth/init", { password, setup_token: setupToken }),
@@ -373,12 +438,19 @@ export const api = {
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
-  tasks: (companyId: number | null = null) =>
-    get<{ tasks: Task[]; active: string }>(`/tasks${companyId ? `?company=${companyId}` : ""}`).then((r) => ({
-      tasks: arr(r.tasks),
-      active: r.active ?? "",
-    })),
-  task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  taskPreview: async (company?: string, signal?: AbortSignal) => {
+    const result = await get<{ tasks: TaskPreview[] }>(`/tasks?${summaryQuery(company)}`, signal);
+    if (!Array.isArray(result?.tasks)) throw new Error(t("Unavailable"));
+    return result;
+  },
+  tasks: (companyId: number | null = null, signal?: AbortSignal) =>
+    get<{ tasks: Task[]; active: string }>(`/tasks${companyId != null ? `?company=${companyId}` : ""}`, signal).then(
+      (r) => ({
+        tasks: arr(r.tasks),
+        active: r.active ?? "",
+      }),
+    ),
+  task: (id: string, signal?: AbortSignal) => get<Task>(`/tasks/${encodeURIComponent(id)}`, signal),
   createTask: (input: {
     name?: string;
     categoryId?: number;
@@ -471,7 +543,11 @@ export const api = {
     }),
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
   controlTask: (id: string, action: "pause" | "resume" | "resume_planning") =>
-    post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
+    post<{ id: string; paused: boolean; queued: boolean; status: string; stop_error?: string }>(
+      `/tasks/${id}/control`,
+      { action },
+      AbortSignal.timeout(30000),
+    ),
   extendTask: (id: string, seconds: number) =>
     post<{
       id: string;
@@ -487,7 +563,11 @@ export const api = {
     post<SharedBrowserStatus>("/browser/control", { action, target: destination ?? "" }),
   browserInput: (events: SharedBrowserInput[]) => post<void>("/browser/input", { events }),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
-    post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
+    post<{ items: BatchControlItem[] }>(
+      "/tasks/control/batch",
+      { task_ids: taskIds, action },
+      AbortSignal.timeout(30000),
+    ),
   taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {
     const query = new URLSearchParams();
     query.set("page", String(input?.page ?? 1));
@@ -537,26 +617,15 @@ export const api = {
   rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----
-  stats: (task?: string) => get<Stats>(`/stats${tq(task)}`),
-  // Asset test coverage (rough estimate, for reference): share of in-scope assets touched by facts + total/tested per type.
-  taskCoverage: (id: string) =>
-    get<{
-      enabled: boolean; // whether the asset coverage feature is on; when false the other fields are zero values
-      scope_rows: number;
-      denominator: number;
-      tested: number;
-      pct: number | null;
-      by_type: { type: string; total: number; tested: number }[];
-      // coverage ledger (absent when the feature is off): gaps = open items; an unexamined class is never clean
-      gaps?: { kind: string; surface?: string; risk_area: string; vector?: string }[];
-      completeness?: { complete: boolean; state: string; caveat: string };
-      frontier?: CoverageFrontierReport;
-    }>(`/tasks/${id}/coverage`),
+  stats: (task?: string, signal?: AbortSignal) => get<Stats>(`/stats${tq(task)}`, signal),
+  // Independent operator snapshot. Registered assets, local evidence and run state have separate meanings.
+  taskCoverage: (id: string, signal?: AbortSignal) =>
+    get<import("@/lib/types").TaskCoverage>(`/tasks/${encodeURIComponent(id)}/coverage`, signal),
   // Asset coverage graph: every in-scope asset + root-domain/company nodes used for connection, with tested/in_scope.
   taskCoverageGraph: (id: string) => get<CoverageGraphData>(`/tasks/${id}/coverage-graph`),
   // Active-SLAM coverage frontier (coverage mode): state counts + top uncovered cells.
-  taskCoverageFrontier: (id: string, limit = 50) =>
-    get<CoverageFrontierReport>(`/tasks/${encodeURIComponent(id)}/coverage/frontier?limit=${limit}`),
+  taskCoverageFrontier: (id: string, limit = 50, signal?: AbortSignal) =>
+    get<CoverageFrontierReport>(`/tasks/${encodeURIComponent(id)}/coverage/frontier?limit=${limit}`, signal),
   // Operator waiver for open coverage frontier cells (requires a non-empty reason).
   waiveTaskCoverageFrontier: (id: string, cells: FrontierKey[], reason: string) =>
     post<{ waived: number; frontier: CoverageFrontierReport }>(`/tasks/${encodeURIComponent(id)}/coverage/waive`, {
@@ -613,12 +682,61 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
 
   // Test scope list of this task (including scopes inherited from source tasks).
-  taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`),
+  taskScope: (id: string, signal?: AbortSignal) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`, signal),
+  taskScopeReview: (id: string, scopeId: number, signal?: AbortSignal) =>
+    get<import("@/lib/types").HistoricalScopeReview>(
+      `/tasks/${encodeURIComponent(id)}/scope/${scopeId}/review`,
+      signal,
+    ),
+  decideTaskScopeReview: (
+    id: string,
+    scopeId: number,
+    revision: string,
+    decision: "approve" | "reject",
+    reason: string,
+  ) => {
+    const note = reason.trim();
+    if (
+      typeof revision !== "string" ||
+      !/^[1-9][0-9]*$/.test(revision) ||
+      !Number.isSafeInteger(scopeId) ||
+      scopeId < 1 ||
+      (decision !== "approve" && decision !== "reject")
+    ) {
+      throw new Error(t("Request changed. Review it again."));
+    }
+    if (!note || new TextEncoder().encode(note).length > 2000) throw new Error(t("Enter a reason of 1–2,000 bytes."));
+    return http<{ ok: boolean }>(`/tasks/${encodeURIComponent(id)}/scope/${scopeId}/review`, {
+      method: "POST",
+      headers: { "If-Match": JSON.stringify(revision) },
+      body: JSON.stringify({ decision, reason: note }),
+      signal: AbortSignal.timeout(15000),
+    });
+  },
+  grantAfterScopeRejection: (
+    id: string,
+    kind: TaskScopeRow["kind"],
+    value: string,
+    revision: string,
+    reason: string,
+  ) => {
+    const note = reason.trim();
+    if (typeof revision !== "string" || !/^[1-9][0-9]*$/.test(revision) || !value.trim()) {
+      throw new Error(t("Request changed. Review it again."));
+    }
+    if (!note || new TextEncoder().encode(note).length > 2000) throw new Error(t("Enter a reason of 1–2,000 bytes."));
+    return http<TaskScopeRow>(`/tasks/${encodeURIComponent(id)}/scope`, {
+      method: "POST",
+      headers: { "If-Match": JSON.stringify(revision) },
+      body: JSON.stringify({ kind, value, reason: note, grant_after_rejection: true }),
+      signal: AbortSignal.timeout(15000),
+    });
+  },
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
-  taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
+  taskEgress: (id: string, signal?: AbortSignal) => get<TaskEgressView>(`/tasks/${id}/egress`, signal),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
   addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
-    post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
+    post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }, AbortSignal.timeout(15000)),
   // Delete one test scope row of this task.
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
@@ -693,14 +811,18 @@ export const api = {
   // Server-side paginated: pass limit/offset, get back the page + full match total.
   assets: (type = "", limit = 50, offset = 0, companyId: number | null = null) =>
     get<{ count: number; total: number; assets: Asset[] }>(
-      `/assets?type=${type}&limit=${limit}&offset=${offset}${companyId ? `&company_id=${companyId}` : ""}`,
+      `/assets?type=${encodeURIComponent(type)}&limit=${limit}&offset=${offset}${companyId != null ? `&company_id=${encodeURIComponent(companyId)}` : ""}`,
     ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
   searchAssets: (dsl: string, type = "", limit = 50, offset = 0, companyId: number | null = null) =>
     get<{ count: number; total: number; assets: Asset[] }>(
-      `/assets?dsl=${encodeURIComponent(dsl)}${type ? `&type=${encodeURIComponent(type)}` : ""}&limit=${limit}&offset=${offset}${companyId ? `&company_id=${companyId}` : ""}`,
+      `/assets?dsl=${encodeURIComponent(dsl)}${type ? `&type=${encodeURIComponent(type)}` : ""}&limit=${limit}&offset=${offset}${companyId != null ? `&company_id=${encodeURIComponent(companyId)}` : ""}`,
     ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
-  assetCounts: (taskId = "") =>
-    get<Record<string, number>>(`/assets/counts${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ""}`),
+  assetCounts: (taskId = "", signal?: AbortSignal, companyId?: number | null) => {
+    const filters = new URLSearchParams();
+    if (taskId) filters.set("task_id", taskId);
+    if (companyId != null) filters.set("company_id", String(companyId));
+    return get<Record<string, number>>(`/assets/counts${filters.size ? `?${filters}` : ""}`, signal);
+  },
   deleteAssets: (ids: number[]) =>
     http<{ deleted: number }>("/assets", { method: "DELETE", body: JSON.stringify({ ids }) }),
   // task-scoped view of the same endpoint — server-side paginated like `assets`
@@ -726,7 +848,7 @@ export const api = {
     get<{ assets: IntentAsset[] }>(`/tasks/${taskId}/intent-assets`).then((r) => arr(r.assets)),
 
   // ---- companies (company + asset scope; the single source of ownership) ----
-  companies: () => get<Company[]>("/companies").then(arr),
+  companies: (signal?: AbortSignal) => get<Company[]>("/companies", signal).then(arr),
   createCompany: (name: string, scope: CompanyScopeRule[]) =>
     post<{ id: number; created: boolean; scope_added?: number; scope_invalid?: number; scope_errors?: string[] }>(
       "/companies",
@@ -754,18 +876,25 @@ export const api = {
 
   // ---- exploration (per task) ----
   frontier: (task?: string) => get<TaskNode[]>(`/exploration/frontier${tq(task)}`).then(arr),
-  findings: (task?: string, company?: string) => {
+  findings: (task?: string, company?: string, signal?: AbortSignal) => {
     const p = new URLSearchParams();
     if (task) p.set("task", task);
     if (company) p.set("company", company);
     const qs = p.toString();
-    return get<Finding[]>(`/exploration/findings${qs ? `?${qs}` : ""}`).then(arr);
+    return get<Finding[]>(`/exploration/findings${qs ? `?${qs}` : ""}`, signal).then(arr);
   },
-  findingsPage: (q: FindingQuery) => {
+  findingPreview: async (company?: string, signal?: AbortSignal) => {
+    const result = await get<{ items: FindingPreview[] }>(`/exploration/findings?${summaryQuery(company)}`, signal);
+    if (!Array.isArray(result?.items) || result.items.length > 8 || result.items.some((row) => !row?.finding_id)) {
+      throw new Error(t("Unavailable"));
+    }
+    return result;
+  },
+  findingsPage: (q: FindingQuery, signal?: AbortSignal) => {
     const p = findingFilterParams(q);
     p.set("page", String(q.page));
     p.set("limit", String(q.pageSize));
-    return get<FindingsPage>(`/exploration/findings?${p.toString()}`);
+    return get<FindingsPage>(`/exploration/findings?${p.toString()}`, signal);
   },
   findingGroups: (q: FindingQuery) => {
     const p = findingFilterParams(q);
@@ -777,8 +906,8 @@ export const api = {
   // findings and their ancestors, nodes carrying subtree aggregate counts. Not paginated — the tree is a navigation structure, fetched in one go.
   findingAssetTree: (q: Omit<FindingQuery, "page" | "pageSize">) =>
     get<FindingAssetTree>(`/exploration/findings/asset-tree?${findingFilterParams(q).toString()}`),
-  findingStats: (company?: string) =>
-    get<FindingStats>(`/exploration/findings/stats${company ? `?company=${encodeURIComponent(company)}` : ""}`),
+  findingStats: (company?: string, signal?: AbortSignal) =>
+    get<FindingStats>(`/exploration/findings/stats${company ? `?company=${encodeURIComponent(company)}` : ""}`, signal),
   // exportFindings triggers the findings page export and downloads the file. scope=selected
   // sends ids (a finding_id list); scope=filtered sends the current filters (the FindingQuery filter fields); scope=all ignores filters.
   exportFindings: async (opts: {
@@ -963,13 +1092,13 @@ export const api = {
       assets: r.assets ?? {},
     }));
   },
-  activity: (task?: string, opts?: { intent?: string; since?: number; limit?: number }) => {
+  activity: (task?: string, opts?: { intent?: string; since?: number; limit?: number }, signal?: AbortSignal) => {
     const q = new URLSearchParams();
     if (task) q.set("task", task);
     if (opts?.intent) q.set("intent", opts.intent);
     if (opts?.since) q.set("since", String(opts.since));
     if (opts?.limit) q.set("limit", String(opts.limit));
-    return get<{ items: Activity[]; cursor: number }>(`/exploration/activity?${q.toString()}`).then((r) => ({
+    return get<{ items: Activity[]; cursor: number }>(`/exploration/activity?${q.toString()}`, signal).then((r) => ({
       items: arr(r.items),
       cursor: r.cursor ?? 0,
     }));
@@ -1035,6 +1164,7 @@ export const api = {
       order?: string;
       company?: number | null;
     } = {},
+    signal?: AbortSignal,
   ) =>
     get<TrafficResp>(
       `/traffic?page=${page}&size=${size}` +
@@ -1050,6 +1180,7 @@ export const api = {
         (opts.sort ? `&sort=${encodeURIComponent(opts.sort)}` : "") +
         (opts.order ? `&order=${encodeURIComponent(opts.order)}` : "") +
         (opts.company ? `&company=${opts.company}` : ""),
+      signal,
     ),
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
   // One page of a WebSocket/SSE exchange's messages, in order.
@@ -1158,9 +1289,19 @@ export const api = {
   setDNSLogSettings: (value: { enabled: boolean; server: string; domain: string; token?: string }) =>
     put<{ enabled: boolean; server: string; domain: string; token_set: boolean }>(`/settings/dnslog`, value),
   testDNSLog: () => post<{ ok: boolean }>(`/settings/dnslog/test`, {}),
-  settings: () => get<Settings>(`/settings`),
+  settings: (signal?: AbortSignal) => get<Settings>(`/settings`, signal),
+  dispatchSettings: (signal?: AbortSignal) => get<Partial<Settings>>("/settings?dispatch=1", signal),
+  inspectDispatch: (signal?: AbortSignal) => get<unknown>("/settings?dispatch=repair", signal),
+  repairDispatch: async (revision: string, values: DispatchValues) => {
+    if (!isDispatchRevision(revision)) throw new Error(t("Refresh and try again"));
+    return http<Partial<Settings>>("/settings?dispatch=repair", {
+      method: "PUT",
+      headers: { "If-Match": JSON.stringify(revision) },
+      body: JSON.stringify(values),
+    });
+  },
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
-  systemMetrics: () => get<SystemMetrics>(`/system/metrics`),
+  systemMetrics: (signal?: AbortSignal) => get<SystemMetrics>(`/system/metrics`, signal),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
   // Run a real "test" search with the given (or saved) config to verify it works.
   testWebSearch: (patch: {
@@ -1216,19 +1357,47 @@ export const api = {
       filter?: NotificationFilter;
       rate_per_min?: number;
     },
-  ) => patch<{ id: number }>(`/notify/channels/${id}`, payload),
-  notifyDeleteChannel: (id: number) => del<{ ok: boolean }>(`/notify/channels/${id}`),
-  // Send a test message synchronously; on failure the backend returns the channel's raw error for configuration troubleshooting.
-  notifyTestChannel: (id: number) => post<{ ok: boolean; latency_ms: number }>(`/notify/channels/${id}/test`),
-  notifyDeliveries: (q: { channelId?: number; state?: string; page?: number; pageSize?: number } = {}) => {
+    revision: string,
+  ) =>
+    http<{ id: number }>(`/notify/channels/${id}`, {
+      method: "PATCH",
+      headers: channelHeaders(revision),
+      body: JSON.stringify(payload),
+    }),
+  notifyDeleteChannel: (id: number, revision: string) =>
+    http<{ ok: boolean }>(`/notify/channels/${id}`, {
+      method: "DELETE",
+      headers: channelHeaders(revision),
+    }),
+  notifyTestChannel: (id: number, revision: string) =>
+    http<{ ok: boolean; latency_ms: number }>(`/notify/channels/${id}/test`, {
+      method: "POST",
+      headers: channelHeaders(revision),
+    }),
+  notifyDeliveries: (
+    q: { channelId?: number; state?: string; page?: number; pageSize?: number } = {},
+    signal?: AbortSignal,
+  ) => {
     const p = new URLSearchParams();
     if (q.channelId) p.set("channel_id", String(q.channelId));
-    if (q.state) p.set("state", q.state);
+    if (q.state === "pending_review") p.set("pending_review", "true");
+    else if (q.state) p.set("state", q.state);
     p.set("page", String(q.page ?? 1));
     p.set("page_size", String(q.pageSize ?? 50));
     return get<{ deliveries: NotificationDelivery[]; total: number; page: number; page_size: number }>(
       `/notify/deliveries?${p.toString()}`,
+      signal,
     ).then((r) => ({ ...r, deliveries: arr(r.deliveries) }));
+  },
+  notifyReviewDelivery: (id: number, revision: string, decision: "closed" | "received", reason: string) => {
+    if (!validDeliveryRevision(revision)) throw new Error(t("Refresh and try again"));
+    const review = reviewReason(reason);
+    if (!review.valid) throw new Error(t("Review reason"));
+    return http<{ ok: boolean }>(`/notify/deliveries/${id}/review`, {
+      method: "POST",
+      headers: { "If-Match": JSON.stringify(revision) },
+      body: JSON.stringify({ decision, reason: review.text }),
+    });
   },
   notifyRetryDelivery: (id: number) => post<{ ok: boolean }>(`/notify/deliveries/${id}/retry`),
 
@@ -1361,7 +1530,8 @@ export const api = {
       max_tokens_field,
       ...affinity,
     }),
-  llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
+  llmProfiles: (signal?: AbortSignal) =>
+    get<{ profiles: LLMProfile[] }>("/llm/profiles", signal).then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
     id?: number; // omit/0 = create; set = update that profile
     name: string;
@@ -1470,13 +1640,44 @@ export const api = {
       {},
     ),
   // P3 triggers (custom agents only)
-  agentTriggers: (key: string) =>
-    get<{ triggers: AgentTrigger[] }>(`/agents/${key}/triggers`).then((r) => arr(r.triggers)),
+  agentTriggers: (key: string, before = 0, signal?: AbortSignal) =>
+    get<{
+      triggers: AgentTrigger[];
+      deliveries?: import("@/lib/types").TriggerDelivery[];
+      before_delivery_id?: number;
+    }>(`/agents/${encodeURIComponent(key)}/triggers${before > 0 ? `?before_delivery_id=${before}` : ""}`, signal).then(
+      (r) => ({
+        triggers: arr(r.triggers),
+        deliveries: arr(r.deliveries),
+        before: r.before_delivery_id ?? 0,
+      }),
+    ),
   createTrigger: (key: string, t: Omit<AgentTrigger, "id" | "agent_key" | "last_fire">) =>
     post<AgentTrigger>(`/agents/${key}/triggers`, t),
-  updateTrigger: (id: number, t: Omit<AgentTrigger, "id" | "agent_key" | "last_fire">) =>
-    patch<{ ok: boolean }>(`/triggers/${id}`, t),
-  deleteTrigger: (id: number) => del<{ deleted: number }>(`/triggers/${id}`),
+  updateTrigger: (id: number, t: Omit<AgentTrigger, "id" | "agent_key" | "last_fire">, revision?: number) =>
+    http<{ ok: boolean }>(`/triggers/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(t),
+      headers: triggerHeaders(revision),
+    }),
+  deleteTrigger: (id: number, revision?: number) =>
+    http<{ deleted: number }>(`/triggers/${id}`, { method: "DELETE", headers: triggerHeaders(revision) }),
+  agentTriggerPolicy: (key: string, signal?: AbortSignal) =>
+    get<TriggerPolicySnapshot>(`/agents/${encodeURIComponent(key)}?trigger_policy=1`, signal),
+  saveAgentTriggerPolicy: (
+    key: string,
+    revision: string,
+    settings: TriggerPolicySettings,
+    confirmUnlimited = false,
+  ) => {
+    if (!revision || typeof revision !== "string" || (settings.trigger_max_parallel === 0 && !confirmUnlimited))
+      throw new Error(t("Refresh and try again"));
+    return http<TriggerPolicySnapshot>(`/agents/${encodeURIComponent(key)}/config`, {
+      method: "PUT",
+      headers: { "If-Match": JSON.stringify(revision) },
+      body: JSON.stringify({ ...settings, confirm_unlimited: confirmUnlimited }),
+    });
+  },
   saveAgentConfig: (
     key: string,
     patch: {
@@ -1485,9 +1686,6 @@ export const api = {
       run_seconds?: number;
       web_search?: boolean;
       interactive_shell?: boolean;
-      trigger_run_mode?: "serial" | "parallel";
-      trigger_merge_mode?: "by_task" | "all" | "none";
-      trigger_max_parallel?: number;
     },
   ) => put<{ ok: boolean }>(`/agents/${key}/config`, patch),
   agentPromptVersions: (key: string) =>
@@ -1640,41 +1838,96 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/asset-intercept/rules/${id}/toggle`, { enabled }),
 
   // ---- intercept pending (ask) ----
-  interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
-  interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
-  interceptDecide: (id: number, decision: "allowed" | "denied") =>
-    post<{ ok: boolean }>(`/intercept/pending/${id}/decide`, { decision }),
+  destinationPins: (scope: PinScope, signal?: AbortSignal) =>
+    get<{ pins: DestinationPin[] | null }>(
+      `/${scope.kind}/${encodeURIComponent(scope.id)}/destination-pins`,
+      signal,
+    ).then((r) => arr(r.pins)),
+  revokeDestinationPin: (scope: PinScope, pin: number) =>
+    http<DestinationPin>(`/${scope.kind}/${encodeURIComponent(scope.id)}/destination-pins/${pin}/revoke`, {
+      method: "POST",
+      signal: AbortSignal.timeout(15000),
+    }),
+  pendingOverview: async (preview: boolean, signal?: AbortSignal) => {
+    const result = await get<{ total: number; pending?: InterceptPreview[] }>(
+      preview ? "/intercept/pending-summary?preview=1" : "/intercept/pending-summary",
+      signal,
+    );
+    if (
+      !Number.isSafeInteger(result.total) ||
+      result.total < 0 ||
+      (preview &&
+        (!Array.isArray(result.pending) ||
+          result.pending.length !== Math.min(result.total, 3) ||
+          result.pending.some((row) => !Number.isSafeInteger(row?.id) || row.id <= 0 || row.status !== "pending")))
+    ) {
+      throw new Error(t("Unavailable"));
+    }
+    return { total: result.total, pending: preview ? result.pending : undefined };
+  },
+  interceptPending: async (signal?: AbortSignal, taskId?: string) => {
+    const scope = taskId !== undefined ? `?task_id=${encodeURIComponent(taskId)}` : "";
+    const result = await get<{ pending: InterceptPending[] }>(`/intercept/pending${scope}`, signal);
+    if (
+      !Array.isArray(result.pending) ||
+      (taskId !== undefined && result.pending.some((row) => row.task_id !== taskId))
+    ) {
+      throw new Error(t("Unavailable"));
+    }
+    return result.pending;
+  },
+  interceptGetOne: (id: number, signal?: AbortSignal) => get<InterceptPending>(`/intercept/pending/${id}`, signal),
+  interceptDecide: (id: number, decision: "allowed" | "denied", revision?: string) =>
+    post<{ ok: boolean; sandbox_egress_note?: string }>(
+      `/intercept/pending/${id}/decide`,
+      { decision, review_revision: revision },
+      AbortSignal.timeout(15000),
+    ),
   // 200 even on partial failure: each id carries its own ok/error.
-  interceptBatchDecide: (ids: number[], decision: "allowed" | "denied") =>
-    post<import("@/lib/types").InterceptBatchDecideResult>("/intercept/pending/batch-decide", { ids, decision }),
+  interceptBatchDecide: (ids: number[], decision: "allowed" | "denied", revisions?: Record<number, string>) =>
+    post<import("@/lib/types").InterceptBatchDecideResult>(
+      "/intercept/pending/batch-decide",
+      { ids, decision, review_revisions: revisions },
+      AbortSignal.timeout(30000),
+    ),
   // No body: the server derives the rule from the stored request, which stays pending.
-  interceptAlwaysAllow: (id: number) =>
-    post<{ rule: InterceptRule; created: boolean }>(`/intercept/pending/${id}/always-allow`),
+  interceptAlwaysAllow: (id: number, revision?: string) =>
+    http<{ rule: InterceptRule; created: boolean }>(`/intercept/pending/${id}/always-allow`, {
+      method: "POST",
+      headers: revision ? { "If-Match": JSON.stringify(revision) } : undefined,
+      signal: AbortSignal.timeout(15000),
+    }),
   interceptExecution: (id: number, conversationId?: number) =>
     get<import("@/lib/types").InterceptExecution>(
       `/intercept/history/${id}/execution${conversationId ? `?conversation=${conversationId}` : ""}`,
     ),
-  interceptDetail: (id: number) => get<InterceptDetail>(`/intercept/history/${id}`),
+  interceptDetail: (id: number, signal?: AbortSignal) => get<InterceptDetail>(`/intercept/history/${id}`, signal),
   interceptHistory: () => get<{ items: InterceptApprovalRow[] }>("/intercept/history").then((r) => arr(r.items)),
-  interceptHistoryPage: (page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
+  interceptHistoryPage: (page = 1, size = 20, filter: InterceptApprovalFilter = {}, signal?: AbortSignal) =>
     get<{ items: InterceptApprovalRow[]; total?: number }>(
       `/intercept/history?${interceptPageQuery(page, size, filter)}`,
+      signal,
     ).then((r) => ({
       items: arr(r.items),
       total: r.total ?? r.items?.length ?? 0,
     })),
   interceptTaskPendingSummary: (taskId: string, signal?: AbortSignal) =>
-    MOCK
-      ? Promise.resolve<import("@/lib/types").InterceptPendingSummary>({ total: 0, agents: [] })
-      : http<import("@/lib/types").InterceptPendingSummary>(
-          `/intercept/task/${encodeURIComponent(taskId)}/pending-summary`,
-          { signal },
-        ),
+    http<import("@/lib/types").InterceptPendingSummary>(
+      `/intercept/task/${encodeURIComponent(taskId)}/pending-summary`,
+      { signal },
+    ),
   interceptTask: (taskId: string) =>
     get<{ items: InterceptApprovalRow[] }>(`/intercept/task/${taskId}`).then((r) => arr(r.items)),
-  interceptTaskPage: (taskId: string, page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
+  interceptTaskPage: (
+    taskId: string,
+    page = 1,
+    size = 20,
+    filter: InterceptApprovalFilter = {},
+    signal?: AbortSignal,
+  ) =>
     get<{ items: InterceptApprovalRow[]; total?: number }>(
       `/intercept/task/${encodeURIComponent(taskId)}?${interceptPageQuery(page, size, filter)}`,
+      signal,
     ).then((r) => ({
       items: arr(r.items),
       total: r.total ?? r.items?.length ?? 0,
@@ -1823,12 +2076,17 @@ export const api = {
       triage_status?: "unprocessed" | "processing" | "done" | "ignored";
     },
   ) => put<{ ok: boolean }>(`/assets/${id}/triage`, body),
-  assetCategories: (companyId?: number, taskId?: number) => {
+  assetCategories: (companyId?: number, taskId?: number, signal?: AbortSignal) => {
     const sp = new URLSearchParams();
-    if (companyId) sp.set("company_id", String(companyId));
-    if (taskId) sp.set("task_id", String(taskId));
+    if (companyId != null) sp.set("company_id", String(companyId));
+    if (taskId != null) sp.set("task_id", String(taskId));
     const qs = sp.toString();
-    return get<import("@/lib/types").AssetCategoriesResponse>(`/assets/categories${qs ? `?${qs}` : ""}`);
+    return get<import("@/lib/types").AssetCategoriesResponse>(`/assets/categories${qs ? `?${qs}` : ""}`, signal);
+  },
+  assetCategorySummary: (companyId?: number | null, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({ view: "summary" });
+    if (companyId != null) sp.set("company_id", String(companyId));
+    return get<import("@/lib/types").AssetPrioritySummary>(`/assets/categories?${sp}`, signal);
   },
   surfaceAssets: (params: {
     type?: string;
@@ -1847,8 +2105,8 @@ export const api = {
     if (params.priority && params.priority !== "all") sp.set("priority", params.priority);
     if (params.triage_status && params.triage_status !== "all") sp.set("triage_status", params.triage_status);
     if (params.q) sp.set("q", params.q);
-    if (params.company_id) sp.set("company_id", String(params.company_id));
-    if (params.task_id) sp.set("task_id", String(params.task_id));
+    if (params.company_id != null) sp.set("company_id", String(params.company_id));
+    if (params.task_id != null) sp.set("task_id", String(params.task_id));
     if (params.limit) sp.set("limit", String(params.limit));
     if (params.offset) sp.set("offset", String(params.offset));
     return get<{ count: number; total: number; assets: import("@/lib/types").Asset[] }>(`/assets?${sp}`).then((r) => ({
@@ -1857,17 +2115,21 @@ export const api = {
       assets: arr(r.assets),
     }));
   },
-  assetDrift: (params?: { company_id?: number; unacknowledged_only?: boolean; limit?: number }) => {
+  assetDrift: (
+    params?: { company_id?: number; unacknowledged_only?: boolean; limit?: number },
+    signal?: AbortSignal,
+  ) => {
     const sp = new URLSearchParams();
-    if (params?.company_id) sp.set("company_id", String(params.company_id));
+    if (params?.company_id != null) sp.set("company_id", String(params.company_id));
     if (params?.unacknowledged_only) sp.set("unacknowledged_only", "true");
     if (params?.limit) sp.set("limit", String(params.limit));
-    return get<{ events: import("@/lib/types").AssetDriftEvent[]; count: number }>(`/assets/drift?${sp}`).then((r) =>
-      arr(r.events),
+    return get<{ events: import("@/lib/types").AssetDriftEvent[]; count: number }>(`/assets/drift?${sp}`, signal).then(
+      (r) => arr(r.events),
     );
   },
   ackAssetDrift: (id: number) => post<{ acknowledged: boolean }>(`/assets/drift/${id}/ack`, {}),
-  schedules: () => get<{ schedules: import("@/lib/types").ScheduledJob[] }>("/schedules").then((r) => arr(r.schedules)),
+  schedules: (signal?: AbortSignal) =>
+    get<{ schedules: import("@/lib/types").ScheduledJob[] }>("/schedules", signal).then((r) => arr(r.schedules)),
   createSchedule: (body: {
     name: string;
     enabled?: boolean;
@@ -1879,12 +2141,22 @@ export const api = {
     goal_template: string;
     verify_funnel?: boolean;
   }) => post<import("@/lib/types").ScheduledJob>("/schedules", body),
-  updateSchedule: (id: number, body: Record<string, unknown>) =>
-    put<import("@/lib/types").ScheduledJob>(`/schedules/${id}`, body),
-  deleteSchedule: (id: number) => del<{ deleted: boolean }>(`/schedules/${id}`),
-  runScheduleNow: (id: number) => post<import("@/lib/types").ScheduledJobRun>(`/schedules/${id}/run`, {}),
-  scheduleRuns: (id: number, limit = 20) =>
-    get<{ runs: import("@/lib/types").ScheduledJobRun[] }>(`/schedules/${id}/runs?limit=${limit}`).then((r) =>
+  updateSchedule: (id: number, body: Record<string, unknown>, revision: string) =>
+    http<import("@/lib/types").ScheduledJob>(`/schedules/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+      headers: scheduleHeaders(revision),
+    }),
+  deleteSchedule: (id: number, revision: string) =>
+    http<{ deleted: boolean }>(`/schedules/${id}`, { method: "DELETE", headers: scheduleHeaders(revision) }),
+  runScheduleNow: (id: number, revision: string) =>
+    http<import("@/lib/types").ScheduledJobRun>(`/schedules/${id}/run`, {
+      method: "POST",
+      body: "{}",
+      headers: scheduleHeaders(revision),
+    }),
+  scheduleRuns: (id: number, limit = 20, signal?: AbortSignal) =>
+    get<{ runs: import("@/lib/types").ScheduledJobRun[] }>(`/schedules/${id}/runs?limit=${limit}`, signal).then((r) =>
       arr(r.runs),
     ),
 
@@ -1951,10 +2223,21 @@ export const api = {
     get<{ conversations: import("@/lib/types").Conversation[] }>(
       `/findings/${encodeURIComponent(String(findingId))}/chats`,
     ).then((r) => arr(r.conversations)),
-  actionReports: (findingId?: string | number) =>
-    get<{ reports: import("@/lib/types").ActionReport[] }>(
+  actionReports: async (findingId?: string | number, signal?: AbortSignal) => {
+    if (findingId !== undefined && !isReportFindingId(findingId)) throw new Error(t("Invalid finding ID"));
+    const response = await get<{ reports: import("@/lib/types").ActionReport[] | null }>(
       `/action-reports${findingId ? `?finding_id=${encodeURIComponent(String(findingId))}` : ""}`,
-    ).then((r) => arr(r.reports)),
+      signal,
+    );
+    const { reports } = response;
+    if (
+      !Array.isArray(reports) ||
+      (findingId !== undefined && reports.some((report) => String(report?.finding_id) !== String(findingId)))
+    ) {
+      throw new Error(t("Could not confirm the report scope."));
+    }
+    return reports;
+  },
   listActionReports: (params?: {
     finding_id?: number;
     task_id?: number;
@@ -1980,6 +2263,7 @@ export const api = {
     }));
   },
   generateLivingBriefing: (body: {
+    global?: boolean;
     task_id?: number;
     company_id?: number;
     finding_ids?: number[];
@@ -1987,18 +2271,29 @@ export const api = {
     audience?: "bug_bounty" | "blue_team" | "executive";
     language?: string;
     use_llm?: boolean;
-  }) => post<import("@/lib/types").ActionReport>("/action-reports/generate", body),
+  }) =>
+    post<
+      import("@/lib/types").ActionReport & {
+        scope_stats?: { total: number; excluded: number; truncated: number };
+      }
+    >("/action-reports/generate", body),
   setActionReportStatus: (id: number, status: "unread" | "read" | "archived") =>
     patch<import("@/lib/types").ActionReport>(`/action-reports/${id}/status`, { status }),
-  generateActionReport: (
+  generateActionReport: async (
     findingId: string | number,
     audience: "bug_bounty" | "blue_team" | "executive",
     language?: string,
-  ) =>
-    post<import("@/lib/types").ActionReport>(`/findings/${findingId}/action-report`, {
+    useLLM = false,
+  ) => {
+    if (!isReportFindingId(findingId)) throw new Error(t("Invalid finding ID"));
+    const created = await post<import("@/lib/types").ActionReport>(`/findings/${findingId}/action-report`, {
       audience,
       ...(language && language !== "follow" ? { language } : {}),
-    }),
+      use_llm: useLLM === true && canLocalizeReport(language),
+    });
+    if (String(created?.finding_id) !== String(findingId)) throw new Error(t("Could not confirm the report scope."));
+    return created;
+  },
   deleteActionReport: (id: number) => del<{ deleted: boolean }>(`/action-reports/${id}`),
   evolutionRadar: (limit = 30) => get<import("@/lib/types").EvolutionRadar>(`/evolution/radar?limit=${limit}`),
   createCapabilityGap: (body: {

@@ -100,7 +100,7 @@ func TestKubeDeleteRemovesPoliciesOnlyAfterPodsAreGone(t *testing.T) {
 	if f.count("pods")+f.count("services")+f.count("networkpolicies") != 0 {
 		t.Fatalf("objects left: %v", f.opsSnapshot())
 	}
-	if err := b.Delete(ctx, "t2"); !errors.Is(err, ErrNotFound) {
+	if err := b.Delete(ctx, "t2"); err != nil {
 		t.Fatalf("delete of nothing = %v", err)
 	}
 	b.mu.Lock()
@@ -392,5 +392,38 @@ func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 	}
 	if _, ok := mounts["/usr/local/lib/safeguard-pycache"]; ok {
 		t.Error("the whole pycache prefix is writable")
+	}
+}
+func TestKubeIsolatedRecoveryRetiresSharedWorker(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	if _, err := b.Exec(t.Context(), "6", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	old := b.getTask("6").workerPod
+	next := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.RestrictRunAccess = true })
+	if _, err := next.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if f.obj("pods", old) != nil || next.getTask("6").workerPod != "" {
+		t.Fatal("kept an unconfined worker")
+	}
+}
+
+func TestKubeRefusesUnverifiableInventory(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	if _, err := b.Exec(t.Context(), "6", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	worker := b.getTask("6").workerPod
+	f.mu.Lock()
+	delete(f.objs["pods"][worker]["metadata"].(map[string]any), "uid")
+	f.mu.Unlock()
+	if err := b.Kill(t.Context(), "6"); err == nil {
+		t.Fatal("unidentified worker reported stopped")
+	}
+	if err := b.Delete(t.Context(), "6"); err == nil || f.obj("pods", worker) == nil || f.count("networkpolicies") == 0 {
+		t.Fatalf("removed unidentified worker or policy: %v", err)
 	}
 }

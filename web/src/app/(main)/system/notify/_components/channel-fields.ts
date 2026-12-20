@@ -193,14 +193,19 @@ export function parseKV(text: string): Record<string, string> {
   }
   return out;
 }
-// parseIDs parses a comma/whitespace-separated id list.
-export function parseIDs(text: string): number[] {
-  return text
-    .split(/[\s,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((s) => Number(s))
-    .filter((n) => Number.isFinite(n) && n > 0);
+// A blank field explicitly removes a filter. Never turn invalid input into
+// an unrestricted or partially restricted delivery scope.
+export function parseIDs(text: string): number[] | null {
+  const input = text.trim();
+  if (!input) return [];
+  if (input.split(",").some((part) => !part.trim())) return null;
+  const ids = new Set<number>();
+  for (const part of input.split(/[\s,]+/)) {
+    const id = Number(part);
+    if (!/^\d+$/.test(part) || !Number.isSafeInteger(id) || id <= 0 || ids.has(id)) return null;
+    ids.add(id);
+  }
+  return [...ids];
 }
 // parseKeywords parses a line/comma-separated keyword list (weakness type names may contain spaces, hence splitting on lines or commas).
 export function parseKeywords(text: string): string[] {

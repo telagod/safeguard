@@ -110,8 +110,12 @@ func (c slackChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	// Slack answers 200 with a plain "ok"; failures carry a meaningful status
 	// (404 no_service for a revoked hook, 429 rate_limited, ...), which doJSON
 	// already classifies as retryable or permanent.
-	if _, err := doJSON(ctx, "POST", cfgString(cfg, "webhook"), nil, payload); err != nil {
+	reply, err := doJSON(ctx, "POST", cfgString(cfg, "webhook"), nil, payload)
+	if err != nil {
 		return 0, err
+	}
+	if strings.TrimSpace(string(reply.body)) != "ok" {
+		return 0, errors.New("Slack did not acknowledge the delivery")
 	}
 	return kept, nil
 }

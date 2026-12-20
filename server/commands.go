@@ -56,9 +56,11 @@ func commandTaskFilter(v string) *int64 {
 
 // pgListLLMRecords returns paginated LLM call records.
 func (s *Server) pgListLLMRecords(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	page := atoiDefault(q.Get("page"), 0)
-	size := atoiDefault(q.Get("size"), 50)
+	q, page, size, ok := historyQuery(r, 0, "size", "model", "session", "task")
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "model history requires a nonnegative page and size between 1 and 200")
+		return
+	}
 	model := q.Get("model")
 	session := q.Get("session")
 	task := q.Get("task")

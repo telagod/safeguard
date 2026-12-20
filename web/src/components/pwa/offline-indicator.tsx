@@ -7,7 +7,7 @@ import { WifiOffIcon } from "lucide-react";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
-/** Compact offline chip shown in the shell header when the browser has no network. */
+/** Compact offline chip shown in system status when the browser has no network. */
 export function OfflineIndicator({ className }: { className?: string }) {
   const [offline, setOffline] = useState(false);
 

@@ -453,7 +453,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 		{
 			name:     "non_internal_rejected",
 			internal: false,
-			labels:   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "t1"},
+			labels:   map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "t1"},
 			wantErr:  true,
 		},
 		{
@@ -465,13 +465,13 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 		{
 			name:     "wrong_task_label_rejected",
 			internal: true,
-			labels:   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "other"},
+			labels:   map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "other"},
 			wantErr:  true,
 		},
 		{
 			name:     "valid_internal_runner_network_accepted",
 			internal: true,
-			labels:   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "t1"},
+			labels:   map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "t1"},
 			wantErr:  false,
 		},
 	}
@@ -486,9 +486,9 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/networks/") {
 					_ = json.NewEncoder(w).Encode(map[string]any{
-						"Name":     "safeguard-task-t1",
-						"Internal": tc.internal,
-						"Labels":   tc.labels,
+
+						"Name": r.URL.Path[len("/networks/"):], "Id": sha256Hex("network-id"), "Driver": "bridge", "Internal": tc.internal,
+						"Labels": tc.labels,
 					})
 					return
 				}
@@ -500,8 +500,8 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 				_ = ln.Close()
 			})
 
-			b := NewDockerBackend(DockerConfig{SocketPath: sock})
-			err = b.ensureNetwork(context.Background(), "safeguard-task-t1", true, "t1")
+			b := NewDockerBackend(DockerConfig{DeploymentID: "fixture", SocketPath: sock})
+			err = b.ensureNetwork(context.Background(), "safeguard-task-fixture-t1", true, "t1")
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
@@ -527,11 +527,11 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/safeguard-task-"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"Internal": true,
-				"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "tdead"},
+				"Name": r.URL.Path[len("/networks/"):], "Id": sha256Hex("network-id"), "Driver": "bridge", "Internal": true,
+				"Labels": map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "tdead"},
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
+			_, _ = w.Write([]byte(fixtureEgress))
 		case r.Method == http.MethodPost && p == "/containers/dead-worker/start":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte("no such container"))
@@ -543,10 +543,10 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 			name := r.URL.Query().Get("name")
 			if strings.HasPrefix(name, "safeguard-worker-") {
 				n := workerCreates.Add(1)
-				_ = json.NewEncoder(w).Encode(map[string]string{"Id": fmt.Sprintf("fresh-worker-%d", n)})
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex(fmt.Sprintf("fresh-worker-%d", n))})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("proxy-1")})
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
@@ -559,7 +559,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 
 	ws := t.TempDir()
 	au := t.TempDir()
-	b := NewDockerBackend(DockerConfig{
+	b := NewDockerBackend(DockerConfig{DeploymentID: "fixture",
 		SocketPath:        sock,
 		WorkspaceRoot:     ws,
 		HostWorkspaceRoot: ws,
@@ -570,7 +570,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		taskID:    "tdead",
 		workerID:  "dead-worker",
 		proxyID:   "live-proxy",
-		netName:   "safeguard-task-tdead",
+		netName:   "safeguard-task-fixture-tdead",
 		scopeHash: scopeFingerprint(nil, nil),
 	}
 
@@ -578,7 +578,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensureTask failed: %v", err)
 	}
-	if tc.workerID != "fresh-worker-1" {
+	if tc.workerID != sha256Hex("fresh-worker-1") {
 		t.Fatalf("expected recreated worker ID fresh-worker-1, got %q", tc.workerID)
 	}
 	if workerCreates.Load() != 1 {
@@ -602,16 +602,16 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && p == "/networks":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"Name": "egress-net", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
-				{"Name": "safeguard-task-tpy", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"}}}},
+				{"Name": "egress-net", "Id": sha256Hex("egress-bridge"), "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
+				{"Name": "safeguard-task-fixture-tpy", "Internal": true, "Id": sha256Hex("network-id"), "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"}}}},
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/safeguard-task-"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"Internal": true,
-				"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "tpy"},
+				"Name": r.URL.Path[len("/networks/"):], "Id": sha256Hex("network-id"), "Driver": "bridge", "Internal": true,
+				"Labels": map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "tpy"},
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
+			_, _ = w.Write([]byte(fixtureEgress))
 		case r.Method == http.MethodPost && p == "/containers/create":
 			if strings.HasPrefix(r.URL.Query().Get("name"), "safeguard-worker-") {
 				var spec struct {
@@ -623,10 +623,10 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 				workerEnv = spec.Env
 				workerTmpfs = spec.HostConfig.Tmpfs
 				mu.Unlock()
-				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("worker-1")})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("proxy-1")})
 		case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
@@ -643,7 +643,7 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 
 	ws := t.TempDir()
 	au := t.TempDir()
-	b := NewDockerBackend(DockerConfig{
+	b := NewDockerBackend(DockerConfig{DeploymentID: "fixture",
 		SocketPath:        sock,
 		WorkspaceRoot:     ws,
 		HostWorkspaceRoot: ws,

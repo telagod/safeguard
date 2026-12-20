@@ -1,8 +1,11 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 )
 
@@ -44,9 +47,8 @@ func (d *DB) SetSetting(key, value string) error {
 	_, err = d.Exec(`
 INSERT INTO settings(key, value) VALUES ($1, $2)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, value)
-	if err == nil {
-		d.invalidateSettingCache(key)
-	}
+	// A lost response can follow a committed write.
+	d.invalidateSettingCache(key)
 	return err
 }
 
@@ -63,17 +65,12 @@ func (d *DB) InsertSettingIfAbsent(key, value string) (inserted bool, err error)
 	res, err := d.Exec(`
 INSERT INTO settings(key, value) VALUES ($1, $2)
 ON CONFLICT (key) DO NOTHING`, key, value)
+	d.invalidateSettingCache(key)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if n > 0 {
-		d.invalidateSettingCache(key)
-	}
-	return n > 0, nil
+	return n > 0, err
 }
 
 // RotatePassword stores hash and increments the monotonic version in one
@@ -199,4 +196,56 @@ func (d *DB) SetBool(key string, val bool) error {
 		return d.SetSetting(key, "true")
 	}
 	return d.SetSetting(key, "false")
+}
+
+// SettingsSnapshot reads just the requested keys from one PostgreSQL
+// statement snapshot. An absent key is distinct from a failed read.
+func (d *DB) SettingsSnapshot(ctx context.Context, keys ...string) (map[string]string, error) {
+	rows, err := d.QueryContext(ctx, `SELECT key,value FROM settings WHERE key=ANY($1::text[])`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	values := make(map[string]string, len(keys))
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		if c, secret := secretSetting(key); secret {
+			if value, err = openSecret(c, value); err != nil {
+				return nil, err
+			}
+		}
+		values[key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+// SetSettingsAtomic is the single-statement equivalent of SetSetting for
+// policy fields that must become visible together. Consistent lock order
+// also serializes concurrent saves that touch overlapping keys.
+func (d *DB) SetSettingsAtomic(ctx context.Context, changes map[string]string) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	keys := slices.Sorted(maps.Keys(changes))
+	values := make([]string, len(keys))
+	for idx, key := range keys {
+		value, err := sealSetting(key, changes[key])
+		if err != nil {
+			return err
+		}
+		values[idx] = value
+	}
+	_, err := d.ExecContext(ctx, `INSERT INTO settings(key,value)
+ SELECT k,v FROM unnest($1::text[], $2::text[]) AS change(k,v) ORDER BY k
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()
+ WHERE settings.value IS DISTINCT FROM excluded.value`, keys, values)
+	// A lost response can follow a committed write.
+	d.invalidateSettingCache(keys...)
+	return err
 }

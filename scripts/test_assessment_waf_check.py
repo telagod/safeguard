@@ -459,7 +459,7 @@ class WafCheckTests(unittest.TestCase):
             elif update == "exploration":
                 manifest["tables"]["explorations"][0]["id"] = 60
             elif update == "version":
-                manifest["format_version"] = 4
+                manifest["format_version"] = 5
             else:
                 manifest["task_id"] = True if update == "bool" else 1 << 63
             with self.subTest(update=update):
@@ -467,6 +467,22 @@ class WafCheckTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertFalse(result.stdout)
                 self.assertNotIn("W01", result.stderr)
+
+    def test_archive_v4_requires_consistent_counts_and_ownership(self):
+        manifest = self.manifest(41, 51, ("W01", {}))
+        counts = dict(tasks=1, explorations=1, activity=1)
+        manifest.update(format_version=4, data_counts=counts)
+        result = self.manifest_cli(manifest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(json.loads(result.stdout)["task_output_reports"]["matches"]), 1)
+        for bad in (None, {}, counts | {"tasks": True}, counts | {"explorations": 2},
+                    counts | {"activity": 0}, counts | {"activity": 1.0}):
+            with self.subTest(bad=bad):
+                result = self.manifest_cli(manifest | {"data_counts": bad})
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(result.stdout)
+        manifest["tables"]["tasks"][0]["exploration_id"] = 52
+        self.assertEqual(self.manifest_cli(manifest).returncode, 2)
 
     def test_legacy_archive_cannot_attribute_a_task(self):
         for version in (1, 2):

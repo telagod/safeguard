@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,12 +12,13 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 func TestWorkerPublicEgressServerWiringAndAddTaskScope(t *testing.T) {
 	g := newGateServer(t)
 
-	// Add a global block rule and ensure it propagates into DenyRules when enabled.
+	// Add a global block rule and ensure it propagates into DenyRules even when public egress is disabled.
 	rule, err := g.m.pg.CreateAssetInterceptRule("fuzzy_domain", ".gov.cn", "no gov", true)
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +32,7 @@ func TestWorkerPublicEgressServerWiringAndAddTaskScope(t *testing.T) {
 
 	// 1. Default off: allow_public_egress is false.
 	infoOff := taskSandboxRunInfo(g.m.pg, g.m.dir, tidStr)
-	if infoOff.AllowPublicEgress || len(infoOff.DenyRules) != 0 {
+	if infoOff.AllowPublicEgress || len(infoOff.DenyRules) == 0 {
 		t.Fatalf("expected public egress off by default, got %+v", infoOff)
 	}
 	codeOff, egOff := g.do(t, http.MethodGet, "/api/tasks/"+tidStr+"/egress", "")
@@ -88,7 +90,7 @@ func TestWorkerPublicEgressServerWiringAndAddTaskScope(t *testing.T) {
 		t.Fatalf("taskEgress on = (%d, %+v)", codeOn, egOn)
 	}
 
-	// 5. add_task_scope under AllowPublicEgress: auto-approves public domain/IP, rejects blocked .gov.cn, does NOT auto-approve private IP.
+	// 5. Temporary public egress must never create durable approvals.
 	ts := agent.NewToolSet(task.Store, "planner")
 	ts.SetTaskID(tid)
 	ts.SetAssetStore(g.m.pg.Assets(), g.m.pg.Companies())
@@ -119,8 +121,8 @@ func TestWorkerPublicEgressServerWiringAndAddTaskScope(t *testing.T) {
 	for _, r := range rows {
 		byKey[r.Kind+":"+r.Domain+r.Net] = r
 	}
-	if pub, ok := byKey["root_domain:public-lead.example"]; !ok || !pub.ApprovedByOperator {
-		t.Fatalf("public domain should be auto-approved: %+v", byKey)
+	if pub, ok := byKey["root_domain:public-lead.example"]; !ok || pub.ApprovedByOperator || pub.Source != "agent" {
+		t.Fatalf("public domain must remain pending: %+v", byKey)
 	}
 	if _, ok := byKey["root_domain:portal.gov.cn"]; ok {
 		t.Fatalf("blocked domain should not be added: %+v", byKey)
@@ -149,20 +151,68 @@ func TestWorkerPublicEgressServerWiringAndAddTaskScope(t *testing.T) {
 		}
 	}
 
+	// Disable temporary egress and reuse the original context. Neither the
+	// pending public entry nor a recommendation may become a permanent grant.
+	jCfg.WorkerPublicEgressNoApproval = false
+	body, _ = json.Marshal(jCfg)
+	if code, _ := g.do(t, http.MethodPut, "/api/intercept/judge", string(body)); code != 200 {
+		t.Fatal("disable public egress", code)
+	}
+	if fresh, err := agent.CurrentSandboxRunInfo(ctx); err != nil || fresh.AllowPublicEgress {
+		t.Fatal("cached context retained public egress", err)
+	}
+	if _, err := g.m.pg.Assets().AddOperatorScope(tid, "subdomain", "manual.invalid", "operator fixture"); err != nil {
+		t.Fatal(err)
+	}
+	suggested := taskSandboxRunInfo(g.m.pg, g.m.dir, tidStr)
+	calls := 0
+	suggested.NetworkAccessReviewer = func(_ context.Context, _ int64, _, _, _ string, _, _ []string) agent.NetworkAccessDecision {
+		calls++
+		return agent.NetworkAccessDecision{Action: "allow", Reason: "fixture recommendation"}
+	}
+	proposed, err := addTool.Call(agent.WithSandboxRunInfo(t.Context(), suggested),
+		json.RawMessage(`{"entries":[{"kind":"subdomain","value":"pending.invalid"},{"kind":"subdomain","value":"manual.invalid"}],"reason":"synthetic suggestion"}`), nil)
+	if err != nil || proposed.IsError || calls != 2 || !strings.Contains(proposed.Flatten(), `"approved_by_operator":false`) {
+		t.Fatal("unexpected recommendation outcome", err)
+	}
+	after, err := taskSandboxRunInfoChecked(g.m.pg, g.m.dir, tidStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := sandbox.NewEgressPolicy(tidStr, after.ScopeDomains, after.ScopeCIDRs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.AllowPublicEgress || policy.AllowsDomain("public-lead.example") || policy.AllowsDomain("pending.invalid") || !policy.AllowsDomain("manual.invalid") {
+		t.Fatal("temporary access survived or operator grant changed")
+	}
+	rows, err = g.m.pg.Assets().ListTaskScope(tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundPending, foundManual := false, false
+	for _, row := range rows {
+		switch row.Domain {
+		case "pending.invalid":
+			foundPending = row.Source == "agent" && !row.ApprovedByOperator
+		case "manual.invalid":
+			foundManual = row.Source == "manual" && row.ApprovedByOperator && row.Reason == "operator fixture"
+		}
+	}
+	if !foundPending || !foundManual {
+		t.Fatal("operator and agent scope records not preserved")
+	}
+
 	// 6. Triggered reporter conversation NEVER inherits targetGate=true even on gated task.
 	g.s.cfgMu.Lock()
 	g.s.chatAgent = agent.NewChatAgent(newScopeProbeProvider(), "test-model", g.m.dir, nil, 10000)
 	g.s.cfgMu.Unlock()
-	g.s.StartTriggeredRun(db.ReporterAgentKey, "reporter-no-gate", "report body", tid, false, "desc", "goal")
-	g.s.queueMu.Lock()
-	if qLen := len(g.s.triggerQ[db.ReporterAgentKey]); qLen != 1 {
-		g.s.queueMu.Unlock()
-		t.Fatalf("expected 1 queued reporter run, got %d", qLen)
+	queue := heldTriggerQueue(t, g, db.ReporterAgentKey)
+	queue.StartTriggeredRun(db.ReporterAgentKey, "reporter-no-gate", "report body", tid, false, "desc", "goal")
+	if qLen := len(queue.triggerQ[db.ReporterAgentKey]); qLen != 1 {
+		t.Fatalf("expected one queued reporter run, got %d", qLen)
 	}
-	item := g.s.nextTriggerRun(db.ReporterAgentKey, triggerBehavior{runMode: "serial", mergeMode: "none"})
-	delete(g.s.triggerQ, db.ReporterAgentKey)
-	delete(g.s.triggerCfg, db.ReporterAgentKey)
-	g.s.queueMu.Unlock()
+	item := queue.nextTriggerRun(db.ReporterAgentKey, triggerBehavior{runMode: "serial", mergeMode: "none"})
 	if item.targetGate {
 		t.Fatal("reporter triggered run inherited targetGate=true")
 	}
@@ -251,5 +301,29 @@ func TestRefreshBuiltinDefaultPromptsUpgradesStaleBuiltinAndPreservesEdits(t *te
 	g.s.refreshBuiltinDefaultPrompts()
 	if got, _ := g.m.pg.CurrentPrompt(wk.ID); got != custom {
 		t.Fatalf("custom worker prompt was overwritten: %q", got)
+	}
+}
+
+func TestTaskEgressDoesNotBroadenExactDomain(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	if _, err := g.m.pg.Exec(`INSERT INTO task_intercept_rules(task_id,enabled,action,kind,pattern)
+	VALUES ($1,true,'allow','exact_domain','one.invalid'),($1,true,'allow','domain_suffix','group.invalid')`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	info, err := taskSandboxRunInfoChecked(g.m.pg, g.m.dir, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := sandbox.NewEgressPolicy(task.ID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !policy.AllowsDomain("one.invalid") || policy.AllowsDomain("sub.one.invalid") || !policy.AllowsDomain("sub.group.invalid") {
+		t.Fatal("exact/suffix meaning lost")
+	}
+	code, data := g.do(t, http.MethodGet, "/api/tasks/"+task.ID+"/egress", "")
+	if code != 200 || fmt.Sprint(data["exact_domains"]) != "[one.invalid]" || fmt.Sprint(data["domains"]) != "[group.invalid]" {
+		t.Fatalf("unexpected scope projection: %d %v", code, data)
 	}
 }

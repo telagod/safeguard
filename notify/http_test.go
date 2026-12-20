@@ -14,9 +14,8 @@ import (
 // Why test it separately: each channel adapter only handles its own platform's
 // business error codes (DingTalk errcode, Feishu code, Telegram ok field), while
 // the **HTTP-layer** classification is done uniformly by doJSON — two independent
-// lines of defense. Without this one, a relay gateway returning 503 would be
-// treated as a permanent failure and retries abandoned outright; and a 403 would
-// be treated as retryable, backing off three rounds for nothing.
+// lines of defense. A relay returning 503 may already have forwarded the
+// message. Only an explicit rate limit permits retrying an HTTP response.
 
 func replyServer(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
@@ -37,10 +36,15 @@ func TestDoJSONClassifiesHTTPStatus(t *testing.T) {
 	}{
 		{"200 success is not an error", 200, false},
 		{"429 rate limit is retryable", 429, false},
-		{"408 request timeout is retryable", 408, false},
-		{"500 server error is retryable", 500, false},
-		{"502 gateway error is retryable", 502, false},
-		{"503 service unavailable is retryable", 503, false},
+		{"300 with no location is unknown", 300, false},
+		{"302 with no location is unknown", 302, false},
+		{"304 with no location is unknown", 304, false},
+		{"307 with no location is unknown", 307, false},
+		{"308 with no location is unknown", 308, false},
+		{"408 request timeout is unknown", 408, false},
+		{"500 server error is unknown", 500, false},
+		{"502 gateway error is unknown", 502, false},
+		{"503 service unavailable is unknown", 503, false},
 		{"400 bad parameters is permanent", 400, true},
 		{"401 auth failure is permanent", 401, true},
 		{"403 forbidden is permanent", 403, true},
@@ -48,8 +52,8 @@ func TestDoJSONClassifiesHTTPStatus(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := replyServer(t, tc.status, `{"detail":"upstream says no"}`)
-			_, err := doJSON(context.Background(), "GET", srv.URL, nil, nil)
+			srv := replyServer(t, tc.status, `{"detail":"`+leakProbeToken+`"}`)
+			_, err := doJSON(context.Background(), "POST", srv.URL, nil, "message")
 			if tc.status < 300 {
 				if err != nil {
 					t.Fatalf("2xx should not error: %v", err)
@@ -58,6 +62,10 @@ func TestDoJSONClassifiesHTTPStatus(t *testing.T) {
 			}
 			if err == nil {
 				t.Fatal("non-2xx should error")
+			}
+			assertNoSecret(t, err.Error(), leakProbeToken)
+			if SafeToRetry(err) != (tc.status == http.StatusTooManyRequests) {
+				t.Fatalf("HTTP %d retry classification wrong", tc.status)
 			}
 			if got := IsPermanent(err); got != tc.permanent {
 				t.Fatalf("HTTP %d permanent classification wrong: want %v got %v (%v)",
@@ -75,53 +83,26 @@ func TestDoJSONClassifiesHTTPStatus(t *testing.T) {
 	}
 }
 
-// TestDoJSONIncludesResponseSnippet covers snippet: the peer's error description
-// must come back, otherwise the user only knows "it failed" without knowing why
-// the peer refused.
-func TestDoJSONIncludesResponseSnippet(t *testing.T) {
-	srv := replyServer(t, 400, `{"error":"invalid webhook token"}`)
-	_, err := doJSON(context.Background(), "GET", srv.URL, nil, nil)
-	if err == nil {
-		t.Fatal("should error")
-	}
-	if !strings.Contains(err.Error(), "invalid webhook token") {
-		t.Errorf("error message should bring back the peer's description, got %v", err)
-	}
-}
-
-// TestDoJSONSnippetIsSingleLineAndBounded constrains the shape of snippet: the
-// peer response goes verbatim into the last_error column and the frontend table,
-// and multiple lines / excessive length would break layout and payload.
-func TestDoJSONSnippetIsSingleLineAndBounded(t *testing.T) {
-	// A response with newlines, tabs, and 5000 characters of oversized content.
-	long := strings.Repeat("x", 5000)
-	srv := replyServer(t, 500, "line1\nline2\r\n\tline3 "+long)
+func TestDoJSONExcludesPeerTextFromErrors(t *testing.T) {
+	srv := replyServer(t, 400, leakProbeToken+"\nline2\r\n\tline3 "+strings.Repeat("x", 5000))
 	_, err := doJSON(context.Background(), "GET", srv.URL, nil, nil)
 	if err == nil {
 		t.Fatal("should error")
 	}
 	msg := err.Error()
-	if strings.ContainsAny(msg, "\r\n\t") {
-		t.Errorf("error message should be compressed to a single line, got %q", msg)
-	}
-	// snippet cap of 200 characters + fixed prefix; the total must be far smaller
-	// than the original response.
-	if len(msg) > 400 {
-		t.Errorf("error message too long (%d bytes), should have been truncated by snippet: %q", len(msg), msg)
+	assertNoSecret(t, msg, leakProbeToken)
+	if !strings.Contains(msg, "400") || strings.ContainsAny(msg, "\r\n\t") || len(msg) > 100 {
+		t.Error("expected a short, single-line error containing the status code")
 	}
 }
 
-// TestDoJSONRejectsOversizedResponse confirms reads are capped: when a peer
-// abnormally returns oversized content, the whole response must not be read into
-// memory (every entry in the delivery history stores a copy of last_error).
+// Truncating a success-shaped prefix would discard the rest of the reply.
 func TestDoJSONRejectsOversizedResponse(t *testing.T) {
-	huge := strings.Repeat("A", 1<<20) // 1 MiB
-	srv := replyServer(t, 400, huge)
+	huge := `{"errcode":0}` + strings.Repeat(" ", respBodyLimit) + leakProbeToken
+	srv := replyServer(t, 200, huge)
 	_, err := doJSON(context.Background(), "GET", srv.URL, nil, nil)
-	if err == nil {
-		t.Fatal("should error")
+	if err == nil || IsPermanent(err) || SafeToRetry(err) {
+		t.Fatal("incomplete response should leave delivery unconfirmed")
 	}
-	if len(err.Error()) > 400 {
-		t.Errorf("oversized responses should be read length-capped and truncated, error message length %d", len(err.Error()))
-	}
+	assertNoSecret(t, err.Error(), leakProbeToken)
 }

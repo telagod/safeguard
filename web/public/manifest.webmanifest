@@ -3,7 +3,7 @@
   "name": "SAFEGUARD",
   "short_name": "SAFEGUARD",
   "description": "AI autonomous assessment system — tasks, findings, evidence and coverage console.",
-  "start_url": "/function/tasks/",
+  "start_url": "/dashboard/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",

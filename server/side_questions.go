@@ -125,6 +125,9 @@ func (s *Server) sideSnapshot(ctx context.Context, p sidequestion.Parent) (*side
 	snap, ok := s.side.latest[p.Key()]
 	s.side.mu.Unlock()
 	if ok {
+		if snap.Parent != p {
+			return nil, db.ErrSideParentMismatch
+		}
 		return &snap, nil
 	}
 	return s.m.pg.SideSnapshot(ctx, p.Key())
@@ -135,6 +138,9 @@ func (s *Server) sideSnapshotMeta(ctx context.Context, p sidequestion.Parent) (*
 	snap, ok := s.side.latest[p.Key()]
 	s.side.mu.Unlock()
 	if ok {
+		if snap.Parent != p {
+			return nil, db.ErrSideParentMismatch
+		}
 		return &db.SideSnapshotMeta{CapturedAt: snap.CapturedAt, Model: snap.Model}, nil
 	}
 	return s.m.pg.SideSnapshotMeta(ctx, p.Key())
@@ -446,7 +452,7 @@ func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sideq
 	}()
 	ctx = transcript.WithSessionID(ctx, fmt.Sprintf("exp%d-btw-%s", parent.ExplorationID, e.ID))
 	if parent.TaskID > 0 {
-		ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(parent.TaskID, 10))
+		ctx = llmrec.WithTaskBinding(ctx, strconv.FormatInt(parent.TaskID, 10), parent.ExplorationID)
 	}
 	// Deletions can race between request insertion and registration. Observe the
 	// persisted lifecycle even while a provider is blocked without emitting text.
@@ -563,7 +569,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-store, no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	seq := int64(-1)
 	tick := time.NewTicker(250 * time.Millisecond)

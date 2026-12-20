@@ -157,7 +157,11 @@ func SuffixTestDatabase(suffix string) {
 
 // DB wraps the shared *sql.DB. PG handles its own connection pool + concurrency
 // (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
-type DB struct{ *sql.DB }
+type DB struct {
+	*sql.DB
+	// Immutable after OpenForDispatch. Plain Open is for migration, maintenance and tests.
+	dispatch *DispatchLease
+}
 
 // ensureDatabase connects to the postgres system database and creates the destination
 // database if it does not exist. dsn must be a postgres:// URL.
@@ -208,6 +212,10 @@ func Open(dsn string) (*DB, error) {
 // openWithMigrations is Open with the migration set as a parameter, so tests
 // can pass an fstest.MapFS.
 func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
+	return openGuarded(dsn, migrations, nil)
+}
+
+func openGuarded(dsn string, migrations fs.FS, guard func(*DB) error) (*DB, error) {
 	if err := ensureDatabase(dsn); err != nil {
 		return nil, err
 	}
@@ -233,7 +241,13 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 		sqlDB.Close()
 		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)
 	}
-	d := &DB{sqlDB}
+	d := &DB{DB: sqlDB}
+	if guard != nil {
+		if err := guard(d); err != nil {
+			sqlDB.Close()
+			return nil, err
+		}
+	}
 	// pgx runs multi-statement Exec via the simple protocol when there are no args.
 	// Keep the dedicated lock connection checked out until both DDL and seeding
 	// finish so concurrent application instances cannot initialize out of order.

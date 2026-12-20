@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -426,12 +424,13 @@ func (s *Server) launchStandaloneDeepenTask(ctx context.Context, finding *db.DBF
 		finding.ID, firstNonEmptyStr(finding.VulnClass, "weakness"), pbKey, spec.GoalHint)
 
 	newTask, err := s.m.CreateTaskWithOptions(taskDesc, taskGoal, db.TaskCreateOptions{
-		Name:           taskName,
-		CategoryID:     catID,
-		SourceTaskIDs:  sourceTaskIDs,
-		CompanyIDs:     companyIDs,
-		EngagementMode: db.ModeDeepen,
-		SeedFindingIDs: []int64{finding.ID},
+		Name:                taskName,
+		CategoryID:          catID,
+		SourceTaskIDs:       sourceTaskIDs,
+		CompanyIDs:          companyIDs,
+		CompanyScopeByAgent: true,
+		EngagementMode:      db.ModeDeepen,
+		SeedFindingIDs:      []int64{finding.ID},
 	})
 	if err != nil {
 		return nil, 0, "", false, err
@@ -449,40 +448,8 @@ func (s *Server) launchStandaloneDeepenTask(ctx context.Context, finding *db.DBF
 		_, _ = s.m.Assets().AttachAssetsToTask(newTaskID, finding.AssetIDs, fmt.Sprintf("deep-dive seed finding #%d", finding.ID))
 	}
 
-	// Ensure operator-approved scope covers the finding's host/URL so sandboxed verification is unblocked.
-	if as := s.m.Assets(); as != nil {
-		addHostScope := func(raw string) {
-			raw = strings.TrimSpace(raw)
-			if raw == "" {
-				return
-			}
-			host := raw
-			if strings.Contains(raw, "://") {
-				if u, perr := url.Parse(raw); perr == nil && u.Hostname() != "" {
-					host = u.Hostname()
-				}
-			} else if h, _, herr := net.SplitHostPort(raw); herr == nil && h != "" {
-				host = h
-			}
-			host = strings.TrimSpace(host)
-			if host == "" {
-				return
-			}
-			if ip := net.ParseIP(host); ip != nil {
-				_, _ = as.AddOperatorScope(newTaskID, "ip", ip.String(), fmt.Sprintf("deep-dive finding #%d", finding.ID))
-			} else if dk := db.DomainKey(host); dk != "" && !strings.EqualFold(dk, "localhost") {
-				_, _ = as.AddOperatorScope(newTaskID, "subdomain", dk, fmt.Sprintf("deep-dive finding #%d", finding.ID))
-			}
-		}
-		for _, a := range assets {
-			addHostScope(a.URL)
-			addHostScope(a.Domain)
-			addHostScope(a.IP)
-		}
-		if turl, _ := capsule["target_url"].(string); turl != "" {
-			addHostScope(turl)
-		}
-	}
+	// Derived URLs and asset associations are not operator grants. Do not
+	// promote data in a finding into network access for this separate task.
 
 	// Collect reusable handles bound to the finding and attach them to the standalone intent.
 	handles, _ := s.m.pg.ListCapabilityHandlesByFinding(finding.ID)
@@ -602,12 +569,19 @@ func (s *Server) scheduleAutoBriefingSync(taskID int64) {
 
 		syncCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		_, _, useLLM := s.globalProvider()
-		langCode := s.m.EffectiveReportLanguage()
-		if _, err := s.buildAndSaveLivingBriefing(syncCtx, s.m.pg, taskID, 0, nil, "", "bug_bounty", langCode, useLLM); err != nil {
+		if _, err := s.refreshBriefingLocally(syncCtx, taskID); err != nil {
 			log.Printf("[briefing-sync] task=%d auto-sync warning: %v", taskID, err)
 		}
 	}()
+}
+
+// Automatic refresh is local. A previous one-shot report request cannot
+// authorize future transfers or a provider selected later.
+func (s *Server) refreshBriefingLocally(ctx context.Context, taskID int64) (*db.ActionReport, error) {
+	if taskID <= 0 {
+		return nil, db.ErrBriefingScope
+	}
+	return s.buildAndSaveLivingBriefing(ctx, s.m.pg, taskID, 0, nil, "", "bug_bounty", s.m.EffectiveReportLanguage(), false)
 }
 
 // onHighValueAssetsDiscovered converts newly discovered or triaged P0/P1 assets (triage_score >= 78)
@@ -670,22 +644,26 @@ func (s *Server) onHighValueAssetsDiscovered(taskID, companyID int64, assetIDs [
 		}
 	}
 
+	// The list filter includes unapproved links. Only verified grants
+	// authorize moving records between tasks.
+	scopeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 	for _, t := range targets {
 		tid, err := strconv.ParseInt(t.ID, 10, 64)
 		if err != nil || tid <= 0 {
 			continue
 		}
-		lc := t.lifecycleSnapshot()
-		allowedCompanies := map[int64]bool{}
-		for _, cid := range lc.CompanyIDs {
-			allowedCompanies[cid] = true
+		var allowedCompanies map[int64]bool
+		if taskID <= 0 {
+			allowedCompanies = s.m.approvedCompanyLabels(scopeCtx, tid, t.lifecycleSnapshot().CompanyIDs)
+			if len(allowedCompanies) == 0 || (companyID != 0 && !allowedCompanies[companyID]) {
+				continue
+			}
 		}
 		emitted := 0
 		for _, a := range candidates {
-			if taskID == 0 && len(allowedCompanies) > 0 {
-				if a.CompanyID == nil || !allowedCompanies[*a.CompanyID] {
-					continue
-				}
+			if taskID <= 0 && (a.CompanyID == nil || !allowedCompanies[*a.CompanyID] || (companyID != 0 && *a.CompanyID != companyID)) {
+				continue
 			}
 			targetURL := firstNonEmptyStr(a.URL, a.Domain, a.IP)
 			aid := a.ID

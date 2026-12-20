@@ -8,9 +8,10 @@ import (
 	"syscall"
 
 	"github.com/Autumn-27/norma/skill"
+	"github.com/telagod/safeguard/internal/localfiles"
 )
 
-var errPathEscape = errors.New("invalid path")
+var errPathEscape = localfiles.ErrInvalidPath
 
 // confinedPath holds the canonicalized result of resolving a user-supplied
 // relative path inside a root directory.

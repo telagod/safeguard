@@ -96,7 +96,7 @@ export type CreateTaskTemplate = Pick<CreateTaskForm, "description" | "goal" | "
 
 export type CreateTaskSheetAction =
   | RequestAction<CreateTaskRequest>
-  | { type: "openChanged"; open: boolean }
+  | { type: "openChanged"; open: boolean; companyId?: number | null }
   | { type: "formFieldChanged"; patch: Partial<CreateTaskForm> }
   | { type: "templateApplied"; template: CreateTaskTemplate }
   | { type: "credentialAdded" }
@@ -153,7 +153,18 @@ export function createTaskSheetReducer(
   switch (action.type) {
     case "openChanged":
       if (action.open === state.open) return state;
-      return { ...state, open: action.open };
+      if (!action.open) {
+        // Only the current draft holds credentials. Keep the non-secret form fields.
+        return { ...withForm(state, { rawCredentials: "", credentials: [] }), open: false };
+      }
+      return {
+        ...state,
+        open: true,
+        form:
+          state.form === initialCreateTaskForm && action.companyId
+            ? { ...state.form, companyIDs: [action.companyId] }
+            : state.form,
+      };
     case "formFieldChanged": {
       const next = { ...state.form, ...action.patch };
       if (action.patch.taskMode === "coverage") {

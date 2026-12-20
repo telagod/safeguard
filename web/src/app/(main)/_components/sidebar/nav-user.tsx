@@ -24,6 +24,7 @@ import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 import { ChangePasswordDialog } from "./change-password-dialog";
 import { LayoutControls } from "./layout-controls";
+import { NavRowContent } from "./nav-row";
 
 const THEME_MODES = [
   { value: "light", label: t("Light"), icon: Sun },
@@ -68,21 +69,20 @@ export function NavUser({
         <DropdownMenu>
           <LayoutControls open={prefsOpen} onOpenChange={setPrefsOpen} side={isMobile ? "top" : "right"}>
             <DropdownMenuTrigger asChild>
-              <SidebarMenuButton
-                size="lg"
-                className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
-              >
-                <Avatar className="h-8 w-8 rounded-lg grayscale">
-                  <AvatarImage src={user.avatar || undefined} alt={user.name} />
-                  <AvatarFallback className="rounded-lg">
-                    <UserRound className="size-4" />
-                  </AvatarFallback>
-                </Avatar>
-                <div className="grid flex-1 text-left text-sm leading-tight">
-                  <span className="truncate font-medium">{user.name}</span>
-                  <span className="truncate text-muted-foreground text-xs">{user.email}</span>
-                </div>
-                <EllipsisVertical className="ml-auto size-4" />
+              <SidebarMenuButton size="lg" className="font-medium" aria-label={user.name} tooltip={user.name}>
+                <NavRowContent
+                  icon={
+                    <Avatar size="sm" className="grayscale">
+                      <AvatarImage src={user.avatar || undefined} alt="" />
+                      <AvatarFallback>
+                        <UserRound />
+                      </AvatarFallback>
+                    </Avatar>
+                  }
+                  label={user.name}
+                  description={user.email}
+                  trailing={<EllipsisVertical aria-hidden="true" />}
+                />
               </SidebarMenuButton>
             </DropdownMenuTrigger>
           </LayoutControls>
@@ -107,7 +107,7 @@ export function NavUser({
                     <UserRound className="size-4" />
                   </AvatarFallback>
                 </Avatar>
-                <div className="grid flex-1 text-left text-sm leading-tight">
+                <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
                   <span className="truncate font-medium">{user.name}</span>
                   <span className="truncate text-muted-foreground text-xs">{user.email}</span>
                 </div>

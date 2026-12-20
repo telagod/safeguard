@@ -298,7 +298,7 @@ func (b *DockerBackend) fetchContainerStats(ctx context.Context, id string) (doc
 // Metrics inspects Docker host capacity and live stats for running runner-managed containers.
 func (b *DockerBackend) Metrics(ctx context.Context) (RunnerMetrics, error) {
 	filters, _ := json.Marshal(map[string][]string{
-		"label": {LabelManagedBy + "=" + ManagedByRunner},
+		"label": {LabelManagedBy + "=" + ManagedByRunner, LabelDeployment + "=" + b.cfg.DeploymentID},
 	})
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/json?filters="+url.QueryEscape(string(filters)), nil)
 	if err != nil {
@@ -316,7 +316,7 @@ func (b *DockerBackend) Metrics(ctx context.Context) (RunnerMetrics, error) {
 
 	filtered := make([]dockerContainerListItem, 0, len(rawList))
 	for _, c := range rawList {
-		if c.Labels[LabelManagedBy] != ManagedByRunner {
+		if !b.owns(c.Labels) {
 			continue
 		}
 		filtered = append(filtered, c)

@@ -55,27 +55,29 @@ func (c weComChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 		"msgtype":  "markdown",
 		"markdown": map[string]any{"content": content},
 	}
-	raw, err := doJSON(ctx, "POST", cfgString(cfg, "webhook"), nil, payload)
+	reply, err := doJSON(ctx, "POST", cfgString(cfg, "webhook"), nil, payload)
 	if err != nil {
 		return 0, err
 	}
 	var res struct {
-		ErrCode int    `json:"errcode"`
-		ErrMsg  string `json:"errmsg"`
+		ErrCode *int `json:"errcode"`
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return 0, fmt.Errorf("failed to parse WeCom response: %w (%s)", err, snippet(raw))
+	if err := json.Unmarshal(reply.body, &res); err != nil {
+		return 0, errors.New("invalid WeCom acknowledgement")
 	}
-	if res.ErrCode != 0 {
+	if res.ErrCode == nil {
+		return 0, errors.New("WeCom acknowledgement has no errcode")
+	}
+	if *res.ErrCode != 0 {
 		// 45009 means the API call rate limit was exceeded — the platform's rate window rolls,
 		// so retrying after backoff works, and we explicitly classify it as retryable.
 		// Reaching this point means the client rate_per_min is configured too aggressively;
 		// the retry is only a fallback — the real fix is to lower the channel's rate limit.
-		if res.ErrCode == 45009 {
-			return 0, fmt.Errorf("WeCom rate limited %d: %s", res.ErrCode, res.ErrMsg)
+		if *res.ErrCode == 45009 {
+			return 0, reply.rejection(retryableRejection{fmt.Errorf("WeCom rate limited %d", *res.ErrCode)})
 		}
 		// 93000 means the webhook key is invalid — a permanent failure that retries will not fix.
-		return 0, Permanent(fmt.Errorf("WeCom returned error %d: %s", res.ErrCode, res.ErrMsg))
+		return 0, reply.rejection(Permanent(fmt.Errorf("WeCom returned error %d", *res.ErrCode)))
 	}
 	return kept, nil
 }

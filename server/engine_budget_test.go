@@ -24,8 +24,14 @@ func TestEngineBudgetPassthroughAndGate(t *testing.T) {
 	ctx, task := context.Background(), &Task{ID: "7"}
 	noSteer := func() (string, bool) { return "", false }
 	e := NewEngine(nil)
-	wctx, meter := e.budgetIntent(ctx, task.ID)
-	if e.budgetStop(ctx, task) || e.budgetBlocksClaim(task.ID) || e.budgetRoundCtx(ctx, task, false) != ctx || wctx != ctx || meter != nil {
+	wctx, release, err := e.reserveWorker(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	meter := agent.IntentBudgetMeter(wctx)
+	rctx, pm, ok := e.reservePlannerRound(ctx, task, false, false)
+	if e.budgetStop(ctx, task) || e.budgetBlocksClaim(task.ID) || !ok || pm != nil || rctx != ctx || wctx != ctx || meter != nil {
 		t.Fatal("no budget: a decision or a context changed")
 	}
 	if block, _, _ := (steerHooks{drain: noSteer}).PreToolUse(ctx, "Bash", nil); block {
@@ -34,7 +40,12 @@ func TestEngineBudgetPassthroughAndGate(t *testing.T) {
 
 	t.Setenv("SAFEGUARD_TASK_BUDGET_TOKENS", "100000")
 	e = NewEngine(nil)
-	_, meter = e.budgetIntent(ctx, task.ID)
+	wctx, release, err = e.reserveWorker(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	meter = agent.IntentBudgetMeter(wctx)
 	meter.Record(llm.Usage{InputTokens: 60_000}) // remaining 40k < default worker estimate 50k
 	h := steerHooks{drain: noSteer, budget: meter}
 	if block, _, _ := h.PreToolUse(ctx, "Bash", nil); !e.budgetBlocksClaim(task.ID) || block {
@@ -179,16 +190,19 @@ func TestBudgetStopReservesPlannerRoundCost(t *testing.T) {
 	e := NewEngine(nil)
 	task := &Task{ID: "706"}
 	// Run one metered planner round via budgetRoundCtx + llmrec.Wrap (40k tokens).
-	rctx := e.budgetRoundCtx(context.Background(), task, false)
+	rctx, meter, ok := e.reservePlannerRound(context.Background(), task, false, false)
+	if !ok {
+		t.Fatal("first planner reservation denied")
+	}
 	rec := llmrec.Wrap(stopReasonProvider{stop: "end_turn"}, nil, "model", "profile", "", "", func() bool { return false })
 	for _, err := range rec.Stream(rctx, llm.CompletionRequest{}) {
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Simulate a 40k-token planner round and finish its meter.
+	// Simulate the rest of the same 40k-token round and finish its meter.
 	l := e.budgetFor(task.ID)
-	pm := l.StartPlannerRound(false)
+	pm := meter
 	pm.Record(llm.Usage{InputTokens: 39_959}) // +41 from stream = 40,000 total
 	pm.Finish()
 

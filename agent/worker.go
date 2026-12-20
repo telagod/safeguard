@@ -20,6 +20,7 @@ import (
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/egress"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/internal/localfiles"
 )
 
 // Worker is an LLM work agent (docs §4.4): it claims ONE intent, completes it
@@ -97,11 +98,7 @@ type Worker struct {
 	noaEnabledFn func() bool
 	// maxTokensFn resolves the per-reply output cap in tokens, on the same
 	// per-run basis. nil or 0 = send no cap and let the endpoint decide.
-	maxTokensFn func() int
-	// lessonsBlock is the raw RSI evidence block. Empty = off. Execute() frames
-	// it with a per-run data envelope (field=lessons) and appends it after the
-	// rendered system prompt. The server renders the text from outcome records.
-	lessonsBlock          string
+	maxTokensFn           func() int
 	onFindingIntelUpdated func(taskID, findingID int64)
 }
 
@@ -160,11 +157,6 @@ func (w *Worker) maxTokens() int {
 // SetConstraintInject wires a resolver deciding whether this task's operation
 // constraints get injected into the worker system prompt. nil = inject (default).
 func (w *Worker) SetConstraintInject(fn func() bool) { w.injectConstraints = fn }
-
-// SetLessonsBlock sets the raw RSI evidence block. Empty disables it. Execute()
-// frames it as data. The server renders it from outcome records; it is never
-// editable through the prompt UI.
-func (w *Worker) SetLessonsBlock(block string) { w.lessonsBlock = block }
 
 // wantConstraints reports whether constraint injection is enabled (default yes).
 func (w *Worker) wantConstraints() bool { return w.injectConstraints == nil || w.injectConstraints() }
@@ -394,38 +386,61 @@ const mainRunDirName = "main"
 
 // runDirMaker creates a run directory below the data directory with the ownership
 // the server wants. The server sets it when agent processes run as the executor
-// (server/execpriv_unix.go); nil keeps a plain MkdirAll.
+// (server/execpriv_unix.go). Without a maker, components are still pinned.
 var runDirMaker func(base, leaf string) error
 
 // SetRunDirMaker sets how run directories are created. Call it before any agent runs.
 func SetRunDirMaker(f func(base, leaf string) error) { runDirMaker = f }
 
-// makeRunDir creates the run directory leaf below base. Best-effort — on failure,
-// writes fail the same way an unwritable CWD would.
-func makeRunDir(base, leaf string) {
-	if runDirMaker == nil {
-		// 0775: the umask of the server decides the final bits.
-		_ = os.MkdirAll(leaf, 0o775)
-		return
+// makeRunDir creates the leaf below base. A failed preparation must stop
+// the run before a process could use a stale path as its working directory.
+func makeRunDir(base, leaf string) error {
+	rel, err := filepath.Rel(base, leaf)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return fmt.Errorf("invalid run directory")
 	}
-	if err := runDirMaker(base, leaf); err != nil {
-		slog.Warn("[agent] run directory creation failed", "dir", leaf, "err", err)
+	if runDirMaker != nil {
+		return runDirMaker(base, leaf)
 	}
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir, err := localfiles.OpenDataDir(root, rel, 0o775)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return localfiles.CheckTreeMounts(dir, ".")
 }
 
-// ensureRunDir builds and creates an agent's working directory under base:
+// prepareRunDir builds and creates an agent's working directory under base:
 // <base>/tasks/<taskID>/main for planner/main (intentID<=0);
 // <base>/tasks/<taskID>/i<intentID> for a worker. No run directory is an ancestor of
 // another: the task directory holds the leaves and is no agent's working directory.
 // The "tasks/" segment groups per-task dirs symmetrically with the chat agent's
 // "sessions/<sessionID>".
-func ensureRunDir(base string, taskID, intentID int64) string {
+func prepareRunDir(base string, taskID, intentID int64) (string, error) {
 	leaf := mainRunDirName
 	if intentID > 0 {
 		leaf = "i" + strconv.FormatInt(intentID, 10)
 	}
 	dir := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10), leaf)
-	makeRunDir(base, dir)
+	if err := makeRunDir(base, dir); err != nil {
+		return "", fmt.Errorf("prepare run directory: %w", err)
+	}
+	return dir, nil
+}
+
+func ensureRunDir(base string, taskID, intentID int64) string {
+	dir, err := prepareRunDir(base, taskID, intentID)
+	if err != nil {
+		slog.Warn("[agent] run directory creation failed", "err", err)
+	}
 	return dir
 }
 
@@ -438,8 +453,14 @@ func EnsureRunDir(base string, taskID, intentID int64) string {
 // EnsureSessionDir creates the chat run directory <base>/sessions/<sessionID> the
 // way ensureRunDir creates a task one, and returns it.
 func EnsureSessionDir(base, sessionID string) string {
+	if !validChatSessionID(sessionID) {
+		return ""
+	}
 	dir := filepath.Join(base, "sessions", sessionID)
-	makeRunDir(base, dir)
+	if err := makeRunDir(base, dir); err != nil {
+		slog.Warn("[agent] session directory creation failed", "err", err)
+		return ""
+	}
 	return dir
 }
 
@@ -701,7 +722,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// searching goes through Bash(grep/find) — narrowing the tool surface and reducing
 	// low-value calls. The rest of the SDK default tools (Read/Write/Edit/LS/Bash/Sleep)
 	// are kept as usual.
-	base = append(base, defaultToolsExcept(w.workDir, "MultiEdit", "Glob", "Grep")...)
+	fileTools := defaultToolsExcept(w.workDir, "MultiEdit", "Glob", "Grep")
+	for _, tool := range fileTools {
+		if fileTool, ok := tool.(*confinedFileTool); ok {
+			fileTool.assigned = RunInfo{TaskID: taskID, IntentID: intent.ID}
+		}
+	}
+	base = append(base, fileTools...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	// Worker-only loop guards: the failure-loop guard pauses the intent for
 	// operator input after three identical deterministic tool failures (#894);
@@ -714,6 +741,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			return RecordGateConstantFact(ts, intent.ID, gRec)
 		},
 	})
+	runDir, dirErr := prepareRunDir(w.workDir, taskID, intent.ID)
+	if dirErr != nil {
+		return "", tsx.Writes(), dirErr
+	}
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
 
@@ -729,9 +760,6 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// producer with no single mandate; the worker has one. Only the [global situation
 	// overview] stays in the launch user message — it is degradable and tolerates
 	// staleness, so compacting it away is harmless.
-	// This intent's dedicated work dir <workDir>/tasks/<taskID>/i<intentID> is created
-	// by the engine first.
-	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
@@ -746,7 +774,6 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
-	dynamicTail += frameLessonsBlock(w.lessonsBlock)
 	if w.wantConstraints() {
 		dynamicTail += constraintBlock(ts) // inject the operation constraints (if any) into the system prompt; the worker strictly obeys them during execution
 	}

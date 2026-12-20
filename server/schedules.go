@@ -1,23 +1,41 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/telagod/safeguard/db"
 )
 
+// Legacy clients sent auto/true. The global workflow owns these choices.
+// Reject other values instead of storing an override that would be ignored.
+func supportedSchedulePolicy(agent string, funnel bool) bool {
+	key := strings.TrimSpace(agent)
+	return (key == "" || key == "auto") && funnel
+}
+
+const unsupportedSchedulePolicy = "schedule requires the default agent and global verification policy"
+
 func (s *Server) executeScheduledJob(job *db.ScheduledJob) (*db.ScheduledJobRun, error) {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return nil, fmt.Errorf("database unavailable")
 	}
-	prevTaskID, err := s.m.pg.PreviousScheduledTaskID(job.ID)
-	if err != nil {
-		return nil, err
+	if !s.ownsDispatch() || (s.ctx != nil && s.ctx.Err() != nil) {
+		return nil, db.ErrDispatchLost
+	}
+	if job == nil || db.ResolveIntervalMinutes(job.CronExpr, job.IntervalMinutes) == 0 {
+		return nil, db.ErrInvalidScheduleInterval
+	}
+	if !supportedSchedulePolicy(job.AgentKey, job.VerifyFunnel) {
+		return nil, db.ErrScheduleConflict
 	}
 	var opts db.TaskCreateOptions
+	opts.RequireInitialization = true
+	opts.Schedule = &db.ScheduledLaunch{Job: job}
 	opts.Name = "[Schedule] " + job.Name
 	if job.CollectionID != nil && *job.CollectionID > 0 {
 		opts.CollectionIDs = []int64{*job.CollectionID}
@@ -28,36 +46,33 @@ func (s *Server) executeScheduledJob(job *db.ScheduledJob) (*db.ScheduledJobRun,
 	desc := fmt.Sprintf("Scheduled sweep #%d (%s)", job.ID, job.Name)
 	task, err := s.m.CreateTaskWithOptions(desc, job.GoalTemplate, opts)
 	if err != nil {
-		failRun, _ := s.m.pg.RecordScheduledJobRun(&db.ScheduledJobRun{
-			JobID:     job.ID,
-			Status:    "error",
-			ErrorText: err.Error(),
-		})
-		return failRun, err
-	}
-	tid, _ := strconv.ParseInt(task.ID, 10, 64)
-	s.launchTask(task, desc+" "+job.GoalTemplate, true)
-	go s.onHighValueAssetsDiscovered(tid, 0, nil)
-
-	diff, _ := s.m.pg.ComputeFindingDiff(prevTaskID, tid)
-	driftCount := 0
-	if evs, derr := s.m.pg.NewAssetDriftSince(0, 50); derr == nil {
-		for _, ev := range evs {
-			if !ev.Acknowledged {
-				driftCount++
-			}
+		if errors.Is(err, db.ErrScheduleConflict) {
+			return nil, err
 		}
+		run, saveErr := s.m.pg.RecordScheduledLaunchError(job, err)
+		return run, errors.Join(err, saveErr)
 	}
-	return s.m.pg.RecordScheduledJobRun(&db.ScheduledJobRun{
-		JobID:              job.ID,
-		TaskID:             &tid,
-		Status:             "launched",
-		NewFindings:        len(diff.New),
-		ResolvedFindings:   len(diff.Resolved),
-		PersistingFindings: len(diff.Persisting),
-		DriftEvents:        driftCount,
-		FindingDiff:        &diff,
-	})
+	run := opts.Schedule.Run
+	if run == nil || run.TaskID == nil {
+		return nil, errors.New("missing scheduled task receipt")
+	}
+	s.launchTask(task, desc+" "+job.GoalTemplate, true)
+	go s.onHighValueAssetsDiscovered(*run.TaskID, 0, nil)
+	return run, nil
+}
+
+// Never accept an unsupported time zone or calendar field and silently
+// schedule something else.
+func decodeSchedule(w http.ResponseWriter, r *http.Request, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, decodeMaxBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return errors.New("expected one schedule object")
+	}
+	return nil
 }
 
 func (s *Server) batchTriageAssetsHandler(w http.ResponseWriter, r *http.Request) {
@@ -83,19 +98,30 @@ func (s *Server) batchTriageAssetsHandler(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) assetCategoriesHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	q, err := parseAssetQuery(r.URL.RawQuery)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if q.Has("view") && (len(q.Values["view"]) != 1 || q.Get("view") != "summary") {
+		writeErr(w, http.StatusBadRequest, "invalid asset view")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	q := r.URL.Query()
-	var companyID, taskID int64
-	if raw := strings.TrimSpace(q.Get("company_id")); raw != "" {
-		companyID, _ = strconv.ParseInt(raw, 10, 64)
+	if q.Get("view") == "summary" {
+		summary, err := pg.AssetPrioritySummary(r.Context(), q.companyID, q.taskID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "asset summary unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, summary)
+		return
 	}
-	if raw := strings.TrimSpace(q.Get("task_id")); raw != "" {
-		taskID, _ = strconv.ParseInt(raw, 10, 64)
-	}
-	overview, err := pg.AssetCategorySummaries(companyID, taskID)
+	overview, err := pg.AssetCategorySummaries(q.companyID, q.taskID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -141,18 +167,22 @@ func (s *Server) overrideAssetTriageHandler(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) listAssetDriftHandler(w http.ResponseWriter, r *http.Request) {
+	q, err := parseAssetQuery(r.URL.RawQuery)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if q.taskID != 0 {
+		writeErr(w, http.StatusBadRequest, "asset drift does not support task_id")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	q := r.URL.Query()
-	var companyID int64
-	if raw := strings.TrimSpace(q.Get("company_id")); raw != "" {
-		companyID, _ = strconv.ParseInt(raw, 10, 64)
-	}
 	unackOnly := strings.EqualFold(q.Get("unacknowledged_only"), "true") || q.Get("unacknowledged_only") == "1"
 	limit := atoiDefault(q.Get("limit"), 100)
-	events, err := pg.ListAssetDriftEvents(companyID, unackOnly, limit)
+	events, err := pg.ListAssetDriftEvents(q.companyID, unackOnly, limit)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -206,7 +236,7 @@ func (s *Server) createScheduleHandler(w http.ResponseWriter, r *http.Request) {
 		GoalTemplate    string `json:"goal_template"`
 		VerifyFunnel    *bool  `json:"verify_funnel"`
 	}
-	if err := decode(w, r, &req); err != nil {
+	if err := decodeSchedule(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -217,6 +247,10 @@ func (s *Server) createScheduleHandler(w http.ResponseWriter, r *http.Request) {
 	vf := true
 	if req.VerifyFunnel != nil {
 		vf = *req.VerifyFunnel
+	}
+	if !supportedSchedulePolicy(req.AgentKey, vf) {
+		writeErr(w, 400, unsupportedSchedulePolicy)
+		return
 	}
 	created, err := pg.CreateScheduledJob(&db.ScheduledJob{
 		Name:            req.Name,
@@ -236,23 +270,36 @@ func (s *Server) createScheduleHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, created)
 }
 
-func (s *Server) updateScheduleHandler(w http.ResponseWriter, r *http.Request) {
+// A browser action applies to the job that was visible when the operator
+// decided. Require If-Match and compare the same version in the write.
+func (s *Server) reviewedSchedule(w http.ResponseWriter, r *http.Request) (*db.DB, *db.ScheduledJob) {
 	pg := s.pg(w)
 	if pg == nil {
-		return
+		return nil, nil
 	}
 	id, ok := pathInt(r, "id")
 	if !ok {
 		writeErr(w, 400, "invalid schedule id")
-		return
+		return nil, nil
 	}
-	existing, err := pg.GetScheduledJob(id)
+	job, err := pg.GetScheduledJob(id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
-		return
+		return nil, nil
 	}
-	if existing == nil {
+	if job == nil {
 		writeErr(w, 404, "schedule not found")
+		return nil, nil
+	}
+	if !reviewedTimestamp(w, r, job.UpdatedAt) {
+		return nil, nil
+	}
+	return pg, job
+}
+
+func (s *Server) updateScheduleHandler(w http.ResponseWriter, r *http.Request) {
+	pg, existing := s.reviewedSchedule(w, r)
+	if existing == nil {
 		return
 	}
 	var req struct {
@@ -266,7 +313,7 @@ func (s *Server) updateScheduleHandler(w http.ResponseWriter, r *http.Request) {
 		GoalTemplate    *string `json:"goal_template"`
 		VerifyFunnel    *bool   `json:"verify_funnel"`
 	}
-	if err := decode(w, r, &req); err != nil {
+	if err := decodeSchedule(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -277,9 +324,21 @@ func (s *Server) updateScheduleHandler(w http.ResponseWriter, r *http.Request) {
 		existing.Enabled = *req.Enabled
 	}
 	if req.CronExpr != nil {
+		if strings.TrimSpace(*req.CronExpr) == "" && req.IntervalMinutes == nil {
+			writeErr(w, 400, db.ErrInvalidScheduleInterval.Error())
+			return
+		}
 		existing.CronExpr = *req.CronExpr
+		existing.IntervalMinutes = 0
 	}
 	if req.IntervalMinutes != nil {
+		if *req.IntervalMinutes <= 0 {
+			writeErr(w, 400, db.ErrInvalidScheduleInterval.Error())
+			return
+		}
+		if req.CronExpr == nil {
+			existing.CronExpr = ""
+		}
 		existing.IntervalMinutes = *req.IntervalMinutes
 	}
 	if req.CollectionID != nil {
@@ -297,7 +356,15 @@ func (s *Server) updateScheduleHandler(w http.ResponseWriter, r *http.Request) {
 	if req.VerifyFunnel != nil {
 		existing.VerifyFunnel = *req.VerifyFunnel
 	}
+	if !supportedSchedulePolicy(existing.AgentKey, existing.VerifyFunnel) {
+		writeErr(w, 400, unsupportedSchedulePolicy)
+		return
+	}
 	updated, err := pg.UpdateScheduledJob(existing)
+	if errors.Is(err, db.ErrScheduleConflict) {
+		writeErr(w, 409, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -306,42 +373,38 @@ func (s *Server) updateScheduleHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteScheduleHandler(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
+	pg, job := s.reviewedSchedule(w, r)
+	if job == nil {
 		return
 	}
-	id, ok := pathInt(r, "id")
-	if !ok {
-		writeErr(w, 400, "invalid schedule id")
+	if err := pg.DeleteReviewedScheduledJob(job); errors.Is(err, db.ErrScheduleConflict) {
+		writeErr(w, http.StatusConflict, err.Error())
 		return
-	}
-	if err := pg.DeleteScheduledJob(id); err != nil {
+	} else if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
+	writeJSON(w, 200, map[string]any{"deleted": true, "id": job.ID})
 }
 
 func (s *Server) runScheduleNowHandler(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
-	if !ok {
-		writeErr(w, 400, "invalid schedule id")
-		return
-	}
-	job, err := pg.GetScheduledJob(id)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
+	_, job := s.reviewedSchedule(w, r)
 	if job == nil {
-		writeErr(w, 404, "schedule not found")
 		return
 	}
 	run, err := s.executeScheduledJob(job)
+	if errors.Is(err, db.ErrDispatchLost) {
+		writeErr(w, http.StatusServiceUnavailable, db.ErrDispatchLost.Error())
+		return
+	}
+	if errors.Is(err, db.ErrScheduleConflict) {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	if errors.Is(err, db.ErrInvalidScheduleInterval) {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

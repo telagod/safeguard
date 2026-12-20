@@ -8,11 +8,23 @@ export type ScopeApproval = {
   value: string;
   label: string;
   inherited: boolean;
+  sourceTaskId: number;
+  rowId: number;
 };
 
 // Only kinds the worker's egress allowlist reads (company, domain, ip/cidr) return a
 // destination; approving an icp or keyword row would hide the banner without opening egress.
 export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["kind"]; value: string } | null {
+  // Historical grants have their own versioned, single-row decision.
+  if (hasReview(row)) return null;
+  return ordinaryTarget(row);
+}
+
+function hasReview(row: TaskScopeRow) {
+  return [row.pending_operator_review, row.review_rejected, row.review_revision, row.review_hint].some(Boolean);
+}
+
+function ordinaryTarget(row: TaskScopeRow) {
   switch (row.kind) {
     case "company":
       return (row.company_id ?? 0) > 0 ? { kind: row.kind, value: String(row.company_id) } : null;
@@ -72,11 +84,25 @@ function canonicalHostIP(kind: TaskScopeRow["kind"], value: string): string | nu
 // own row. A key approved here still clears identical inherited rows from the list.
 export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): ScopeApproval[] {
   const ownTaskID = Number(taskId);
+  // Do not offer a versionless inherited duplicate or sibling single-host
+  // CIDR for a historical row in this task.
+  const reserved = new Set<string>();
   const approvedKeys = new Set<string>();
   const approvedDomains = new Set<string>();
   const approvedHostIPs = new Set<string>();
   for (const row of rows) {
-    if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
+    if (row.task_id !== ownTaskID) continue;
+    if (hasReview(row)) {
+      const historic = ordinaryTarget(row);
+      if (historic)
+        reserved.add(
+          isDomainKind(historic.kind)
+            ? `domain:${normalizeDomain(historic.value)}`
+            : (canonicalHostIP(historic.kind, historic.value) ?? `${historic.kind}:${historic.value}`),
+        );
+      continue;
+    }
+    if (row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     if (isDomainKind(target.kind)) {
@@ -106,7 +132,7 @@ export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): Sco
       if (approvedKeys.has(key) || (hostIP && approvedHostIPs.has(hostIP))) continue;
       dedupKey = hostIP ?? key;
     }
-    if (seen.has(dedupKey)) continue;
+    if (seen.has(dedupKey) || reserved.has(dedupKey)) continue;
     seen.add(dedupKey);
     pending.push({
       key,
@@ -114,7 +140,26 @@ export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): Sco
       value: target.value,
       label: [row.domain, row.net, row.value, row.company_name].find(Boolean) ?? target.value,
       inherited: row.task_id !== ownTaskID,
+      sourceTaskId: row.task_id,
+      rowId: row.id,
     });
   }
   return pending;
+}
+
+// Compare the exact selection on submit, including the source row and the
+// displayed label. Replacing a row with the same address requires review.
+export function matchesScopeSelection(reviewed: ScopeApproval[], pending: ScopeApproval[]) {
+  if (!reviewed.length) return true;
+  const byKey = new Map(pending.map((row) => [row.key, row]));
+  return reviewed.every((item) => {
+    const row = byKey.get(item.key);
+    return (
+      row?.rowId === item.rowId &&
+      row.sourceTaskId === item.sourceTaskId &&
+      row.kind === item.kind &&
+      row.value === item.value &&
+      row.label === item.label
+    );
+  });
 }

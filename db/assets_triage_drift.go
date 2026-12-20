@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strconv"
@@ -340,14 +341,31 @@ func (d *DB) EnsureAssetsTriaged() (int, error) {
 		if len(assets) == 0 {
 			return total, nil
 		}
-		for _, a := range assets {
-			cat, score, reason := ClassifyAssetSurface(a)
-			if _, err := d.Exec(`
+		// Fence one nonempty startup batch at a time. Offline maintenance
+		// keeps the original per-row commits and partial progress reporting.
+		apply := func(exec func(string, ...any) (sql.Result, error)) error {
+			for _, a := range assets {
+				cat, score, reason := ClassifyAssetSurface(a)
+				if _, err := exec(`
 UPDATE assets SET triage_category=$2, triage_score=$3, triage_reason=$4, triaged_at=now()
 WHERE id=$1 AND triage_override=false`, a.ID, cat, score, reason); err != nil {
+					return err
+				}
+				total++
+			}
+			return nil
+		}
+		if d.dispatch == nil {
+			if err := apply(d.Exec); err != nil {
 				return total, err
 			}
-			total++
+		} else {
+			before := total
+			if err := d.CommitTaskTransition(context.Background(), func(tx *sql.Tx) error {
+				return apply(tx.Exec)
+			}); err != nil {
+				return before, err
+			}
 		}
 		if len(assets) < 500 {
 			return total, nil
@@ -485,8 +503,7 @@ type AssetCategoriesOverview struct {
 	HighPriorityAssets []*Asset               `json:"high_priority_assets"`
 }
 
-// AssetCategorySummaries computes per-surface counts and top high-priority unprocessed targets.
-func (d *DB) AssetCategorySummaries(companyID, taskID int64) (*AssetCategoriesOverview, error) {
+func assetCategoryScope(companyID, taskID int64) (string, []any) {
 	where := "WHERE 1=1"
 	var args []any
 	if companyID > 0 {
@@ -497,6 +514,85 @@ func (d *DB) AssetCategorySummaries(companyID, taskID int64) (*AssetCategoriesOv
 		args = append(args, taskID)
 		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
 	}
+	return where, args
+}
+
+type AssetPriorityPreview struct {
+	ID             int64  `json:"id"`
+	Type           string `json:"type"`
+	Target         string `json:"target"`
+	StatusCode     *int   `json:"status_code,omitempty"`
+	TriageCategory string `json:"triage_category"`
+	TriageScore    int    `json:"triage_score"`
+	PriorityTier   string `json:"priority_tier"`
+}
+
+type AssetPrioritySummary struct {
+	TotalAll           int                    `json:"total_all"`
+	HighPriorityCount  int                    `json:"high_priority_count"`
+	P0Count            int                    `json:"p0_count"`
+	P1Count            int                    `json:"p1_count"`
+	HighPriorityAssets []AssetPriorityPreview `json:"high_priority_assets"`
+}
+
+// AssetPrioritySummary reads counts and the six displayed rows in one snapshot.
+// Only the bounded label leaves SQL. Never send URL paths, query strings, user
+// info, credentials, parameters, page titles or arbitrary asset metadata.
+func (d *DB) AssetPrioritySummary(ctx context.Context, companyID, taskID int64) (*AssetPrioritySummary, error) {
+	where, args := assetCategoryScope(companyID, taskID)
+	rows, err := d.QueryContext(ctx, `
+WITH totals AS (
+    SELECT COUNT(*) AS total_all,
+        COUNT(*) FILTER (WHERE triage_score >= 85 AND triage_status IN ('unprocessed','processing')) AS p0,
+        COUNT(*) FILTER (WHERE triage_score >= 70 AND triage_score < 85 AND triage_status IN ('unprocessed','processing')) AS p1
+    FROM assets `+where+`
+), top_ids AS (
+    SELECT id FROM assets `+where+`
+        AND triage_score >= 70 AND triage_status IN ('unprocessed','processing')
+    ORDER BY triage_score DESC, id DESC LIMIT 6
+)
+SELECT totals.total_all, totals.p0, totals.p1, COALESCE(a.id,0), COALESCE(left(a.type,40),''),
+    left(COALESCE(
+        CASE WHEN octet_length(a.url) <= 4096 THEN
+            substring(a.url from '(?i)^https?://(?:[^/?#@[:space:]]*@)?((?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?)(?:[/?#]|$)') END,
+        CASE WHEN octet_length(a.domain) <= 255 THEN substring(a.domain from '(?i)^[a-z0-9._-]+$') END,
+        CASE WHEN octet_length(a.ip) <= 64 THEN substring(a.ip from '(?i)^[a-f0-9:.]+$') END,
+        CASE WHEN octet_length(a.app_name) <= 512 THEN substring(a.app_name from '^[[:alnum:]_. -]+$') END,
+        '#' || a.id::text, ''), 160),
+    a.status_code, COALESCE(left(a.triage_category,64),''), COALESCE(a.triage_score,0)
+FROM totals LEFT JOIN top_ids ON true LEFT JOIN assets a ON a.id = top_ids.id
+ORDER BY a.triage_score DESC, a.id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := &AssetPrioritySummary{HighPriorityAssets: []AssetPriorityPreview{}}
+	for rows.Next() {
+		var a AssetPriorityPreview
+		if err := rows.Scan(&out.TotalAll, &out.P0Count, &out.P1Count, &a.ID, &a.Type,
+			&a.Target, &a.StatusCode, &a.TriageCategory, &a.TriageScore); err != nil {
+			return nil, err
+		}
+		if a.ID == 0 { // The LEFT JOIN keeps the totals when there is no preview.
+			continue
+		}
+		a.TriageCategory = NormalizeTriageCategory(a.TriageCategory)
+		if a.TriageCategory == "" {
+			a.TriageCategory = TriageGeneralWeb
+		}
+		a.PriorityTier = PriorityTierForScore(a.TriageScore)
+		out.HighPriorityAssets = append(out.HighPriorityAssets, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out.HighPriorityCount = out.P0Count + out.P1Count
+	return out, nil
+}
+
+// AssetCategorySummaries computes per-surface counts and top high-priority unprocessed targets.
+func (d *DB) AssetCategorySummaries(companyID, taskID int64) (*AssetCategoriesOverview, error) {
+	where, args := assetCategoryScope(companyID, taskID)
 
 	byCat := make(map[string]*AssetCategorySummary, len(OrderedTriageCategories))
 	ordered := make([]*AssetCategorySummary, 0, len(OrderedTriageCategories))

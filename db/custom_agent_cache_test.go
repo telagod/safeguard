@@ -11,38 +11,58 @@ func TestCustomAgentCacheMemoryAndInvalidation(t *testing.T) {
 	profID := int64(42)
 	src := &Agent{ID: 7, Key: "worker", Name: "Worker", MaxTurns: 10, LLMProfileID: &profID}
 
-	d.putCachedAgent("worker", src, now)
+	d.putCachedAgent("worker", src, now, 0)
 	// Mutating src or profID after put must not taint cache.
 	profID = 99
 	src.Name = "tampered-src"
 
-	got, found, hit := d.getCachedAgent("worker", now.Add(2*time.Second))
+	got, found, hit, _ := d.getCachedAgent("worker", now.Add(2*time.Second))
 	if !hit || !found || got == nil || got.Name != "Worker" || got.LLMProfileID == nil || *got.LLMProfileID != 42 {
 		t.Fatalf("getCachedAgent = (%+v, found=%v, hit=%v)", got, found, hit)
 	}
 	// Mutating returned clone must not taint next hit.
 	*got.LLMProfileID = 77
-	got2, found2, hit2 := d.getCachedAgent("worker", now.Add(3*time.Second))
+	got2, found2, hit2, _ := d.getCachedAgent("worker", now.Add(3*time.Second))
 	if !hit2 || !found2 || got2 == nil || got2.LLMProfileID == nil || *got2.LLMProfileID != 42 {
 		t.Fatalf("clone isolation failed: (%+v, found=%v, hit=%v)", got2, found2, hit2)
 	}
 
 	// Missing agent entry caches cleanly as found=false, hit=true.
-	d.putCachedAgent("missing-role", nil, now)
-	gotMiss, foundMiss, hitMiss := d.getCachedAgent("missing-role", now.Add(time.Second))
+	d.putCachedAgent("missing-role", nil, now, 0)
+	gotMiss, foundMiss, hitMiss, _ := d.getCachedAgent("missing-role", now.Add(time.Second))
 	if !hitMiss || foundMiss || gotMiss != nil {
 		t.Fatalf("missing cache = (%+v, found=%v, hit=%v), want (nil, false, true)", gotMiss, foundMiss, hitMiss)
 	}
 
 	// Expiry beyond agentCacheTTL misses.
-	if _, _, hitExpired := d.getCachedAgent("worker", now.Add(agentCacheTTL+time.Millisecond)); hitExpired {
+	if _, _, hitExpired, _ := d.getCachedAgent("worker", now.Add(agentCacheTTL+time.Millisecond)); hitExpired {
 		t.Fatal("expected cache miss after TTL")
 	}
 
 	// Write invalidation clears entries immediately.
 	d.invalidateAgentCache()
-	if _, _, hitAfterInv := d.getCachedAgent("worker", now.Add(time.Second)); hitAfterInv {
+	if _, _, hitAfterInv, _ := d.getCachedAgent("worker", now.Add(time.Second)); hitAfterInv {
 		t.Fatal("expected cache miss after invalidateAgentCache")
+	}
+}
+
+func TestAgentCacheLateReadCannotRestoreOldPolicy(t *testing.T) {
+	d := &DB{}
+	now := time.Unix(1700000000, 0)
+	_, _, _, previous := d.getCachedAgent("test", now)
+	d.invalidateAgentCache()
+	_, _, _, current := d.getCachedAgent("test", now)
+	if !d.putCachedAgent("test", &Agent{TriggerMaxParallel: 2}, now, current) {
+		t.Fatal("new read rejected")
+	}
+	for _, late := range []*Agent{{TriggerMaxParallel: 0}, nil} {
+		if d.putCachedAgent("test", late, now, previous) {
+			t.Fatal("stale lookup overwrote the new limit")
+		}
+		cached, found, hit, _ := d.getCachedAgent("test", now)
+		if !hit || !found || cached.TriggerMaxParallel != 2 {
+			t.Fatal("limit no longer cached")
+		}
 	}
 }
 
@@ -142,5 +162,28 @@ func TestLootFunnelCacheMemoryCloneAndInvalidation(t *testing.T) {
 	d.InvalidateLootFunnelCache()
 	if _, hitInv := d.getCachedLootFunnel(filter, now.Add(time.Second)); hitInv {
 		t.Fatal("expected cache miss after InvalidateLootFunnelCache")
+	}
+}
+
+func TestSettingCacheRejectsReadsPrecedingInvalidation(t *testing.T) {
+	d := &DB{}
+	c := readCacheFor(d)
+	now := time.Now()
+	current := settingCacheEntry{ok: true, value: "saved", expiresAt: now.Add(time.Minute)}
+	for _, keys := range [][]string{{"policy"}, nil} {
+		generation := c.settingGeneration
+		d.invalidateSettingCache(keys...)
+		if !c.cacheSetting("policy", current, c.settingGeneration) {
+			t.Fatal("fresh read was rejected")
+		}
+		for _, old := range []settingCacheEntry{{ok: true, value: "old", expiresAt: current.expiresAt}, {expiresAt: current.expiresAt}} {
+			if c.cacheSetting("policy", old, generation) {
+				t.Fatal("pre-write result was cached")
+			}
+			value, found, err := d.GetSettingCached("policy", time.Minute)
+			if err != nil || !found || value != "saved" {
+				t.Fatal("fresh setting was displaced")
+			}
+		}
 	}
 }

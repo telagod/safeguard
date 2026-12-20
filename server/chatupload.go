@@ -10,11 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
-	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/internal/localfiles"
 )
 
 const (
@@ -23,9 +22,7 @@ const (
 	// Allow multipart headers and boundaries in addition to the file data.
 	chatUploadMultipartOverhead = 1 << 20 // 1 MiB
 	chatUploadLimitMessage      = "files exceed the 512 MiB upload limit"
-	// maxUploadNameTries bounds the name-1, name-2, … search. A Stat error that
-	// is not "not exist" (a component the filesystem rejects) must stop the
-	// search instead of spinning.
+	// Bound the name-1, name-2, … search. Only a name collision is retried.
 	maxUploadNameTries = 10000
 )
 
@@ -77,11 +74,18 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid id")
 		return
 	}
-	base := filepath.Join(s.m.dir, sub, id) // the directory uploads/ goes in
+	relBase := filepath.Join(sub, id)
 	if taskScoped {
 		t := s.m.ResolveTask(id)
 		if t == nil {
 			writeErr(w, 404, "task not found")
+			return
+		}
+		// Resolve "active" once. Use that same ID for the delete barrier,
+		// the pinned directory and the path returned to the UI.
+		id, ok := canonicalTaskID(t.ID)
+		if !ok || id != t.ID {
+			writeErr(w, 400, "invalid task id")
 			return
 		}
 		if !s.engine.beginTaskOperation(id) {
@@ -89,27 +93,20 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer s.engine.decInflight(id)
-		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-		base = agent.EnsureRunDir(s.m.dir, taskID, 0)
-	} else if sub == "sessions" {
-		base = agent.EnsureSessionDir(s.m.dir, id)
+		relBase = filepath.Join(sub, id, "main")
 	}
 	root, err := os.OpenRoot(s.m.dir)
 	if err != nil {
-		writeErr(w, 500, "failed to open workspace root: "+err.Error())
+		writeErr(w, 500, "failed to open workspace root: "+safeFSErr(err))
 		return
 	}
 	defer root.Close()
-	relBase, err := filepath.Rel(s.m.dir, base)
-	if err != nil || relBase == "." || relBase == ".." || strings.HasPrefix(relBase, ".."+string(filepath.Separator)) || filepath.IsAbs(relBase) {
-		writeErr(w, 500, "invalid upload base directory")
+	uploads, err := s.openChatUploads(root, relBase, sub == "drafts")
+	if err != nil {
+		writeErr(w, 500, "failed to create directory: "+safeFSErr(err))
 		return
 	}
-	relDir := filepath.Join(relBase, "uploads")
-	if err := ensureRootRealDir(root, relDir, 0o755); err != nil {
-		writeErr(w, 500, "failed to create directory: "+err.Error())
-		return
-	}
+	defer uploads.Close()
 	r.Body = http.MaxBytesReader(w, r.Body, maxChatUpload+chatUploadMultipartOverhead)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		var sizeErr *http.MaxBytesError
@@ -135,20 +132,81 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]chatAttachment, 0, len(files))
+	relDir := filepath.Join(relBase, "uploads")
 	for _, hdr := range files {
 		name := filepath.Base(hdr.Filename) // strip any path component
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 			continue
 		}
-		finalName, err := saveRootChatUpload(root, relDir, name, hdr)
-		if err != nil {
-			writeErr(w, 500, "Save failed: "+err.Error())
+		if !sameOpenDirectory(root, relDir, uploads) {
+			writeErr(w, http.StatusConflict, "upload directory changed")
 			return
 		}
-		abs := filepath.Join(base, "uploads", finalName)
+		finalName, err := saveRootChatUpload(uploads, name, hdr)
+		if err != nil {
+			writeErr(w, 500, "Save failed: "+safeFSErr(err))
+			return
+		}
+		if !sameOpenDirectory(root, relDir, uploads) {
+			writeErr(w, http.StatusConflict, "upload directory changed")
+			return
+		}
+		abs := filepath.Join(s.m.dir, relDir, finalName)
 		out = append(out, chatAttachment{Name: finalName, Path: "uploads/" + finalName, Size: hdr.Size, Abs: abs})
 	}
 	writeJSON(w, 200, map[string]any{"attachments": out})
+}
+
+// Create the run layout through the same pinned directories used for the
+// upload. A best-effort path-based MkdirAll could already have followed a
+// link before the upload directory was checked.
+func (s *Server) openChatUploads(root *os.Root, relBase string, draft bool) (*os.Root, error) {
+	if draft {
+		return localfiles.OpenDataDir(root, filepath.Join(relBase, "uploads"), 0o755)
+	}
+	if !filepath.IsLocal(relBase) || filepath.Clean(relBase) != relBase {
+		return nil, errPathEscape
+	}
+	parts := strings.Split(relBase, string(filepath.Separator))
+	parent := root
+	for i, part := range parts {
+		mode, gid := os.FileMode(0o775), 0
+		if s.execPriv.Enabled {
+			mode = 0o755
+			if i == len(parts)-1 {
+				mode, gid = runDirMode, int(s.execPriv.GID)
+			}
+		}
+		var dir *os.Root
+		var err error
+		if parent == root {
+			dir, err = localfiles.OpenDataDir(root, part, mode.Perm())
+		} else {
+			dir, err = localfiles.OpenChild(parent, part, mode.Perm())
+		}
+		if parent != root {
+			parent.Close()
+		}
+		if err != nil {
+			return nil, err
+		}
+		if s.execPriv.Enabled {
+			f, err := dir.Open(".")
+			if err == nil {
+				if err = f.Chown(0, gid); err == nil {
+					err = f.Chmod(mode)
+				}
+				err = errors.Join(err, f.Close())
+			}
+			if err != nil {
+				dir.Close()
+				return nil, err
+			}
+		}
+		parent = dir
+	}
+	defer parent.Close()
+	return localfiles.OpenChild(parent, "uploads", 0o755)
 }
 
 // composeAgentMessage appends an attachment manifest to the user's message so the agent
@@ -231,64 +289,31 @@ func ensureRootRealDir(root *os.Root, relDir string, perm os.FileMode) error {
 	return nil
 }
 
-// saveRootChatUpload chooses a free filename inside root/relDir via root.Lstat
-// and writes the uploaded stream via root.OpenFile(..., O_WRONLY|O_CREATE|O_EXCL, 0644),
-// preventing symlink traversal or overwrites even if the worker owns the workspace.
-func saveRootChatUpload(root *os.Root, relDir, name string, hdr *multipart.FileHeader) (string, error) {
-	relPath, finalName, err := uniqueRootUploadPath(root, relDir, name)
-	if err != nil {
-		return "", err
-	}
+// The directory stays pinned from name selection through exclusive creation.
+func saveRootChatUpload(uploads *os.Root, name string, hdr *multipart.FileHeader) (string, error) {
 	src, err := hdr.Open()
 	if err != nil {
 		return "", err
 	}
 	defer src.Close()
-	out, err := root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return "", err
-	}
-	if _, err := io.Copy(out, src); err != nil {
-		_ = out.Close()
-		_ = root.Remove(relPath)
-		return "", err
-	}
-	if err := out.Close(); err != nil {
-		_ = root.Remove(relPath)
-		return "", err
-	}
-	return finalName, nil
+	return writeUniqueChatUpload(uploads, name, src, hdr.Size)
 }
 
-func uniqueRootUploadPath(root *os.Root, relDir, name string) (relPath, finalName string, err error) {
-	if ok, err := rootUploadPathFree(root, filepath.Join(relDir, name)); err != nil {
-		return "", "", err
-	} else if ok {
-		return filepath.Join(relDir, name), name, nil
-	}
+// Only an exclusive create claims the name. A collision leaves the source
+// unread, so parallel requests can safely try the next suffix.
+func writeUniqueChatUpload(uploads *os.Root, name string, src io.Reader, size int64) (string, error) {
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
-	for i := 1; i <= maxUploadNameTries; i++ {
-		candName := fmt.Sprintf("%s-%d%s", stem, i, ext)
-		candRel := filepath.Join(relDir, candName)
-		ok, err := rootUploadPathFree(root, candRel)
-		if err != nil {
-			return "", "", err
+	for i := 0; i <= maxUploadNameTries; i++ {
+		candidate := name
+		if i > 0 {
+			candidate = fmt.Sprintf("%s-%d%s", stem, i, ext)
 		}
-		if ok {
-			return candRel, candName, nil
+		if err := writeNewAttachment(uploads, candidate, src, size, 0o644); err == nil {
+			return candidate, nil
+		} else if !errors.Is(err, os.ErrExist) {
+			return "", err
 		}
 	}
-	return "", "", fmt.Errorf("no free name for upload %q", name)
-}
-
-func rootUploadPathFree(root *os.Root, relPath string) (bool, error) {
-	_, err := root.Lstat(relPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return false, nil
+	return "", fmt.Errorf("no free name for upload %q", name)
 }

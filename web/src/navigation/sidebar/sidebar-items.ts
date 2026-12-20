@@ -28,103 +28,67 @@ import {
 
 import { t } from "@/i18n";
 
-export type NavBadge = "new" | "soon";
-
-export interface NavSubItem {
+export interface NavItem {
   id: string;
   title: string;
   url: string;
-  icon?: LucideIcon;
-  badge?: NavBadge;
-  disabled?: boolean;
-  newTab?: boolean;
+  icon: LucideIcon;
+  aliases?: string[];
+  parent?: string;
 }
 
-interface NavItemBase {
-  id: string;
-  title: string;
-  icon?: LucideIcon;
-  badge?: NavBadge;
-  disabled?: boolean;
-  newTab?: boolean;
-}
+const approvals: NavItem = {
+  id: "approvals",
+  title: t("Approvals"),
+  url: "/system/intercept/approvals",
+  icon: ClipboardList,
+  aliases: [t("Approval Records"), t("Guardrails")],
+};
 
-export interface NavMainLinkItem extends NavItemBase {
-  url: string;
-  subItems?: never;
-}
+export const primaryItems: NavItem[] = [
+  { id: "dashboard", title: t("Workbench"), url: "/dashboard", icon: LayoutDashboard, aliases: [t("Dashboard")] },
+  { id: "tasks", title: t("Tasks"), url: "/function/tasks", icon: Target },
+  { id: "findings", title: t("Findings"), url: "/function/findings", icon: Bug },
+  { id: "assets", title: t("Assets"), url: "/function/assets", icon: Network },
+  approvals,
+  { id: "chat", title: t("Assistant"), url: "/chat", icon: MessageSquare, aliases: [t("Chat")] },
+];
 
-export interface NavMainParentItem extends NavItemBase {
-  subItems: NavSubItem[];
-}
+export const relatedItems: NavItem[] = [
+  { id: "workspace", title: t("Workspace"), url: "/function/workspace", icon: FolderOpen, parent: "tasks" },
+  { id: "briefings", title: t("Action Briefings"), url: "/function/briefings", icon: FileText, parent: "findings" },
+  { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync, parent: "assets" },
+];
 
-export type NavMainItem = NavMainLinkItem | NavMainParentItem;
+export const auditItems: NavItem[] = [
+  { id: "traffic", title: t("Traffic"), url: "/function/traffic", icon: Activity },
+  { id: "browser", title: t("Browser"), url: "/function/browser", icon: Globe },
+  { id: "commands", title: t("Tool Execution"), url: "/function/commands", icon: Terminal },
+  { id: "llm-records", title: t("LLM Recording"), url: "/function/llm-records", icon: Radio },
+  { id: "logs", title: t("Logs"), url: "/system/logs", icon: ScrollText },
+  { ...approvals, title: t("Approval Records") },
+];
 
-export interface NavGroup {
-  id: number;
-  label?: string;
-  items: NavMainItem[];
-}
+export const settingsItems: NavItem[] = [
+  { id: "settings", title: t("System Settings"), url: "/system/settings", icon: Settings2 },
+  { id: "llm", title: t("LLM"), url: "/system/llm", icon: Brain },
+  { id: "agents", title: t("Agent"), url: "/system/agents", icon: Bot },
+  { id: "skills", title: t("Skill"), url: "/system/skills", icon: Sparkles },
+  { id: "tools", title: t("Tools"), url: "/system/tools", icon: Wrench },
+  { id: "mcp", title: t("MCP"), url: "/system/mcp", icon: Plug },
+  { id: "intercept", title: t("Interception Rules"), url: "/system/intercept", icon: ShieldAlert },
+  { id: "asset-intercept", title: t("Asset Interception"), url: "/system/intercept/assets", icon: Ban },
+  { id: "notify", title: t("Notifications"), url: "/system/notify", icon: BellRing },
+  { id: "chat-bridge", title: t("Chat bot"), url: "/system/chat-bridge", icon: Send },
+];
 
-export const sidebarItems: NavGroup[] = [
-  {
-    id: 1,
-    label: t("Overview"),
-    items: [
-      { id: "dashboard", title: t("Dashboard"), url: "/dashboard", icon: LayoutDashboard },
-      { id: "chat", title: t("Chat"), url: "/chat", icon: MessageSquare },
-    ],
-  },
-  {
-    id: 2,
-    label: t("Engagements"),
-    items: [
-      { id: "tasks", title: t("Tasks"), url: "/function/tasks", icon: Target },
-      { id: "findings", title: t("Findings"), url: "/function/findings", icon: Bug },
-      { id: "briefings", title: t("Action Briefings"), url: "/function/briefings", icon: FileText },
-      { id: "assets", title: t("Assets"), url: "/function/assets", icon: Network },
-      { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync },
-      { id: "workspace", title: t("Workspace"), url: "/function/workspace", icon: FolderOpen },
-    ],
-  },
-  {
-    id: 3,
-    label: t("Evidence"),
-    items: [
-      { id: "traffic", title: t("Traffic"), url: "/function/traffic", icon: Activity },
-      { id: "browser", title: t("Browser"), url: "/function/browser", icon: Globe },
-      { id: "commands", title: t("Tool Execution"), url: "/function/commands", icon: Terminal },
-      { id: "llm-records", title: t("LLM Recording"), url: "/function/llm-records", icon: Radio },
-    ],
-  },
-  {
-    id: 4,
-    label: t("AI & Tools"),
-    items: [
-      { id: "llm", title: t("LLM"), url: "/system/llm", icon: Brain },
-      { id: "agents", title: t("Agent"), url: "/system/agents", icon: Bot },
-      { id: "skills", title: t("Skill"), url: "/system/skills", icon: Sparkles },
-      { id: "tools", title: t("Tools"), url: "/system/tools", icon: Wrench },
-      { id: "mcp", title: t("MCP"), url: "/system/mcp", icon: Plug },
-    ],
-  },
-  {
-    id: 5,
-    label: t("Guardrails"),
-    items: [
-      { id: "intercept", title: t("Interception Rules"), url: "/system/intercept", icon: ShieldAlert },
-      { id: "asset-intercept", title: t("Asset Interception"), url: "/system/intercept/assets", icon: Ban },
-      { id: "approvals", title: t("Approval Records"), url: "/system/intercept/approvals", icon: ClipboardList },
-    ],
-  },
-  {
-    id: 6,
-    label: t("Administration"),
-    items: [
-      { id: "notify", title: t("Notifications"), url: "/system/notify", icon: BellRing },
-      { id: "chat-bridge", title: t("Chat bot"), url: "/system/chat-bridge", icon: Send },
-      { id: "logs", title: t("Logs"), url: "/system/logs", icon: ScrollText },
-      { id: "settings", title: t("System Settings"), url: "/system/settings", icon: Settings2 },
-    ],
-  },
+export const auditTitle = t("Audit center");
+
+// Search, deep-link highlighting and sidebar menus share the same destinations.
+// Approvals has two entry points, but only one keyboard result.
+export const sidebarItems = [
+  ...primaryItems,
+  ...relatedItems,
+  ...auditItems.filter((item) => item.id !== "approvals"),
+  ...settingsItems,
 ];

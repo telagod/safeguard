@@ -72,9 +72,7 @@ func TestCancelIntentPreservesTokenMeteringWithoutDoubleCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := store.ClaimIntent(intentID, "work#1"); err != nil || !claimed {
-		t.Fatalf("claim: claimed=%v err=%v", claimed, err)
-	}
+	claim := claimIntentToken(t, store, intentID, "work#1")
 
 	baselineDaily, err := d.TokenDailyAll(30)
 	if err != nil {
@@ -133,7 +131,7 @@ func TestCancelIntentPreservesTokenMeteringWithoutDoubleCount(t *testing.T) {
 	assertDailyTokenDelta(t, beforeCancel, baseline, fallbackDay, 0, 0, 0)
 	assertDailyTokenDelta(t, beforeCancel, baseline, trailingDay, 0, 0, 0)
 
-	if err := store.SetIntentState(intentID, "paused"); err != nil {
+	if err := store.SettleIntentClaim(intentID, claim, "paused"); err != nil {
 		t.Fatal(err)
 	}
 	cleanup, err := store.CancelIntent(intentID)
@@ -260,10 +258,8 @@ func TestCancelIntentPreservesOutputsYieldedByAnotherIntent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if claimed, err := store.ClaimIntent(first, "work#1"); err != nil || !claimed {
-		t.Fatalf("claim: claimed=%v err=%v", claimed, err)
-	}
-	if err := store.SetIntentState(first, "paused"); err != nil {
+	claim := claimIntentToken(t, store, first, "work#1")
+	if err := store.SettleIntentClaim(first, claim, "paused"); err != nil {
 		t.Fatal(err)
 	}
 

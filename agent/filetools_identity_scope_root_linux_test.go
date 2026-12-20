@@ -29,6 +29,47 @@ func ownFSIDs() (fsuid, fsgid int, groups []int) {
 	return fsuid, fsgid, groups
 }
 
+func TestFileToolIdentityConcurrentSwitchAsRoot(t *testing.T) {
+	f := newFileIdentityFixture(t)
+	first := FileToolIdentity{testExecID, testExecID}
+	second := FileToolIdentity{testExecID + 1, testExecID + 1}
+	check := func(want FileToolIdentity) {
+		uid, gid, groups := ownFSIDs()
+		if uid != int(want.UID) || gid != int(want.GID) || !slices.Equal(groups, []int{gid}) {
+			t.Errorf("got fsuid %d fsgid %d groups %v, want %+v", uid, gid, groups, want)
+		}
+		if _, err := os.ReadFile(f.rootOnly); !os.IsPermission(err) {
+			t.Errorf("root-only file access as %+v: %v", want, err)
+		}
+	}
+	SetFileToolIdentity(&first)
+	ready := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- RunAsFileToolIdentity(func() {
+			check(first)
+			close(ready)
+			<-release
+			check(first)
+		})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("first identity did not start: %v", err)
+	case <-ready:
+	}
+	SetFileToolIdentity(&second)
+	err := RunAsFileToolIdentity(func() { check(second) })
+	close(release)
+	if firstErr := <-done; firstErr != nil || err != nil {
+		t.Fatalf("identity errors: first=%v second=%v", firstErr, err)
+	}
+	if uid, _, _ := ownFSIDs(); uid != 0 {
+		t.Fatalf("caller lost its own identity, fsuid=%d", uid)
+	}
+}
+
 // hasExecutorID reports whether the ids of a thread carry any part of the executor
 // identity. A process-wide setgroups (the syscall package's) would give the executor
 // gid to every thread: the groups are checked as well as the file system ids.

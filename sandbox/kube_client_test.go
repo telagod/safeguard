@@ -57,17 +57,20 @@ func TestKubeClientDeleteAndErrors(t *testing.T) {
 	if _, err := c.deleteObj(ctx, "pods", "p1", "uid-other"); !isKubeStatus(err, http.StatusConflict) || f.obj("pods", "p1") == nil {
 		t.Fatalf("delete with a stale UID = %v", err)
 	}
+	if _, err := c.deleteObj(ctx, "pods", "p1", ""); err == nil || f.obj("pods", "p1") == nil {
+		t.Fatal("deletion without a UID")
+	}
+	uid := dig(f.obj("pods", "p1"), "metadata", "uid").(string)
 	// The API body never reaches the caller: only the status and the reason.
 	f.failDelete["p1"] = true
-	if _, err := c.deleteObj(ctx, "pods", "p1", ""); err == nil || strings.Contains(err.Error(), "etcd") || !strings.Contains(err.Error(), "InternalError") {
+	if _, err := c.deleteObj(ctx, "pods", "p1", uid); err == nil || strings.Contains(err.Error(), "etcd") || !strings.Contains(err.Error(), "InternalError") {
 		t.Fatalf("failed delete = %v", err)
 	}
 	f.failDelete["p1"] = false
-	uid := dig(f.obj("pods", "p1"), "metadata", "uid").(string)
 	if found, err := c.deleteObj(ctx, "pods", "p1", uid); !found || err != nil || f.obj("pods", "p1") != nil {
 		t.Fatalf("delete = %v %v", found, err)
 	}
-	if found, err := c.deleteObj(ctx, "pods", "p1", ""); found || err != nil {
+	if found, err := c.deleteObj(ctx, "pods", "p1", uid); found || err != nil {
 		t.Fatalf("delete of a missing pod = %v %v", found, err)
 	}
 }

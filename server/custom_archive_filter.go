@@ -236,7 +236,7 @@ func (r *customArchiveSkipReport) manifestContent() []byte {
 	return []byte(b.String())
 }
 
-func (r *customArchiveSkipReport) WriteManifestToTar(tw *tar.Writer) (int64, error) {
+func (r *customArchiveSkipReport) WriteManifestToTar(tw archiveEntryWriter) (int64, error) {
 	if !r.HasSkips() || r.TaskID == "" || tw == nil {
 		return 0, nil
 	}

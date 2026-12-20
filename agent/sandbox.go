@@ -51,7 +51,11 @@ func SandboxRequired() bool {
 
 // SandboxRunInfo carries per-task sandbox metadata on context.Context.
 type SandboxRunInfo struct {
+	// DispatchRevision binds an actual runner operation to its source policy.
+	// Views of a policy alone do not create active leases.
+	DispatchRevision  func(context.Context, string) (int64, error)
 	TaskID            string
+	RunDir            string // assigned by the planner/worker context, never by tool input
 	TaskDir           string // panel host path for /app/data/tasks/<id>
 	ScopeDomains      []string
 	ScopeCIDRs        []string
@@ -81,6 +85,17 @@ func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Contex
 	if SandboxRequired() && info.TaskID != "" {
 		ctx = intercept.WithRuntimeEgress(ctx)
 	}
+	return context.WithValue(ctx, sandboxCtxKey{}, info)
+}
+
+// WithSandboxIntent binds the worker's assigned directory, independently
+// of any directory requested by a tool or changed by an earlier command.
+func WithSandboxIntent(ctx context.Context, id int64) context.Context {
+	info, ok := SandboxRunInfoFromContext(ctx)
+	if !ok {
+		return ctx
+	}
+	info.RunDir = "i" + strconv.FormatInt(id, 10)
 	return context.WithValue(ctx, sandboxCtxKey{}, info)
 }
 
@@ -140,6 +155,25 @@ func containerWorkdir(taskDir, workingDir string) string {
 	return path.Clean("/workspace/" + filepath.ToSlash(rel))
 }
 
+// SandboxDispatchInfo acquires a revision before reading scope so even
+// a request delayed in transit can be rejected once the policy is revoked.
+func SandboxDispatchInfo(ctx context.Context) (SandboxRunInfo, int64, error) {
+	info, ok := SandboxRunInfoFromContext(ctx)
+	if !ok || info.TaskID == "" {
+		return SandboxRunInfo{}, 0, sandbox.ErrMissingSandboxContext
+	}
+	var revision int64
+	var err error
+	if info.DispatchRevision != nil {
+		revision, err = info.DispatchRevision(ctx, info.TaskID)
+		if err != nil {
+			return SandboxRunInfo{}, 0, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: %w", err)
+		}
+	}
+	fresh, err := CurrentSandboxRunInfo(ctx)
+	return fresh, revision, err
+}
+
 // ExecInSandbox runs argv inside the task's worker container via the configured runner.
 // In SAFEGUARD_SANDBOX=required mode it fails closed (no local fallback) and notifies
 // OnUnavailable when the runner cannot be reached so the engine pauses the task.
@@ -155,8 +189,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	if !ok || info.TaskID == "" {
 		return sandbox.ExecResponse{}, fmt.Errorf("%w: no task sandbox run info in context (no local fallback)", sandbox.ErrMissingSandboxContext)
 	}
-	var scopeErr error
-	info, scopeErr = CurrentSandboxRunInfo(ctx)
+	info, revision, scopeErr := SandboxDispatchInfo(ctx)
 	if scopeErr != nil {
 		return sandbox.ExecResponse{}, scopeErr
 	}
@@ -171,6 +204,8 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		return sandbox.ExecResponse{}, err
 	}
 	req := sandbox.ExecRequest{
+		PolicyRevision:    revision,
+		RunDir:            info.RunDir,
 		Argv:              argv,
 		Workdir:           containerWorkdir(info.TaskDir, workingDir),
 		TimeoutMS:         timeoutMS,

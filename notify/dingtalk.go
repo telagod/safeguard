@@ -86,22 +86,24 @@ func (c dingTalkChannel) Send(ctx context.Context, cfg map[string]any, m Message
 		}
 	}
 
-	raw, err := doJSON(ctx, "POST", endpoint, nil, payload)
+	reply, err := doJSON(ctx, "POST", endpoint, nil, payload)
 	if err != nil {
 		return 0, err
 	}
 	// DingTalk hides business errors inside 200 responses.
 	var res struct {
-		ErrCode int    `json:"errcode"`
-		ErrMsg  string `json:"errmsg"`
+		ErrCode *int `json:"errcode"`
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return 0, fmt.Errorf("failed to parse DingTalk response: %w (%s)", err, snippet(raw))
+	if err := json.Unmarshal(reply.body, &res); err != nil {
+		return 0, errors.New("invalid DingTalk acknowledgement")
 	}
-	if res.ErrCode != 0 {
+	if res.ErrCode == nil {
+		return 0, errors.New("DingTalk acknowledgement has no errcode")
+	}
+	if *res.ErrCode != 0 {
 		// 301000 is signature verification failure, 310000 is keyword mismatch —
 		// both are configuration errors that retries cannot fix.
-		return 0, Permanent(fmt.Errorf("DingTalk returned error %d: %s", res.ErrCode, res.ErrMsg))
+		return 0, reply.rejection(Permanent(fmt.Errorf("DingTalk returned error %d", *res.ErrCode)))
 	}
 	return kept, nil
 }

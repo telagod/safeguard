@@ -37,7 +37,6 @@ import (
 	"github.com/telagod/safeguard/intercept"
 	"github.com/telagod/safeguard/llmerrors"
 	"github.com/telagod/safeguard/notify"
-	"github.com/telagod/safeguard/sandbox"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -233,7 +232,7 @@ func (s *Server) abortTaskDelete(taskID string) {
 			keepPaused = false
 		}
 	}
-	s.engine.AbortDelete(taskID, keepPaused)
+	s.engine.AbortDelete(taskID, keepPaused || s.engine.StopUnconfirmed(taskID))
 }
 
 func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
@@ -258,6 +257,23 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	release, err := s.fenceTaskTeardown(r.Context(), id)
+	if err != nil {
+		log.Printf("[sandbox] task %s could not fence deletion: %v", id, err)
+		writeErr(w, http.StatusServiceUnavailable, "could not stop sandbox dispatch. Task data retained, retry deletion")
+		return
+	}
+	if release == nil {
+		// Idempotent delete of an absent task must not contact the runner.
+		writeJSON(w, http.StatusOK, DeleteTaskResult{Deleted: id})
+		return
+	}
+	defer func() {
+		if !deleted {
+			release()
+		}
+	}()
+
 	// Main-agent runs use a separate context from planner/workers. Cancel it, then
 	// wait until both execution domains have returned before removing transcripts.
 	s.cancelTaskChat(id, agent.AbortTaskDeleted)
@@ -272,13 +288,18 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	if s.sandboxClient != nil && s.sandboxMode == sandbox.ModeRequired {
-		dctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		_, derr := s.sandboxClient.Delete(dctx, id)
-		cancel()
-		if derr != nil && !errors.Is(derr, sandbox.ErrNotFound) {
-			log.Printf("[sandbox] delete task %s container resources: %v", id, derr)
+	if err := s.releaseTaskSandbox(r.Context(), id); err != nil {
+		log.Printf("[sandbox] task %s cleanup unconfirmed: %v", id, err)
+		if t, ok := s.m.Task(id); ok {
+			s.engine.stopUnconfirmed.Store(id, true)
+			if state := t.lifecycleSnapshot(); !state.Paused && !isTerminalStatus(state.Status) {
+				if pauseErr := s.m.ApplyTaskPause(id); pauseErr != nil {
+					log.Printf("[sandbox] task %s persist pause after failed delete: %v", id, pauseErr)
+				}
+			}
 		}
+		writeErr(w, http.StatusServiceUnavailable, "sandbox cleanup unconfirmed. Task data retained, retry deletion")
+		return
 	}
 	result, err := s.m.DeleteTask(id, opts)
 	if err != nil {
@@ -460,30 +481,113 @@ func (s *Server) agentByKey(w http.ResponseWriter, r *http.Request) (*db.DB, *db
 	return pg, a, true
 }
 
-// pgSaveAgentConfig updates an agent's runtime config (currently max_turns) and
-// re-applies the live LLM so the change takes effect immediately.
+// Trigger preferences form one reviewed resource. Other configuration
+// fields must not be applied as a side effect of a rejected policy edit.
+func saveTriggerPolicy(w http.ResponseWriter, r *http.Request, pg *db.DB, key string, raw []byte) {
+	matches := r.Header.Values("If-Match")
+	if len(matches) == 0 {
+		writeErr(w, http.StatusPreconditionRequired, "refresh and review trigger policy before saving")
+		return
+	}
+	revision, err := strconv.Unquote(matches[0])
+	if len(matches) != 1 || err != nil || revision == "" || matches[0] != strconv.Quote(revision) {
+		writeErr(w, http.StatusPreconditionFailed, db.ErrTriggerPolicyChanged.Error())
+		return
+	}
+	var policy struct {
+		RunMode          string `json:"trigger_run_mode"`
+		MergeMode        string `json:"trigger_merge_mode"`
+		MaxParallel      *int   `json:"trigger_max_parallel"`
+		ConfirmUnlimited bool   `json:"confirm_unlimited"`
+	}
+	if err := decodeScopedBytes(raw, &policy); err != nil || policy.MaxParallel == nil {
+		writeErr(w, http.StatusBadRequest, db.ErrTriggerPolicyInvalid.Error())
+		return
+	}
+	updated, err := pg.SaveReviewedTriggerPolicy(r.Context(), key, revision, policy.RunMode, policy.MergeMode, *policy.MaxParallel, policy.ConfirmUnlimited)
+	switch {
+	case errors.Is(err, db.ErrTriggerPolicyInvalid):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, db.ErrTriggerPolicyChanged):
+		writeErr(w, http.StatusPreconditionFailed, err.Error())
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "could not save trigger policy")
+	default:
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("ETag", strconv.Quote(updated.Revision))
+		writeJSON(w, 200, updated)
+	}
+}
+
+// Zero disables a timer or removes a limit. Check the original numeric
+// tokens before writing so negative, null and duplicate values cannot
+// silently disable a control. Other fields (including nullable profiles
+// and legacy null tool lists) keep their existing decoding rules.
+func decodeAgentSettings(w http.ResponseWriter, r *http.Request, dst any, counts ...string) ([]byte, error) {
+	invalid := errors.New("invalid agent settings")
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, decodeMaxBytes))
+	if err != nil || json.Unmarshal(raw, dst) != nil {
+		return nil, invalid
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, invalid
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		var value json.RawMessage
+		if err != nil || dec.Decode(&value) != nil {
+			return nil, invalid
+		}
+		name, ok := tok.(string)
+		if !ok {
+			return nil, invalid
+		}
+		for _, field := range counts {
+			if !strings.EqualFold(name, field) {
+				continue
+			}
+			if seen[field] {
+				return nil, invalid
+			}
+			seen[field] = true
+			if _, err := strconv.ParseUint(string(value), 10, 31); err != nil {
+				return nil, invalid
+			}
+		}
+	}
+	return raw, nil
+}
+
+// pgSaveAgentConfig handles ordinary partial settings separately from
+// trigger preferences, which are read by the scheduler on demand.
 func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	pg, a, ok := s.agentByKey(w, r)
 	if !ok {
 		return
 	}
-	// All fields optional (pointers) so a partial patch (e.g. the triggers tab sending
-	// only trigger_* fields) leaves the untouched settings alone instead of resetting
-	// max_turns/run_seconds to 0.
+	// Restrict strict policy decoding to trigger writes. The ordinary
+	// configuration endpoint accepts an explicit null profile to unbind.
 	var req struct {
 		MaxTurns         *int  `json:"max_turns"`
 		RunSeconds       *int  `json:"run_seconds"`
 		WebSearch        *bool `json:"web_search"`
 		InteractiveShell *bool `json:"interactive_shell"`
 		// llm_profile_id is tri-state: field omitted = leave unchanged; explicit null = unbind (follow task/global); number = bind that profile.
-		LLMProfileID json.RawMessage `json:"llm_profile_id"`
-		// P3 post-trigger handling policy (the three are optional as a group; providing any one writes the whole set; none provided = leave unchanged).
-		TriggerRunMode     *string `json:"trigger_run_mode"`
-		TriggerMergeMode   *string `json:"trigger_merge_mode"`
-		TriggerMaxParallel *int    `json:"trigger_max_parallel"`
+		LLMProfileID       json.RawMessage `json:"llm_profile_id"`
+		TriggerRunMode     json.RawMessage `json:"trigger_run_mode"`
+		TriggerMergeMode   json.RawMessage `json:"trigger_merge_mode"`
+		TriggerMaxParallel json.RawMessage `json:"trigger_max_parallel"`
+		ConfirmUnlimited   json.RawMessage `json:"confirm_unlimited"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, err.Error())
+	raw, err := decodeAgentSettings(w, r, &req, "max_turns", "run_seconds", "trigger_max_parallel")
+	if err != nil {
+		writeErr(w, 400, "invalid agent settings")
+		return
+	}
+	if req.TriggerRunMode != nil || req.TriggerMergeMode != nil || req.TriggerMaxParallel != nil || req.ConfirmUnlimited != nil {
+		saveTriggerPolicy(w, r, pg, a.Key, raw)
 		return
 	}
 	profileChanged := false
@@ -506,15 +610,13 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		profileChanged = true
 	}
 	if req.MaxTurns != nil {
-		mt := max(*req.MaxTurns, 0)
-		if err := pg.SetAgentMaxTurns(a.Key, mt); err != nil {
+		if err := pg.SetAgentMaxTurns(a.Key, *req.MaxTurns); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
 	}
 	if req.RunSeconds != nil {
-		rs := max(*req.RunSeconds, 0)
-		if err := pg.SetAgentRunSeconds(a.Key, rs); err != nil {
+		if err := pg.SetAgentRunSeconds(a.Key, *req.RunSeconds); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -527,24 +629,6 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.InteractiveShell != nil {
 		if err := pg.SetAgentInteractiveShell(a.Key, *req.InteractiveShell); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	// P3 trigger policy: the three are written as a group (SetAgentTriggerBehavior
-	// writes all three columns at once), with missing fields backfilled from current stored values so passing only one does not reset the other two to defaults.
-	if req.TriggerRunMode != nil || req.TriggerMergeMode != nil || req.TriggerMaxParallel != nil {
-		runMode, mergeMode, maxPar := a.TriggerRunMode, a.TriggerMergeMode, a.TriggerMaxParallel
-		if req.TriggerRunMode != nil {
-			runMode = *req.TriggerRunMode
-		}
-		if req.TriggerMergeMode != nil {
-			mergeMode = *req.TriggerMergeMode
-		}
-		if req.TriggerMaxParallel != nil {
-			maxPar = *req.TriggerMaxParallel
-		}
-		if err := pg.SetAgentTriggerBehavior(a.Key, runMode, mergeMode, maxPar); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -575,6 +659,24 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("trigger_policy") == "1" {
+		pg := s.pg(w)
+		if pg == nil {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		policy, err := pg.GetTriggerPolicy(r.Context(), r.PathValue("key"))
+		switch {
+		case errors.Is(err, db.ErrTriggerPolicyChanged):
+			writeErr(w, 404, "agent not found")
+		case err != nil:
+			writeErr(w, 500, "could not load trigger policy")
+		default:
+			w.Header().Set("ETag", strconv.Quote(policy.Revision))
+			writeJSON(w, 200, policy)
+		}
+		return
+	}
 	pg, a, ok := s.agentByKey(w, r)
 	if !ok {
 		return

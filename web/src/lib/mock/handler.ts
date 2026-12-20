@@ -2,12 +2,15 @@
 // Unmatched routes always return safe defaults ([] / {} / {ok:true}) so no page ever crashes.
 // Only entered via the http() short-circuit in api.ts when NEXT_PUBLIC_MOCK=1.
 
+import type { TriggerPolicySnapshot } from "../api";
+import { ApiError } from "../api-fetch";
 import {
   classifyCompanyScopeLine,
   companyScopeRuleError,
   isCompanyScopeKind,
   normalizeCompanyScopeValue,
 } from "../company-scope";
+import { dispatchKeys, isDispatchSnapshot } from "../dispatch-settings";
 import type {
   Activity,
   ArchiveBatchItem,
@@ -43,7 +46,21 @@ const mockInterceptHistory = structuredClone(D.interceptHistory);
 const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
+let dispatchRevision = 1;
 const mockSettings = structuredClone(D.settings);
+Object.assign(mockSettings, {
+  workers: mockSettings.workers ?? 3,
+  worker_scale_mode: mockSettings.worker_scale_mode ?? "auto",
+  worker_auto_min: mockSettings.worker_auto_min ?? 1,
+  worker_auto_max: mockSettings.worker_auto_max ?? 8,
+  worker_auto_cpu_high: mockSettings.worker_auto_cpu_high ?? 80,
+  worker_auto_mem_high: mockSettings.worker_auto_mem_high ?? 85,
+  task_concurrency_enabled: mockSettings.task_concurrency_enabled ?? false,
+  task_concurrency_limit: mockSettings.task_concurrency_limit ?? 5,
+  dispatch_revision: dispatchRevision.toString(16).padStart(64, "0"),
+});
+let mockNotifyRevision = 1;
+const mockTriggerPolicies = new Map<string, TriggerPolicySnapshot>();
 const mockProxyPool = structuredClone(D.proxyPoolEntries);
 
 export function getMockTargetGatePosture(
@@ -471,9 +488,10 @@ function mockTaskAssetID(taskID: string): number | undefined {
   return mockTaskAssetIDs.get(taskID);
 }
 
-function mockAssetCounts(taskID?: string | null): Record<string, number> {
+function mockAssetCounts(taskID?: string | null, companyID?: string | null): Record<string, number> {
   const numericTaskID = taskID ? mockTaskAssetID(taskID) : undefined;
   return mockAssets.reduce<Record<string, number>>((counts, asset) => {
+    if (companyID && asset.company_id !== Number(companyID)) return counts;
     if (taskID && (numericTaskID === undefined || !asset.task_ids.includes(numericTaskID))) return counts;
     counts[asset.type] = (counts[asset.type] ?? 0) + 1;
     return counts;
@@ -481,6 +499,8 @@ function mockAssetCounts(taskID?: string | null): Record<string, number> {
 }
 
 function mockAssetMatchesDSL(asset: Asset, dsl: string): boolean {
+  const exactID = /^asset_id==?(\d+)$/i.exec(dsl.trim());
+  if (exactID) return asset.id === Number(exactID[1]);
   const query = dsl
     .replaceAll(/[()"]/g, " ")
     .replaceAll(/\b(?:AND|OR)\b/gi, " ")
@@ -492,10 +512,20 @@ function mockAssetMatchesDSL(asset: Asset, dsl: string): boolean {
   return query.split(/\s+/).every((term) => haystack.includes(term));
 }
 
+function mockFindingInCompany(finding: (typeof mockFindings)[number], company: number | null) {
+  if (company === null) return true;
+  const live = mockAssets.filter((asset) => finding.assets?.some((ref) => ref.id === String(asset.id)));
+  if (live.length) return live.some((asset) => asset.company_id === company);
+  return !!mockTasks.find((task) => task.id === finding.task_id)?.company_ids?.includes(company);
+}
+
 // mockFilterFindings applies the findings page's common filters (severity/status/type/task/keyword); asset
 // subtree filtering goes through mockApplyAssetScope — the same division of labor as the backend FindingFilter.where().
 function mockFilterFindings(q: URLSearchParams): (typeof mockFindings)[number][] {
-  let list = mockFindings.filter((finding) => mockFindingMatchesQuery(finding, q.get("q")));
+  const company = q.has("company") ? Number(q.get("company")) : null;
+  let list = mockFindings.filter(
+    (finding) => mockFindingInCompany(finding, company) && mockFindingMatchesQuery(finding, q.get("q")),
+  );
   const severity = q.get("severity");
   const status = q.get("status");
   const findingCategory = q.get("finding_category");
@@ -575,7 +605,7 @@ interface MockAssetTreeNode {
 }
 
 // mockBuildAssetTree builds the asset tree from a set of findings (already filtered by other conditions).
-function mockBuildAssetTree(list: (typeof mockFindings)[number][]): MockAssetTreeNode[] {
+function mockBuildAssetTree(list: (typeof mockFindings)[number][], company: string | null = null): MockAssetTreeNode[] {
   const hit = new Set<number>();
   for (const finding of list) {
     for (const ref of finding.assets ?? []) hit.add(Number(ref.id));
@@ -583,12 +613,13 @@ function mockBuildAssetTree(list: (typeof mockFindings)[number][]): MockAssetTre
 
   // Collect hit assets + fill in ancestors level by level (host service / subdomain / IP / root domain).
   const picked = new Map<number, (typeof mockAssets)[number]>();
-  for (const asset of mockAssets) if (hit.has(asset.id)) picked.set(asset.id, asset);
+  const candidates = company === null ? mockAssets : mockAssets.filter((item) => item.company_id === Number(company));
+  for (const asset of candidates) if (hit.has(asset.id)) picked.set(asset.id, asset);
   for (let round = 0; round < 4; round++) {
     const before = picked.size;
     for (const asset of [...picked.values()]) {
       const { host } = mockAssetHost(asset);
-      const wanted = mockAssets.filter((candidate) => {
+      const wanted = candidates.filter((candidate) => {
         if (picked.has(candidate.id)) return false;
         if (asset.type === "endpoint" && candidate.type === "service") {
           return mockAssetHost(candidate).host === host;
@@ -1036,7 +1067,12 @@ function parseBody(body?: BodyInit | null): Record<string, unknown> {
   }
 }
 
-export async function mockHandle<T>(method: string, rawPath: string, body?: BodyInit | null): Promise<T> {
+export async function mockHandle<T>(
+  method: string,
+  rawPath: string,
+  body?: BodyInit | null,
+  ifMatch?: string | null,
+): Promise<T> {
   advanceMockRetests();
   await delay();
   const [path, qs] = rawPath.split("?");
@@ -1044,11 +1080,85 @@ export async function mockHandle<T>(method: string, rawPath: string, body?: Body
   const seg = path.split("/").filter(Boolean); // ["exploration","activity"]
   const m = method.toUpperCase();
   const b = parseBody(body);
+  if (
+    seg[0] === "agents" &&
+    ((seg.length === 2 && m === "GET" && q.get("trigger_policy") === "1") ||
+      (seg[2] === "config" &&
+        m === "PUT" &&
+        ("trigger_run_mode" in b || "trigger_merge_mode" in b || "trigger_max_parallel" in b)))
+  ) {
+    const key = decodeURIComponent(seg[1]);
+    const agent = D.agents.find((a) => a.key === key);
+    if (!agent) throw new ApiError("Unknown agent", 404);
+    const saved: TriggerPolicySnapshot = mockTriggerPolicies.get(key) ?? {
+      key,
+      id: agent.id,
+      trigger_run_mode: agent.trigger_run_mode ?? "serial",
+      trigger_merge_mode: agent.trigger_merge_mode ?? "by_task",
+      trigger_max_parallel: agent.trigger_max_parallel ?? 5,
+      revision: "1",
+    };
+    if (m === "GET") return structuredClone(saved) as T;
+    if (!ifMatch || ifMatch !== JSON.stringify(saved.revision))
+      throw new ApiError("Refresh and try again", ifMatch ? 412 : 428);
+    const { trigger_run_mode: run, trigger_merge_mode: merge, trigger_max_parallel: limit } = b;
+    if (
+      (run !== "serial" && run !== "parallel") ||
+      (merge !== "by_task" && merge !== "none" && merge !== "all") ||
+      typeof limit !== "number" ||
+      !Number.isInteger(limit) ||
+      limit < 0 ||
+      limit > 2147483647 ||
+      (limit === 0 && b.confirm_unlimited !== true)
+    )
+      throw new ApiError("Invalid trigger policy", 400);
+    const next: TriggerPolicySnapshot = {
+      key,
+      id: agent.id,
+      trigger_run_mode: run,
+      trigger_merge_mode: merge,
+      trigger_max_parallel: limit,
+      revision: String(Number(saved.revision) + 1),
+    };
+    mockTriggerPolicies.set(key, next);
+    return structuredClone(next) as T;
+  }
   return route(m, path, seg, q, b) as T;
+}
+
+function mockNavigationSearch(q: URLSearchParams) {
+  const query = (q.get("q") ?? "").trim().toLowerCase();
+  const company = q.has("company") ? Number(q.get("company")) : null;
+  const length = Array.from(query).length;
+  if (length < 2 || length > 80 || (company !== null && (!Number.isSafeInteger(company) || company <= 0))) {
+    throw new ApiError("Invalid search query", 400);
+  }
+  const exact = /^#\d+$/.test(query);
+  const id = exact ? query.slice(1) : query;
+  const matches = (key: string, ...fields: (string | undefined)[]) =>
+    key === id || (!exact && fields.some((field) => field?.slice(0, 160).toLowerCase().includes(query)));
+  const first = <T extends { id: string }>(items: T[]) =>
+    items.sort((a, b) => Number(b.id === id) - Number(a.id === id)).slice(0, 4);
+  const tasks = mockTasks
+    .filter((task) => (company === null || task.company_ids?.includes(company)) && matches(task.id, task.name))
+    .map((task) => ({ kind: "task", id: task.id, label: task.name?.slice(0, 160) ?? "" }));
+  const findings = mockFindings
+    .filter((finding) => mockFindingInCompany(finding, company) && matches(finding.id, finding.name, finding.vulnclass))
+    .map((finding) => ({ kind: "finding", id: finding.id, label: (finding.name || finding.vulnclass).slice(0, 160) }));
+  const assets = mockAssets.flatMap((asset) => {
+    if (company !== null && asset.company_id !== company) return [];
+    const host = asset.app_name || mockAssetHost(asset).host || asset.ip || asset.bundle_id;
+    const label = [asset.method, host, asset.service_name, asset.port].filter(Boolean).join(" ").slice(0, 160);
+    if (!matches(String(asset.id), label, asset.bundle_id, asset.domain, asset.ip)) return [];
+    return [{ kind: "asset", id: String(asset.id), label, asset_type: asset.type }];
+  });
+  return { items: [...first(tasks), ...first(findings), ...first(assets)] };
 }
 
 function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
   const task = q.get("task") ?? undefined;
+
+  if (path === "/navigation/search" && m === "GET") return mockNavigationSearch(q);
 
   if (path === "/chat/mentions" && m === "GET") {
     const kind = q.get("kind") ?? "";
@@ -1098,6 +1208,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
 
   // ── auth: let the demo go straight to the main UI ──
+  if (path === "/health" && m === "GET") return { ok: true, service: "SAFEGUARD", version: "demo" };
   if (path === "/auth/status") return { initialized: true };
   if (path === "/auth/login" || path === "/auth/init") return { token: "mock-demo" };
   if (path === "/auth/change-password") return { ok: true };
@@ -1207,7 +1318,30 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── tasks ──
   if (path === "/tasks" && m === "GET") {
     sortMockTasks();
-    return { tasks: mockTasks.map(publicMockTask), active: mockActiveTask };
+    const tasks = q.has("company")
+      ? mockTasks.filter((item) => item.company_ids?.includes(Number(q.get("company"))))
+      : mockTasks;
+    if (q.get("view") === "summary") {
+      return {
+        tasks: tasks.map((task) => ({
+          id: task.id,
+          name: task.name?.slice(0, 160),
+          description: task.description.slice(0, 160),
+          status: task.status,
+          created_at: task.created_at,
+          created_unix: task.created_unix,
+          last_activity_unix:
+            task.last_activity_unix ?? (task.last_activity ? Date.parse(task.last_activity) / 1000 : undefined),
+          queued: task.queued,
+          goals_total: task.goals_total,
+          goals_met: task.goals_met,
+          in_flight: task.in_flight,
+          initialization_requires_review: task.initialization_requires_review,
+          settlement_requires_review: task.settlement_requires_review,
+        })),
+      };
+    }
+    return { tasks: tasks.map(publicMockTask), active: mockActiveTask };
   }
   if (path === "/tasks" && m === "POST") {
     let suffix = 1;
@@ -1636,6 +1770,22 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "tasks" && seg[2] === "coverage-graph") return D.coverageGraph;
   if (seg[0] === "tasks" && seg[2] === "asset-refs") return D.assetRefsFor(Number(q.get("asset_id") ?? 0));
 
+  if (seg[0] === "tasks" && seg[2] === "egress" && seg.length === 3 && m === "GET") {
+    return {
+      sandbox_mode: "demo",
+      domains: [],
+      exact_domains: [],
+      cidrs: [],
+      allow_rule_count: 0,
+      scope_error: "",
+      audit_written: false,
+      audit_size: 0,
+      audit_mtime: "",
+      entries: [],
+      entries_truncated: false,
+    };
+  }
+
   // ── Task test scope (add/remove/query) ──
   if (seg[0] === "tasks" && seg[2] === "scope" && seg.length === 3 && m === "GET") {
     return { scope: mockTaskScopes.get(seg[1]) ?? [] };
@@ -1879,11 +2029,22 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/notify/meta")
     return {
       kinds: [],
-      enabled: false,
-      public_base_url: "",
-      digest_interval_min: "10",
+      enabled: mockSettings.notify_enabled ?? false,
+      public_base_url: mockSettings.notify_public_base_url ?? "",
+      digest_interval_min: String(mockSettings.notify_digest_interval_min ?? 10),
+      summary_max_runes: mockSettings.notify_summary_max_runes ?? 120,
+      assets_max_shown: mockSettings.notify_assets_max_shown ?? 3,
+      settings_revision: String(mockNotifyRevision),
       defaults: { digest_interval_min: 10 },
-      stats: { channels: 0, channels_on: 0, pending: 0, failed: 0, sent_today: 0, backlog_age_ms: 0 },
+      stats: {
+        channels: 0,
+        channels_on: 0,
+        pending: 0,
+        pending_review: 0,
+        failed: 0,
+        sent_today: 0,
+        backlog_age_ms: 0,
+      },
     };
   if (path === "/notify/channels") return { channels: [] };
   if (path === "/notify/deliveries") return { deliveries: [], total: 0, page: 1, page_size: 50 };
@@ -1896,7 +2057,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
 
   // ── assets ──
-  if (path === "/assets/counts") return mockAssetCounts(q.get("task_id"));
+  if (path === "/assets/counts") return mockAssetCounts(q.get("task_id"), q.get("company_id"));
   if (path === "/assets" && m === "GET") {
     const type = q.get("type") ?? "";
     const taskID = q.get("task_id");
@@ -1904,6 +2065,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const dsl = q.get("dsl") ?? "";
     const list = mockAssets.filter((asset) => {
       if (type && asset.type !== type) return false;
+      if (q.has("company_id") && Number(q.get("company_id")) !== asset.company_id) return false;
       if (taskID && (numericTaskID === undefined || !asset.task_ids.includes(numericTaskID))) return false;
       return !dsl || mockAssetMatchesDSL(asset, dsl);
     });
@@ -2132,10 +2294,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── exploration ──
   if (path === "/exploration/frontier") return D.frontier;
   if (path === "/exploration/findings/stats") {
-    const vulnclasses = Array.from(new Set(mockFindings.map((f) => f.vulnclass))).sort();
+    const scoped = mockFilterFindings(q);
+    const vulnclasses = Array.from(new Set(scoped.map((f) => f.vulnclass))).sort();
     // "By task" dropdown: tasks with findings + description + count (mock task ids are strings, used directly as ids).
     const taskMap = new Map<string, { name: string; description: string; count: number }>();
-    for (const f of mockFindings) {
+    for (const f of scoped) {
       if (!f.task_id) continue;
       const owner = mockTasks.find((candidate) => candidate.id === f.task_id);
       const cur = taskMap.get(f.task_id) ?? {
@@ -2148,19 +2311,19 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     }
     const tasks = Array.from(taskMap, ([id, v]) => ({ id, name: v.name, description: v.description, count: v.count }));
     const by_category: Record<string, number> = {};
-    for (const f of mockFindings) {
+    for (const f of scoped) {
       const cat = (f as { finding_category?: string }).finding_category ?? "web_api_vulns";
       by_category[cat] = (by_category[cat] ?? 0) + 1;
     }
     return {
-      total: mockFindings.length,
-      pending: mockFindings.filter((f) => f.status === "pending").length,
-      submitted: mockFindings.filter((f) => (f.report_state ?? "none") === "submitted").length,
-      accepted: mockFindings.filter((f) => f.report_state === "accepted").length,
-      critical: mockFindings.filter((f) => f.severity === "critical").length,
-      high: mockFindings.filter((f) => f.severity === "high").length,
-      medium: mockFindings.filter((f) => f.severity === "medium").length,
-      low: mockFindings.filter((f) => f.severity === "low").length,
+      total: scoped.length,
+      pending: scoped.filter((f) => f.status === "pending").length,
+      submitted: scoped.filter((f) => (f.report_state ?? "none") === "submitted").length,
+      accepted: scoped.filter((f) => f.report_state === "accepted").length,
+      critical: scoped.filter((f) => f.severity === "critical").length,
+      high: scoped.filter((f) => f.severity === "high").length,
+      medium: scoped.filter((f) => f.severity === "medium").length,
+      low: scoped.filter((f) => f.severity === "low").length,
       by_category,
       vulnclasses,
       tasks,
@@ -2190,7 +2353,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/exploration/findings/asset-tree") {
     const list = mockApplyAssetScope(mockFilterFindings(q), null);
-    return { nodes: mockBuildAssetTree(list), finding_total: list.length, truncated: false };
+    return { nodes: mockBuildAssetTree(list, q.get("company")), finding_total: list.length, truncated: false };
   }
   if (path === "/exploration/findings/groups") {
     const severityOrder = { critical: 4, high: 3, medium: 2, low: 1 } as const;
@@ -2484,9 +2647,24 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         }));
     }
     // Global: with page/limit → a pagination object; otherwise a bare array (dashboard).
-    if (!q.has("page") && !q.has("limit")) return mockFindings.map(withFid);
     const sev = { critical: 4, high: 3, medium: 2, low: 1 } as const;
     const list = mockApplyAssetScope(mockFilterFindings(q), q.get("asset_scope"));
+    if (q.get("view") === "summary") {
+      const recent = list.sort((a, b) => +new Date(b.ts) - +new Date(a.ts)).slice(0, 8);
+      return {
+        items: recent.map((row) => ({
+          finding_id: row.id,
+          task_id: row.task_id ?? "",
+          name: row.name?.slice(0, 160) ?? "",
+          vulnclass: row.vulnclass.slice(0, 100),
+          severity: row.severity,
+          summary: row.summary.slice(0, 300),
+          ts: row.ts,
+          task_description: row.task_description?.slice(0, 120) ?? "",
+        })),
+      };
+    }
+    if (!q.has("page") && !q.has("limit")) return list.slice(0, 500).map(withFid);
     list.sort((a, b) =>
       q.get("sort") === "severity"
         ? sev[b.severity] - sev[a.severity] || +new Date(b.ts) - +new Date(a.ts)
@@ -2608,9 +2786,32 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       token_set: Boolean(b?.token),
     };
   if (path === "/settings/dnslog/test" && m === "POST") return { ok: true };
-  if (path === "/settings" && m === "GET") return mockSettings;
+  // The mock store only accepts valid settings, so it never needs repair.
+  if (path === "/settings" && q.get("dispatch") === "repair") {
+    throw new ApiError("No repair needed", m === "GET" ? 409 : 412);
+  }
+  if (path === "/settings" && m === "GET" && q.get("dispatch") === "1") {
+    return Object.fromEntries([...dispatchKeys, "dispatch_revision" as const].map((key) => [key, mockSettings[key]]));
+  }
+  if (path === "/settings" && m === "GET") return { ...mockSettings };
   if (path === "/settings" && m === "PUT") {
-    Object.assign(mockSettings, b);
+    const { notify_revision: reviewed, dispatch_revision: dispatchReview, ...values } = b;
+    if (reviewed !== undefined && reviewed !== String(mockNotifyRevision))
+      throw new ApiError("Notification settings changed", 412);
+    if (dispatchKeys.some((key) => key in values)) {
+      if (dispatchReview !== undefined && dispatchReview !== mockSettings.dispatch_revision)
+        throw new ApiError("Dispatch limits changed", 412);
+      if (!isDispatchSnapshot({ ...mockSettings, ...values })) throw new ApiError("Invalid dispatch limits", 400);
+      if (dispatchKeys.some((key) => key in values && values[key] !== mockSettings[key]))
+        mockSettings.dispatch_revision = (++dispatchRevision).toString(16).padStart(64, "0");
+    }
+    if (
+      Object.keys(values).some(
+        (key) => key.startsWith("notify_") && values[key] !== mockSettings[key as keyof typeof mockSettings],
+      )
+    )
+      mockNotifyRevision++;
+    Object.assign(mockSettings, values);
     if (b?.shodan_api_key !== undefined && b.shodan_api_key !== "__masked__") {
       mockSettings.shodan_key_set = Boolean(String(b.shodan_api_key).trim());
       delete mockSettings.shodan_api_key;
@@ -3094,8 +3295,40 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/intercept/rules" && m === "GET") return { rules: D.interceptRules };
   if (seg[0] === "intercept" && seg[1] === "rules" && seg[3] === "toggle")
     return { ok: true, enabled: b.enabled ?? true };
-  if (path === "/intercept/pending" && m === "GET")
-    return { pending: mockInterceptHistory.filter((r) => r.status === "pending") };
+  if (path === "/intercept/pending-summary" && m === "GET") {
+    const pending = mockInterceptHistory.filter((r) => r.status === "pending");
+    if (q.get("preview") !== "1") return { total: pending.length };
+    const preview = pending.slice(0, 3).map((row) => ({
+      id: row.id,
+      agent_name: row.agent_name,
+      tool_name: row.tool_name,
+      task_id: row.task_id,
+      conversation_id: row.conversation_id,
+      created_at: row.created_at,
+      status: row.status,
+      decision_source: row.decision_source,
+      expires_at: row.expires_at,
+      timeout_action: row.timeout_action,
+      timeout_enabled: row.timeout_enabled,
+    }));
+    return { total: pending.length, pending: preview };
+  }
+  if (path === "/intercept/pending" && m === "GET") {
+    const taskId = q.get("task_id");
+    if (taskId !== null && (!taskId.trim() || q.getAll("task_id").length > 1)) throw new Error("Invalid task_id");
+    return {
+      pending: mockInterceptHistory.filter((r) => r.status === "pending" && (taskId === null || taskId === r.task_id)),
+    };
+  }
+  if (m === "GET" && seg[0] === "intercept" && seg[1] === "task" && seg[3] === "pending-summary") {
+    const taskID = decodeURIComponent(seg[2]);
+    const pending = mockInterceptHistory.filter((row) => row.task_id === taskID && row.status === "pending");
+    const counts = new Map<string, number>();
+    for (const { agent_name } of pending) counts.set(agent_name, (counts.get(agent_name) ?? 0) + 1);
+    const agents = Array.from(counts, ([agent_name, count]) => ({ agent_name, count }));
+    agents.sort((a, b) => a.agent_name.localeCompare(b.agent_name));
+    return { total: pending.length, agents };
+  }
   if (seg[0] === "intercept" && seg[1] === "pending" && seg[3] === "decide") {
     const id = Number(seg[2]);
     const row = mockInterceptHistory.find((r) => r.id === id) ?? mockInterceptPending.find((r) => r.id === id);
@@ -3117,14 +3350,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (!row) throw new Error("approval record not found");
     return { ...row, audit: mockInterceptDetails[row.id] ?? null };
   }
-  if (seg[0] === "intercept" && seg[1] === "pending" && seg.length === 3 && m === "GET")
-    return mockInterceptPending.find((p) => p.id === Number(seg[2])) ?? null;
+  if (seg[0] === "intercept" && seg[1] === "pending" && seg.length === 3 && m === "GET") {
+    const id = Number(seg[2]);
+    return (
+      mockInterceptHistory.find((row) => row.id === id) ?? mockInterceptPending.find((row) => row.id === id) ?? null
+    );
+  }
   if (path === "/intercept/history" || (seg[0] === "intercept" && seg[1] === "task")) {
     const status = q.get("status") || "";
     const decisionSource = q.get("decision_source") || "";
     if (status && !["pending", "allowed", "denied", "timeout"].includes(status))
       throw new Error("invalid approval status");
-    if (decisionSource && !["model", "rule", "unknown"].includes(decisionSource))
+    if (decisionSource && !["model", "rule", "target", "unknown"].includes(decisionSource))
       throw new Error("invalid decision source");
     const decidedBy = q.get("decided_by") || "";
     if (decidedBy && !["human", "rule", "model", "system"].includes(decidedBy)) throw new Error("invalid decided_by");
@@ -3215,7 +3452,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         { category: "general_web", tier: "P2", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
         { category: "edge_static", tier: "P3", total: 0, unprocessed: 0, processing: 0, done: 0, ignored: 0 },
       ],
-      total_all: 0,
+      total_all: mockAssets.filter(
+        (asset) =>
+          (!q.has("company_id") || asset.company_id === Number(q.get("company_id"))) &&
+          (!q.has("task_id") || asset.task_ids?.includes(Number(q.get("task_id")))),
+      ).length,
       total_unprocessed: 0,
       high_priority_count: 0,
       p0_count: 0,

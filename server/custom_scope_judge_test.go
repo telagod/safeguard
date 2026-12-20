@@ -110,6 +110,12 @@ func TestParseScopeJudgeVerdict(t *testing.T) {
 		`{"decision":"allow","reason":"ok","extra":"nope"}`,
 		`{"decision":"allow","reason":"ok"} trailing`,
 		`{"decision":"allow","decision":"deny","reason":"dup"}`,
+		`{"decision":"allow","reason":"ok\u0000suffix"}`,
+		`{"decision":"allow","reason":"ok\u2028more"}`,
+		`{"decision":"allow","reason":"line\nbreak"}`,
+		"{\"decision\":\"allow\",\"reason\":\"\xff\"}",
+		"```ignore me\n{\"decision\":\"allow\",\"reason\":\"ok\"}\n```",
+		"```json commentary\n{\"decision\":\"allow\",\"reason\":\"ok\"}\n```",
 	}
 	for _, in := range invalid {
 		if action, reason, ok := parseScopeJudgeVerdict(in); ok {
@@ -174,8 +180,13 @@ func TestScopeJudgeFailDecisionHonorsFailAction(t *testing.T) {
 	}
 	for _, tc := range cases {
 		dec := scopeJudgeFailDecision(intercept.JudgeConfig{FailAction: tc.failAction}, "provider error")
-		if dec.Action != tc.want {
+		if dec.Action != tc.want || !dec.ModelFallback {
 			t.Errorf("failAction=%q: got %+v, want action=%q", tc.failAction, dec, tc.want)
+		}
+		s := &Server{}
+		s.putCachedScopeAllow("fallback", dec, time.Now())
+		if _, hit := s.getCachedScopeAllow("fallback", time.Now()); hit {
+			t.Fatal("a failure policy was cached as a model recommendation")
 		}
 	}
 }

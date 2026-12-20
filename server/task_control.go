@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/telagod/safeguard/agent"
@@ -70,21 +71,26 @@ type batchControlItem struct {
 	Error  string `json:"error,omitempty"`
 }
 
-func (s *Server) resumeAdmissionMode(t *Task) string {
-	if t == nil {
-		return "resume"
+func (s *Server) resumeAdmissionMode(t *Task) (string, error) {
+	if t == nil || t.Store == nil {
+		return "", errors.New("task store unavailable")
 	}
 	lifecycle := t.lifecycleSnapshot()
-	if lifecycle.QueueMode == "bootstrap" {
-		return "bootstrap"
+	id, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		return "", err
 	}
-	if lifecycle.FirstRunAt == 0 {
-		goals, err := t.Store.ListByKind(db.KindGoal, 1)
-		if err == nil && len(goals) == 0 {
-			return "bootstrap"
-		}
+	pending, hasGoals, err := s.m.pg.InitializationState(id)
+	if err != nil {
+		return "", fmt.Errorf("cannot verify task initialization: %w", err)
 	}
-	return "resume"
+	if (pending || lifecycle.QueueMode == "bootstrap") && hasGoals {
+		return "", db.ErrTaskInitializationPending
+	}
+	if pending || lifecycle.QueueMode == "bootstrap" || (lifecycle.FirstRunAt == 0 && !hasGoals) {
+		return "bootstrap", nil
+	}
+	return "resume", nil
 }
 
 // applyTaskControl is shared by the single and batch endpoints. Task resume is
@@ -92,6 +98,18 @@ func (s *Server) resumeAdmissionMode(t *Task) string {
 // admitTask directly when they need to revive a terminal task.
 func (s *Server) applyTaskControl(t *Task, action string) (taskControlResult, error) {
 	return s.applyTaskControlWithCause(t, action, agent.AbortPausedByUser)
+}
+
+var errStopUnconfirmed = errors.New("task paused, but execution stop is unconfirmed. Retry pause before resuming")
+
+// Exclude the caller's own operation while it still holds the control lock.
+func (s *Server) taskStillStopping(id string, self int64) bool {
+	if s.engine.inflightCount(id) > self || s.engine.ActiveLLMCalls(id) > 0 {
+		return true
+	}
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	return s.chatBusy[id]
 }
 
 func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause error) (taskControlResult, error) {
@@ -115,7 +133,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if isTerminalStatus(lifecycle.Status) {
 			return out, fmt.Errorf("cannot pause a task in a terminal state")
 		}
-		if lifecycle.Paused {
+		if lifecycle.Paused && !s.engine.StopUnconfirmed(t.ID) {
 			return out, fmt.Errorf("task is already paused")
 		}
 		wasQueued := lifecycle.Queued
@@ -123,8 +141,15 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if pauseCause == nil {
 			pauseCause = agent.AbortPausedByUser
 		}
-		s.engine.Pause(t.ID, pauseCause)
-		if err := s.m.ApplyTaskPause(t.ID); err != nil {
+		// Persist the barrier before waiting for the runner. A crash during
+		// cleanup will then re-check the stop on reload instead of resuming.
+		s.engine.paused.Store(t.ID, true)
+		s.engine.cancelExec(t.ID, pauseCause)
+		var persistErr error
+		if !lifecycle.Paused {
+			persistErr = s.m.ApplyTaskPause(t.ID)
+		}
+		if err := persistErr; err != nil {
 			// A safety pause must remain fail-closed if persistence fails. The
 			// operator can retry pause or explicitly resume after recovery.
 			isFailClosed := errors.Is(pauseCause, agent.AbortSandboxUnavailable) || errors.Is(pauseCause, agent.AbortProxyUnavailable)
@@ -133,6 +158,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 			}
 			if isFailClosed {
 				s.cancelTaskChat(t.ID, pauseCause)
+				_ = s.engine.confirmTaskStop(t.ID)
 			}
 			return out, err
 		}
@@ -142,29 +168,41 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
 		out.Paused, out.Status = true, "paused"
 		go s.reconcileConcurrency()
+		if err := s.engine.confirmTaskStop(t.ID); err != nil {
+			out.Status = "stop_unconfirmed"
+			return out, errStopUnconfirmed
+		}
+		if s.taskStillStopping(t.ID, 1) {
+			out.Status = "stopping"
+		}
 	case "resume":
+		if s.engine.StopUnconfirmed(t.ID) {
+			out.Status, out.Paused = "stop_unconfirmed", true
+			return out, errStopUnconfirmed
+		}
 		// Verify proxy isolation readiness BEFORE admitting/resuming the task (and
 		// before taking concMu) so all-failed proxies refuse resume immediately.
 		if err := s.checkProxyIsolationReady(s.ctx); err != nil {
 			return out, err
 		}
-		// Admission lifts the pause through Engine.Resume, or keeps it as the
-		// queue barrier until the task is dequeued. Then the operator's resume
-		// also clears the planner recovery state.
+		// User-initiated recovery must pass the same health check as startup.
+		if err := s.checkSandboxReady(s.ctx); err != nil {
+			return out, err
+		}
 		queued, err := s.admitPausedTask(t)
 		if err != nil {
 			return out, err
 		}
-		if s.engine.beginTaskOperation(t.ID) {
-			s.engine.ResumePlanning(t)
-			s.engine.decInflight(t.ID)
-		}
 		out.Queued = queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
 	case "resume_planning":
+		if s.engine.StopUnconfirmed(t.ID) {
+			out.Status, out.Paused = "stop_unconfirmed", true
+			return out, errStopUnconfirmed
+		}
 		// A paused task takes the full resume, which clears the planner
 		// recovery state as well. Otherwise only planning is resumed.
-		if t.lifecycleSnapshot().Paused {
+		if state := t.lifecycleSnapshot(); state.Paused || (!state.Queued && s.engine.IsPaused(t.ID)) {
 			return s.applyTaskControlWithCause(t, "resume", pauseCause)
 		}
 		s.concMu.Lock()
@@ -186,10 +224,9 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		}
 		// A queued task keeps its Engine pause: it is the admission barrier,
 		// lifted when the task is dequeued.
-		if !lifecycle.Queued {
-			s.engine.Resume(t)
+		if err := s.engine.ResumePlanning(t); err != nil {
+			return out, err
 		}
-		s.engine.ResumePlanning(t)
 		out.Queued = lifecycle.Queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[lifecycle.Queued]
 	default:
@@ -215,7 +252,7 @@ func intentSummaryOf(n *db.Node) string {
 
 func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, action, reason, mode string) (intentControlResult, error) {
 	out := intentControlResult{ID: iid}
-	node, err := t.Store.GetNode(iid)
+	node, err := t.Store.IntentForControl(ctx, iid)
 	if err != nil {
 		return out, err
 	}
@@ -247,12 +284,8 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 		if node.State != "paused" {
 			return out, fmt.Errorf("only paused intents can be resumed")
 		}
-		changed, err := t.Store.CompareAndSetIntentState(iid, "paused", "open")
-		if err != nil {
+		if err := t.Store.ResumeIntent(ctx, node); err != nil {
 			return out, err
-		}
-		if !changed {
-			return out, fmt.Errorf("%w: intent is no longer in the paused state", db.ErrIntentStateConflict)
 		}
 		t.Notify()
 		out.State = "open"
@@ -270,27 +303,17 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 		if reason == "" {
 			return out, fmt.Errorf("a deletion reason is required")
 		}
-		if node.State == "running" {
-			if err := s.engine.ControlWork(ctx, iid, "cancel"); err != nil {
-				return out, err
-			}
+		cleanup, err := t.Store.CancelIntentControlled(ctx, node, reason, mode == "hard", func() error {
+			return s.engine.ControlWork(ctx, iid, "cancel")
+		})
+		if err != nil {
+			return out, err
 		}
-		summary := intentSummaryOf(node)
+		s.cancelWorkerSide(t.ID, t.ExpID, iid)
+		t.NotifyCancelled(iid, intentSummaryOf(&node.Node), reason)
 		if mode == "hard" {
-			cleanup, err := t.Store.CancelIntent(iid)
-			if err != nil {
-				return out, err
-			}
-			s.cancelWorkerSide(t.ID, t.ExpID, iid)
-			t.NotifyCancelled(iid, summary, reason)
 			out.Deleted = &cleanup
-			out.State = "" // node deleted; the frontend removes it from the list via Deleted
 		} else {
-			if _, err := t.Store.SoftDeleteIntent(iid, reason); err != nil {
-				return out, err
-			}
-			s.cancelWorkerSide(t.ID, t.ExpID, iid)
-			t.NotifyCancelled(iid, summary, reason)
 			out.State = db.StateIntentDeleted
 		}
 	default:
@@ -334,6 +357,7 @@ func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err := s.applyTaskControl(t, req.Action)
 		if err != nil {
+			item.Status = result.Status
 			item.Error = err.Error()
 		} else {
 			item.OK, item.Status, item.Queued = true, result.Status, result.Queued

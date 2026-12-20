@@ -49,7 +49,7 @@ func TestQueryArchiveRowsStreamsJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, count, err := encodeArchiveRows(&archiveJSONTestRows{values: values})
+	raw, count, err := (&archiveRowBudget{left: 8 << 20}).encode(&archiveJSONTestRows{values: values})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestTaskArchiveDatabaseRoundTrip(t *testing.T) {
 	}
 	exhaustedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	chainCreatedAt := exhaustedAt.Add(-time.Hour)
-	if _, err := d.Exec(`UPDATE tasks SET company_id=$2,llm_profile_id=$3,active_llm_profile_id=$3 WHERE id=$1`, task.ID, companyID, llmProfileID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET company_id=$2,llm_profile_id=$3,active_llm_profile_id=$3,llm_chain_revision=41 WHERE id=$1`, task.ID, companyID, llmProfileID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`INSERT INTO task_llm_profiles(task_id,profile_id,position,status,last_error,exhausted_at,created_at,updated_at)
@@ -156,10 +156,10 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	}
 	var assetID, findingID int64
 	defer func() {
-		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1 OR exploration_id=$2`, fmt.Sprint(task.ID), task.ExplorationID)
+		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1 AND exploration_id=$2`, fmt.Sprint(task.ID), task.ExplorationID)
 		_, _ = d.Exec(`DELETE FROM llm_records WHERE task_id=$1`, fmt.Sprint(task.ID))
-		_, _ = d.Exec(`DELETE FROM skill_usage WHERE task_id=$1 OR exploration_id=$2`, task.ID, task.ExplorationID)
-		_, _ = d.Exec(`DELETE FROM tool_usage WHERE task_id=$1 OR exploration_id=$2`, task.ID, task.ExplorationID)
+		_, _ = d.Exec(`DELETE FROM skill_usage WHERE task_id=$1 AND exploration_id=$2`, task.ID, task.ExplorationID)
+		_, _ = d.Exec(`DELETE FROM tool_usage WHERE task_id=$1 AND exploration_id=$2`, task.ID, task.ExplorationID)
 		_, _ = d.DeleteFindingsByTask(task.ID)
 		if findingID != 0 {
 			_, _ = d.DeleteFinding(findingID)
@@ -177,6 +177,11 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	}
 	assetID, err = d.Assets().UpsertRootDomain(UpsertRootDomainReq{Domain: fmt.Sprintf("archive-%d.example", task.ID), TaskID: task.ID})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Make this asset exclusive. A retained drift event would require its
+	// parent to stay live independently of this task's archive.
+	if _, err := d.Exec(`DELETE FROM asset_drift_events WHERE asset_id=$1`, assetID); err != nil {
 		t.Fatal(err)
 	}
 	store := d.Exploration(task.ExplorationID)
@@ -354,6 +359,10 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 			restoredStatus, restoredError, restoredExhaustedAt, restoredCreatedAt)
 	}
 	assertArchiveGlobalStats(t, d, profileName, skillName, toolName, vulnclass)
+	late, err := d.MarkTaskLLMProfileQuotaExhaustedAtRevision(task.ID, llmProfileID, 41, "delayed fixture")
+	if err != nil || !late.Stale {
+		t.Fatalf("old LLM request could mutate a restored chain: stale=%v err=%v", late.Stale, err)
+	}
 	if err := d.CompleteTaskArchiveRestore(archive.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -414,6 +414,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				catID = cloneInt64Ptr(lc.CategoryID)
 			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
+				RequireInitialization:   true,
 				CategoryID:              catID,
 				EngagementMode:          mode,
 				SourceTaskIDs:           sourceIDs,
@@ -696,18 +697,15 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if err := s.findingReportWritableByCaller(ctx, finding); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
+			// Check the captured version first, then commit the report and its
+			// assessment under one guard. A concurrent edit invalidates both.
+			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
+			applied, err := s.m.pg.SaveAssessedReport(ctx, finding, a.Report, a.EvidenceVersion, status, poe, note)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			if n == 0 {
-				return notFound, nil
-			}
-			// The report is saved above; verification only decides the status. A
-			// downgrade is recorded and reported, never used to drop the report.
-			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
-			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
-				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
+			if !applied {
+				return actool.Text(fmt.Sprintf("finding %d report updated. Quote check %s recorded separately. Independent assessment retained.", nodeID, status)), nil
 			}
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
 			if status == db.VerificationVerified {

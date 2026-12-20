@@ -7,6 +7,11 @@ import (
 	"syscall"
 )
 
+// Linux ctime detects a changed directory even when mtime was restored.
+func execPermissionChangeTime(st *syscall.Stat_t) string {
+	return fmt.Sprintf("%d.%09d", st.Ctim.Sec, st.Ctim.Nsec)
+}
+
 // prSetNoNewPrivs is PR_SET_NO_NEW_PRIVS from linux/prctl.h. With the flag set, execve
 // cannot grant privileges (setuid bits, file capabilities), so a process that dropped
 // to the executor identity cannot regain root through a setuid binary.

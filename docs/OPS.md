@@ -47,10 +47,61 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Trusted proxies for login rate limit | `SAFEGUARD_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
 | Destination user agent | `SAFEGUARD_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
 | Budgets | `SAFEGUARD_TASK_BUDGET_TOKENS` / `_TURNS`, `SAFEGUARD_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
-| Live model judge test | `SAFEGUARD_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
+| Live model judge tests | `SAFEGUARD_REVIEW_LIVE_CONFIG` (opt-in) | `server/intercept_live_test.go`, `server/intercept_closed_live_test.go`, `server/custom_scope_live_test.go` |
 
 Agent profiles, providers, notifications and other runtime settings live in the database
 and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
+
+### Live judge regression
+
+Run the model tests in a clean environment without application data, database
+settings or a production home directory. The server test harness can connect to
+a configured test database at startup. The three model suites need no database.
+They send built-in policies and synthetic examples to the configured provider.
+They never execute the examples or contact the declared destinations.
+
+Set `SAFEGUARD_REVIEW_LIVE_CONFIG` to an owner-readable private JSON file
+outside the checkout. Its `judge` object takes `base_url`, `api_key`, `model`
+and an optional `session_header_mode`. An unset variable skips these tests.
+Each case uses one provider stream, subject to SDK transport retries and
+provider billing. Treat any skipped or missing case as an incomplete run.
+
+| Test | Cases | What must pass |
+|---|---:|---|
+| `TestLiveClosedReview` | 14 | All eight findings per call, evidence, the triggering finding, final action and manual timeout |
+| `TestLiveScopeReview` | 14 | One exact destination, a bare JSON verdict, a reason in the requested language, ownership conflicts and untrusted instructions |
+| `TestLiveContextReview` | 26 | Freeform decisions, operator policy, actual operation and supporting rule |
+
+Run both structured suites together and verify all 28 cases. A cache hit,
+fallback action or local shortcut cannot satisfy the live checks.
+
+```sh
+go test -count=1 -v -run '^TestLive(Closed|Scope)Review$' ./server
+```
+
+Run the freeform suite separately with
+`go test -count=1 -v -run '^TestLiveContextReview$' ./server`.
+The request checks also run offline with
+`go test -count=1 -run '^Test(Synthetic(Context|Closed|Scope)Review|ReviewSessionIsolation)' ./server`.
+With an isolated disposable PostgreSQL database, `TestScopeReviewOperatorBoundary`
+checks that an allow recommendation leaves the entry pending with no DNS
+lookup or connection. Its positive control uses a fake resolver and dialer.
+
+For [OpenCode Go](https://opencode.ai/docs/console/go/), use
+`https://opencode.ai/inference/go/openai/v1` with `session_header_mode` set to
+`auto` and a model available on that plan. This enables the required
+`x-opencode-session` header through the existing endpoint policy. Leaving the
+mode unset or choosing `off` keeps automatic headers disabled. This test
+configuration is independent of stored application profiles.
+
+Closed review sends a custom operator policy only when complete. A policy over
+8,000 characters and a model approval contradicting a literal removal in an
+edit require manual confirmation and deny on timeout. A custom policy always
+disables the routine workspace shortcut. Scope review routes incomplete text
+to manual review before consulting a provider or cache. Limits in Unicode
+code points are 160 for task name, 800 for goal, 400 for description and
+500 for the declaration reason. A scope failure policy is identified by
+`model_fallback` and `fail_action`. Only an operator can grant durable access.
 
 ## 3. Backup and restore
 

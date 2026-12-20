@@ -300,6 +300,53 @@ func TestAffinityCacheKeyIsRequestScoped(t *testing.T) {
 	}
 }
 
+func TestAffinityIsolatedReviewCacheKey(t *testing.T) {
+	const parentID = "exp7-worker-i2"
+	parent := transcript.WithSessionID(t.Context(), parentID)
+	var seen sync.Map
+	tr := &affinityTransport{
+		format:  "openai",
+		options: llmpolicy.Options{SessionHeaderMode: llmpolicy.Auto, PromptCacheKeyMode: llmpolicy.Session},
+		base: affinityRT(func(r *http.Request) (*http.Response, error) {
+			defer r.Body.Close()
+			var body struct {
+				Key string `json:"prompt_cache_key"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				return nil, err
+			}
+			route := r.Header.Get("X-Session-ID")
+			if route == "" || route == parentID || transcript.SessionIDFrom(r.Context()) != parentID {
+				t.Error("review routing and transcript attribution were mixed")
+			}
+			want := sha256.Sum256([]byte(route))
+			if body.Key != hex.EncodeToString(want[:]) {
+				t.Error("cache identity differs from isolated route")
+			}
+			if _, reused := seen.LoadOrStore(body.Key, true); reused {
+				t.Error("independent reviews reused a cache key")
+			}
+			return affinityResponse(http.StatusOK, "ok"), nil
+		}),
+	}
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			r := affinityRequest(parentID).WithContext(WithIsolatedModelSession(parent))
+			resp, err := tr.RoundTrip(r)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+		})
+	}
+	wg.Wait()
+	if routingSessionID(parent) != parentID {
+		t.Error("review changed the parent route")
+	}
+}
+
 func TestAffinityBodyPreservesFieldsAndReplay(t *testing.T) {
 	body := `{"model":"test","max_completion_tokens":32768,"tools":[{"schema":{"large":9007199254740993}}],"messages":[{"role":"user","content":"a\nb"}],"stream":true}`
 	req, _ := http.NewRequest(http.MethodPost, "https://tokenhub.tencentmaas.com/v1/chat/completions", strings.NewReader(body))

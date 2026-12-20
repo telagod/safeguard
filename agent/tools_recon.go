@@ -68,7 +68,7 @@ func readToolTC(name, desc string, schema map[string]any, run func(context.Conte
 	})
 }
 
-func (t *ToolSet) readReconText(tc *actool.ToolContext, inlineText, relPath string) (string, string, error) {
+func (t *ToolSet) readReconText(ctx context.Context, tc *actool.ToolContext, inlineText, relPath string) (string, string, error) {
 	if strings.TrimSpace(inlineText) != "" {
 		return inlineText, "inline", nil
 	}
@@ -82,6 +82,9 @@ func (t *ToolSet) readReconText(tc *actool.ToolContext, inlineText, relPath stri
 	root := ""
 	if tc != nil {
 		root = tc.WorkingDir
+	}
+	if err := t.checkImportRoot(ctx, root); err != nil {
+		return "", "", err
 	}
 	f, err := openScanOutputInBase(t.workBase, root, p)
 	if err != nil {
@@ -227,7 +230,7 @@ func (t *ToolSet) routeExtract() actool.CoreTool {
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return actool.Errorf("invalid input: " + err.Error()), nil
 			}
-			content, src, err := t.readReconText(tc, in.Text, in.Path)
+			content, src, err := t.readReconText(ctx, tc, in.Text, in.Path)
 			if err != nil {
 				return actool.Errorf("route_extract: " + err.Error()), nil
 			}
@@ -369,7 +372,7 @@ func (t *ToolSet) lookupSecretProvenance() actool.CoreTool {
 				"placeholder":  verifier.IsPlaceholderSecret(in.Secret),
 			}
 			if strings.TrimSpace(in.Text) != "" || strings.TrimSpace(in.Path) != "" {
-				txt, src, err := t.readReconText(tc, in.Text, in.Path)
+				txt, src, err := t.readReconText(ctx, tc, in.Text, in.Path)
 				if err != nil {
 					out["context_error"] = err.Error()
 				} else {

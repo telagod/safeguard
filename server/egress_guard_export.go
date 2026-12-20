@@ -91,6 +91,10 @@ func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error
 			return EgressGuardScope{}, fmt.Errorf("task %d: %w", id, err)
 		}
 		for _, d := range pol.Domains {
+			if exact, ok := strings.CutPrefix(d, sandbox.ExactDomainPrefix); ok {
+				skip(exact, "guard supports suffixes only, refusing to widen an exact grant")
+				continue
+			}
 			if !egressGuardDomainRE.MatchString(d) {
 				skip(d, "not a hostname suffix")
 				continue

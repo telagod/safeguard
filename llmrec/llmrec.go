@@ -1,6 +1,6 @@
-// Package llmrec implements a recording decorator for llm.Provider. It intercepts
-// every Stream call, captures the full request and accumulated response, and
-// persists them to PostgreSQL for later inspection.
+// Package llmrec records llm.Provider calls in PostgreSQL. Each row pairs
+// the request with bounded response mirrors and explicit truncation metadata.
+// Recording limits leave the provider's stream and completed message intact.
 package llmrec
 
 import (
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"iter"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,17 +23,44 @@ import (
 // so it is metered as an error rather than inferred from ctx.Err().
 var errStreamAbandoned = errors.New("llmrec: consumer stopped reading before message_stop")
 
+// An adapter can end iteration at EOF without confirming the end of the
+// message. This diagnostic stays in the recorder and never enters the stream.
+var errStreamUnconfirmed = errors.New("llmrec: stream ended without a completion marker")
+
 type taskIDContextKey struct{}
+type taskBinding struct {
+	taskID        string
+	explorationID int64
+	agentKey      string
+}
 type workerContextKey struct{}
 
 // WithTaskID attaches the owning task registry id to an LLM call. Session ids
 // are based on exploration ids, which are not interchangeable with task ids.
 func WithTaskID(ctx context.Context, taskID string) context.Context {
+	if taskID = strings.TrimSpace(taskID); taskID == "" || TaskIDFrom(ctx) == taskID {
+		return ctx
+	}
+	return WithTaskBinding(ctx, taskID, 0)
+}
+
+// WithTaskBinding carries both IDs from the task registry. This is the
+// normal path: it avoids a database lookup on every streamed model call.
+func WithTaskBinding(ctx context.Context, taskID string, explorationID int64) context.Context {
+	return WithTaskAgent(ctx, taskID, explorationID, "")
+}
+
+// WithTaskAgent also supplies the task runtime's role for calls without a
+// matching session. The planner runtime also drives compaction, so a valid
+// session may carry a more specific role than the runtime.
+func WithTaskAgent(ctx context.Context, taskID string, explorationID int64, agentKey string) context.Context {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, taskIDContextKey{}, taskID)
+	return context.WithValue(ctx, taskIDContextKey{}, taskBinding{
+		taskID: taskID, explorationID: max(0, explorationID), agentKey: strings.TrimSpace(agentKey),
+	})
 }
 
 // TaskIDFrom returns the explicit task registry id attached by the task runtime.
@@ -40,8 +68,8 @@ func TaskIDFrom(ctx context.Context) string {
 	if ctx == nil {
 		return ""
 	}
-	taskID, _ := ctx.Value(taskIDContextKey{}).(string)
-	return strings.TrimSpace(taskID)
+	binding, _ := ctx.Value(taskIDContextKey{}).(taskBinding)
+	return binding.taskID
 }
 
 // WithWorker overrides the agent-lane ("worker") label for an LLM call. The lane
@@ -78,6 +106,27 @@ func workerFrom(ctx context.Context) string {
 }
 
 type usageSinkContextKey struct{}
+
+type runReceiptKey struct{}
+type runReceipt struct {
+	task       string
+	stored     func(llm.Usage)
+	charge     func(string, llm.Usage) int64
+	storedCost func(llm.Usage, int64)
+}
+
+// WithRunUsage preserves the pre-insert spend callback and separately
+// acknowledges committed run detail only for its owning task.
+func WithRunUsage(ctx context.Context, taskID string, sink, stored func(llm.Usage)) context.Context {
+	return context.WithValue(WithUsageSink(ctx, sink), runReceiptKey{}, runReceipt{task: taskID, stored: stored})
+}
+
+// WithPricedRunUsage charges the actual recorder's profile once, before
+// persistence. The same amount is attached to the receipt after a successful
+// insert, even if the profile changes while the insert is in progress.
+func WithPricedRunUsage(ctx context.Context, taskID string, charge func(string, llm.Usage) int64, stored func(llm.Usage, int64)) context.Context {
+	return context.WithValue(ctx, runReceiptKey{}, runReceipt{task: taskID, charge: charge, storedCost: stored})
+}
 
 // WithUsageSink attaches a callback that receives the usage of every metered
 // call made under ctx — the same value, at the same point, as the llm_usage row.
@@ -132,7 +181,7 @@ func Wrap(inner llm.Provider, pg *db.DB, model, profName, thinkingType, reasonin
 	}
 }
 
-// parseSession extracts task id and worker role from session strings like
+// parseSession extracts the exploration segment and worker role from sessions like
 // "exp1-worker-i3" → ("1", "worker") or "exp2-planner" → ("2", "planner").
 func parseSession(s string) (taskID, worker string) {
 	// format: exp<N>-<role>[-suffix]
@@ -156,6 +205,53 @@ func parseSession(s string) (taskID, worker string) {
 	return taskID, worker
 }
 
+// The numeric part of a transcript name is an exploration ID. Reusing
+// that number as a task key can associate a trace with an unrelated task.
+// Only older callers without a complete binding need a database lookup.
+func (r *Recorder) attribution(ctx context.Context) (session, taskID, worker string, expID int64) {
+	session = transcript.SessionIDFrom(ctx)
+	parsed, worker := parseSession(session)
+	expID = db.ParseExpID(parsed)
+	if parsed != strconv.FormatInt(expID, 10) {
+		expID = 0
+	}
+	sessionExpID := expID
+	binding, _ := ctx.Value(taskIDContextKey{}).(taskBinding)
+	taskID = binding.taskID
+	if taskID == "" {
+		if receipt, ok := ctx.Value(runReceiptKey{}).(runReceipt); ok {
+			taskID = receipt.task
+		}
+	}
+	if binding.explorationID > 0 {
+		expID = binding.explorationID
+	} else if expID > 0 && r.pg != nil {
+		id, err := r.pg.Exploration(expID).TaskID()
+		switch {
+		case err != nil:
+			slog.Warn("[llmrec] cannot resolve the owning task; ignoring the session's exploration ID")
+			expID = 0
+		case id <= 0:
+			expID = 0
+		case taskID == "":
+			taskID = strconv.FormatInt(id, 10)
+		case taskID != strconv.FormatInt(id, 10):
+			expID = 0
+		}
+	}
+	// Discard both labels derived from an unrelated or unresolved exploration.
+	// Standalone sessions (including exp0-btw) do not need a task binding.
+	if taskID != "" && strings.HasPrefix(session, "exp") && (sessionExpID == 0 || sessionExpID != expID) {
+		session, worker = "", ""
+	}
+	if override := workerFrom(ctx); override != "" {
+		worker = override
+	} else if worker == "" {
+		worker = binding.agentKey
+	}
+	return
+}
+
 // Stream implements llm.Provider. It delegates to the inner provider, accumulates
 // the streamed events to reconstruct the response, and records the full exchange.
 //
@@ -167,21 +263,10 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 	// llm_record setting. Lightweight usage metering always runs — it powers token
 	// stats and must be complete even for interrupted/failed runs, so it is NOT
 	// gated. Only body serialization + response accumulation are skipped when off.
-	recordBodies := r.enabled == nil || r.enabled()
+	recordBodies := r.pg != nil && (r.enabled == nil || r.enabled())
 	collectContext := ContextTelemetryEnabled()
 	start := time.Now()
-	session := transcript.SessionIDFrom(ctx)
-	parsedID, worker := parseSession(session)
-	if ov := workerFrom(ctx); ov != "" {
-		worker = ov
-	}
-	expID := db.ParseExpID(parsedID)
-	taskID := TaskIDFrom(ctx)
-	if taskID == "" {
-		// Backward compatibility for non-task callers. For task calls, the task
-		// runtime always supplies the registry id explicitly.
-		taskID = parsedID
-	}
+	session, taskID, worker, expID := r.attribution(ctx)
 
 	var ctxMetrics ContextMetrics
 	if collectContext {
@@ -202,12 +287,10 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var (
-			textBuf     strings.Builder
-			thinkingBuf strings.Builder
-			usage       llm.Usage
-			stopReason  string
-			streamErr   error
-			complete    bool // message_stop was seen
+			trace      responseTrace
+			usage      llm.Usage
+			stopReason string
+			complete   bool // message_stop was seen
 		)
 
 		finished := false
@@ -228,15 +311,14 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			}
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
-				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
+				r.record(session, taskID, worker, reqBody, capt, start, &trace, usage, stopReason, err)
 			}
 		}
 		defer func() { finish(ctx.Err()) }()
 
 		for ev, err := range r.inner.Stream(ctx, req) {
 			if err != nil {
-				streamErr = err
-				finish(streamErr)
+				finish(err)
 				if !yield(ev, err) {
 					return
 				}
@@ -251,11 +333,11 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			switch ev.Type {
 			case llm.SETextDelta:
 				if recordBodies {
-					textBuf.WriteString(ev.Text)
+					trace.answer.append(ev.Text)
 				}
 			case llm.SEThinkingDelta:
 				if recordBodies {
-					thinkingBuf.WriteString(ev.Text)
+					trace.thinking.append(ev.Text)
 				}
 			case llm.SEMessageStart:
 				usage.Add(ev.Usage)
@@ -283,28 +365,24 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			}
 		}
 
-		// Stream completed normally.
+		// Responses sends a final delta with a stop reason and no message_stop.
+		// A usage-only delta cannot confirm that the message ended.
+		diagnostic := ctx.Err()
+		if diagnostic == nil && !complete && stopReason == "" {
+			diagnostic = errStreamUnconfirmed
+		}
 		reportStop(ctx, stopReason)
-		finish(streamErr)
+		finish(diagnostic)
 	}
 }
 
 // Complete implements the atomic completion path while preserving the same
 // usage metering, normalized body recording and raw wire capture as Stream.
 func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	recordBodies := r.enabled == nil || r.enabled()
+	recordBodies := r.pg != nil && (r.enabled == nil || r.enabled())
 	collectContext := ContextTelemetryEnabled()
 	start := time.Now()
-	session := transcript.SessionIDFrom(ctx)
-	parsedID, worker := parseSession(session)
-	if ov := workerFrom(ctx); ov != "" {
-		worker = ov
-	}
-	expID := db.ParseExpID(parsedID)
-	taskID := TaskIDFrom(ctx)
-	if taskID == "" {
-		taskID = parsedID
-	}
+	session, taskID, worker, expID := r.attribution(ctx)
 
 	var ctxMetrics ContextMetrics
 	if collectContext {
@@ -330,19 +408,11 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 		r.recordContext(taskID, worker, ctxMetrics, usage, status)
 	}
 	if recordBodies {
-		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
+		var trace responseTrace
+		trace.collect(msg)
+		r.record(session, taskID, worker, reqBody, capt, start, &trace, usage, stopReason, err)
 	}
 	return msg, stopReason, usage, err
-}
-
-func thinkingText(msg llm.Message) string {
-	var b strings.Builder
-	for _, block := range msg.Content {
-		if block.Type == llm.BlockThinking && block.Thinking != "" {
-			b.WriteString(block.Thinking)
-		}
-	}
-	return b.String()
 }
 
 // recordUsage appends one lightweight metering row to llm_usage (no bodies). Skips
@@ -354,7 +424,12 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
 		return
 	}
-	if sink, _ := ctx.Value(usageSinkContextKey{}).(func(llm.Usage)); sink != nil {
+	receipt, _ := ctx.Value(runReceiptKey{}).(runReceipt)
+	var cost *int64
+	if receipt.charge != nil {
+		n := receipt.charge(r.prof, usage)
+		cost = &n
+	} else if sink, _ := ctx.Value(usageSinkContextKey{}).(func(llm.Usage)); sink != nil {
 		sink(usage)
 	}
 	if r.pg == nil {
@@ -372,16 +447,28 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		CacheRead:     usage.CacheReadTokens,
 		CacheWrite:    usage.CacheWriteTokens,
 		Status:        status,
+		CostMicros:    cost,
 	})
 	if err != nil {
 		slog.Error("[llmusage] insert failed", "err", err)
+		return
+	}
+	if receipt.task == taskID {
+		switch worker {
+		case "planner", "worker", "judge", "compactor":
+			if cost != nil && receipt.storedCost != nil {
+				receipt.storedCost(usage, *cost)
+			} else if receipt.stored != nil {
+				receipt.stored(usage)
+			}
+		}
 	}
 }
 
 // record persists one LLM call to PostgreSQL before the provider stream returns.
 // Keeping the write inside the owning task operation means task deletion can
 // drain calls and then remove records without a late async insert recreating one.
-func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error) {
+func (r *Recorder) record(session, taskID, worker, reqBody string, capt *Capture, start time.Time, trace *responseTrace, usage llm.Usage, stopReason string, streamErr error) {
 	latency := int(time.Since(start).Milliseconds())
 	status := "ok"
 	errMsg := ""
@@ -392,7 +479,6 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 
 	// Build response body JSON.
 	resp := map[string]any{
-		"text":        text,
 		"stop_reason": stopReason,
 		"usage": map[string]int{
 			"input_tokens":       usage.InputTokens,
@@ -401,22 +487,26 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 			"cache_write_tokens": usage.CacheWriteTokens,
 		},
 	}
-	if thinking != "" {
-		resp["thinking"] = thinking
+	trace.describe(resp, capt)
+	if streamErr == errStreamUnconfirmed {
+		resp["stream_unconfirmed"] = true
+	}
+	var repaired []string
+	rawRequest := traceWireText(capt.RawRequest(), "raw_request", &repaired)
+	rawResponse := traceWireText(capt.RawResponse(), "raw_response", &repaired)
+	// A provider error can include arbitrary response bytes. Repair only
+	// the PostgreSQL TEXT mirror, preserving the original error for callers.
+	errMsg = traceWireText(errMsg, "error", &repaired)
+	if len(repaired) > 0 {
+		resp["trace_repaired"] = repaired
 	}
 	respBody, _ := json.Marshal(resp)
-
-	model := ""
-	if len(req.System) > 0 {
-		// model is not in CompletionRequest; use the configured model name
-	}
-	model = r.model
 
 	rec := &db.LLMRecord{
 		SessionID:    session,
 		TaskID:       taskID,
 		Worker:       worker,
-		Model:        model,
+		Model:        r.model,
 		ProfileName:  r.prof,
 		LatencyMs:    latency,
 		InputTokens:  usage.InputTokens,
@@ -430,8 +520,8 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 		// Raw wire bodies; empty when the transport did not fill the Capture
 		// (e.g. a provider dialing through a client without the capture hook, or
 		// a call that failed before any HTTP request went out).
-		RawRequest:  capt.RawRequest(),
-		RawResponse: capt.RawResponse(),
+		RawRequest:  rawRequest,
+		RawResponse: rawResponse,
 	}
 
 	if err := r.pg.InsertLLMRecord(rec); err != nil {

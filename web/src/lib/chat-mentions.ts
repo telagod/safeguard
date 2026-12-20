@@ -58,6 +58,8 @@ export function selectedMentions(value: string) {
     ),
   ].map((match) => ({
     token: match[0],
+    id: match[2],
+    kind: mentionKinds.find((item) => item.label === match[1])?.kind,
     label: `${match[1]} #${match[2]}${match[3] ? ` · ${match[3]}` : ""}`,
     start: match.index,
   }));

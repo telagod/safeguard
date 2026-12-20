@@ -2,43 +2,45 @@
 
 import * as React from "react";
 
-import { CheckIcon, CopyIcon, FileTextIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, FileTextIcon, RefreshCwIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Markdown } from "@/components/markdown";
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { OUTPUT_LANGUAGE_OPTIONS, type ReportLanguageSetting } from "@/lib/output-languages";
 import { copyText } from "@/lib/utils";
 
-export function ReportTab({ taskId }: { taskId: string }) {
-  const [report, setReport] = React.useState<string>("");
+import type { TaskTab } from "../_components/task-navigation";
+
+export function ReportTab({ taskId, onNavigate }: { taskId: string; onNavigate: (tab: TaskTab) => void }) {
   const [reportLang, setReportLang] = React.useState<ReportLanguageSetting>("follow");
-  const [loading, setLoading] = React.useState(true);
+  const [version, setVersion] = React.useState(0);
+  const [result, setResult] = React.useState<{ key: string; text?: string; failed?: boolean }>();
   const [copied, setCopied] = React.useState(false);
+  const key = JSON.stringify([taskId, reportLang, version]);
+  const current = result?.key === key ? result : undefined;
+  const report = current?.text;
+  const refresh = () => setVersion((value) => value + 1);
 
   React.useEffect(() => {
     let active = true;
-    setLoading(true);
+    setCopied(false);
     api
       .report(taskId, reportLang)
       .then((text) => {
-        if (active) setReport(text);
+        if (active) setResult({ key, text });
       })
       .catch(() => {
-        if (active) setReport("");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+        if (active) setResult({ key, failed: true });
       });
     return () => {
       active = false;
     };
-  }, [taskId, reportLang]);
+  }, [key, taskId, reportLang]);
 
   async function copy() {
     if (!report) return;
@@ -52,35 +54,12 @@ export function ReportTab({ taskId }: { taskId: string }) {
     }
   }
 
-  let content: React.ReactNode;
-  if (loading) {
-    content = (
-      <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed py-16 text-muted-foreground text-sm">
-        <FileTextIcon className="size-8 opacity-40" />
-        {t("Loading…")}
-      </div>
-    );
-  } else if (report) {
-    content = (
-      <ScrollToEndArea contentKey={report} viewportClassName="max-h-[65dvh] rounded-md border bg-muted/20 p-3 sm:p-4">
-        <Markdown text={report} />
-      </ScrollToEndArea>
-    );
-  } else {
-    content = (
-      <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed py-16 text-muted-foreground text-sm">
-        <FileTextIcon className="size-8 opacity-40" />
-        {t("No report yet")}
-      </div>
-    );
-  }
-
   return (
-    <Card>
-      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle className="flex items-center gap-2 text-sm">
-          <FileTextIcon className="size-4" /> {t("Assessment report (Markdown)")}
-        </CardTitle>
+    <section className="min-w-0 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+        <h2 className="flex items-center gap-2 text-sm font-medium">
+          <FileTextIcon className="size-4 text-muted-foreground" /> {t("Assessment report (Markdown)")}
+        </h2>
         <div className="flex flex-wrap items-center gap-2">
           <Select value={reportLang} onValueChange={(v) => setReportLang(v as ReportLanguageSetting)}>
             <SelectTrigger className="h-8 w-44 text-xs" aria-label={t("Report language")}>
@@ -95,14 +74,47 @@ export function ReportTab({ taskId }: { taskId: string }) {
               ))}
             </SelectContent>
           </Select>
+          {!current?.failed && (
+            <Button size="icon-sm" variant="ghost" onClick={refresh} disabled={!current} aria-label={t("Refresh")}>
+              <RefreshCwIcon />
+            </Button>
+          )}
           {report && (
             <Button size="sm" variant="outline" onClick={copy}>
               {copied ? <CheckIcon /> : <CopyIcon />} {t("Copy")}
             </Button>
           )}
         </div>
-      </CardHeader>
-      <CardContent>{content}</CardContent>
-    </Card>
+      </div>
+      {report ? (
+        <ScrollToEndArea contentKey={report} viewportClassName="max-h-[65dvh] min-w-0">
+          <div className="mx-auto max-w-4xl px-1">
+            <Markdown text={report} />
+          </div>
+        </ScrollToEndArea>
+      ) : (
+        <div className="flex flex-col items-center gap-3 py-12 text-sm text-muted-foreground">
+          {!current ? (
+            <p role="status">{t("Loading…")}</p>
+          ) : current.failed ? (
+            <>
+              <p role="alert" className="text-destructive">
+                {t("Failed to load the report.")}
+              </p>
+              <Button size="sm" variant="outline" onClick={refresh}>
+                {t("Retry")}
+              </Button>
+            </>
+          ) : (
+            <>
+              <p>{t("No report yet")}</p>
+              <Button size="sm" variant="outline" onClick={() => onNavigate("overview")}>
+                {t("View progress")}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    </section>
   );
 }

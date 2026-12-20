@@ -39,9 +39,18 @@ Testing, enumeration, or exploiting third-party systems without explicit authori
 
 SAFEGUARD trusts the scanner output file (`output.json`) that `ingest_bbot` reads. The `scope_distance` field carried on scope-relevant events is the scanner's own verdict and is ingested as-is: an event the scanner marks in scope (per its own `-s`/`--no-scope` configuration) is treated as in scope without being re-checked against SAFEGUARD's rule set.
 
-The enforced trust boundary for asset insertion is `insert_assets`, which runs every candidate through `EvaluateAssetGate`: block rules always apply, and a task allow-list is enforced when one is configured. A rejected candidate is returned as an `insertion forbidden` error for that asset and is never inserted, so it cannot reach task execution. `in_scope_not_asset` in the `ingest_bbot` result is a different count: in-scope events that are not asset types (findings and the like).
+The enforced trust boundary for asset insertion is `insert_assets`, which runs every candidate through `EvaluateAssetGate`: block rules always apply, and a task allow-list is enforced when one is configured. A rejected candidate returns an `insertion forbidden` error for that write. Asset membership and worker network authorization are separate decisions. `in_scope_not_asset` in the `ingest_bbot` result is a different count: in-scope events that are not asset types (findings and the like).
 
 Accepted gap: when a task has no allow-list, there is no allow rule to apply (block rules still run), and any host carried on an in-scope event that is not blocked enters the graph as an asset. Operators who rely on the scanner's scope rules alone should configure an allow-list per task, or review `output.json` before feeding it to SAFEGUARD. Cross-checking ingested events against SAFEGUARD's own rule set would change what existing scanner configurations mean for those operators, so it is treated as a deliberate design question (see #317), not an accepted weakness.
+
+### Historical scope and authorization
+
+A tool approval, a model suggestion, a finding or an imported asset does not by
+itself authorize worker network access. Review active task grants, explicit allow
+and deny rules and any separate public-access setting. Migration `0047` suspends
+affected historical network grants. [Review them on the source task](docs/security/legacy-scope-review.md)
+before reuse. Approving a historic company or collection restores only eligible
+members of the frozen snapshot. A later, explicit new grant uses current membership.
 
 ## Outbound Model Listing (`POST /api/llm/models`)
 
@@ -51,7 +60,124 @@ Operators running self-hosted LLM gateways or Ollama on a LAN or Docker bridge c
 
 ## Agent Process Isolation
 
-The server runs as root, but the processes an agent starts (Bash, the interactive shell, custom tools and stdio MCP servers) run as the unprivileged uid and gid set by `-exec-uid` and `-exec-gid` (default 10001). Only the run directories and their own home (`<data>/exec-home`) are writable by them. No agent working directory is an ancestor of another: the main agent and the planner work in `tasks/<id>/main`, a worker in `tasks/<id>/i<N>`, a chat in `sessions/<id>`. Their parents (`tasks/`, `sessions/` and `tasks/<id>`) are root:root 0755, so the executor cannot create, rename or remove an entry there, and only the leaves are shared with the executor group (setgid, 0775); with the drop active the server creates each level without following a symlink. Entries that a task already had directly under `tasks/<id>/` before this layout (uploads, files the main agent wrote there) are not moved and are shared with the executor group again, at start-up and on archive restore, so for tasks in progress too, while `tasks/<id>` itself stays root:root 0755: the main agent's new run directory `main/` is empty on its first turn, and the earlier artifacts stay under `tasks/<id>/` and are reached through Bash only. `keys/` (`jwt.key`, `secret.key`), the config file and the MITM CA key are root-only, and the server's environment block no longer carries `SAFEGUARD_PG_DSN`, `SAFEGUARD_SECRET_KEY`, the LLM API keys or the LLM proxy and base URLs (Linux). The agent's file tools (Read, Write, Edit, MultiEdit, LS, Glob, Grep) run inside the server but reach only the run's working directory: paths are opened through `os.Root`, so absolute paths elsewhere, `..` and symlinks leading out are refused, and a working directory reached through any symlink is refused. The executor cannot replace a run directory or one of its parents, so the race that remains is the swap between an `EvalSymlinks` check and the open of a file inside a run directory, which the executor can do only inside a leaf (every executor process has the same identity, so this is any leaf, never a leaf itself or its parents). `ingest_bbot` reads its file through the same confinement. Custom-tool scripts are protected only when the executor privilege drop is active: they are then written to `<data>/exec-scripts`, a root-owned directory the executor can read and cannot change; with the drop disabled they still go to `.tools/` under the run directory. Command-output spills (the full output of a tool call over the size cap, written by Norma inside the server) follow the same rule: with the drop active they go to a root-owned directory per task or chat session outside the run directory, `<data>/spill/tasks/<id>` or `<data>/spill/sessions/<id>` (root with the executor group, 0750, below root:root 0755 parents), which is deleted and archived with the task, or deleted with the conversation. The executor cannot create, rename or remove an entry there. Norma writes a spill file 0600 and the server makes it root with the executor group, 0640, when the tool call returns: the agent reads it with Bash, not with the file tools, which do not reach outside the run directory. With the drop disabled spills still go to `cmd-output/` under the run directory. Residual, not closed here: the other root reads and writes by path remain open, and a symlink the executor places can redirect them, so root may read or write outside the workspace. They are `ingest_scan_output` (a root read by path), chat uploads under the `tasks/<id>/main/uploads/` or `sessions/<id>/uploads/` directories, task archive packaging (`lstat` then open by path), and the background-task output that Norma writes inside the server under `os.TempDir()/norma` (`<tmp>/norma/<session>/tasks/`), a path SAFEGUARD does not choose: with the drop active the server creates that directory root:root 0755 at start-up, before any agent process runs, and refuses to start when it is a symlink or not a directory, or when a pre-existing `<tmp>/norma` is one the executor can write (this can refuse a start that worked before; the operator remedy is to remove that directory or set `TMPDIR` to a directory the executor cannot write; SAFEGUARD never modifies or deletes the directory), but a directory already there under another owner is used as found, with a warning in the log. `TMPDIR` must be a root-controlled path: the start-up check follows `TMPDIR` and inspects `<tmp>/norma` and its immediate parent only, so a symlink or an ancestor below a directory the executor can write is not detected, and POSIX ACLs are not inspected. The `ask_operator` image staging is narrower than those. It creates `tasks/<id>/uploads` with `Mkdir` and checks it with `Lstat` (a symlink or anything that is not a directory is refused), gives the copy a random name `ask-operator-<unixnano>-<8 hex>.<ext>` created with `O_EXCL` and mode 0640, so it never overwrites a file, and opens the source only when the `Lstat` of the path and the `Stat` of the opened file agree (`os.SameFile`). What remains there: a directory component inside the run directory can be swapped for a symlink between the check and the open, so root can still read a file outside the run directory and stage a copy of it; an `uploads/` directory that existed before start-up or an archive restore is shared with the executor group and stays group-writable, so a staged copy can be replaced after it is written and the operator may see another image; with `fs.protected_hardlinks=0` a hard link to a file the executor cannot read is copied; and a FIFO swapped in after the `Lstat` blocks the call. The Docker image has no setuid programs and `docker-compose.yml` sets `no-new-privileges`. These are a containment layer, not a sandbox: an executor can still read world-readable files under the data directory, reach the loopback API and the database if the network allows it, and use any credential it was given through the platform. Persistence tools (custom tools, MCP servers, skills) need operator approval by default.
+### Worker commands
+
+With `SAFEGUARD_SANDBOX=required`, task commands use a runner-managed worker.
+A missing or incompatible runner does not cause a local retry.
+`SAFEGUARD_RUN_ISOLATION=required` is a separate default on both the panel
+and runner. Direct worker commands and their descendants require Linux
+Landlock ABI 3 or later and an assigned, prepared directory. The main agent
+and planner share `main`, and intents use `i<N>`. Each worker mounts only its
+assigned leaf. The wrapper verifies mount IDs, rejects sibling entries and
+nested mounts and restricts the command's filesystem access. System software
+remains readable. Strict mode rejects task-wide stdio MCP.
+
+A change of directory or egress policy retires the previous worker and its
+processes before handoff. Commands in the same assignment may overlap. Each
+task still shares a numeric UID, kernel, network policy, limits and cleanup. Landlock has limited coverage of
+metadata and already-open descriptors. Browser services, external tools and
+code on the panel have separate boundaries. Setting both services explicitly
+to `shared` gives commands task-wide directory access. Execution leases still
+apply. `SAFEGUARD_SANDBOX=off` instead enables degraded local execution.
+
+### Panel-side files and local execution
+
+When the panel runs as root with executor privilege dropping enabled, local
+executor processes use the configured UID and GID (defaults `10001:10001`).
+The panel prepares separate work directories under `tasks/<id>/main`,
+`tasks/<id>/i<N>` and `sessions/<id>` and a local home under `<data>/exec-home`.
+Parents are root-owned. Run directories require mode `02770`. Operator
+screenshots staged for transcript previews use mode `0600`, including when
+the panel restores or migrates legacy uploads. Existing
+artifacts directly under a task root stay there. Permission migration removes
+other-user access from legacy top-level files and directories. Public hard links
+require manual review to avoid changing an unrelated alias. Group permissions can permit
+other processes with the same identity to access such files. A strict worker
+command has no general grant to those legacy files.
+
+The panel keeps `keys/` (`jwt.key`, `secret.key`), configuration and the MITM
+CA key under restricted permissions with privilege dropping active. On Linux
+it removes configured database and model secrets from the server environment.
+Protect host mounts and inherited descriptors separately.
+
+A worker's panel file tools check its scheduled intent and working directory
+and open paths relative to a confined `os.Root`. This limits access
+to the assigned directory even when a pathname contains `..` or a link. The
+same confinement applies to `ingest_bbot`. Other processes with write access to
+the directory may change a file between inspection and use.
+
+With privilege dropping active, the panel stores local custom-tool scripts
+under the root-owned `<data>/exec-scripts`. It stores command output spills in
+`<data>/spill/tasks/<id>` or `<data>/spill/sessions/<id>` outside the run
+directory. New worker spills use `spill/tasks/<id>/i<N>/`. A worker file tool
+may read its own intent's spills. Main and planner tools retain task-wide
+review access. Parent directories use mode `0755` and spill directories use `0750`
+with the executor group. Norma writes a file as `0600` and the panel updates
+it to root with the executor group and `0640` after return. A local executor
+may read that file by group permission. This does not grant worker commands
+access to the panel's spill tree. Without privilege dropping, scripts and
+spills use `.tools/` and `cmd-output/` within the run directory.
+
+### Server-side files
+
+With the executor privilege drop active and a configured work base,
+`ingest_scan_output` opens a regular file through a confined work root with the
+executor's file identity. The fallback without a work base resolves the configured
+working directory as the server. Keep that root under operator control.
+
+Chat and draft uploads check each directory component and use exclusive creation
+under a pinned directory. Repeated names receive a new name. A file-manager upload
+to an existing name returns HTTP 409. Workspace downloads and preview reads check
+the opened regular file and reject multiple hard links on Unix and Windows.
+Existing workspace edit and delete actions retain their own permission checks.
+A process that can write the same leaf may still change its contents.
+
+New `ask_operator` image references carry a digest computed when the image is
+staged. The server checks the buffered bytes against that reference before
+serving them. Old references lack this check. A matching digest establishes
+which bytes were staged. It says nothing about the truth of the image.
+
+Archive packaging opens workspace files beneath a directory handle, checks
+regular files against the entries it enumerated and rejects multiple hard links.
+A live workspace remains mutable. Stop writers before making a backup or
+reconciling an interrupted move between volumes.
+
+### Remaining boundaries
+
+Norma writes background output under `<tmp>/norma/<session>/tasks/` inside the
+server. When dropping privileges, the server creates `<tmp>/norma` as root:root
+0755 before starting any agent. Startup fails if that path is a symlink, is
+not a directory or is writable by the executor. A pre-existing directory under
+another owner is used as found with a warning. The server leaves that directory
+in place. Move it aside after reviewing its contents or configure `TMPDIR` to
+point to a trusted location. Use a root-controlled path including its ancestors.
+Startup follows `TMPDIR`, checks only `<tmp>/norma` and its immediate parent,
+and does not check POSIX ACLs.
+
+### Ownership and stop evidence
+
+Use one active panel and one active runner per deployment. The production
+panel holds a PostgreSQL session advisory lock before schema migration and
+dispatch recovery. It also locks the data, task and session roots when
+executor privilege dropping is active. The runner locks its trusted audit
+root. These controls depend on cooperating processes and reliable shared
+storage. They cannot exclude an independent storage copy, fence a partitioned
+node or undo external actions. Isolate an uncertain node before replacement.
+
+On Kubernetes the runner records managed UIDs and pending creations under
+`.runner-kube/` on its audit volume. Preserve this directory and its migration
+marker across restarts. On Docker the runner connects proxies by the verified
+egress bridge ID. Incomplete inventories or unconfirmed replacements require
+reconciliation before affected work resumes.
+
+Each runner call uses a versioned, single-use ticket. The panel checks current
+authority before renewing. The runner cancels expired work after the 45-second
+lease and attempts cleanup. Timeouts, conflicting responses or backend errors
+can leave a stop unconfirmed. Check the matching receipt and reconcile external
+work before resuming. See [leases and recovery](docs/security/runner-leases-and-scope-review.md)
+and [deployment notes](docs/security/upgrade-notes.md).
+
+The Docker image has no setuid programs and `docker-compose.yml` sets `no-new-privileges`. An executor in the panel can still read world-readable files under the data directory, reach the loopback API and database if the network allows it, and use any credential it was given through the platform. Persistence tools (custom tools, MCP servers, skills) need operator approval by default.
 
 ## What to Expect
 

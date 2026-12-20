@@ -20,6 +20,10 @@ type InterceptContextEntry struct {
 // InterceptAudit is captured at review time. It is deliberately excluded from
 // polling/list responses; old rows have no audit instead of reconstructed data.
 type InterceptAudit struct {
+	// Persist the policy applied to this request, even if the rule later changes.
+	TimeoutEnabled   *bool                   `json:"timeout_enabled,omitempty"`
+	ExpiresAt        *time.Time              `json:"expires_at,omitempty"`
+	TimeoutAction    string                  `json:"timeout_action,omitempty"`
 	RunID            string                  `json:"run_id,omitempty"`
 	ToolUseID        string                  `json:"tool_use_id,omitempty"`
 	Correlation      string                  `json:"correlation"` // exact | ambiguous | unavailable
@@ -50,11 +54,12 @@ type InterceptAudit struct {
 	// MergedAsk marks a destination request that also carries the ask of a rule or of
 	// the judge: one row, one decision for both.
 	MergedAsk bool `json:"merged_ask,omitempty"`
-	// Approver and ApproverAddr identify the human behind a decision: the subject
+	// Approver and ApproverAddr record the account and request source: the subject
 	// of the session token and the remote address of the request. decided_by keeps
 	// the actor class (human).
-	Approver     string `json:"approver,omitempty"`
-	ApproverAddr string `json:"approver_addr,omitempty"`
+	Approver        string `json:"approver,omitempty"`
+	ApproverAddr    string `json:"approver_addr,omitempty"`
+	ApproverSession string `json:"approver_session,omitempty"`
 }
 
 // JudgeAnswer is the judge's closed answer to one code-owned question: Answer is
@@ -99,11 +104,7 @@ type InterceptDetail struct {
 func (d *DB) GetInterceptDetail(id int64) (*InterceptDetail, error) {
 	var out InterceptDetail
 	var raw []byte
-	err := d.QueryRow(approvalRowSelectWithAudit+` WHERE ip.id=$1`, id).Scan(
-		&out.ID, &out.RuleID, &out.ConversationID, &out.TaskID, &out.AgentName,
-		&out.ToolName, &out.ToolInput, &out.Status, &out.Reason, &out.DecidedAt, &out.CreatedAt,
-		&out.DecisionSource, &out.DecidedBy, &out.ConvTitle, &out.ConvAgentKey, &out.RuleName, &raw,
-	)
+	err := scanInterceptApprovalRow(d.QueryRow(approvalRowSelectWithAudit+` WHERE ip.id=$1`, id), &out.InterceptApprovalRow, &raw)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -131,6 +132,34 @@ func (d *DB) ResolveIntercept(id int64, status, action, reason, decidedBy string
 // request) are recorded in the row's audit when non-empty. A row without an
 // audit keeps none.
 func (d *DB) ResolveInterceptBy(id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
+	return d.ResolveReviewedIntercept(id, status, action, reason, decidedBy, approver, remoteAddr, "")
+}
+
+// ApprovalActor is supplied by the authenticated HTTP layer. Session is
+// a non-authenticating tag for correlating decisions by the same login.
+type ApprovalActor struct {
+	Subject, RemoteAddr, Session string
+}
+
+func (a ApprovalActor) apply(fields map[string]any) {
+	if a.Subject != "" {
+		fields["approver"] = a.Subject
+	}
+	if a.RemoteAddr != "" {
+		fields["approver_addr"] = a.RemoteAddr
+	}
+	if a.Subject != "" && a.Session != "" {
+		fields["approver_session"] = a.Session
+	}
+}
+
+// Before a human decision commits, check the version the reviewer saw and
+// the persisted deadline. System timeout/cancellation can still close the row.
+func (d *DB) ResolveReviewedIntercept(id int64, status, action, reason, decidedBy, approver, remoteAddr, revision string) (bool, error) {
+	return d.ResolveReviewedInterceptAs(id, status, action, reason, decidedBy, ApprovalActor{Subject: approver, RemoteAddr: remoteAddr}, revision)
+}
+
+func (d *DB) ResolveReviewedInterceptAs(id int64, status, action, reason, decidedBy string, actor ApprovalActor, revision string) (bool, error) {
 	switch decidedBy {
 	case "human", "rule", "model", "system":
 	default:
@@ -143,21 +172,20 @@ func (d *DB) ResolveInterceptBy(id int64, status, action, reason, decidedBy, app
 	fields := map[string]any{
 		"effective_action": action, "decision_reason": reason, "execution_status": execution,
 	}
-	if approver != "" {
-		fields["approver"] = approver
-	}
-	if remoteAddr != "" {
-		fields["approver_addr"] = remoteAddr
+	if decidedBy == "human" {
+		actor.apply(fields)
 	}
 	patch, err := json.Marshal(fields)
 	if err != nil {
 		return false, err
 	}
 	r, err := d.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5,
-		audit=CASE WHEN audit IS NULL THEN NULL ELSE audit || $3::jsonb ||
+		audit=CASE WHEN audit IS NULL AND $5<>'human' THEN NULL ELSE COALESCE(audit,'{}'::jsonb) || $3::jsonb ||
         CASE WHEN $4='allow' AND audit->>'correlation' IS DISTINCT FROM 'exact'
         THEN '{"execution_status":"unknown"}'::jsonb ELSE '{}'::jsonb END END
-        WHERE id=$1 AND status='pending'`, id, status, patch, action, decidedBy)
+        WHERE id=$1 AND status='pending' AND ($6='' OR xmin::text=$6)
+         AND ($5!='human' OR (target_key IS NULL AND `+approvalUnexpired+`))
+         AND (target_key IS NULL OR $4='deny')`, id, status, patch, action, decidedBy, revision)
 	if err != nil {
 		return false, err
 	}

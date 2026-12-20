@@ -23,8 +23,9 @@ var embeddedMigrationFiles embed.FS
 // Embedded migration files that EnsureLLMRecordsTable / EnsureLLMUsageTable
 // re-run on demand.
 const (
-	llmRecordsMigration = "0001_llm_records.sql"
-	llmUsageMigration   = "0002_llm_usage.sql"
+	llmRecordsMigration   = "0001_llm_records.sql"
+	llmUsageMigration     = "0002_llm_usage.sql"
+	llmUsageCostMigration = "0056_llm_usage_cost.sql"
 )
 
 // migrationsFS is the embedded migrations directory, rooted so file names are
@@ -192,16 +193,12 @@ func applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {
 	return tx.Commit()
 }
 
-// execEmbeddedMigration re-runs one embedded (idempotent) migration file in its
+// execEmbeddedMigration re-runs embedded idempotent migration files in its
 // own transaction under the schema lock. It does not touch schema_migrations.
 // The lock is taken on a pooled connection, so this must never be called from
 // inside Open's withSchemaMigrationLock callback: it would wait on the lock
 // that callback's connection holds.
-func (d *DB) execEmbeddedMigration(name string) error {
-	content, err := fs.ReadFile(migrationsFS(), name)
-	if err != nil {
-		return err
-	}
+func (d *DB) execEmbeddedMigration(names ...string) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
@@ -210,8 +207,14 @@ func (d *DB) execEmbeddedMigration(name string) error {
 	if err := coordinateWithSchemaMigration(tx); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(string(content)); err != nil {
-		return err
+	for _, name := range names {
+		content, err := fs.ReadFile(migrationsFS(), name)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(string(content)); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

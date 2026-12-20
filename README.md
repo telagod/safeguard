@@ -39,8 +39,8 @@ justify it, and every autonomous action passes through scope rules, approval gat
   findings, evidence quotes and retests are tied to the exact request/response.
 - **Autonomy with brakes.** Human-in-the-loop approvals, argv-prefix rules, scope/deny gates,
   token and turn budgets, a destination noise governor, and prompt-injection framing on tool output.
-- **Self-hosted and model-agnostic.** One Go binary with the Next.js UI embedded, PostgreSQL,
-  your own Anthropic/OpenAI-compatible endpoint, or a local Ollama.
+- **Self-hosted and model-agnostic.** A Go panel with the Next.js UI embedded, PostgreSQL,
+  a runner for task execution and your choice of model provider.
 
 ---
 
@@ -48,6 +48,12 @@ justify it, and every autonomous action passes through scope rules, approval gat
 > setup, the first login with the setup token, and fixes for the most common installation errors.
 
 ## Quick start
+
+Use these steps for a **new installation**. For an existing deployment, follow
+[Updating and upgrading](#updating-and-upgrading) first. This checkout defaults to a
+single active panel and runner. Strict workers need protocol 3, Linux Landlock
+ABI 3 or later and procfs mount information.
+Read the [sandbox requirements](docs/SANDBOX.md) before choosing a host.
 
 ```bash
 git clone https://github.com/telagod/safeguard.git
@@ -70,8 +76,8 @@ printed at startup:
 docker compose logs safeguard | grep "Setup token"
 ```
 
-> **On Docker Desktop for Windows or macOS**, add the Desktop overlay so agent isolation holds:
-> run the two build commands above, then start with
+> **On Docker Desktop for Windows or macOS**, use the Desktop overlay for workspace ownership checks.
+> Run the two build commands above, then start with
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d`. Without it the
 > `safeguard` container crash-loops on the isolation self-test. See
 > [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
@@ -253,7 +259,7 @@ worker remains confined to the intent it claimed.
 
   </details>
 - **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
-  (each agent run launches its own private headless browser). Opt in with `-shared-browser` or
+  (the private stdio browser is skipped in required sandbox mode). Opt in with `-shared-browser` or
   `SAFEGUARD_SHARED_BROWSER=true` to view the browser live and intervene on CAPTCHAs, email/SMS codes, 2FA,
   or logins. No anti-bot stealth flags (`AutomationControlled` or `HeadlessChrome` user-agent rewriting)
   are applied: when a human verification challenge appears, acting tools are refused and the agent hands
@@ -284,8 +290,9 @@ worker remains confined to the intent it claimed.
 - **Weakness retest loop**: a dedicated `retester` agent re-runs a finding with optional fixed
   version/conditions, records `Still reproducible / Fixed / Cannot confirm`, and can move the
   finding to `Fixed` automatically. Original evidence and reports are preserved.
-- **Reports and exports**: findings, evidence and task archives, with traffic snapshots kept
-  encrypted at rest.
+- **Reports and exports** preserve the original material. URLs, request and response
+  bodies, evidence files, report text and archive contents can include plaintext.
+  See [storage and disclosure boundaries](docs/security/upgrade-notes.md#plaintext-and-recipients).
 
 ### Control without slowing down
 
@@ -354,15 +361,16 @@ worker remains confined to the intent it claimed.
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.
-- **Single binary**: the Next.js UI is embedded with `go:embed`; PostgreSQL is the only external
-  dependency.
+- **Embedded panel.** The Next.js UI ships in the Go binary. The default task execution
+  mode also requires a compatible runner and worker images.
 
 ---
 
 ## Installation
 
-> Requires **PostgreSQL**; exploration requires an **LLM** (`ANTHROPIC_API_KEY` or
-> `OPENAI_API_KEY`, also configurable in the UI).
+> The panel needs **PostgreSQL**. Default task execution requires the
+> [sandbox services](docs/SANDBOX.md). Exploration also needs an **LLM**
+> (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, also configurable in the UI).
 
 ### Option 1: one-click install script (recommended)
 
@@ -412,6 +420,10 @@ Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<
 `0.7.1` is published and the `docker pull` below works without GHCR credentials; the release
 workflow verifies that every published image pulls anonymously and fails the job otherwise.
 
+The standalone example starts the panel only. With the defaults in this checkout,
+task commands also need a compatible runner, worker and proxy. The panel and
+runner must see the same storage. Each strict worker mounts one run directory. Use the matching Compose stack for those services.
+
 The standalone container requires an existing PostgreSQL database reachable from the container.
 Set the `SAFEGUARD_PG_*` variables below. The example uses Docker Desktop's
 `host.docker.internal` to reach PostgreSQL on the host. On native Linux Docker Engine, add
@@ -455,14 +467,15 @@ built-in skills are used.
 
 #### Compose stack from the prebuilt image
 
-`docker-compose.ghcr.yml` runs the same SAFEGUARD + PostgreSQL stack from the released image, with no
-checkout build. It pins `0.7.1` unless `SAFEGUARD_IMAGE_TAG` overrides it. Download the file and
-`.env.example` once:
+`docker-compose.ghcr.yml` defaults to image tag `0.7.1`. A tag or a running console
+alone gives no assurance of strict lease protocol 3 support. Use one verified compatible
+release for the panel, runner, worker and proxy, including any image overrides.
+If compatibility is uncertain, build the complete set from the same checkout.
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/telagod/safeguard/main/docker-compose.ghcr.yml
 curl -fsSLO https://raw.githubusercontent.com/telagod/safeguard/main/.env.example
-cp .env.example .env            # set POSTGRES_PASSWORD, SAFEGUARD_RUNNER_TOKEN (openssl rand -hex 32)
+cp .env.example .env            # set POSTGRES_PASSWORD, SAFEGUARD_RUNNER_TOKEN and a verified SAFEGUARD_IMAGE_TAG
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 # --profile build-only also pulls safeguard-worker and safeguard-egress-proxy. The runner
 # starts them per task; without them the stack looks healthy but the first task fails.
@@ -470,7 +483,8 @@ docker compose -f docker-compose.ghcr.yml up -d
 # → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs safeguard | grep "Setup token")
 ```
 
-Update the stack without a git checkout:
+For an existing stack, follow the [offline upgrade sequence](#updating-and-upgrading)
+and select the matching image tag before replacing the stopped services.
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
@@ -479,8 +493,7 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`SAFEGUARD_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
-example `SAFEGUARD_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
+Keep a record of the exact image versions used for recovery. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `safeguard`
 volumes, which overrides the built-in `/app/skills`.
 
@@ -496,22 +509,39 @@ cannot write to them; on Docker Desktop it cannot: Windows/WSL forces the bind m
 `root:root 0755` inside the container but does not enforce it, so uid 10001 can still create files.
 (That is also why the `chmod -R go-w` workaround helps on WSL but does nothing on a Mac.)
 
-Layer `docker-compose.desktop.yml` over the base file to swap those three host bind mounts for
-Docker-managed named volumes, which live inside the VM's own filesystem where the server's
-permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`):
+Layer `docker-compose.desktop.yml` over the base file. Use Docker Compose v2 with
+`depends_on.condition: service_completed_successfully` support and matching panel and runner
+images. Always include dependencies during startup. The panel keeps its `data`, `keys` and
+`skills` volumes. The panel and runner share three dedicated named volumes. The router can
+read the audit volume and update its own configuration volume.
 
-If you are migrating an **existing bind-mount deployment** whose Postgres database already holds
-encrypted secrets, seed the named `keys` and `data` volumes **before the first `up`** (or set
-`SAFEGUARD_SECRET_KEY`), otherwise SAFEGUARD will refuse to start against a database with sealed secrets and
-an empty `keys` volume:
+| Directory below `/app/data` | Desktop named volume |
+| --- | --- |
+| `tasks` | `desktop-tasks` |
+| `egress-audit` | `desktop-egress-audit` |
+| `egress-router` | `desktop-egress-router` |
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml create safeguard
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./keys/. safeguard:/app/keys
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. safeguard:/app/data
-```
+**Before upgrading an existing installation**, stop the stack and back up PostgreSQL, the
+volumes and the old host directories. Keep the same Compose project name. Earlier Desktop
+releases could store different copies under the `data` volume and the host's `./data`.
+The read-only `desktop-storage-check` service blocks startup if any of the three directories
+in either location is nonempty or inaccessible. `/legacy-volume` identifies the original
+`data` volume and `/legacy-host` identifies the old host paths. New deployments may have
+empty host directories created during this check.
 
-Then start the stack:
+1. Compare both histories offline. Resolve conflicting files before moving anything. Keep a
+   separate backup of each original. No automatic migration runs.
+2. Create the project volumes with the same pair of Compose files using `docker compose
+   -f docker-compose.yml -f docker-compose.desktop.yml create`. Restore each verified
+   directory's **contents** to its own named volume from the table, preserving ownership
+   and modes. Use a volume-aware backup tool and check any existing destination first.
+3. For a bind-mount migration, restore the remaining data to `data` and the original keys to
+   `keys` before startup. A database with sealed secrets needs the matching key.
+4. Verify the copies, then move the original three directories from both legacy locations
+   to separate offline storage. Leave the two sets of legacy paths empty. Retry startup
+   with both Compose files. Avoid `--no-deps`, which skips the storage check.
+
+Use both Compose files when starting the stack.
 
 ```bash
 # From this checkout — the build-only sandbox images need an explicit build (#900):
@@ -525,10 +555,9 @@ docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
 Keep the same `-f` pair for every later `docker compose` command (`logs`, `up -d safeguard`, `down`,
 `cp`): `-f docker-compose.yml -f docker-compose.desktop.yml` for local builds, or
 `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` when running the prebuilt GHCR image. The
-named volumes persist across rebuilds, but `data` and `keys` are no longer directly browsable at the
-project path — inspect or back them up with
-`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp safeguard:/app/data ./data` (and
-the same for `/app/keys`, substituting `-f docker-compose.ghcr.yml` for GHCR). `/app/skills` is seeded
+named volumes persist across rebuilds. Store backups outside the project’s legacy `./data`
+directories, which must stay empty at the three shared paths. Include all four data volumes
+and the separate `keys` volume in the backup. `/app/skills` is seeded
 from the image's baked skills the first time the volume is created; with a local checkout you can
 refresh it with
 `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. safeguard:/app/skills`,
@@ -925,16 +954,19 @@ scripts/backup.sh --with-data          # db dump + host data/ archive, keep 14
 scripts/backup.sh --keep 7             # db only, keep 7
 ```
 
-> **With `docker-compose.desktop.yml` (named volumes):** `--with-data` archives the host `./data`
-> directory, not the Docker-managed `data` volume. Back up the named volume directly via
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp safeguard:/app/data ./data`
-> (use `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` for GHCR), or archive it with
-> `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/safeguard-data.tar.gz -C /from .`
-> (where `<project>_data` is the Compose project's `data` volume — inspect volume names with
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
-> `docker volume ls`; back up the project's `keys` volume the same way).
+> **Docker Desktop backups** need the Compose project's `data`, `desktop-tasks`,
+> `desktop-egress-audit` and `desktop-egress-router` volumes. `--with-data` reads only
+> the host's `./data` directory. Stop writes and back up all four volumes separately.
+> Save `keys` securely alongside the database backup and include `skills` if customized.
+> Use `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes`
+> to list the project volumes. Substitute `docker-compose.ghcr.yml` for the prebuilt images.
 
-With the `postgres` service running and the destination database empty, restore the dump:
+Keep the panel, runner and other writers stopped during a deployment restore.
+Use the matching pre-upgrade snapshot of the audit volume, workspace, archive
+packages and deployment identity. A separate recovery rehearsal needs an isolated
+storage copy and must not contact the original deployment.
+
+Restore the dump with only `postgres` running and an empty destination database.
 
 ```bash
 gunzip -c backups/safeguard-db-<timestamp>.sql.gz | docker compose exec -T postgres \
@@ -959,12 +991,23 @@ Daily cron example (03:20, operator crontab):
 
 ### Updating and upgrading
 
-> Upgrading swaps the program and never touches data: the Postgres volume `pgdata`, `./data`
-> (traffic index, task files, transcripts), `./keys` (`jwt.key`, `secret.key`) and `./skills` are
-> preserved. **No manual database step is needed**: on every start SAFEGUARD applies its embedded
-> `schema.sql` baseline, then any pending numbered migration from `db/migrations/`, in order, each
-> in its own transaction. Restarting the new binary is the upgrade. Back up `./data`, `keys/` and
-> the database before upgrading.
+**Plan downtime to upgrade the panel, runner, worker and admission policy together.** Startup can change
+workspace permissions, database contents and active authorizations. Before using the
+commands below, follow the [installation checklist](INSTALL.md#update-and-back-up)
+and [runner upgrade guide](docs/security/runner-leases-and-scope-review.md) first.
+
+1. Pause schedules and new work. Check outstanding operations. Stop the old panel,
+   then its runner and execution resources. Verify ownership of any older resources
+   without deployment labels. Preserve a consistent backup of the database, data,
+   keys, audit storage, deployment identity, archives and matching images.
+2. Upgrade related components together. Start one panel to apply migrations. Keep
+   PostgreSQL connections session-affine. Migration `0047` disables affected
+   historical grants pending [operator review](docs/security/legacy-scope-review.md).
+   Reserve time and storage for table locks, frozen membership and transaction logs.
+3. Check the runner's `run_isolation` and `lease_protocol` together. Required
+   mode needs protocol 3. Explicit shared mode uses protocol 2. Verify a
+   disposable task with synthetic inputs and reconcile any unconfirmed stop. Recovery to the prior release requires the corresponding
+   pre-upgrade storage and database snapshot as well as the old binaries.
 
 > **On the [Docker Desktop overlay](#docker-desktop-on-windows-and-macos) (Windows/macOS)**, `data`,
 > `keys` and `skills` are named volumes rather than host directories. `data` and `keys` carry across
@@ -1017,16 +1060,15 @@ git pull
 docker compose build safeguard safeguard-runner
 docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
 docker compose up -d safeguard safeguard-runner
-docker image prune -f            # optional
 ```
 
 The `--profile build-only` build keeps the per-task sandbox images current with the checkout, the
 same as `./update.sh` does; without it a pull that changed `Dockerfile.worker` or
 `Dockerfile.egress-proxy` would leave the running stack on the old images (#900).
 
-If running the prebuilt `ghcr.io/telagod/safeguard` container directly, pull the new tag (`docker pull
-ghcr.io/telagod/safeguard:latest` or a pinned `:v<version>`) and recreate the container with the same
-`/app/data` and `/app/keys` mounts. If you run the prebuilt Compose stack, the update is:
+For a standalone panel, restore the same data and key mounts and pair it with
+the matching execution services before admitting work. For the prebuilt Compose
+stack, select one verified compatible tag, then update the stopped stack.
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
@@ -1144,12 +1186,19 @@ backup and key rotation see [docs/OPS.md](docs/OPS.md).
 Please report weaknesses privately through GitHub Security Advisories; see
 [SECURITY.md](SECURITY.md).
 
+Each installation has one administrative trust boundary. Company selection filters
+the view. Separate deployments, databases, credentials, storage and execution
+resources are required for independent customers. See the
+[upgrade and recovery notes](docs/security/upgrade-notes.md) for changes to
+authorization, archives and scheduling. The [runner guide](docs/security/runner-leases-and-scope-review.md)
+covers the default per-run filesystem controls and the limits of shared mode.
+
 Operational security properties:
 
 - **Secrets at rest**: LLM keys/proxies/gateway headers, MCP environment, task credentials, notification config,
   the chat bot token,
-  search keys, proxies, custom-tool execution specs, capture-proxy rewrite rules and traffic
-  evidence snapshots are encrypted
+  search keys, proxies, custom-tool execution specs, capture-proxy rewrite rules and
+  the protected header fields of traffic snapshots are encrypted
   with AES-256-GCM using `keys/secret.key` (or `SAFEGUARD_SECRET_KEY`). SAFEGUARD refuses to start when
   encrypted data exists and no usable key is available.
 - **First-run claim**: `/setup` requires a one-time token printed at startup; the UI binds to
@@ -1227,24 +1276,25 @@ using this project means you have read, understood and agreed to all of the abov
 
 ## Container Sandbox (`SAFEGUARD_SANDBOX=required` default)
 
-> **Breaking change:** `SAFEGUARD_SANDBOX` defaults to `required`. Agent commands
-> (`Bash`, shell, custom command/script tools) execute inside disposable per-task
-> `safeguard-worker` containers via `safeguard-runner` rather than on the panel container.
-> If `safeguard-runner` is unavailable, SAFEGUARD refuses to start tasks and pauses
-> running tasks with no local fallback. To explicitly opt out for local
-> development, set `SAFEGUARD_SANDBOX=off` (logs a loud startup banner and writes
-> `sandbox=off` into each task's event log).
+The panel defaults to `SAFEGUARD_SANDBOX=required`. Task commands go through
+the runner. Missing or incompatible runner service blocks task admission and
+command failures can pause a task. There is no automatic local fallback.
+`SAFEGUARD_SANDBOX=off` explicitly selects degraded local execution.
 
-The runner, worker and proxy services are part of `docker-compose.yml` and the
-GHCR compose file. `install.sh` and `update.sh` generate `SAFEGUARD_RUNNER_TOKEN` and
-build the three images:
+Both the panel and runner default to `SAFEGUARD_RUN_ISOLATION=required`.
+Direct worker commands need a prepared run directory and Linux Landlock ABI 3
+or later. Each worker mounts one run directory. Switching to another directory
+retires the old worker and its processes. The main agent and planner share
+`main`. Task-wide network policy and numeric identity still apply. Browsers and
+panel tools have separate controls. Task-wide stdio MCP is unavailable in this mode. The compatibility setting `shared`
+requires an explicit choice on **both** services. It shares task directory
+access while retaining runner leases.
 
-```bash
-./install.sh          # first install
-./update.sh           # existing checkout
-```
+Use one active panel per database and one active runner per deployment. On
+an upgrade, stop the prior instances and reconcile outstanding work before
+starting replacements. See [Updating and upgrading](#updating-and-upgrading).
 
-Manual, from a source checkout:
+For a new installation from a source checkout, build both image groups.
 
 ```bash
 # Put SAFEGUARD_RUNNER_TOKEN=$(openssl rand -hex 32) in .env once.
@@ -1253,10 +1303,10 @@ docker compose --profile build-only build safeguard-worker safeguard-egress-prox
 docker compose up -d
 ```
 
-From the published images:
+For a new prebuilt deployment, use a verified matching set of images.
 
 ```bash
-# SAFEGUARD_RUNNER_TOKEN must be set in .env.
+# Set SAFEGUARD_RUNNER_TOKEN and the verified SAFEGUARD_IMAGE_TAG in .env.
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```

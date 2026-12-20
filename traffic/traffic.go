@@ -23,7 +23,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +61,8 @@ CREATE INDEX IF NOT EXISTS idx_ex_tmpl ON exchanges(host, url_template);
 CREATE INDEX IF NOT EXISTS idx_ex_ts   ON exchanges(ts);
 CREATE INDEX IF NOT EXISTS idx_ex_status ON exchanges(status);
 CREATE INDEX IF NOT EXISTS idx_ex_resp   ON exchanges(resp_len);
+-- A targeted archive cleanup usually has no legacy files to consult.
+CREATE INDEX IF NOT EXISTS idx_ex_legacy_path ON exchanges(path) WHERE path<>'';
 
 CREATE TABLE IF NOT EXISTS exchange_bodies (
   id        TEXT PRIMARY KEY,
@@ -239,10 +240,12 @@ const TrafficGetDescription = "Fetch the raw request/response of one captured tr
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
-	dir                string
-	addr               string
-	db                 *sql.DB
-	wmu                sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
+	dir  string
+	addr string
+	db   *sql.DB
+	wmu  sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
+	// IDs with message or final-size writes still outstanding. Protected by wmu.
+	activeStreams      map[string]int
 	sigCacheMu         sync.Mutex
 	sigCacheGen        uint64
 	sigCache           map[string]signalCacheEntry
@@ -1553,6 +1556,12 @@ func statusFilter(s string) (cond string, args []any, ok bool) {
 	return "", nil, false
 }
 
+// likeContains turns s into a LIKE pattern matching it as a literal substring,
+// for use with ESCAPE '\', so % and _ in a filter are not wildcards.
+func likeContains(s string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s) + "%"
+}
+
 // pageWhere builds the SQL WHERE clause and bound arguments for PageQuery.
 // Page and ExportHAR share this so list queries and HAR exports honor the exact
 // same filter semantics.
@@ -1567,7 +1576,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		args = append(args, vs...)
 	}
 	if h := strings.TrimSpace(f.Host); h != "" {
-		add("host LIKE ?", "%"+h+"%")
+		add(`host LIKE ? ESCAPE '\'`, likeContains(h))
 	}
 	if f.MatchNone {
 		add("1=0")
@@ -1585,7 +1594,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("method=?", strings.ToUpper(m))
 	}
 	if p := strings.TrimSpace(f.Path); p != "" {
-		add("url_template LIKE ?", "%"+p+"%")
+		add(`url_template LIKE ? ESCAPE '\'`, likeContains(p))
 	}
 	if cond, sargs, ok := statusFilter(f.Status); ok {
 		add(cond, sargs...)
@@ -1600,8 +1609,8 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("resp_len<=?", f.RespMax)
 	}
 	if s := strings.TrimSpace(f.Query); s != "" {
-		like := "%" + s + "%"
-		const meta = "host LIKE ? OR url LIKE ? OR url_template LIKE ? OR method LIKE ? OR content_type LIKE ? OR CAST(status AS TEXT) LIKE ?"
+		like := likeContains(s)
+		const meta = `host LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\' OR url_template LIKE ? ESCAPE '\' OR method LIKE ? ESCAPE '\' OR content_type LIKE ? ESCAPE '\' OR CAST(status AS TEXT) LIKE ? ESCAPE '\'`
 		// Metadata match OR full-text match: one search box, widest recall. Terms
 		// too short for trigram silently fall back to metadata only.
 		if cond, arg, ok := t.ftsFilter(s); ok {
@@ -1767,12 +1776,12 @@ func (t *Traffic) Count() (int, error) {
 // blobs are shared across hosts and so are garbage-collected afterwards rather
 // than deleted by host. Returns rows deleted.
 func (t *Traffic) DeleteHost(host string) (int64, error) {
-	like := "%" + host + "%"
+	like := likeContains(host)
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	// Resolved before the rows go away: with a substring match, the index is the
 	// only record of which host directories the filter actually hit.
-	legacy, err := t.hostTrees(`host LIKE ?`, like)
+	legacy, err := t.hostTrees(`host LIKE ? ESCAPE '\'`, like)
 	if err != nil {
 		return 0, err
 	}
@@ -1781,7 +1790,7 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	n, err := t.deleteWhere(tx, `host LIKE ?`, like)
+	n, err := t.deleteWhere(tx, `host LIKE ? ESCAPE '\'`, like)
 	if err != nil {
 		return 0, err
 	}
@@ -1965,6 +1974,9 @@ func (t *Traffic) compactIndex() error {
 // Order matters — each sub-select reads exchanges, so that table is emptied last.
 func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, error) {
 	if t.fts {
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
+			return 0, fmt.Errorf("delete pending full-text index: %w", err)
+		}
 		// ex_fts is contentless and addressed by rowid, hence the rowid sub-select.
 		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
 			return 0, fmt.Errorf("delete full-text index: %w", err)
@@ -2037,9 +2049,8 @@ const hostDeleteStageJournalName = "journal.json"
 
 // stageTrees moves host directories aside onto the same filesystem. The rename is
 // atomic and instant, which buys two things the unlink cannot: the deletion stays
-// reversible until the transaction commits, and the tree stops being visible to
-// blob reference collection right away (legacyBlobRefs skips underscore-prefixed
-// directories, so anything under _delete_staging is already out of the live set).
+// reversible until the transaction commits, and the live path can be reused.
+// Blob collection reads only paths still in the committed index.
 // An empty stageDir is returned when there was nothing to stage.
 func (t *Traffic) stageTrees(dirs []string) (stageDir string, moves []stagedTrafficPath, err error) {
 	return t.stageTreesForArchive(dirs, nil, 0, 0)
@@ -2180,12 +2191,13 @@ func (t *Traffic) DeleteHostsExact(hosts []string) (int64, error) {
 // reference for a host that is mid-deletion. Rolling back is just a transaction
 // rollback now that nothing is moved on disk.
 type HostDeleteStage struct {
-	traffic  *Traffic
-	tx       *sql.Tx
-	stageDir string
-	moves    []stagedTrafficPath
-	deleted  int64
-	done     bool
+	traffic      *Traffic
+	tx           *sql.Tx
+	stageDir     string
+	archiveBlobs map[string]struct{} // non-nil restricts archive GC to precisely deleted exchanges
+	moves        []stagedTrafficPath
+	deleted      int64
+	done         bool
 }
 
 // Deleted reports the number of exchange rows selected by this stage.
@@ -2462,7 +2474,7 @@ func (s *HostDeleteStage) Commit() error {
 	s.traffic.reapStage(s.stageDir)
 	s.traffic.reclaim()
 	var errs []error
-	if err := s.traffic.gcBlobs(); err != nil {
+	if err := s.traffic.gcBlobsOnly(s.archiveBlobs); err != nil {
 		errs = append(errs, fmt.Errorf("reclaim traffic blob: %w", err))
 	}
 	s.done = true
@@ -2591,104 +2603,6 @@ func (t *Traffic) reclaimChunk(ctx context.Context, conn *sql.Conn, merges *int)
 	return progressed || after < before, nil
 }
 
-// gcBlobs removes blobs that no remaining exchange references. Live references
-// come from blob_refs, so collection is one query plus a pass over the blob
-// directory — no exchange body is ever read. Emptied bucket directories are
-// removed as well; the previous file-enumeration collector deleted only files and
-// left the buckets behind permanently. Best-effort: walk errors only skip the
-// affected entries. Callers must hold wmu so this never races a concurrent
-// record() writing a fresh blob + reference.
-func (t *Traffic) gcBlobs() error {
-	refs := make(map[string]struct{})
-	rows, err := t.db.Query(`SELECT DISTINCT hash FROM blob_refs`)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var h string
-		if err := rows.Scan(&h); err != nil {
-			rows.Close()
-			return err
-		}
-		refs[h] = struct{}{}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if err := t.legacyBlobRefs(refs); err != nil {
-		return err
-	}
-
-	root := filepath.Join(t.dir, "_blobs", "sha256")
-	var buckets []string
-	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d == nil {
-			return nil
-		}
-		if d.IsDir() {
-			if p != root {
-				buckets = append(buckets, p)
-			}
-			return nil
-		}
-		h := strings.TrimSuffix(d.Name(), ".bin")
-		if _, ok := refs[h]; !ok {
-			os.Remove(p)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	// Deepest first, so a two-level bucket left by the old layout collapses fully.
-	// Remove fails harmlessly on a non-empty directory — exactly the guard needed
-	// to avoid deleting a bucket that still holds live blobs.
-	sort.Slice(buckets, func(i, j int) bool { return len(buckets[i]) > len(buckets[j]) })
-	for _, b := range buckets {
-		os.Remove(b)
-	}
-	return nil
-}
-
-// legacyBlobRefs adds hashes referenced by pre-SQLite exchanges, whose bodies are
-// still .http files on disk holding "@blob sha256:<hex>" pointers. Without this
-// the first collection after the upgrade would delete blobs that history still
-// points at. Skipped entirely once no legacy rows remain — the steady state — so
-// the tree walk is transitional rather than a permanent cost.
-func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
-	var n int
-	if err := t.db.QueryRow(`SELECT COUNT(*) FROM exchanges WHERE path<>''`).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		return nil
-	}
-	blobRe := regexp.MustCompile(`@blob sha256:([0-9a-f]{64})`)
-	return filepath.WalkDir(t.dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d == nil {
-			return nil // skip unreadable entries
-		}
-		if d.IsDir() {
-			// _blobs/_index/_ca never contain references; skip their subtrees.
-			if p != t.dir && strings.HasPrefix(d.Name(), "_") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if nm := d.Name(); nm != "request.http" && nm != "response.http" {
-			return nil
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return nil
-		}
-		for _, m := range blobRe.FindAllSubmatch(b, -1) {
-			refs[string(m[1])] = struct{}{}
-		}
-		return nil
-	})
-}
-
 // query returns one page of exchange metadata filtered by host and/or a url
 // substring. Default page size is intentionally small (3) to keep tool results
 // lightweight and capped at 10; page is 0-based (page*limit offset).
@@ -2742,8 +2656,8 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 		}
 	}
 	if contains != "" {
-		q += ` AND (url LIKE ? OR url_template LIKE ?)`
-		args = append(args, "%"+contains+"%", "%"+contains+"%")
+		q += ` AND (url LIKE ? ESCAPE '\' OR url_template LIKE ? ESCAPE '\')`
+		args = append(args, likeContains(contains), likeContains(contains))
 	}
 	if b := strings.TrimSpace(bodyContains); b != "" {
 		cond, arg, ok := t.ftsFilter(b)

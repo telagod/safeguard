@@ -64,25 +64,26 @@ func (c feishuChannel) Send(ctx context.Context, cfg map[string]any, m Message) 
 		payload["timestamp"] = ts
 		payload["sign"] = feishuSign(ts, secret)
 	}
-	raw, err := doJSON(ctx, "POST", cfgString(cfg, "webhook"), nil, payload)
+	reply, err := doJSON(ctx, "POST", cfgString(cfg, "webhook"), nil, payload)
 	if err != nil {
 		return 0, err
 	}
 	var res struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
+		Code *int `json:"code"`
 		// Some versions of the Feishu hook use this set of field names; support both.
-		StatusCode    int    `json:"StatusCode"`
-		StatusMessage string `json:"StatusMessage"`
+		StatusCode *int `json:"StatusCode"`
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return 0, fmt.Errorf("failed to parse Feishu response: %w (%s)", err, snippet(raw))
+	if err := json.Unmarshal(reply.body, &res); err != nil {
+		return 0, errors.New("invalid Feishu acknowledgement")
 	}
-	if res.Code != 0 {
-		return 0, Permanent(fmt.Errorf("Feishu returned error %d: %s", res.Code, res.Msg))
+	if res.Code == nil && res.StatusCode == nil {
+		return 0, errors.New("Feishu acknowledgement has no status code")
 	}
-	if res.StatusCode != 0 {
-		return 0, Permanent(fmt.Errorf("Feishu returned error %d: %s", res.StatusCode, res.StatusMessage))
+	if res.Code != nil && *res.Code != 0 {
+		return 0, reply.rejection(Permanent(fmt.Errorf("Feishu returned error %d", *res.Code)))
+	}
+	if res.StatusCode != nil && *res.StatusCode != 0 {
+		return 0, reply.rejection(Permanent(fmt.Errorf("Feishu returned error %d", *res.StatusCode)))
 	}
 	return kept, nil
 }

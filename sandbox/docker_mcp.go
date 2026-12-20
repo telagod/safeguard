@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
 	"time"
 )
 
@@ -18,6 +16,12 @@ type mcpContainer struct {
 }
 
 func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) (out MCPResponse, err error) {
+	if err := ValidateTaskID(taskID); err != nil {
+		return out, err
+	}
+	if b.cfg.RestrictRunAccess {
+		return out, fmt.Errorf("%w: task-wide stdio MCP is unavailable with run isolation", ErrBadRequest)
+	}
 	profile, ok := b.cfg.MCPProfiles[req.Server]
 	if !ok {
 		return out, fmt.Errorf("%w: stdio MCP %q has no administrator runtime profile", ErrBadRequest, req.Server)
@@ -33,14 +37,20 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	}()
 	// Capture the lifecycle before setup. A pause between ensureTask and
 	// session registration must also invalidate this call.
-	b.mu.Lock()
-	tc := b.tasks[taskID]
-	if tc == nil {
-		tc = &taskContainers{taskID: taskID}
-		b.tasks[taskID] = tc
+	tc, epoch, err := b.pinTask(taskID)
+	if err != nil {
+		return out, err
 	}
-	epoch := tc.mcpEpoch
-	b.mu.Unlock()
+	policy := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, AllowPublicEgress: req.AllowPublicEgress, DenyRules: req.DenyRules}
+	if err := ValidateExecRequest(&policy); err != nil {
+		return out, err
+	}
+	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = policy.ScopeDomains, policy.ScopeCIDRs, policy.DenyRules
+	release, err := b.runs.acquire(ctx, taskID, policy)
+	if err != nil {
+		return out, err
+	}
+	defer release()
 	if _, err := b.ensureTaskStateWithPolicy(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.AllowPublicEgress, req.DenyRules, &epoch); err != nil {
 		return out, err
 	}
@@ -74,7 +84,8 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	}
 	raw, _ := json.Marshal(req)
 	res, err := b.execContainer(ctx, id, ExecRequest{
-		Argv:    append([]string{MCPBridge, "--call"}, mcpPayloadArgs(raw)...),
+		Argv:    append([]string{MCPBridge, "--call-v2"}, mcpPayloadArgs(raw)...),
+		leased:  b.leased,
 		Workdir: "/workspace", TimeoutMS: req.TimeoutMS + 10000,
 	}, cleanup)
 	if err != nil {
@@ -97,12 +108,15 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	b.mu.Lock()
-	current := b.tasks[tc.taskID] == tc && tc.mcpEpoch == epoch
+	current := !b.stopping[tc.taskID] && b.tasks[tc.taskID] == tc && tc.mcpEpoch == epoch
 	b.mu.Unlock()
 	if !current || tc.mcps[name] != m {
 		return "", fmt.Errorf("%w: MCP task was stopped or deleted", ErrNotFound)
 	}
 	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := b.reconcileCreate(ctx, tc); err != nil {
 		return "", err
 	}
 	config, _ := json.Marshal(p)
@@ -116,7 +130,10 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 		}
 		m.id = ""
 	}
-	proxy := "safeguard-egress-" + tc.taskID
+	if !dockerResourceIDPattern.MatchString(tc.netID) {
+		return "", errors.New("MCP task network identity not verified")
+	}
+	proxy := b.resourceName("safeguard-egress-", tc.taskID)
 	env := []string{
 		"HOME=/home/exec", "LANG=C.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1",
@@ -126,36 +143,24 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	}
 	env = append(env, "ALL_PROXY=socks5h://"+proxy+":1080", "all_proxy=socks5h://"+proxy+":1080", "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1")
 	// The bridge applies only the administrator's explicit process environment.
-	containerName := mcpContainerName(tc.taskID, name)
-	id, err := b.createContainer(ctx, containerName, map[string]any{
+	hostTask, _, mountErr := b.taskMounts(ctx, tc.taskID)
+	if mountErr != nil {
+		return "", mountErr
+	}
+	containerName := mcpContainerName(b.cfg.DeploymentID+"\x00"+tc.taskID, name)
+	id, err := b.createContainer(ctx, tc, containerName, map[string]any{
 		"Image": p.Image, "User": "10001:10001", "WorkingDir": "/workspace", "Env": env,
-		"Entrypoint": []string{MCPBridge}, "Cmd": append([]string{"--serve", name}, mcpPayloadArgs(config)...),
-		"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: tc.taskID, LabelComponent: componentMCP, labelMCPName: name, labelMCPConfig: fingerprint},
+		"Entrypoint": []string{MCPBridge}, "Cmd": append([]string{"--serve-v2", name}, mcpPayloadArgs(config)...),
+		"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelDeployment: b.cfg.DeploymentID, LabelTask: tc.taskID, LabelComponent: componentMCP, labelMCPName: name, labelMCPConfig: fingerprint},
 		"HostConfig": map[string]any{
 			"Init":           true, // reap orphaned MCP children; Docker owns container teardown
 			"ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"},
 			"PidsLimit": int64(256), "Memory": p.MemoryMiB << 20, "MemorySwap": p.MemoryMiB << 20, "NanoCpus": int64(2_000_000_000),
-			"NetworkMode": tc.netName, "Binds": []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"},
+			"NetworkMode": tc.netID, "Binds": []string{hostTask + ":/workspace:rw"},
 			"Tmpfs": map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
 		},
 	})
 	if err != nil {
-		// Docker may have created the container before the response was lost.
-		// Retain only a label-verified ID for retry/cleanup, never a bare name
-		// which might belong to an unrelated administrator container.
-		cctx, cancel := cleanupContext(ctx)
-		defer cancel()
-		resp, inspectErr := b.dockerDo(cctx, http.MethodGet, "/containers/"+url.PathEscape(containerName)+"/json", nil)
-		if inspectErr == nil {
-			defer resp.Body.Close()
-			var info struct {
-				ID     string                             `json:"Id"`
-				Config struct{ Labels map[string]string } `json:"Config"`
-			}
-			if resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&info) == nil && info.Config.Labels[LabelManagedBy] == ManagedByRunner && info.Config.Labels[LabelTask] == tc.taskID && info.Config.Labels[LabelComponent] == componentMCP && info.Config.Labels[labelMCPName] == name {
-				m.id, m.fingerprint = info.ID, info.Config.Labels[labelMCPConfig]
-			}
-		}
 		return "", err
 	}
 	m.id, m.fingerprint = id, fingerprint // retain failed starts for lifecycle cleanup

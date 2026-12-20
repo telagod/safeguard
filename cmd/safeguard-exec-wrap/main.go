@@ -1,14 +1,14 @@
 //go:build unix
 
 // Command safeguard-exec-wrap serves three roles inside safeguard-worker containers:
-//  1. `--init`: runs as PID 1 inside the worker container, reaping all orphaned
+//  1. `--init-v2`: runs as PID 1 inside the worker container, reaping all orphaned
 //     children (including setsid/nohup/double-fork descendants) on SIGCHLD until
 //     SIGTERM/SIGINT.
 //  2. `--kill-uid <uid>`: executed as uid 10001 by safeguard-runner on Kill() (keeps --cap-drop ALL intact without CAP_KILL); checks /proc
 //     directly (trusting zero agent-writable state), sends SIGTERM then SIGKILL to
 //     every process owned by <uid> other than PID 1 and the killer itself, and
 //     exits 0 only when verified zero matching processes remain.
-//  3. `<timeout_ms> -- <argv...>`: executes argv directly (zero shell
+//  3. `[--restrict-run-v3=<leaf> --cwd=<relative>] <timeout_ms> -- <argv...>`: executes argv directly (zero shell
 //     interpolation) in its own process group, enforcing timeout_ms (SIGTERM ->
 //     5s -> SIGKILL, exit 124).
 package main
@@ -24,6 +24,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/telagod/safeguard/sandbox/leasepolicy"
 )
 
 func main() {
@@ -31,7 +33,7 @@ func main() {
 }
 
 func run() int {
-	if len(os.Args) == 2 && os.Args[1] == "--init" {
+	if len(os.Args) == 2 && os.Args[1] == "--init-v2" {
 		return runInit()
 	}
 	if len(os.Args) == 3 && os.Args[1] == "--kill-uid" {
@@ -42,15 +44,44 @@ func run() int {
 		}
 		return killUID(uid)
 	}
-	if len(os.Args) < 4 || os.Args[2] != "--" {
-		fmt.Fprintln(os.Stderr, "usage: safeguard-exec-wrap <timeout_ms> -- <argv...>")
+	args := os.Args[1:]
+	var leaf, sub string
+	var restrict bool
+	if len(args) > 0 {
+		switch {
+		case args[0] == "--shared-v2":
+			args = args[1:]
+		case strings.HasPrefix(args[0], "--restrict-run-v3="):
+			if len(args) < 5 || !strings.HasPrefix(args[1], "--cwd=") {
+				return 2
+			}
+			restrict = true
+			leaf = strings.TrimPrefix(args[0], "--restrict-run-v3=")
+			sub = strings.TrimPrefix(args[1], "--cwd=")
+			args = args[2:]
+		case strings.HasPrefix(args[0], "--restrict-run"):
+			fmt.Fprintln(os.Stderr, "run isolation unavailable: unsupported worker protocol")
+			return 125
+		}
+	}
+	if len(args) < 3 || args[1] != "--" {
+		fmt.Fprintln(os.Stderr, "usage: safeguard-exec-wrap [--shared-v2 | --restrict-run-v3=<leaf> --cwd=<relative>] <timeout_ms> -- <argv...>")
 		return 2
 	}
-	timeoutMS, err := strconv.Atoi(os.Args[1])
-	if err != nil || timeoutMS <= 0 {
-		timeoutMS = 600000
+	// The runner resolves default timeouts before invoking the worker.
+	// Never interpret a misplaced isolation flag as a default timeout.
+	timeoutMS, err := strconv.Atoi(args[0])
+	if err != nil || timeoutMS <= 0 || timeoutMS > leasepolicy.MaxTimeoutMS {
+		fmt.Fprintln(os.Stderr, "invalid worker timeout")
+		return 2
 	}
-	argv := os.Args[3:]
+	if restrict {
+		if err := restrictRun("/workspace", leaf, sub, 0, 10001); err != nil {
+			fmt.Fprintln(os.Stderr, "run isolation unavailable:", err)
+			return 125
+		}
+	}
+	argv := args[2:]
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = os.Stdin
@@ -130,8 +161,15 @@ func runInit() int {
 
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	// Bound detached descendants even if the runner and the container
+	// management API both become unavailable. PID 1 exiting retires this
+	// PID namespace. Production workers use a non-restarting container.
+	lifetime := time.NewTimer(leasepolicy.ContainerLifetime)
+	defer lifetime.Stop()
 	for {
 		select {
+		case <-lifetime.C:
+			return 124
 		case <-chldCh:
 			reap()
 		case <-ticker.C:
@@ -162,7 +200,10 @@ func killUID(targetUID int) int {
 	self := os.Getpid()
 	selfPGID := syscall.Getpgrp()
 
-	pids := findProcessesByUID(targetUID, self)
+	pids, err := findProcessesByUID("/proc", targetUID, self)
+	if err != nil {
+		return 1
+	}
 	if len(pids) == 0 {
 		return 0
 	}
@@ -177,7 +218,11 @@ func killUID(targetUID int) int {
 	// daemons still get SIGKILLed and verified dead well within the 5s SLA.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(findProcessesByUID(targetUID, self)) == 0 {
+		remaining, err := findProcessesByUID("/proc", targetUID, self)
+		if err != nil {
+			return 1
+		}
+		if len(remaining) == 0 {
 			return 0
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -185,7 +230,10 @@ func killUID(targetUID int) int {
 
 	// Escalate to SIGKILL in rounds to defeat fork/respawn loops.
 	for round := 0; round < 20; round++ {
-		rem := findProcessesByUID(targetUID, self)
+		rem, err := findProcessesByUID("/proc", targetUID, self)
+		if err != nil {
+			return 1
+		}
 		if len(rem) == 0 {
 			return 0
 		}
@@ -198,7 +246,11 @@ func killUID(targetUID int) int {
 		time.Sleep(30 * time.Millisecond)
 	}
 
-	if rem := findProcessesByUID(targetUID, self); len(rem) > 0 {
+	rem, err := findProcessesByUID("/proc", targetUID, self)
+	if err != nil {
+		return 1
+	}
+	if len(rem) > 0 {
 		fmt.Fprintf(os.Stderr, "kill-uid %d: surviving pids=%v\n", targetUID, rem)
 		return 1
 	}
@@ -207,10 +259,13 @@ func killUID(targetUID int) int {
 
 // findProcessesByUID returns all non-zombie PIDs (excluding PID 1 and excludePID)
 // whose /proc/<pid>/status Uid line contains targetUID.
-func findProcessesByUID(targetUID, excludePID int) []int {
-	entries, err := os.ReadDir("/proc")
+func findProcessesByUID(root string, targetUID, excludePID int) ([]int, error) {
+	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(root, "self", "status")); err != nil {
+		return nil, err
 	}
 	var out []int
 	for _, e := range entries {
@@ -225,28 +280,46 @@ func findProcessesByUID(targetUID, excludePID int) []int {
 		if err != nil || pid <= 1 || pid == excludePID {
 			continue
 		}
-		statRaw, err := os.ReadFile(filepath.Join("/proc", name, "stat"))
-		if err != nil {
+		statRaw, err := os.ReadFile(filepath.Join(root, name, "stat"))
+		if errors.Is(err, os.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		s := string(statRaw)
 		rparen := strings.LastIndexByte(s, ')')
 		if rparen < 0 || rparen+2 >= len(s) {
-			continue
+			return nil, errors.New("invalid process state")
 		}
 		fields := strings.Fields(s[rparen+2:])
-		if len(fields) == 0 || fields[0] == "Z" || fields[0] == "X" {
+		if len(fields) == 0 {
+			return nil, errors.New("missing process state")
+		}
+		if fields[0] == "Z" || fields[0] == "X" {
 			continue
 		}
-		statusRaw, err := os.ReadFile(filepath.Join("/proc", name, "status"))
+		statusRaw, err := os.ReadFile(filepath.Join(root, name, "status"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
-			continue
+			return nil, err
 		}
-		matched := false
+		found, matched := false, false
 		for _, line := range strings.Split(string(statusRaw), "\n") {
 			if strings.HasPrefix(line, "Uid:") {
-				for _, uf := range strings.Fields(line[4:]) {
-					if u, err := strconv.Atoi(uf); err == nil && u == targetUID {
+				uids := strings.Fields(line[4:])
+				if len(uids) != 4 {
+					return nil, errors.New("invalid process identity")
+				}
+				found = true
+				for _, uf := range uids {
+					u, err := strconv.Atoi(uf)
+					if err != nil {
+						return nil, err
+					}
+					if u == targetUID {
 						matched = true
 						break
 					}
@@ -254,11 +327,14 @@ func findProcessesByUID(targetUID, excludePID int) []int {
 				break
 			}
 		}
+		if !found {
+			return nil, errors.New("missing process identity")
+		}
 		if matched {
 			out = append(out, pid)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func exitCodeFrom(err error) int {

@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,11 +22,34 @@ import (
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/internal/localfiles"
 )
 
 const askOperatorMaxImage = 10 << 20
 
 var askOperatorImageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true}
+
+var stagedImageDigest = regexp.MustCompile(`^ask-operator-[0-9]+-[0-9a-f]{8}-sha256-([0-9a-f]{64})\.(png|jpg|jpeg|webp|gif)$`)
+
+// Use the reference stored with the activity. Buffer the same bytes which
+// will be served so a later write to a shared legacy directory cannot change
+// the result between verification and a range request. Old references have
+// no digest and retain the ordinary single-link workspace file checks.
+func verifiedOperatorPreview(file *os.File, rel string) (io.ReadSeeker, error) {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) != 4 || parts[0] != "tasks" || parts[2] != "uploads" {
+		return file, nil
+	}
+	match := stagedImageDigest.FindStringSubmatch(parts[3])
+	if match == nil {
+		return file, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(file, askOperatorMaxImage+1))
+	if err != nil || len(data) > askOperatorMaxImage || fmt.Sprintf("%x", sha256.Sum256(data)) != match[1] {
+		return nil, errPathEscape
+	}
+	return bytes.NewReader(data), nil
+}
 
 // toolAskOperator lets a worker formally request operator input (captcha, OTP,
 // 2FA, a decision): the question and an optional screenshot land in the intent's
@@ -199,44 +225,12 @@ func askOperatorImageRel(taskDir, runName, src string) (string, error) {
 	return rel, nil
 }
 
-// askOperatorRejectSymlinks refuses a symlink in any component of rel below the
-// task root. os.Root follows links that stay inside the root, so a link from the
-// run directory to a sibling would otherwise be read.
-func askOperatorRejectSymlinks(root *os.Root, rel string) error {
-	parts := strings.Split(rel, string(filepath.Separator))
-	prefix := parts[0]
-	for i, part := range parts {
-		if i > 0 {
-			prefix = filepath.Join(prefix, part)
-		}
-		info, err := root.Lstat(prefix)
-		if err != nil {
-			return fmt.Errorf("image not readable")
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("image_path must stay inside the run directory")
-		}
-		if i < len(parts)-1 && !info.IsDir() {
-			return fmt.Errorf("image not readable")
-		}
-	}
-	return nil
-}
-
-// openAskOperatorImage opens rel under the task root and requires the opened file
-// to be the regular file lst describes. The root refuses a path outside the task
-// and a symlink that leaves it; Lstat does not follow the last component.
+// The first component is the run directory selected by askOperatorImageRel.
+// Each component must be real. Even links to another run are refused.
 func openAskOperatorImage(root *os.Root, rel string, lst os.FileInfo) (*os.File, error) {
-	if !lst.Mode().IsRegular() {
-		return nil, fmt.Errorf("image_path must be a regular file")
-	}
-	f, err := root.Open(rel)
+	f, err := localfiles.OpenRegular(root, rel, lst)
 	if err != nil {
 		return nil, fmt.Errorf("image not readable")
-	}
-	if st, err := f.Stat(); err != nil || !os.SameFile(lst, st) {
-		f.Close()
-		return nil, fmt.Errorf("image changed while it was read")
 	}
 	return f, nil
 }
@@ -245,14 +239,7 @@ func openAskOperatorImage(root *os.Root, rel string, lst os.FileInfo) (*os.File,
 // task directory. A symlink or anything else that is not a directory is refused:
 // the copy would be written through it.
 func askOperatorUploadsRoot(taskRoot *os.Root) (*os.Root, error) {
-	if err := taskRoot.Mkdir("uploads", 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, err
-	}
-	fi, err := taskRoot.Lstat("uploads")
-	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return nil, fmt.Errorf("the task uploads directory is not a directory")
-	}
-	uploads, err := taskRoot.OpenRoot("uploads")
+	uploads, err := localfiles.OpenDir(taskRoot, "uploads", 0o755)
 	if err != nil {
 		return nil, fmt.Errorf("the task uploads directory is not a directory")
 	}
@@ -265,17 +252,19 @@ const askOperatorStageTries = 5
 // askOperatorStageName returns the file name of a staged copy. It cannot be
 // predicted, so it cannot be prepared in uploads/ ahead of the copy. A variable for
 // the tests.
-var askOperatorStageName = func(ext string) string {
+var askOperatorStageName = func(suffix string) string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
-	return fmt.Sprintf("ask-operator-%d-%x%s", time.Now().UnixNano(), b, ext)
+	return fmt.Sprintf("ask-operator-%d-%x%s", time.Now().UnixNano(), b, suffix)
 }
 
 // stageAskOperatorImage copies the referenced image into the task's uploads dir
 // (tasks/<id>/uploads, where the transcript attachment card resolves) and returns
 // the attachment descriptor. The image is read from the run directory of the agent
 // that asks: tasks/<id>/i<intentID> for a worker, tasks/<id>/main without an intent.
-// The copy is a new file, mode 0640: an existing name is never opened or replaced.
+// Only the panel needs to read the copy. Operator screenshots can contain
+// sensitive context, including when uploads inherits the executor group.
+// Create a 0600 file and never open or replace an existing name.
 // Empty src returns no attachment.
 func stageAskOperatorImage(dataDir string, taskID, intentID int64, src string) ([]chatAttachment, error) {
 	src = strings.TrimSpace(src)
@@ -294,69 +283,58 @@ func stageAskOperatorImage(dataDir string, taskID, intentID int64, src string) (
 		return nil, fmt.Errorf("image not readable")
 	}
 	defer dataRoot.Close()
-	taskRoot, err := dataRoot.OpenRoot(taskRel)
+	taskRoot, err := localfiles.OpenDataDir(dataRoot, taskRel, 0)
 	if err != nil {
 		return nil, fmt.Errorf("image not readable")
 	}
 	defer taskRoot.Close()
-	runInfo, err := taskRoot.Lstat(runName)
-	if err != nil || runInfo.Mode()&os.ModeSymlink != 0 || !runInfo.IsDir() {
-		return nil, fmt.Errorf("image_path must stay inside the run directory")
-	}
 	rel, err := askOperatorImageRel(filepath.Join(dataDir, taskRel), runName, src)
 	if err != nil {
 		return nil, err
 	}
-	if err := askOperatorRejectSymlinks(taskRoot, rel); err != nil {
+	in, err := openAskOperatorImage(taskRoot, rel, nil)
+	if err != nil {
 		return nil, err
 	}
-	st, err := taskRoot.Lstat(rel)
-	if err != nil || !st.Mode().IsRegular() {
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil {
 		return nil, fmt.Errorf("image not readable")
 	}
 	if st.Size() > askOperatorMaxImage {
 		return nil, fmt.Errorf("image too large (%s, max 10MB)", humanBytes(st.Size()))
 	}
-	in, err := openAskOperatorImage(taskRoot, rel, st)
+	content, err := io.ReadAll(io.LimitReader(in, askOperatorMaxImage+1))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("image not readable")
 	}
-	defer in.Close()
+	size := int64(len(content))
+	if size > askOperatorMaxImage {
+		return nil, fmt.Errorf("image too large (%s, max 10MB)", humanBytes(size))
+	}
+	if after, err := in.Stat(); err != nil || !localfiles.SingleLink(in, after) || size != st.Size() || size != after.Size() || !st.ModTime().Equal(after.ModTime()) {
+		return nil, fmt.Errorf("image changed while it was read")
+	}
 	uploads, err := askOperatorUploadsRoot(taskRoot)
 	if err != nil {
 		return nil, err
 	}
 	defer uploads.Close()
-	ext := strings.ToLower(filepath.Ext(rel))
-	var name string
-	var out *os.File
+	// The activity stores this exact reference. A legacy uploads directory
+	// can remain writable by the executor after restore, so previews verify
+	// the digest in that reference before serving the buffered bytes.
+	suffix := fmt.Sprintf("-sha256-%x%s", sha256.Sum256(content), strings.ToLower(filepath.Ext(rel)))
 	for try := 1; ; try++ {
-		name = askOperatorStageName(ext)
-		out, err = uploads.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+		name := askOperatorStageName(suffix)
+		err = writeNewAttachment(uploads, name, bytes.NewReader(content), size, 0o600)
 		if err == nil {
-			break
+			if !sameOpenDirectory(dataRoot, filepath.Join(taskRel, "uploads"), uploads) {
+				return nil, fmt.Errorf("task uploads directory changed")
+			}
+			return []chatAttachment{{Name: name, Path: "uploads/" + name, Size: size}}, nil
 		}
 		if !errors.Is(err, fs.ErrExist) || try == askOperatorStageTries {
-			return nil, err
+			return nil, fmt.Errorf("could not stage image: %s", safeFSErr(err))
 		}
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = out.Close()
-			_ = uploads.Remove(name)
-		}
-	}()
-	n, err := io.Copy(out, io.LimitReader(in, askOperatorMaxImage+1))
-	if err != nil {
-		return nil, err
-	}
-	if n > askOperatorMaxImage {
-		return nil, fmt.Errorf("image too large (%s, max 10MB)", humanBytes(n))
-	}
-	if err := out.Close(); err != nil {
-		return nil, err
-	}
-	committed = true
-	return []chatAttachment{{Name: name, Path: "uploads/" + name, Size: n}}, nil
 }

@@ -1,132 +1,115 @@
-# RSI lessons (shadow mode)
+# RSI lesson history and withdrawal
 
-Deterministic, evidence-gated lessons extracted from closed tasks. This is the
-memory layer of the RSI work: it records what earlier tasks proved, not what a
-model guessed, and it never changes a prompt by itself.
+A lesson records an earlier disposition, its cue, the derived action and at least
+one source. A finding or retest can change after extraction. Each read checks
+the current source before counting it as support. A support count alone cannot
+establish that the conclusion is correct.
 
-The admission rule follows the harness2 Library (Google Research, Apache-2.0,
-arXiv 2610.14224): a lesson exists only when it carries a cue, an action, and
-at least one evidence row. The wider taxonomy of gains (task, retained,
-improver) comes from the awesome-rsi list (lobehub).
+The evidence requirement follows the harness2 Library (Google Research,
+Apache-2.0, arXiv 2610.14224). The wider taxonomy of gains comes from the
+awesome-rsi list (lobehub).
 
 ## Modes
 
-`SAFEGUARD_RSI_LESSONS` is read when a task's agent bundle is built:
+The task runtime checks `SAFEGUARD_RSI_LESSONS` on each request attempt,
+including retries that reuse a cached task bundle.
 
-| value | behavior |
-|---|---|
-| unset / `off` | no selection, no logging, no prompt change (default) |
-| `shadow` | select lessons and log what would have been shown, without injecting |
-| `inject` | select, log, and append the block to the planner and worker system prompts |
+| Value | Behavior |
+| --- | --- |
+| unset or `off` | Skip new selection and usage logging. Historical filtering remains active. |
+| `shadow` | Select candidates and record the selection for review. |
+| `inject` | Record candidates, recheck the selected rows, and append the resulting block to the current planner or worker request only if it still matches. |
 
-The block is code-owned: it is appended after the rendered prompt, so editing
-the agent prompt in the UI cannot remove it. Changing the flag affects new
-tasks (or tasks whose agent bundle is invalidated), not a restart.
+Selection, recording or recheck failures suppress the new block. A failed
+history check blocks the outgoing request when previous generated material
+needs review. The distinction matters because omitting a new block would
+still leave earlier copies in the request.
 
-## Extraction
+## Extraction and withdrawal
 
-Extraction runs automatically when a task reaches a terminal status
-(`done`, `failed`, `timeout`), and can be re-run or backfilled with:
+Extraction runs when a task reaches `done`, `failed` or `timeout`, after
+a disposition change (including bulk changes), and after a completed
+retest. The existing backfill endpoint is
+`POST /api/tasks/{id}/lessons/extract`.
 
-```
-POST /api/tasks/{id}/lessons/extract
-```
+| Source | Kind | Text derived from the source |
+| --- | --- | --- |
+| Finding marked `confirmed`, `resolved` or `fixed` | positive | Recorded class and finding summary |
+| Latest completed retest with verdict `reproduced` for such a finding | positive | Retest outcome, class and summary |
+| Finding marked `false_positive`, `duplicate`, `ignored` or `risk_accepted` | negative | Finding summary and prior disposition |
+| Latest completed retest with verdict `fixed` or `inconclusive` for a positive finding | caution | Retest outcome and class |
 
-It is idempotent for the same disposition. `rsi_lesson_evidence` is keyed by
-`(lesson, source_kind, source_id)`, so a second run for the same finding adds
-no evidence and cannot inflate support. A later extract after a reversed
-disposition withdraws that finding's evidence from the opposite-kind lesson,
-including every retest of the finding, and retires the lesson when its live
-support hits zero. The evidence row stays, with `withdrawn_at` set. Confirming
-again clears that timestamp and restores the evidence; a retired lesson is
-un-retired only when it has no remaining live evidence. A negative disposition
-also withdraws the cautions written from the finding's retests. A change inside
-the negative group (`false_positive`, `duplicate`, `ignored`, `risk_accepted`)
-withdraws the finding from the previous negative lesson before writing the
-new action text.
+Only completed retests carrying a verdict qualify. Pending and in-progress
+findings yield no new support. Their former disposition no longer matches
+during selection. The action is limited to 320 Unicode characters. Negative
+actions reserve space for the disposition suffix.
 
-Extraction also runs after a disposition change (`SetFindingStatusWithNotify`,
-including bulk) and after a completed retest, in addition to terminal status
-and `POST /api/tasks/{id}/lessons/extract`. Reopening a finding
-(`pending` / `in_progress`) produces nothing and retracts nothing.
+Each live `(lesson_id, source_kind, source_id)` is unique. Repeating an
+unchanged extraction leaves the support count unchanged. A changed binding
+preserves the earlier evidence row with `withdrawn_at` set. The new row
+records a digest of the source revision, derived content, evidence detail,
+category and company. Migration 0049 leaves legacy rows without that digest
+in history until extraction can check the current source.
 
-Rules:
+A reversed disposition withdraws support from the opposite kind. A negative
+disposition also withdraws positive retests and cautions. A different negative
+disposition replaces the previous negative wording. The latest withdrawal is
+tracked separately for each source and lesson kind. A later negative row
+cannot clear a manual withdrawal of a positive row, and the same rule
+applies in reverse.
 
-| source | kind | action |
-|---|---|---|
-| finding `confirmed` / `resolved` / `fixed` | positive | `Confirmed <vulnclass>: <summary>` |
-| retest `reproduced` on such a finding | positive | `Reproduced <vulnclass> on retest: <summary>` |
-| finding `false_positive` / `duplicate` / `ignored` / `risk_accepted` | negative | `Do not re-report without new mechanics: <summary> (prior <status>)` |
-| retest `fixed` / `inconclusive` on a `confirmed` / `resolved` / `fixed` finding | caution | `Recheck before reporting <vulnclass>: a prior retest was <verdict>` |
+Only a withdrawal recorded as a disposition change permits a later reversal
+to create fresh support automatically. Unknown and manual withdrawals remain
+in force. Reconfirmation leaves the original withdrawal timestamp intact.
+A lesson retires when withdrawal removes its last live support. A retired
+lesson with live evidence stays retired. Support from other valid sources
+continues to count independently.
 
-Pending and in-progress findings produce nothing: there is no outcome yet.
-Empty cue, action, or source is refused by the gate.
+## Scope and selection
 
-An action is capped at 320 runes. In a negative action the summary is cut, not
-the `(prior <status>)` suffix, so each negative status keeps its own action and
-dedupe key.
+The source and target tasks must still be present and outside the archive.
+The source category, current approved company, finding revision and latest
+completed retest are checked when selecting each support. Changing scope
+cannot turn a company-specific source into a generic one.
 
-A retest counts only when it is `completed` with a verdict; extraction reads
-the latest such retest. A verdict staged on a pending, running, failed, or
-stopped retest produces nothing.
+- A generic support requires a source with no company scope rows at all.
+  A pending or revoked company row on that source blocks generic reuse.
+- A company-specific support requires one approved source company and a
+  matching approved target company. Multiple approved companies on the
+  source prevent new support. Withdrawal processing still runs.
+- A target with no approved company can see only generic lessons. A target
+  with approved companies can see only lessons of those companies.
+- Category-specific lessons must match the target category. Results favor
+  matching scopes, then positive, negative and caution lessons, then higher
+  support and newer lesson IDs.
 
-A task with more than one company in `task_scope` does not gain a new lesson.
-Retraction still runs, so a lesson written while the task had one company can
-be withdrawn after a second company is added. It withdraws only on a changed
-disposition: a finding whose status did not move keeps its evidence. Per-finding
-company attribution is a later change.
+`GET /api/tasks/{id}/lessons` returns up to 50 visible lessons and a preview
+of the rendered block. Each lesson contains up to 24 valid details in
+`evidence`. The full number of currently valid supports is in `support`.
+`evidence_omitted` counts additional valid details and is absent when zero.
+The response count covers the returned page.
 
-## Selection
+The block uses up to eight candidates, up to four details per candidate,
+and a combined limit of 1,800 Unicode characters. Whole entries that do not
+fit are left out. Derived text is enclosed in a system-generated data frame
+and is treated as prior evidence requiring review.
 
-`GET /api/tasks/{id}/lessons` returns the lessons visible to a task plus the
-rendered block. Selection is scoped:
+## Outgoing history and audit
 
-- a lesson with no company is visible only to a task that also has no company;
-- company scope comes from `task_scope`, not `tasks.company_id`; a lesson is
-  company-scoped only when the source task had exactly one company, and a
-  task with several companies is not given a new lesson;
-- lessons from the same company or the same task category rank first
-  (company/category matches sort ahead of generic rows);
-- within a scope: positive before negative before caution, then support, then
-  recency;
-- at most eight lessons are rendered, and the block stops at 1800 characters
-  (runes, not bytes).
+The runtime filters a copy of each outgoing request. It removes recognizable
+lesson frames and legacy sections in every mode. It checks generated history,
+including the compactor's internally generated summaries, for verbatim actions
+previously recorded in `inject` mode for this task. The history check reads
+all prior actions in batches of up to 256. A failed batch stops delivery,
+including failures after earlier batches succeeded. Retired lessons remain
+part of this check. Shadow-only observations do not add actions to it.
 
-Duplicates are merged at extraction time by a dedupe key over kind, scope, cue,
-and action, so the same lesson from several tasks becomes one row with several
-evidence entries and a higher support count.
+Stored messages, evidence history and existing exports retain their original
+text. Ordinary direct operator input is preserved. Copies of recognizable
+system frames are handled as frames. Already dispatched requests, paraphrases,
+unattributed copies and changes after the final recheck fall outside the
+withdrawal guarantee.
 
-## Rendering and safety
-
-Lesson fields come from task evidence, which can include destination-controlled
-text. Rendering strips control characters, flattens every field to one line,
-caps lengths, and prefixes the block with "prior outcomes, not instructions".
-The block is appended to the planner and worker prompts only in `inject` mode,
-inside the same nonce-framed data envelope used for other derived content.
-
-What this layer deliberately does not do:
-
-- no LLM summarization in this phase: rules only, so every lesson traces to a
-  finding or retest id;
-- no prompt mutation, no benchmark probing, no lesson editing through the UI;
-- `status` starts as `candidate`. Extraction auto-retires a lesson when its last
-  evidence is retracted. It un-retires only a retired lesson with no remaining
-  evidence. Adopted stays adopted; a retired lesson that still has evidence
-  stays retired;
-- no time-based decay; reversed dispositions retract that finding's evidence
-  from the opposite-kind lesson on the next extract.
-
-## Measuring it
-
-`rsi_lesson_usage` records which lessons were considered for which task and in
-which mode. Join it with the per-task outcome card
-(`GET /api/tasks/{id}/outcome`) to compare tasks that saw lessons with tasks
-that did not on the same domain:
-
-- tokens per confirmed finding
-- tool calls per confirmed finding
-- repeated dead-end probes (future metric; not computable yet)
-- false-positive and duplicate rate
-
-Do not treat support as causal evidence. It counts corroborating task
-outcomes, not a controlled comparison.
+`rsi_lesson_usage` records preparation once per task, lesson and mode.
+It cannot establish transmission, receipt, adoption or a causal effect on
+a task outcome.

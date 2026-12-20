@@ -6,8 +6,32 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestWorkspaceHidesPanelState(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestWorkspaceServer(dir)
+	hidden := []string{"exec-home", "exec-scripts", ".exec-permissions-v1", "keys", "transcripts", "noa", "config.json", "jwt.key", "secret.key"}
+	for _, name := range hidden {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := s.wsResolveConfined(name + "/test"); ok {
+			t.Fatalf("allowed a path under %q", name)
+		}
+	}
+	list := wsDo(t, http.MethodGet, "/api/workspace/list", s.wsList)
+	if list.Code != http.StatusOK {
+		t.Fatalf("list failed: %d", list.Code)
+	}
+	for _, name := range hidden {
+		if strings.Contains(list.Body.String(), `"`+name+`"`) {
+			t.Fatalf("listed private panel entry %q", name)
+		}
+	}
+}
 
 func TestWorkspaceDeniesPlatformPaths(t *testing.T) {
 	dir := t.TempDir()
@@ -46,6 +70,11 @@ func TestWorkspaceDeniesPlatformPaths(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "traffic", "_ca"), link); err == nil {
 		if _, ok := s.wsResolveConfined("alias/mitmproxy-ca.pem"); ok {
 			t.Error("symlink alias to traffic/_ca resolved")
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "other"), filepath.Join(dir, "traffic", "_ca", "outgoing")); err == nil {
+		if _, ok := s.wsResolveConfined("traffic/_ca/outgoing"); ok {
+			t.Error("link originating under traffic/_ca resolved")
 		}
 	}
 }

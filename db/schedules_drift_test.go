@@ -123,38 +123,65 @@ func TestAssetTriageDriftTriggersAndSchedules(t *testing.T) {
 		t.Fatalf("expected claimed job, got len=%d err=%v", len(claimed), err)
 	}
 
-	t1, err := d.CreateTask("t-sched-1", "g1", nil, 0, 0)
+	for _, claim := range claimed {
+		if claim.ID == job.ID {
+			job = claim
+			break
+		}
+	}
+	first := &ScheduledLaunch{Job: job}
+	t1, err := d.CreateTaskWithOptions("t-sched-1", job.GoalTemplate, TaskCreateOptions{Schedule: first})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t1ID = t1.ID
-	t2, err := d.CreateTask("t-sched-2", "g2", nil, 0, 0)
+	if first.Run == nil || first.Run.FinishedAt != nil || first.Run.ComparisonStatus != "pending" {
+		t.Fatalf("unexpected launch: %+v", first.Run)
+	}
+	_, err = d.Exec(`INSERT INTO findings(task_id, vulnclass, name, severity) VALUES ($1,'sqli','t-sched-diff-resolved','high'),($1,'xss','t-sched-diff-persisting','medium')`, t1ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(t1ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := d.ListScheduledJobRuns(jobID, 2)
+	if err != nil || len(runs) != 1 || runs[0].ComparisonStatus != "baseline" {
+		t.Fatalf("first run %+v: %v", runs, err)
+	}
+	job, err = d.GetScheduledJob(jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := &ScheduledLaunch{Job: job}
+	t2, err := d.CreateTaskWithOptions("t-sched-2", job.GoalTemplate, TaskCreateOptions{Schedule: second})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t2ID = t2.ID
 
-	_, _ = d.Exec(`INSERT INTO findings(task_id, vulnclass, name, severity) VALUES ($1,'sqli','t-sched-diff-resolved','high'),($1,'xss','t-sched-diff-persisting','medium')`, t1ID)
+	if _, err := d.ComputeFindingDiff(&t1ID, t2ID); err == nil {
+		t.Fatal("premature comparison while task pending")
+	}
+	if err := d.SetStatus(t2ID, "done"); err != nil {
+		t.Fatal(err)
+	}
 	_, _ = d.Exec(`INSERT INTO findings(task_id, vulnclass, name, severity) VALUES ($1,'xss','t-sched-diff-persisting','medium'),($1,'ssrf','t-sched-diff-new','critical')`, t2ID)
 
 	diff, err := d.ComputeFindingDiff(&t1ID, t2ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(diff.New) != 1 || len(diff.Resolved) != 1 || len(diff.Persisting) != 1 {
+	if len(diff.New) != 1 || len(diff.Resolved) != 0 || len(diff.NoLongerObserved) != 1 || len(diff.Persisting) != 1 {
 		t.Fatalf("FindingDiff mismatch: %+v", diff)
 	}
-	run, err := d.RecordScheduledJobRun(&ScheduledJobRun{
-		JobID:              jobID,
-		TaskID:             &t2ID,
-		Status:             "completed",
-		NewFindings:        len(diff.New),
-		ResolvedFindings:   len(diff.Resolved),
-		PersistingFindings: len(diff.Persisting),
-		FindingDiff:        &diff,
-	})
-	if err != nil || run.ID <= 0 || run.NewFindings != 1 {
-		t.Fatalf("RecordScheduledJobRun: %+v err=%v", run, err)
+	runs, err = d.ListScheduledJobRuns(jobID, 2)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("list runs: %+v %v", runs, err)
+	}
+	run := runs[0]
+	if run.ID <= 0 || run.NewFindings != 1 || run.ResolvedFindings != 0 || run.NoLongerObserved != 1 || run.ComparisonStatus != "compared" || run.FinishedAt == nil {
+		t.Fatalf("completed comparison: %+v", run)
 	}
 
 	// EnsureAssetsTriaged backfill + AssetCategorySummaries + QueryAssetsBySurface + UpdateAssetTriage

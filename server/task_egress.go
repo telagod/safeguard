@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/telagod/safeguard/db"
@@ -28,24 +29,27 @@ const (
 const taskEgressScopeErrorLabel = "The task scope could not be read; see the server log."
 
 type taskEgressResponse struct {
-	SandboxMode       string                   `json:"sandbox_mode"`
-	AllowPublicEgress bool                     `json:"allow_public_egress"`
-	DenyRuleCount     int                      `json:"deny_rule_count"`
-	Domains           []string                 `json:"domains"`
-	CIDRs             []string                 `json:"cidrs"`
-	AllowRuleCount    int                      `json:"allow_rule_count"`
-	ScopeError        string                   `json:"scope_error"`
-	AuditWritten      bool                     `json:"audit_written"`
-	AuditSize         int64                    `json:"audit_size"`
-	AuditMTime        string                   `json:"audit_mtime"`
-	Entries           []sandbox.EgressLogEntry `json:"entries"`
-	EntriesTruncated  bool                     `json:"entries_truncated"`
-	DecisionCounts    map[string]int           `json:"decision_counts"`
-	ErrorCounts       map[string]int           `json:"error_counts,omitempty"`
+	RevocationPending     bool                     `json:"revocation_pending"`
+	RevocationConfirmedAt *time.Time               `json:"revocation_confirmed_at,omitempty"`
+	SandboxMode           string                   `json:"sandbox_mode"`
+	AllowPublicEgress     bool                     `json:"allow_public_egress"`
+	DenyRuleCount         int                      `json:"deny_rule_count"`
+	Domains               []string                 `json:"domains"`
+	ExactDomains          []string                 `json:"exact_domains,omitempty"`
+	CIDRs                 []string                 `json:"cidrs"`
+	AllowRuleCount        int                      `json:"allow_rule_count"`
+	ScopeError            string                   `json:"scope_error"`
+	AuditWritten          bool                     `json:"audit_written"`
+	AuditSize             int64                    `json:"audit_size"`
+	AuditMTime            string                   `json:"audit_mtime"`
+	Entries               []sandbox.EgressLogEntry `json:"entries"`
+	EntriesTruncated      bool                     `json:"entries_truncated"`
+	DecisionCounts        map[string]int           `json:"decision_counts"`
+	ErrorCounts           map[string]int           `json:"error_counts,omitempty"`
 }
 
 // GET /api/tasks/{id}/egress exposes why a task's sandbox traffic was blocked:
-// the allowlist the egress proxy was started with, the proxy's recent decisions
+// the desired policy, confirmation of old policy removal and recent decisions
 // from egress.jsonl, and whether that log exists at all. Every failure degrades
 // into a field (scope_error, audit_written=false) instead of an error response.
 func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +72,12 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 	}
 	pg := s.m.PG()
 	info, scopeErr := taskSandboxRunInfoChecked(pg, s.m.dir, id)
+	if pg != nil && scopeErr == nil {
+		resp.RevocationPending, resp.RevocationConfirmedAt, scopeErr = pg.SandboxRevocationStatus(tid)
+		if resp.RevocationPending {
+			resp.RevocationConfirmedAt = nil
+		}
+	}
 	if scopeErr != nil {
 		// Raw error text stays server-side; the card gets the generic label.
 		log.Printf("[task %s] egress scope read failed: %v", id, scopeErr)
@@ -75,8 +85,12 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.AllowPublicEgress = info.AllowPublicEgress
 	resp.DenyRuleCount = len(info.DenyRules)
-	if len(info.ScopeDomains) > 0 {
-		resp.Domains = info.ScopeDomains
+	for _, d := range info.ScopeDomains {
+		if exact, ok := strings.CutPrefix(d, sandbox.ExactDomainPrefix); ok {
+			resp.ExactDomains = append(resp.ExactDomains, exact)
+		} else {
+			resp.Domains = append(resp.Domains, d)
+		}
 	}
 	if len(info.ScopeCIDRs) > 0 {
 		resp.CIDRs = info.ScopeCIDRs

@@ -453,7 +453,7 @@ func (p *EgressPolicy) HostInScope(host string) bool {
 	return p.domainAllowed(host) || p.AllowPublicEgress
 }
 
-// NewEgressPolicy parses comma-separated domain suffixes and IP/CIDR entries.
+// NewEgressPolicy parses suffixes, exact hosts (=name) and IP/CIDR entries.
 func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogger) (*EgressPolicy, error) {
 	p := &EgressPolicy{
 		TaskID: taskID,
@@ -465,6 +465,11 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 	}
 	for _, d := range domains {
 		d = strings.ToLower(strings.TrimSpace(d))
+		if strings.HasPrefix(d, ExactDomainPrefix) {
+			if _, ok := canonScopeDomainEntry(d); !ok {
+				return nil, fmt.Errorf("invalid exact domain scope")
+			}
+		}
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
 		d = strings.TrimSuffix(d, ".")
@@ -528,6 +533,9 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 		return false
 	}
 	if p.domainSet != nil && len(p.Domains) == p.domainSetLen {
+		if _, exact := p.domainSet[ExactDomainPrefix+h]; exact {
+			return true
+		}
 		for rem := h; ; {
 			if _, ok := p.domainSet[rem]; ok {
 				return true
@@ -540,6 +548,12 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 		}
 	}
 	for _, suffix := range p.Domains {
+		if exact, ok := strings.CutPrefix(suffix, ExactDomainPrefix); ok {
+			if h == exact {
+				return true
+			}
+			continue
+		}
 		if h == suffix || (len(h) > len(suffix) && h[len(h)-len(suffix)-1] == '.' && strings.HasSuffix(h, suffix)) {
 			return true
 		}

@@ -11,7 +11,36 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/telagod/safeguard/agent"
 )
+
+func TestExecPrivilegeFailedPreparationKeepsIdentityAsRoot(t *testing.T) {
+	f := newExecRootFixture(t)
+	other := f.priv
+	other.UID++
+	if err := os.Remove(filepath.Join(f.tmp, "norma")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.home, filepath.Join(f.tmp, "norma")); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareExecPrivilege(&other, f.data, "", ""); err == nil {
+		t.Fatal("preparation accepted a linked output directory")
+	}
+	if !agent.FileToolIdentityMatches(agent.FileToolIdentity{UID: f.priv.UID, GID: f.priv.GID}) {
+		t.Fatal("failed preparation changed the file tool identity")
+	}
+}
+
+func TestIsolationSelfTestRequiresConfiguredFileToolIdentityAsRoot(t *testing.T) {
+	f := newIsolationRootFixture(t)
+	agent.SetFileToolIdentity(&agent.FileToolIdentity{UID: f.priv.UID + 1, GID: f.priv.GID + 1})
+	err := IsolationSelfTest(f.priv, IsolationTargets{DataDir: f.data})
+	if err == nil || !strings.Contains(err.Error(), "configured executor identity") {
+		t.Fatalf("self-test did not reject mismatched file tool identity: %v", err)
+	}
+}
 
 // isolationRootFixture is newExecRootFixture with the Bash shim installed, a key
 // directory like /app/keys (0700, jwt.key and secret.key 0600) and a 0600 config.

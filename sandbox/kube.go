@@ -8,13 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -39,10 +39,11 @@ const (
 
 // KubeConfig configures the KubernetesBackend for safeguard-runner.
 type KubeConfig struct {
-	APIServer string // default https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT
-	TokenPath string // default service-account token path (re-read on every request: bound tokens rotate)
-	CAPath    string // default service-account CA path
-	Namespace string // default: the runner's own namespace
+	RestrictRunAccess bool
+	APIServer         string // default https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT
+	TokenPath         string // default service-account token path (re-read on every request: bound tokens rotate)
+	CAPath            string // default service-account CA path
+	Namespace         string // default: the runner's own namespace
 
 	WorkerImage      string
 	ProxyImage       string
@@ -51,7 +52,8 @@ type KubeConfig struct {
 	ServiceAccount   string // service account for worker/proxy pods (token is never mounted)
 
 	// DataClaim is the PersistentVolumeClaim shared with the panel and the runner.
-	// Workers mount <TasksSubPath>/<task id> at /workspace; proxies mount
+	// Strict workers mount only the assigned leaf below /workspace. Shared
+	// workers mount <TasksSubPath>/<task id> at /workspace. Proxies mount
 	// <AuditSubPath>/<task id> at /audit.
 	DataClaim    string
 	TasksSubPath string // default "tasks"
@@ -97,14 +99,25 @@ type KubeConfig struct {
 // kubeTask is never modified once stored in KubernetesBackend.tasks: updates
 // store a new copy under mu, so readers holding a pointer never race.
 type kubeTask struct {
-	taskID    string
-	hash      string
-	scopeHash string
-	workerPod string // pod names are unique per generation (kubePodName)
-	workerUID string
-	proxyPod  string
-	proxyUID  string
-	proxyIP   string // ClusterIP of the per-task proxy Service
+	run            runChecks // immutable with this worker UID
+	taskID         string
+	hash           string
+	scopeHash      string
+	workerPod      string // pod names are unique per generation (kubePodName)
+	workerUID      string
+	workerRetiring bool // cleanup failed, so this UID must never run another command
+	proxyPod       string
+	proxyUID       string
+	proxyIP        string // ClusterIP of the per-task proxy Service
+	serviceUID     string // identity of the Service observed with this worker
+	// If POST did not return a trustworthy UID, only the unchanged object
+	// version from that response may be cleaned up. No version requires 404.
+	servicePending bool
+	serviceVersion string
+	records        kubeReceipts
+	// A failed leased recovery may be retried only against its original
+	// inventory. Several old generations can exist for the same task.
+	recovery bool
 	// verified is set once this process has applied the task's policies and
 	// probed its network; adopted tasks (Recover) are re-checked on first use.
 	verified bool
@@ -120,6 +133,8 @@ type kubeTaskLock struct {
 // pods through the Kubernetes API. It needs no container runtime socket: isolation
 // comes from pod security settings and per-task NetworkPolicies.
 type KubernetesBackend struct {
+	runs   runQueue
+	leased bool
 	*kubeClient
 	cfg   KubeConfig
 	mu    sync.Mutex
@@ -359,8 +374,7 @@ func sha256Hex(s string) string {
 // kubeTaskHash keys a task's objects: 128 bits, short enough for names and labels.
 func kubeTaskHash(taskID string) string { return sha256Hex(taskID)[:32] }
 
-// kubeTaskID validates a task ID as given: ValidateTaskID trims, but here the
-// raw ID names directories and annotations.
+// Keep the raw task ID identical in labels, directories and annotations.
 func kubeTaskID(id string) error {
 	if id != strings.TrimSpace(id) {
 		return fmt.Errorf("%w: task id has surrounding whitespace", ErrBadRequest)
@@ -390,7 +404,11 @@ func taskSelector(hash string) string {
 
 // owned reports whether an object carries the runner's labels for this task.
 func owned(m kubeObjectMeta, hash string) bool {
-	return m.Labels[LabelManagedBy] == ManagedByRunner && m.Labels[LabelTaskHash] == hash
+	return len(m.OwnerReferences) == 0 && m.Labels[LabelManagedBy] == ManagedByRunner && m.Labels[LabelTaskHash] == hash
+}
+
+func (b *KubernetesBackend) matchesNamespace(m kubeObjectMeta) bool {
+	return m.Namespace == "" || m.Namespace == b.cfg.Namespace
 }
 
 // Ping verifies the API server is reachable and the runner may list pods.
@@ -409,48 +427,118 @@ func (b *KubernetesBackend) WorkerCount() int {
 	return len(b.tasks)
 }
 
-// Recover rebuilds task state from pods carrying safeguard.managed_by=safeguard-runner.
+// A restart invalidates every lease. Before any mutation, collect all three
+// inventories, including orphan policies and Services without a surviving pod.
+func (b *KubernetesBackend) cleanupInventory(ctx context.Context, task string) (map[string]kubeReceipts, error) {
+	byTask := make(map[string]kubeReceipts)
+	sel := "?labelSelector=" + url.QueryEscape(LabelManagedBy+"="+ManagedByRunner)
+	if task != "" {
+		sel = taskSelector(kubeTaskHash(task))
+	}
+	for _, kind := range []string{"pods", "services", "networkpolicies"} {
+		var list kubeInventory[kubeMetadataOnly]
+		if err := b.do(ctx, http.MethodGet, b.nsPath(kind)+sel, nil, &list); err != nil {
+			return nil, err
+		}
+		if !list.complete() {
+			return nil, fmt.Errorf("missing %s inventory during recovery", kind)
+		}
+		for _, object := range list.Items {
+			m := object.Metadata
+			id := m.Annotations[AnnotationTaskID]
+			if !b.matchesNamespace(m) || !verifiedKubeObject(m, kind, m.Labels[LabelTaskHash]) || task != "" && id != task {
+				return nil, fmt.Errorf("unverified %s during recovery", kind)
+			}
+			if byTask[id] == nil {
+				byTask[id] = make(kubeReceipts)
+			}
+			key := kind + "/" + m.Name
+			if _, seen := byTask[id][key]; seen {
+				return nil, fmt.Errorf("duplicate %s name during recovery", kind)
+			}
+			byTask[id][key] = kubeReceipt{UID: m.UID}
+		}
+	}
+	return byTask, nil
+}
+
+func (b *KubernetesBackend) recoverLeased(ctx context.Context) error {
+	observed, err := b.cleanupInventory(ctx, "")
+	if err != nil {
+		return err
+	}
+	saved, err := b.loadJournals()
+	if err != nil {
+		return err
+	}
+	if err := b.migrateJournals(observed, saved); err != nil {
+		return err
+	}
+	for id, items := range saved {
+		if err := b.deleteTask(ctx, id, items); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Recover retires expired tasks on leased runners. Otherwise it rebuilds
+// task state from pods carrying safeguard.managed_by=safeguard-runner.
 // Only pods named by kubePodName, a valid task annotation whose hash matches
 // their label, and services with a real ClusterIP are adopted. Adopted tasks are
 // unverified: their first exec re-applies the policies and re-runs the probes.
 func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
-	var list struct {
-		Items []kubePod `json:"items"`
+	if b.leased {
+		return 0, b.recoverLeased(ctx)
 	}
+	var list kubeInventory[kubeMetadataOnly]
 	sel := url.QueryEscape(LabelManagedBy + "=" + ManagedByRunner)
 	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+"?labelSelector="+sel, nil, &list); err != nil {
 		return 0, err
 	}
-	var svcs struct {
-		Items []struct {
-			Metadata kubeObjectMeta `json:"metadata"`
-			Spec     struct {
-				ClusterIP string `json:"clusterIP"`
-			} `json:"spec"`
-		} `json:"items"`
+	if !list.complete() {
+		return 0, errors.New("missing pod inventory during recovery")
 	}
+	if b.cfg.RestrictRunAccess {
+		for _, p := range list.Items {
+			meta := p.Metadata
+			if meta.Labels[LabelComponent] == ComponentProxy {
+				continue
+			}
+			if !b.matchesNamespace(meta) || !verifiedKubePod(meta) || meta.UID == "" {
+				return 0, errors.New("cannot establish worker identity during isolated recovery")
+			}
+			if _, err := b.deletePodAndWait(ctx, meta.Name, meta.UID); err != nil {
+				return 0, err
+			}
+		}
+	}
+	var svcs kubeInventory[struct {
+		Metadata kubeObjectMeta `json:"metadata"`
+		Spec     struct {
+			ClusterIP string `json:"clusterIP"`
+		} `json:"spec"`
+	}]
 	if err := b.do(ctx, http.MethodGet, b.nsPath("services")+"?labelSelector="+sel, nil, &svcs); err != nil {
 		return 0, err
 	}
-	svcIP := map[string]string{}
+	type endpoint struct{ ip, uid string }
+	services := make(map[string]endpoint)
 	for _, s := range svcs.Items {
-		if h := s.Metadata.Labels[LabelTaskHash]; s.Metadata.Name == "safeguard-p-"+h && net.ParseIP(s.Spec.ClusterIP) != nil {
-			svcIP[h] = s.Spec.ClusterIP
+		h := s.Metadata.Labels[LabelTaskHash]
+		if b.matchesNamespace(s.Metadata) && verifiedKubeObject(s.Metadata, "services", h) && s.Metadata.Deletion == nil && net.ParseIP(s.Spec.ClusterIP) != nil {
+			services[h] = endpoint{s.Spec.ClusterIP, s.Metadata.UID}
 		}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, p := range list.Items {
-		if p.Metadata.Deletion != nil || p.Metadata.Labels[LabelManagedBy] != ManagedByRunner {
+		if p.Metadata.Deletion != nil || !b.matchesNamespace(p.Metadata) || !verifiedKubePod(p.Metadata) || (b.cfg.RestrictRunAccess && p.Metadata.Labels[LabelComponent] == ComponentWorker) {
 			continue
 		}
 		tid := p.Metadata.Annotations[AnnotationTaskID]
-		m := kubePodNameRE.FindStringSubmatch(p.Metadata.Name)
-		if kubeTaskID(tid) != nil || kubeTaskHash(tid) != p.Metadata.Labels[LabelTaskHash] || m == nil || m[2] != kubeTaskHash(tid) ||
-			map[string]string{"w": ComponentWorker, "p": ComponentProxy}[m[1]] != p.Metadata.Labels[LabelComponent] {
-			continue
-		}
-		kt := &kubeTask{taskID: tid, hash: kubeTaskHash(tid), proxyIP: svcIP[kubeTaskHash(tid)]}
+		hash := kubeTaskHash(tid)
+		kt := &kubeTask{taskID: tid, hash: hash, proxyIP: services[hash].ip, serviceUID: services[hash].uid}
 		if cur := b.tasks[tid]; cur != nil {
 			cp := *cur
 			kt = &cp
@@ -465,6 +553,12 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 		}
 	}
 	return len(b.tasks), nil
+}
+
+func verifiedKubePod(meta kubeObjectMeta) bool {
+	tid := meta.Annotations[AnnotationTaskID]
+	m := kubePodNameRE.FindStringSubmatch(meta.Name)
+	return kubeTaskID(tid) == nil && m != nil && m[2] == kubeTaskHash(tid) && owned(meta, m[2]) && map[string]string{"w": ComponentWorker, "p": ComponentProxy}[m[1]] == meta.Labels[LabelComponent]
 }
 
 func (b *KubernetesBackend) taskLabels(kt *kubeTask, component string) map[string]string {
@@ -487,19 +581,6 @@ func (b *KubernetesBackend) meta(name string, kt *kubeTask, component string, ex
 	}
 	m["labels"] = labels
 	return m
-}
-
-// prepareDirs creates the per-task workspace and audit directories owned by the
-// worker uid, mirroring DockerBackend (best effort: the runner may lack CAP_CHOWN
-// when the volume is already owned by 10001).
-func (b *KubernetesBackend) prepareDirs(taskID string) {
-	for _, dir := range []string{filepath.Join(b.cfg.WorkspaceRoot, taskID), filepath.Join(b.cfg.AuditRoot, taskID)} {
-		if err := os.MkdirAll(dir, 0o775); err != nil {
-			log.Printf("[runner] mkdir %s: %v", dir, err)
-			continue
-		}
-		_ = os.Chown(dir, WorkerUID, WorkerGID)
-	}
 }
 
 func (b *KubernetesBackend) podSecurity() (map[string]any, map[string]any) {
@@ -629,13 +710,19 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 	spec := b.basePodSpec()
 	// The worker never talks to cluster DNS (its NetworkPolicy only reaches the
 	// proxy ClusterIP); a resolver pointing nowhere keeps lookups from leaking.
+	spec["restartPolicy"] = "Never"
+	spec["activeDeadlineSeconds"] = int64(containerLifetime / time.Second)
 	spec["dnsPolicy"] = "None"
 	spec["dnsConfig"] = map[string]any{"nameservers": []string{"127.0.0.1"}}
+	workspace, source := "/workspace", path.Join(b.cfg.TasksSubPath, kt.taskID)
+	if b.cfg.RestrictRunAccess {
+		workspace, source = workspace+"/"+kt.run.leaf, source+"/"+kt.run.leaf
+	}
 	spec["containers"] = []any{map[string]any{
 		"name":            kubeWorkerName,
 		"image":           b.cfg.WorkerImage,
 		"imagePullPolicy": b.cfg.ImagePullPolicy,
-		"command":         []string{"/usr/local/bin/safeguard-exec-wrap", "--init"},
+		"command":         []string{"/usr/local/bin/safeguard-exec-wrap", "--init-v2"},
 		"workingDir":      "/workspace",
 		"env":             env,
 		"securityContext": ctrSec,
@@ -644,7 +731,7 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 			"limits":   map[string]string{"cpu": b.cfg.WorkerCPULimit, "memory": b.cfg.WorkerMemoryLimit, "ephemeral-storage": "1Gi"},
 		},
 		"volumeMounts": []any{
-			map[string]any{"name": "data", "mountPath": "/workspace", "subPath": path.Join(b.cfg.TasksSubPath, kt.taskID)},
+			map[string]any{"name": "data", "mountPath": workspace, "subPath": source},
 			map[string]any{"name": "tmp", "mountPath": "/tmp"},
 			map[string]any{"name": "home", "mountPath": "/home/exec"},
 			// Only the pycache subtrees for writable source directories are
@@ -671,6 +758,59 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 	}
 }
 
+// Check the admitted Pod, including changes a mutating admission controller
+// may have made. The wrapper can see the mount point but cannot identify the
+// backing PVC or subPath. A nil task denotes a proxy readiness check.
+func (b *KubernetesBackend) workerMountMatches(kt *kubeTask, pod *kubePod) bool {
+	if !b.cfg.RestrictRunAccess || kt == nil {
+		return true
+	}
+	s := pod.Spec
+	if !validRunLeaf(kt.run.leaf) || len(s.Containers) != 1 || s.Containers[0].Name != kubeWorkerName ||
+		len(s.InitContainers) != 0 || len(s.EphemeralContainers) != 0 {
+		return false
+	}
+	claim := false
+	for _, v := range s.Volumes {
+		if v.Name == "data" || v.Claim != nil {
+			if claim || v.Name != "data" || v.EmptyDir != nil || v.Claim == nil || v.Claim.Name != b.cfg.DataClaim {
+				return false
+			}
+			claim = true
+		} else if v.EmptyDir == nil || v.EmptyDir.Medium != "Memory" {
+			return false
+		}
+	}
+	mounted := false
+	for _, m := range s.Containers[0].VolumeMounts {
+		if m.Path != path.Clean(m.Path) || !path.IsAbs(m.Path) || m.Path == "/" {
+			return false
+		}
+		if m.Name == "data" || m.Path == "/workspace" || strings.HasPrefix(m.Path, "/workspace/") {
+			if mounted || m.Name != "data" || m.Path != "/workspace/"+kt.run.leaf || m.Expr != "" ||
+				m.SubPath != path.Join(b.cfg.TasksSubPath, kt.taskID, kt.run.leaf) {
+				return false
+			}
+			mounted = true
+		}
+	}
+	return claim && mounted
+}
+
+func (b *KubernetesBackend) recheckRun(ctx context.Context, kt *kubeTask) error {
+	if !b.cfg.RestrictRunAccess {
+		return nil
+	}
+	run, err := kt.run.bind(ctx, b.cfg.WorkspaceRoot, kt.taskID, kt.run.leaf)
+	if err != nil {
+		return err
+	}
+	if !run.matches(kt.run) {
+		return errUntrustedRun
+	}
+	return nil
+}
+
 func (b *KubernetesBackend) proxyServiceObj(name string, kt *kubeTask) map[string]any {
 	return map[string]any{
 		"apiVersion": "v1",
@@ -685,6 +825,63 @@ func (b *KubernetesBackend) proxyServiceObj(name string, kt *kubeTask) map[strin
 			},
 		},
 	}
+}
+
+// An endpoint is part of a worker's execution environment. The same DNS
+// name or even the same IP can be assigned to a different Service later.
+type kubeProxyService struct {
+	Metadata kubeObjectMeta `json:"metadata"`
+	Spec     struct {
+		ClusterIP   string            `json:"clusterIP"`
+		Type        string            `json:"type"`
+		Selector    map[string]string `json:"selector"`
+		ExternalIPs []string          `json:"externalIPs"`
+		Ports       []struct {
+			Port     int    `json:"port"`
+			Target   int    `json:"targetPort"`
+			Protocol string `json:"protocol"`
+		} `json:"ports"`
+	} `json:"spec"`
+}
+
+func (b *KubernetesBackend) checkProxyService(ctx context.Context, kt *kubeTask) error {
+	name := "safeguard-p-" + kt.hash
+	var svc kubeProxyService
+	if err := b.do(ctx, http.MethodGet, b.nsPath("services")+"/"+url.PathEscape(name), nil, &svc); err != nil {
+		return fmt.Errorf("proxy service: %w", err)
+	}
+	return b.verifyProxyService(kt, svc)
+}
+
+func (b *KubernetesBackend) verifyProxyService(kt *kubeTask, svc kubeProxyService) error {
+	name := "safeguard-p-" + kt.hash
+	m, s := svc.Metadata, svc.Spec
+	if !b.matchesNamespace(m) || !verifiedKubeObject(m, "services", kt.hash) || m.Deletion != nil ||
+		m.Annotations[AnnotationTaskID] != kt.taskID || kt.serviceUID != "" && kt.serviceUID != m.UID {
+		return fmt.Errorf("existing service %s has untrusted labels or identity (refusing to route worker through it)", name)
+	}
+	// Retain a valid creation receipt even if the route is unusable.
+	kt.serviceUID = m.UID
+	kt.servicePending, kt.serviceVersion = false, ""
+	if s.Type != "ClusterIP" || len(s.ExternalIPs) != 0 || !maps.Equal(s.Selector, b.taskLabels(kt, ComponentProxy)) {
+		return fmt.Errorf("proxy service %s has an unexpected type or selector", name)
+	}
+	if ip := net.ParseIP(s.ClusterIP); ip == nil || ip.IsUnspecified() || ip.IsMulticast() ||
+		kt.proxyIP != "" && s.ClusterIP != kt.proxyIP {
+		return fmt.Errorf("proxy service %s has no stable ClusterIP", name)
+	}
+	ports := map[int]bool{DefaultProxyPort: true, DefaultSocksPort: true}
+	for _, port := range s.Ports {
+		if !ports[port.Port] || port.Protocol != "TCP" || port.Target != port.Port {
+			return errors.New("unexpected proxy service port")
+		}
+		delete(ports, port.Port)
+	}
+	if len(ports) != 0 {
+		return errors.New("missing proxy service port")
+	}
+	kt.proxyIP = s.ClusterIP
+	return nil
 }
 
 func proxyPorts() []any {
@@ -849,7 +1046,8 @@ func (b *KubernetesBackend) applyPolicy(ctx context.Context, obj map[string]any)
 	if err := b.do(ctx, http.MethodGet, p, nil, &cur); err != nil {
 		return err
 	}
-	if !owned(cur.Metadata, hash) {
+	if !b.matchesNamespace(cur.Metadata) || !verifiedKubeObject(cur.Metadata, "networkpolicies", hash) || cur.Metadata.Name != name ||
+		cur.Metadata.ResourceVersion == "" || cur.Metadata.Deletion != nil {
 		return fmt.Errorf("existing network policy %s is not managed by the runner for this task (refusing to replace it)", name)
 	}
 	meta["resourceVersion"] = cur.Metadata.ResourceVersion
@@ -858,7 +1056,11 @@ func (b *KubernetesBackend) applyPolicy(ctx context.Context, obj map[string]any)
 
 // waitPodReady polls until every container of the pod is ready. It fails fast on
 // image pull and container creation errors, crash loops and exited containers.
-func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error {
+func (b *KubernetesBackend) waitPodReady(ctx context.Context, name, uid string) error {
+	return b.waitAssignedPod(ctx, name, uid, nil)
+}
+
+func (b *KubernetesBackend) waitAssignedPod(ctx context.Context, name, uid string, worker *kubeTask) error {
 	ctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
 	defer cancel()
 	for {
@@ -867,6 +1069,10 @@ func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error
 			return err
 		}
 		if p != nil {
+			if uid == "" || p.Metadata.UID != uid || p.Metadata.Name != name || p.Metadata.Deletion != nil ||
+				!b.matchesNamespace(p.Metadata) || !verifiedKubePod(p.Metadata) || !b.workerMountMatches(worker, p) {
+				return errors.New("task pod identity changed before readiness")
+			}
 			if p.Status.Phase == "Failed" || p.Status.Phase == "Succeeded" {
 				return fmt.Errorf("pod %s ended in phase %s", name, p.Status.Phase)
 			}
@@ -875,7 +1081,7 @@ func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error
 				if w := cs.State.Waiting; w != nil {
 					switch w.Reason {
 					case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError", "CrashLoopBackOff":
-						log.Printf("[runner] pod %s: %s: %.512s", name, w.Reason, w.Message)
+						log.Printf("[runner] pod %s: %s", name, w.Reason)
 						return fmt.Errorf("pod %s: %s", name, w.Reason)
 					}
 				}
@@ -901,16 +1107,26 @@ func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error
 // podAlive reports whether the pod is running and ready and, when uid is set, is
 // still the exact pod the runner created. Any other API error (a cancelled
 // request too) is returned: it says nothing about the pod.
-func (b *KubernetesBackend) podAlive(ctx context.Context, name, uid string) (bool, error) {
+func (b *KubernetesBackend) podAlive(ctx context.Context, name, uid string, worker *kubeTask) (bool, error) {
 	if name == "" {
 		return false, nil
 	}
+	if uid == "" {
+		return false, errors.New("worker identity not verified")
+	}
 	p, err := b.getPod(ctx, name)
-	if err != nil || p.Metadata.Deletion != nil || (uid != "" && p.Metadata.UID != uid) || p.Status.Phase != "Running" {
+	if err != nil {
 		if isKubeStatus(err, http.StatusNotFound) {
 			err = nil
 		}
 		return false, err
+	}
+	if p.Metadata.UID != uid || p.Metadata.Name != name || !b.matchesNamespace(p.Metadata) ||
+		!verifiedKubePod(p.Metadata) || !b.workerMountMatches(worker, p) {
+		return false, errors.New("task pod identity changed during use")
+	}
+	if p.Metadata.Deletion != nil || p.Status.Phase != "Running" || len(p.Status.ContainerStatuses) == 0 {
+		return false, nil
 	}
 	for _, cs := range p.Status.ContainerStatuses {
 		if !cs.Ready {
@@ -932,8 +1148,11 @@ func (b *KubernetesBackend) deletePodAndWait(ctx context.Context, name, uid stri
 	defer cancel()
 	for {
 		p, err := b.getPod(wctx, name)
-		if isKubeStatus(err, http.StatusNotFound) || (err == nil && uid != "" && p.Metadata.UID != uid) {
+		if isKubeStatus(err, http.StatusNotFound) {
 			return true, nil
+		}
+		if err == nil && p.Metadata.UID != uid {
+			return true, errors.New("pod identity changed during deletion")
 		}
 		select {
 		case <-wctx.Done():
@@ -943,30 +1162,57 @@ func (b *KubernetesBackend) deletePodAndWait(ctx context.Context, name, uid stri
 	}
 }
 
-// lockTask takes the per-task lock and returns its unlock function, and whether
-// a Delete completed while this caller waited.
-func (b *KubernetesBackend) lockTask(taskID string) (func(), bool) {
+// A pin spans the execution queue as well as the lifecycle lock. Deleting a
+// task advances the generation before a previously queued request can enter.
+type kubeTaskPin struct {
+	b          *KubernetesBackend
+	id         string
+	lock       *kubeTaskLock
+	generation int
+}
+
+func (b *KubernetesBackend) pinLifecycle(id string) kubeTaskPin {
 	b.mu.Lock()
-	l := b.locks[taskID]
+	defer b.mu.Unlock()
+	l := b.locks[id]
 	if l == nil {
 		l = &kubeTaskLock{}
-		b.locks[taskID] = l
+		b.locks[id] = l
 	}
 	l.refs++
-	gen := l.deletes
-	b.mu.Unlock()
-	l.Lock()
-	b.mu.Lock()
-	deleted := l.deletes != gen
-	b.mu.Unlock()
+	return kubeTaskPin{b: b, id: id, lock: l, generation: l.deletes}
+}
+
+func (p kubeTaskPin) release() {
+	p.b.mu.Lock()
+	if p.lock.refs--; p.lock.refs == 0 {
+		delete(p.b.locks, p.id)
+	}
+	p.b.mu.Unlock()
+}
+
+func (p kubeTaskPin) enter() bool {
+	p.lock.Lock()
+	p.b.mu.Lock()
+	defer p.b.mu.Unlock()
+	return p.lock.deletes != p.generation
+}
+
+func (b *KubernetesBackend) lockTask(taskID string) (func(), bool) {
+	pin := b.pinLifecycle(taskID)
+	deleted := pin.enter()
 	return func() {
-		l.Unlock()
-		b.mu.Lock()
-		if l.refs--; l.refs == 0 {
-			delete(b.locks, taskID)
-		}
-		b.mu.Unlock()
+		pin.lock.Unlock()
+		pin.release()
 	}, deleted
+}
+
+// Invalidate at the end of a stop, while still holding its task lock. Calls
+// can pin the old generation both before and during an API round trip.
+func (b *KubernetesBackend) advanceGeneration(taskID string) {
+	b.mu.Lock()
+	b.locks[taskID].deletes++
+	b.mu.Unlock()
 }
 
 func (b *KubernetesBackend) getTask(taskID string) *kubeTask {
@@ -989,18 +1235,27 @@ func (b *KubernetesBackend) setTask(taskID string, kt *kubeTask) {
 // until they are gone, then the service and, last, the network policies. When a
 // pod cannot be removed the policies stay so it never runs without isolation.
 // found reports whether anything existed. Must be called with the task lock.
-func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found bool, err error) {
+func (b *KubernetesBackend) cleanupTask(ctx context.Context, kt *kubeTask) (found bool, err error) {
+	hash := kt.hash
 	for _, kind := range []string{"pods", "services", "networkpolicies"} {
-		var list struct {
-			Items []struct {
-				Metadata kubeObjectMeta `json:"metadata"`
-			} `json:"items"`
-		}
+		var list kubeInventory[kubeMetadataOnly]
 		if err := b.do(ctx, http.MethodGet, b.nsPath(kind)+taskSelector(hash), nil, &list); err != nil {
 			return found, err
 		}
+		if !list.complete() {
+			return found, fmt.Errorf("missing %s inventory", kind)
+		}
 		var errs []error
 		for _, it := range list.Items {
+			m := it.Metadata
+			if !b.matchesNamespace(m) || !verifiedKubeObject(m, kind, hash) || m.Annotations[AnnotationTaskID] != kt.taskID ||
+				(b.leased && !kt.records.matches(kind, m)) ||
+				(kind == "services" && kt.serviceUID != "" && m.UID != kt.serviceUID) ||
+				(kind == "services" && kt.servicePending && (kt.serviceVersion == "" || m.ResourceVersion != kt.serviceVersion)) ||
+				(kind == "pods" && ((m.Name == kt.workerPod && m.UID != kt.workerUID) || (m.Name == kt.proxyPod && m.UID != kt.proxyUID))) {
+				errs = append(errs, fmt.Errorf("unverified task %s identity", kind))
+				continue
+			}
 			var ok bool
 			var err error
 			if kind == "pods" {
@@ -1014,6 +1269,41 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found
 		if err := errors.Join(errs...); err != nil {
 			return found, fmt.Errorf("delete task %s: %w", kind, err)
 		}
+		// Deletion may be asynchronous, and losing a label also removes
+		// an object from the selector. A captured name needs a real 404.
+		captured := make(map[string]bool)
+		for key := range kt.records {
+			if objectKind, name, _ := strings.Cut(key, "/"); objectKind == kind {
+				captured[name] = true
+			}
+		}
+		if kind == "services" && (kt.serviceUID != "" || kt.servicePending) {
+			captured["safeguard-p-"+hash] = true
+		}
+		if b.leased && kind == "pods" {
+			if err := b.checkTaskEmpty(ctx, kind, hash); err != nil {
+				return found, err
+			}
+			captured[kt.workerPod], captured[kt.proxyPod] = true, true
+		}
+		for name := range captured {
+			if name == "" {
+				continue
+			}
+			err := b.do(ctx, http.MethodGet, b.nsPath(kind)+"/"+url.PathEscape(name), nil, nil)
+			if err != nil && !isKubeStatus(err, http.StatusNotFound) {
+				return found, fmt.Errorf("confirm %s deletion: %w", kind, err)
+			}
+			if err == nil {
+				return found, fmt.Errorf("captured task %s still present", kind)
+			}
+		}
+	}
+	if b.leased && len(kt.records) != 0 {
+		if err := b.confirmStopped(ctx, kt.taskID); err != nil {
+			return found, err
+		}
+		return found, b.forgetJournal(kt.taskID)
 	}
 	return found, nil
 }
@@ -1023,16 +1313,40 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 }
 
 func (b *KubernetesBackend) ensureTaskWithPolicy(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, allowPublic bool, denyRules []EgressDenyRule) (*kubeTask, error) {
-	unlock, deleted := b.lockTask(taskID)
-	defer unlock()
+	pin := b.pinLifecycle(taskID)
+	defer pin.release()
+	return b.ensureAssignedTask(ctx, pin, scopeDomains, scopeCIDRs, allowPublic, denyRules, "")
+}
+
+func (b *KubernetesBackend) ensureAssignedTask(ctx context.Context, pin kubeTaskPin, scopeDomains, scopeCIDRs []string, allowPublic bool, denyRules []EgressDenyRule, leaf string) (*kubeTask, error) {
+	taskID := pin.id
+	deleted := pin.enter()
+	defer pin.lock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if deleted {
 		return nil, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
 	}
 
 	kt := &kubeTask{taskID: taskID, hash: kubeTaskHash(taskID)}
 	if cur := b.getTask(taskID); cur != nil {
+		if cur.recovery || cur.servicePending || cur.records.pending() {
+			return nil, errors.New("task cleanup not confirmed")
+		}
 		cp := *cur
 		kt = &cp
+	} else if b.leased {
+		if m, err := b.readMigration(); err != nil {
+			return nil, err
+		} else if m != nil && len(m.Pending) != 0 {
+			return nil, errors.New("Kubernetes migration not complete")
+		}
+		if records, err := b.readJournal(taskID); err != nil {
+			return nil, err
+		} else if records != nil {
+			return nil, errors.New("task requires recovery before execution")
+		}
 	}
 	fp, err := egressPolicyFingerprint(scopeDomains, scopeCIDRs, allowPublic, denyRules)
 	if err != nil {
@@ -1043,18 +1357,43 @@ func (b *KubernetesBackend) ensureTaskWithPolicy(ctx context.Context, taskID str
 		return nil, err
 	}
 	sh := sha256Hex(fp)
-	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
+	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID, nil)
 	workerOK := false
 	if err == nil {
-		workerOK, err = b.podAlive(ctx, kt.workerPod, kt.workerUID)
+		workerOK, err = b.podAlive(ctx, kt.workerPod, kt.workerUID, kt)
 	}
 	if err != nil {
 		return nil, err // the pods may be fine: fail this exec only
+	}
+	if kt.proxyIP != "" || kt.serviceUID != "" {
+		if err := b.checkProxyService(ctx, kt); err != nil {
+			if !isKubeStatus(err, http.StatusNotFound) {
+				return nil, err
+			}
+			// A partial cleanup can remove the Service while leaving
+			// policies or pods. Never reuse a worker with its old route.
+			kt.proxyIP, kt.serviceUID = "", ""
+		}
+	}
+	// Run new isolation probes in a fresh worker after a proxy loss.
+	workerOK = workerOK && !kt.workerRetiring && proxyOK && kt.proxyIP != ""
+	if b.cfg.RestrictRunAccess {
+		prev := kt.run
+		if !kt.verified || kt.scopeHash != sh || !workerOK {
+			prev = runChecks{}
+		}
+		assignment, err := prev.bind(ctx, b.cfg.WorkspaceRoot, taskID, leaf)
+		if err != nil {
+			return nil, err
+		}
+		workerOK = workerOK && prev.matches(assignment)
+		kt.run = assignment
 	}
 	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK {
 		return kt, nil
 	}
 	kt.verified = false
+	kt.records = maps.Clone(kt.records)
 	// A scope change replaces both pods, so the probes run in a worker no command
 	// has touched (a hostile process in a used worker could fake them).
 	keep := kt.scopeHash == sh
@@ -1062,93 +1401,174 @@ func (b *KubernetesBackend) ensureTaskWithPolicy(ctx context.Context, taskID str
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-		if _, cerr := b.cleanupTask(cctx, kt.hash); cerr != nil {
+		if _, cerr := b.cleanupTask(cctx, kt); cerr != nil {
 			log.Printf("[runner] cleanup after failed setup of task %s: %v", taskID, cerr)
 			err = errors.Join(err, cerr)
+			b.rejectWorker(kt)
+		} else {
+			b.setTask(taskID, nil)
 		}
-		b.setTask(taskID, nil)
 		return nil, err
 	}
-	kt.verified = true
+	kt.verified, kt.workerRetiring = true, false
 	b.setTask(taskID, kt)
 	return kt, nil
 }
 
+func (b *KubernetesBackend) retireReplacedPods(ctx context.Context, kt *kubeTask, keepProxy, keepWorker bool) error {
+	var pods kubeInventory[kubeMetadataOnly]
+	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+taskSelector(kt.hash), nil, &pods); err != nil {
+		return err
+	}
+	if !pods.complete() {
+		return errors.New("missing worker inventory")
+	}
+	seen := make(map[string]bool, len(pods.Items))
+	for _, p := range pods.Items {
+		m := p.Metadata
+		if !b.matchesNamespace(m) || !verifiedKubeObject(m, "pods", kt.hash) || (b.leased && !kt.records.matches("pods", m)) || m.Annotations[AnnotationTaskID] != kt.taskID || seen[m.Name] ||
+			(m.Name == kt.proxyPod && m.UID != kt.proxyUID) || (m.Name == kt.workerPod && m.UID != kt.workerUID) {
+			return errors.New("unverified pod identity")
+		}
+		seen[m.Name] = true
+	}
+	// A missing label is not proof of deletion. Check captured names even
+	// if the API server omitted them from the selector response.
+	for _, captured := range []struct {
+		name string
+		keep bool
+	}{{kt.proxyPod, keepProxy}, {kt.workerPod, keepWorker}} {
+		if captured.name == "" || seen[captured.name] {
+			continue
+		}
+		if captured.keep {
+			return errors.New("retained task pod missing from inventory")
+		}
+		if _, err := b.getPod(ctx, captured.name); !isKubeStatus(err, http.StatusNotFound) {
+			return errors.New("cannot confirm captured task pod absent before policy change")
+		}
+	}
+	for _, p := range pods.Items {
+		m := p.Metadata
+		if (keepProxy && m.Name == kt.proxyPod) || (keepWorker && m.Name == kt.workerPod) {
+			continue
+		}
+		if _, err := b.deletePodAndWait(ctx, m.Name, m.UID); err != nil {
+			return err
+		}
+	}
+	// A prior Kill may have cleared the live worker pointer. Keep its saved
+	// identity until a named check confirms the pod is really gone.
+	for key := range kt.records {
+		n, pod := strings.CutPrefix(key, "pods/")
+		if !pod || keepProxy && n == kt.proxyPod || keepWorker && n == kt.workerPod {
+			continue
+		}
+		if !seen[n] && n != kt.proxyPod && n != kt.workerPod {
+			if _, err := b.getPod(ctx, n); !isKubeStatus(err, http.StatusNotFound) {
+				return errors.New("recorded task pod still present before policy change")
+			}
+		}
+		delete(kt.records, key)
+	}
+	return nil
+}
+
 func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, allowPublic bool, denyEnv string) error {
-	b.prepareDirs(kt.taskID)
+	if err := prepareTaskDirectories(b.cfg.WorkspaceRoot, b.cfg.AuditRoot, kt.taskID); err != nil {
+		return err
+	}
 	name := func(prefix string) string { return prefix + kt.hash }
 
-	// Policies first: a pod must never run before its isolation exists.
-	if err := b.applyPolicy(ctx, b.workerPolicyObj(name("safeguard-w-"), kt)); err != nil {
+	// Old processes must never inherit a widened policy. Retire every
+	// superseded generation before changing a policy or a Service selector.
+	if err := b.retireReplacedPods(ctx, kt, keepProxy, keepWorker); err != nil {
+		return err
+	}
+	// Create replacements only after both policies are in place.
+	if err := b.applyTaskPolicy(ctx, kt, b.workerPolicyObj(name("safeguard-w-"), kt)); err != nil {
 		return fmt.Errorf("worker network policy: %w", err)
 	}
-	if err := b.applyPolicy(ctx, b.proxyPolicyObj(name("safeguard-p-"), kt, scopeCIDRs)); err != nil {
+	if err := b.applyTaskPolicy(ctx, kt, b.proxyPolicyObj(name("safeguard-p-"), kt, scopeCIDRs)); err != nil {
 		return fmt.Errorf("proxy network policy: %w", err)
 	}
 
 	if kt.proxyIP == "" {
 		svcName := name("safeguard-p-")
-		err := b.create(ctx, "services", b.proxyServiceObj(svcName, kt), nil)
-		if err != nil && !isKubeStatus(err, http.StatusConflict) {
+		var svc kubeProxyService
+		err := b.createManaged(ctx, kt, "services", b.proxyServiceObj(svcName, kt), &svc, &svc.Metadata)
+		// A conflict proves this POST created nothing. On a lost response,
+		// Delete must retry the absence check without claiming a namesake.
+		kt.servicePending = !isKubeStatus(err, http.StatusConflict)
+		if err == nil {
+			// Pin the POST receipt before any GET can see a replacement.
+			m := svc.Metadata
+			if m.UID == "" && m.Name == svcName && m.Deletion == nil &&
+				m.Annotations[AnnotationTaskID] == kt.taskID && maps.Equal(m.Labels, b.taskLabels(kt, ComponentProxy)) {
+				kt.serviceVersion = m.ResourceVersion
+			}
+			if err := b.verifyProxyService(kt, svc); err != nil {
+				return fmt.Errorf("proxy service creation: %w", err)
+			}
+		} else if kt.servicePending {
 			return fmt.Errorf("proxy service: %w", err)
 		}
-		var svc struct {
-			Metadata kubeObjectMeta `json:"metadata"`
-			Spec     struct {
-				ClusterIP string `json:"clusterIP"`
-			} `json:"spec"`
+		if err := b.checkProxyService(ctx, kt); err != nil {
+			return err
 		}
-		if err := b.do(ctx, http.MethodGet, b.nsPath("services")+"/"+url.PathEscape(svcName), nil, &svc); err != nil {
-			return fmt.Errorf("proxy service: %w", err)
-		}
-		if !owned(svc.Metadata, kt.hash) {
-			return fmt.Errorf("existing service %s has untrusted labels (refusing to route worker through it)", svcName)
-		}
-		if ip := net.ParseIP(svc.Spec.ClusterIP); ip == nil {
-			return fmt.Errorf("proxy service %s has no ClusterIP", svcName)
-		}
-		kt.proxyIP = svc.Spec.ClusterIP
 	}
 
-	// Every task pod except the kept ones goes first (found by label, deleted
-	// by UID), so the Service and the policies only ever match current pods.
-	var pods struct {
-		Items []kubePod `json:"items"`
-	}
-	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+taskSelector(kt.hash), nil, &pods); err != nil {
-		return err
-	}
-	for _, p := range pods.Items {
-		m := p.Metadata
-		if !(keepProxy && m.Name == kt.proxyPod) && !(keepWorker && m.Name == kt.workerPod) {
-			if _, err := b.deletePodAndWait(ctx, m.Name, m.UID); err != nil {
-				return err
-			}
-		}
-	}
 	var created kubePod
 	if !keepProxy {
 		kt.scopeHash = sh
 		n := kubePodName("safeguard-p-", kt.hash, kt.proxyPod)
-		if err := b.create(ctx, "pods", b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs, allowPublic, denyEnv), &created); err != nil {
+		if err := b.createManaged(ctx, kt, "pods", b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs, allowPublic, denyEnv), &created, &created.Metadata); err != nil {
 			return fmt.Errorf("create proxy pod: %w", err)
+		}
+		if created.Metadata.UID == "" || created.Metadata.Name != n || !b.matchesNamespace(created.Metadata) || !verifiedKubePod(created.Metadata) {
+			return errors.New("missing proxy creation receipt")
 		}
 		kt.proxyPod, kt.proxyUID = n, created.Metadata.UID
 	}
 	if !keepWorker {
+		if err := b.recheckRun(ctx, kt); err != nil {
+			return err
+		}
 		n := kubePodName("safeguard-w-", kt.hash, kt.workerPod)
-		if err := b.create(ctx, "pods", b.workerPodObj(n, kt), &created); err != nil {
+		created = kubePod{}
+		if err := b.createManaged(ctx, kt, "pods", b.workerPodObj(n, kt), &created, &created.Metadata); err != nil {
 			return fmt.Errorf("create worker pod: %w", err)
+		}
+		if created.Metadata.UID == "" || created.Metadata.Name != n || !b.matchesNamespace(created.Metadata) ||
+			!verifiedKubePod(created.Metadata) || !b.workerMountMatches(kt, &created) {
+			return errors.New("missing worker creation receipt")
 		}
 		kt.workerPod, kt.workerUID = n, created.Metadata.UID
 	}
-	if err := b.waitPodReady(ctx, kt.proxyPod); err != nil {
+	if err := b.waitPodReady(ctx, kt.proxyPod, kt.proxyUID); err != nil {
 		return err
 	}
-	if err := b.waitPodReady(ctx, kt.workerPod); err != nil {
+	if err := b.waitAssignedPod(ctx, kt.workerPod, kt.workerUID, kt); err != nil {
 		return err
 	}
-	return b.waitNetworkReady(ctx, kt)
+	if err := b.waitNetworkReady(ctx, kt); err != nil {
+		return err
+	}
+	// Readiness and isolation probes can take minutes. Check the worker's
+	// route again before its first user command, just as we do on reuse.
+	if err := b.checkProxyService(ctx, kt); err != nil {
+		return err
+	}
+	if b.cfg.RestrictRunAccess || b.leased {
+		if ok, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID, nil); err != nil || !ok {
+			return errors.Join(errors.New("proxy changed during readiness probes"), err)
+		}
+		if ok, err := b.podAlive(ctx, kt.workerPod, kt.workerUID, kt); err != nil || !ok {
+			return errors.Join(errors.New("worker changed during readiness probes"), err)
+		}
+		return b.recheckRun(ctx, kt)
+	}
+	return nil
 }
 
 // waitNetworkReady blocks until the task's NetworkPolicies are in effect for its
@@ -1224,16 +1644,12 @@ func kubeExecArgv(req ExecRequest, proxyIP string) []string {
 		envList = append(envList, k+"="+v)
 	}
 	sort.Strings(envList)
-	workdir := req.Workdir
-	if workdir == "" {
-		workdir = "/workspace"
-	}
+	workdir := req.initialDirectory()
 	out := append([]string{"/usr/bin/env", "-i", "-C", workdir}, envList...)
 	for _, kv := range workerBaseEnv(proxyIP) {
 		out = append(out, kv[0]+"="+kv[1])
 	}
-	out = append(out, "/usr/local/bin/safeguard-exec-wrap", strconv.Itoa(req.TimeoutMS), "--")
-	return append(out, req.Argv...)
+	return append(out, req.wrapperCommand()...)
 }
 
 // Exec runs req.Argv inside the task's worker pod through safeguard-exec-wrap.
@@ -1244,11 +1660,33 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	if err := ValidateExecRequest(&req); err != nil {
 		return ExecResponse{}, err
 	}
+	if err := req.applyRunPolicy(b.cfg.RestrictRunAccess); err != nil {
+		return ExecResponse{}, err
+	}
 	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
 	start := time.Now()
-	kt, err := b.ensureTaskWithPolicy(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.AllowPublicEgress, req.DenyRules)
+	pin := b.pinLifecycle(taskID)
+	defer pin.release()
+	if req.restrictRun || b.leased {
+		release, err := b.runs.acquire(ctx, taskID, req)
+		if err != nil {
+			return ExecResponse{}, err
+		}
+		defer release()
+	}
+	kt, err := b.ensureAssignedTask(ctx, pin, req.ScopeDomains, req.ScopeCIDRs, req.AllowPublicEgress, req.DenyRules, req.RunDir)
 	if err != nil {
 		return ExecResponse{}, err
+	}
+	if req.restrictRun || b.leased {
+		// A sibling stream can fail between setup and dispatch. Never
+		// substitute another worker for the one this call checked.
+		if err := ctx.Err(); err != nil {
+			return ExecResponse{}, err
+		}
+		if cur := b.getTask(taskID); cur == nil || !cur.verified || cur.workerRetiring || cur.workerUID != kt.workerUID {
+			return ExecResponse{}, fmt.Errorf("%w: worker retired before execution", ErrNotFound)
+		}
 	}
 	timeout := time.Duration(req.TimeoutMS) * time.Millisecond
 	execCtx, cancel := context.WithTimeout(ctx, timeout+12*time.Second)
@@ -1292,29 +1730,68 @@ func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {
 // killWorker kills the task's current worker under the task lock. A non-empty
 // uid limits it to that exact pod: when the worker was replaced meanwhile (an
 // exec cancelled while another exec recreated the pod), it does nothing.
-func (b *KubernetesBackend) killWorker(ctx context.Context, taskID, uid string) error {
+func (b *KubernetesBackend) killWorker(ctx context.Context, taskID, uid string) (stopErr error) {
 	unlock, _ := b.lockTask(taskID)
 	defer unlock()
+	if uid == "" && (b.cfg.RestrictRunAccess || b.leased) {
+		// A user stop also fences calls waiting for a different run.
+		defer b.advanceGeneration(taskID)
+	}
 	kt := b.getTask(taskID)
 	if kt == nil || kt.workerPod == "" {
 		if uid != "" {
 			return nil
 		}
-		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
+		var list kubeInventory[kubeMetadataOnly]
+		if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+taskSelector(kubeTaskHash(taskID)), nil, &list); err != nil {
+			return err
+		}
+		if !list.complete() {
+			return errors.New("missing pod inventory")
+		}
+		for _, pod := range list.Items {
+			if pod.Metadata.Labels[LabelComponent] != ComponentProxy {
+				return errors.New("untracked worker pod prevents confirming stop")
+			}
+		}
+		return nil
 	}
 	if uid != "" && kt.workerUID != uid {
 		return nil
 	}
+	defer func() {
+		if stopErr != nil {
+			b.rejectWorker(kt)
+		}
+	}()
 	kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _, _, code, err := b.podExec(kctx, kt.workerPod, []string{"/usr/local/bin/safeguard-exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)}, 4096)
-	if err == nil && code == 0 {
+	live, err := b.getPod(kctx, kt.workerPod)
+	if err != nil && !isKubeStatus(err, http.StatusNotFound) {
+		return err
+	}
+	if err == nil && (kt.workerUID == "" || live.Metadata.Name != kt.workerPod || live.Metadata.UID != kt.workerUID ||
+		!b.matchesNamespace(live.Metadata) || !verifiedKubePod(live.Metadata) || !owned(live.Metadata, kt.hash)) {
+		return errors.New("worker pod identity changed before stop")
+	}
+	if isKubeStatus(err, http.StatusNotFound) {
+		cp := *kt
+		cp.workerPod, cp.workerUID = "", ""
+		b.setTask(taskID, &cp)
 		return nil
 	}
-	log.Printf("[runner] kill-uid for task %s failed (code=%d err=%v); deleting worker pod", taskID, code, err)
+	if !kt.workerRetiring {
+		_, _, _, code, err := b.podExec(kctx, kt.workerPod, []string{"/usr/local/bin/safeguard-exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)}, 4096)
+		if err == nil && code == 0 {
+			return nil
+		}
+		log.Printf("[runner] kill-uid for task %s failed (code=%d err=%v); deleting worker pod", taskID, code, err)
+	}
 	dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer dcancel()
-	if _, derr := b.deletePodAndWait(dctx, kt.workerPod, kt.workerUID); derr != nil && !isKubeStatus(derr, http.StatusConflict) {
+	if _, derr := b.deletePodAndWait(dctx, kt.workerPod, kt.workerUID); derr != nil {
+		// In particular a UID conflict is not proof of successful cleanup.
+		// Preserve the captured identity so a retry cannot target a replacement.
 		return derr
 	}
 	cp := *kt
@@ -1323,27 +1800,80 @@ func (b *KubernetesBackend) killWorker(ctx context.Context, taskID, uid string) 
 	return nil
 }
 
+// The task lock still protects this UID. Keep all receipts for retry but
+// invalidate the worker before releasing the lock to a same-leaf caller.
+func (b *KubernetesBackend) rejectWorker(kt *kubeTask) {
+	cp := *kt
+	// A failed switch may leave the old pod in place. Its admitted mount
+	// belongs to its original leaf, not the requested one.
+	if old := b.getTask(kt.taskID); old != nil && old.workerUID == kt.workerUID {
+		cp.run = old.run
+	}
+	cp.verified, cp.workerRetiring = false, cp.workerUID != ""
+	b.setTask(kt.taskID, &cp)
+}
+
 // Delete removes the task's pods, proxy service and network policies, keeping the
 // workspace directory on the volume. Objects are found by label, so a task this
 // process does not track (failed setup, lost state) is still cleaned up. Policies
 // go only after the pods are gone; on failure everything else stays for a retry.
 func (b *KubernetesBackend) Delete(ctx context.Context, taskID string) error {
+	return b.deleteTask(ctx, taskID, nil)
+}
+
+func (b *KubernetesBackend) deleteTask(ctx context.Context, taskID string, receipts kubeReceipts) error {
 	if err := kubeTaskID(taskID); err != nil {
 		return err
 	}
 	unlock, _ := b.lockTask(taskID)
 	defer unlock()
-	tracked := b.getTask(taskID) != nil
-	found, err := b.cleanupTask(ctx, kubeTaskHash(taskID))
+	kt := b.getTask(taskID)
+	if kt == nil {
+		kt = &kubeTask{taskID: taskID, hash: kubeTaskHash(taskID)}
+	}
+	// Even a failed delete invalidates calls queued before it.
+	defer b.advanceGeneration(taskID)
+	if b.leased && kt.records == nil && receipts == nil {
+		var err error
+		receipts, err = b.readJournal(taskID)
+		if err != nil {
+			return err
+		}
+		if receipts == nil {
+			m, err := b.readMigration()
+			if err != nil {
+				return err
+			}
+			all, err := b.cleanupInventory(ctx, taskID)
+			if err != nil {
+				return err
+			}
+			receipts = all[taskID]
+			if receipts != nil {
+				if m != nil {
+					return errors.New("unrecorded Kubernetes task after migration")
+				}
+				if err := b.saveJournal(taskID, receipts); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if receipts != nil {
+		cp := *kt
+		cp.recovery, cp.records = true, receipts
+		kt = &cp
+	}
+	_, err := b.cleanupTask(ctx, kt)
 	if err != nil {
+		if kt.recovery {
+			b.setTask(taskID, kt)
+		} else if kt.workerUID != "" {
+			b.rejectWorker(kt)
+		}
 		return err
 	}
 	b.setTask(taskID, nil)
-	b.mu.Lock()
-	b.locks[taskID].deletes++ // this call holds a reference: the entry exists
-	b.mu.Unlock()
-	if !found && !tracked {
-		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
-	}
+	// The label inventory was consulted even when no in-memory task existed.
 	return nil
 }

@@ -1,12 +1,46 @@
 // SAFEGUARD domain model — types used across the UI.
 // Derived from the functional spec (section 7: key data shapes).
 
-export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
+export type TaskStatus =
+  | "created"
+  | "queued"
+  | "running"
+  | "stopping"
+  | "stop_unconfirmed"
+  | "paused"
+  | "done"
+  | "failed"
+  | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
 export type CoverageProfile = "web_api" | "auth_access" | "recon_surface";
 
+export type TaskPreview = Pick<
+  Task,
+  | "id"
+  | "name"
+  | "description"
+  | "status"
+  | "created_at"
+  | "created_unix"
+  | "last_activity_unix"
+  | "last_activity"
+  | "goals_total"
+  | "goals_met"
+  | "in_flight"
+  | "queued"
+  | "engine_mode"
+  | "stalled"
+  | "initialization_requires_review"
+  | "settlement_requires_review"
+>;
+
 export interface Task {
+  work_revision?: string; // Decimal, including "0". Returned on the task detail read only.
+  initialization_pending?: boolean;
+  initialization_requires_review?: boolean;
+  settlement_requires_review?: boolean;
+  stop_error?: string;
   id: string;
   name?: string; // optional task name; empty/absent = untitled, display falls back to the description
   category_id?: number;
@@ -356,7 +390,14 @@ export interface CoverageAssetRefs {
 }
 
 // ---- Active-SLAM coverage frontier (/tasks/{id}/coverage/frontier, /coverage/waive) ----
-export type FrontierCellState = "untested" | "running" | "verified_clean" | "vulnerable" | "waived" | "out_of_scope";
+export type FrontierCellState =
+  | "untested"
+  | "running"
+  | "reported_clean"
+  | "verified_clean"
+  | "vulnerable"
+  | "waived"
+  | "out_of_scope";
 
 export interface FrontierKey {
   surface: string;
@@ -387,6 +428,49 @@ export interface CoverageFrontierReport {
   total_count: number;
   capped?: boolean;
   top_uncovered: FrontierCell[];
+}
+
+export type CoverageGap = Partial<FrontierKey> & { kind: string; risk_area: string };
+export type CoverageEntry = FrontierKey & {
+  outcome: string;
+  evidence: string;
+  reason: string;
+  source_status?: string;
+  intent_id?: number;
+  worker?: string;
+  updated_at: string;
+};
+export interface TaskCoverage {
+  enabled: boolean;
+  scope_rows: number;
+  denominator: number;
+  tested: number;
+  local_fact_assets?: number;
+  inherited_fact_assets?: number;
+  pct: number | null;
+  by_type: { type: string; total: number; tested: number }[];
+  gaps?: CoverageGap[];
+  entries?: CoverageEntry[];
+  entries_omitted?: number;
+  gaps_omitted?: number;
+  omission_reason?: string;
+  assessment?: {
+    assets: {
+      approved_local: number;
+      approved_source_only: number;
+      unapproved_only: number;
+      fact_only: number;
+      local_facts_in_approved: number;
+      without_cell: number;
+      direct_sources: number;
+      unavailable_sources: number;
+      missing_exploration: boolean;
+    };
+    ledger: { task_linked: number; missing: number; unavailable: number; text_only: number; none: number };
+    cells: { unmatched_results: number; missing_assets: number; linked_results: number };
+  };
+  completeness?: { complete: boolean; state: string; caveat: string };
+  frontier?: CoverageFrontierReport;
 }
 
 // ---- Scoped fact observation metadata (fact payload observation_scope) ----
@@ -423,7 +507,13 @@ export interface WorkspaceFile {
 export interface TaskScopeRow {
   id: number;
   task_id: number;
-  kind: "company" | "root_domain" | "subdomain" | "ip" | "cidr" | "icp" | "keyword";
+  kind: "company" | "collection" | "root_domain" | "subdomain" | "ip" | "cidr" | "icp" | "keyword";
+  pending_operator_review?: boolean;
+  review_rejected?: boolean;
+  review_revision?: string;
+  review_hint?: string;
+  collection_id?: number;
+  collection_name?: string;
   company_id?: number;
   company_name?: string; // resolved by a backend JOIN on companies; present only for kind=company
   domain?: string;
@@ -433,6 +523,20 @@ export interface TaskScopeRow {
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)
+}
+
+export interface HistoricalScopeReview {
+  review_revision: string;
+  review_hint: string;
+  original: TaskScopeRow & { created_at?: string };
+  frozen: {
+    task_id: number;
+    company_id?: number | null;
+    collection_id?: number | null;
+    kind: "domain" | "cidr";
+    value: string;
+    created_at: string;
+  }[];
 }
 
 export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";
@@ -566,7 +670,15 @@ export interface FindingAsset {
   label: string;
 }
 
+export type FindingPreview = Pick<
+  Finding,
+  "task_id" | "name" | "vulnclass" | "severity" | "summary" | "ts" | "task_description"
+> & { finding_id: string };
+
 export interface Finding {
+  verification_source?: "report" | "retest" | "verifier" | "assessment" | "legacy";
+  verification_claim?: string;
+  verification_evidence_version?: number;
   traffic_count?: number;
   evidence_version?: number;
   report_evidence_version?: number;
@@ -795,7 +907,25 @@ export interface TaskLLMResolutions {
 }
 
 // ---- Agent triggers (P3 scheduling, custom agents only) ----
+export interface TriggerDelivery {
+  id: number;
+  trigger_id: number;
+  agent_key: string;
+  subscription_revision: number;
+  event_kind: string;
+  event_id: number;
+  event_version: number;
+  task_id: number;
+  outcome: "unknown" | "failed" | "skipped" | "recorded";
+  reason: string;
+  conversation_id?: number;
+  input_activity_id?: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AgentTrigger {
+  subscription_revision?: number;
   id: number;
   agent_key: string;
   enabled: boolean;
@@ -900,6 +1030,7 @@ export interface SessionTokenUsage {
 }
 
 export interface BatchControlItem {
+  stop_error?: string;
   id: string;
   ok: boolean;
   status?: string;
@@ -1176,6 +1307,9 @@ export interface TrafficHost {
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
+  // PUT response only, when traffic_capture was sent: whether the browser MCP row took the change
+  // ("skipped": there is no browser row). The flag is saved either way.
+  browser_sync?: "ok" | "failed" | "skipped";
   agent_traffic_binding: boolean; // agents auto-bind traffic evidence, off by default; does not affect manual binding
   llm_record: boolean; // LLM recording switch (off by default); when off no LLM calls are recorded
   // Web search. brave_key_set / tavily_key_set / keenable_key_set reflect whether a key is stored
@@ -1218,6 +1352,7 @@ export interface Settings {
   proxy_isolation_status?: ProxyIsolationStatus;
   proxy_isolation_error?: string;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
+  dispatch_revision?: string; // One reviewed snapshot of the task and worker limits.
   workers?: number; // concurrent worker agent count in fixed mode (default 3)
   worker_scale_mode?: "auto" | "fixed"; // default "auto"
   worker_auto_min?: number; // default 1
@@ -1240,6 +1375,7 @@ export interface Settings {
   // taken over by noa, replacing built-in compaction; read once per run, applying to runs started afterwards.
   noa_compaction?: boolean;
   // ---- Weakness IM push (channels are a standalone resource, see /api/notify/*; only three global settings live here) ----
+  notify_revision?: string; // Optional edit precondition from /notify/meta
   notify_enabled?: boolean; // master push switch, on by default; one-click kill switch for maintenance windows
   notify_public_base_url?: string; // external base URL for weakness detail links; empty = messages carry no link
   notify_digest_interval_min?: number; // digest mode period (minutes), default 30
@@ -1334,6 +1470,8 @@ export interface NotificationFilter {
 // NotificationChannel is one channel instance. config fields vary by kind, and
 // credential fields are replaced on read with mask values starting with "__masked__" — passing them back as-is means "do not change".
 export interface NotificationChannel {
+  pending_count?: number;
+  held_count?: number;
   id: number;
   name: string;
   kind: string;
@@ -1361,6 +1499,9 @@ export interface NotificationMeta {
   enabled: boolean;
   public_base_url: string;
   digest_interval_min: string;
+  summary_max_runes: number;
+  assets_max_shown: number;
+  settings_revision: string;
   defaults: { digest_interval_min: number };
   stats: {
     channels: number;
@@ -1368,12 +1509,20 @@ export interface NotificationMeta {
     pending: number;
     failed: number;
     sent_today: number;
+    pending_review?: number;
     backlog_age_ms: number;
   };
 }
 
 // NotificationDelivery is one delivery record, for delivery history and retrying failures.
 export interface NotificationDelivery {
+  unconfirmed?: boolean;
+  review_revision?: string;
+  review_actor?: string;
+  review_decision?: "received" | "closed";
+  review_reason?: string;
+  reviewed_at?: string;
+  held?: boolean;
   id: number;
   finding_id: string;
   event_kind: string; // finding_created | finding_status_changed
@@ -1731,8 +1880,58 @@ export interface AssetInterceptRule {
   updated_at: string;
 }
 
+export type PinScope = { kind: "tasks" | "conversations"; id: string };
+
+export interface DestinationPin {
+  id: number;
+  task_id: number | null;
+  conversation_id: number | null;
+  host: string;
+  port: number;
+  version: number;
+  pinned_ips: string[] | null;
+  status: "active" | "superseded" | "revoked";
+  name_only_effective: boolean;
+  intercept_id: number | null;
+  created_at: string;
+}
+
+export interface ApprovalTarget {
+  kind?: string;
+  host: string;
+  port?: number;
+  resolved_ips?: string[] | null;
+  pinned_ips?: string[] | null;
+  name_only_effective?: boolean;
+  redirect_from?: string;
+}
+
+// Locator metadata for a read-only preview. Never use it to make a decision.
+export type InterceptPreview = Pick<
+  InterceptPending,
+  | "id"
+  | "agent_name"
+  | "tool_name"
+  | "task_id"
+  | "conversation_id"
+  | "status"
+  | "created_at"
+  | "decision_source"
+  | "timeout_action"
+  | "timeout_enabled"
+  | "expires_at"
+>;
+
 export interface InterceptPending {
-  decision_source?: "rule" | "model" | "unknown" | "";
+  review_revision?: string;
+  timeout_enabled?: boolean;
+  targets?: ApprovalTarget[];
+  merged_ask?: boolean;
+  effective_action?: "allow" | "deny";
+  expires_at?: string;
+  timeout_action?: "allow" | "deny";
+  execution_status?: InterceptAudit["execution_status"];
+  decision_source?: "rule" | "model" | "target" | "unknown" | "";
   // Actor that settled the request, exactly as stored: "" while pending and on
   // rows decided before the column existed (shown as "Legacy").
   decided_by?: "human" | "rule" | "model" | "system" | "";
@@ -1759,6 +1958,7 @@ export interface InterceptRisk {
 }
 
 export interface InterceptBatchDecideResult {
+  sandbox_egress_note?: string;
   decided: number;
   failed: number;
   results: { id: number; ok: boolean; error?: string }[];
@@ -1796,7 +1996,7 @@ export interface JudgeUsage {
 
 export interface InterceptApprovalFilter {
   status?: InterceptPending["status"];
-  decision_source?: "rule" | "model" | "unknown";
+  decision_source?: "rule" | "model" | "target" | "unknown";
   decided_by?: "human" | "rule" | "model" | "system";
 }
 
@@ -1993,6 +2193,12 @@ export interface InterceptReviewInput {
 
 // Immutable review snapshot plus separately recorded execution outcome.
 export interface InterceptAudit {
+  approver_session?: string;
+  timeout_enabled?: boolean;
+  targets?: ApprovalTarget[];
+  merged_ask?: boolean;
+  expires_at?: string;
+  timeout_action?: "allow" | "deny";
   model_input?: InterceptReviewInput;
   model_input_digest?: string;
   run_id?: string;
@@ -2350,7 +2556,34 @@ export interface RunnerPerfStatus {
   containers: ContainerMetric[];
 }
 
+export interface TaskRunBudget {
+  unavailable: boolean;
+  blocked_reason?: string;
+  in_flight: number;
+  spent_tokens: number;
+  spent_turns: number;
+  reserved_tokens: number;
+  reserved_turns: number;
+  available_tokens?: number;
+  available_turns?: number;
+  wrapup_tokens: number;
+  wrapup_turns: number;
+  estimate_excess_tokens: number;
+  estimate_excess_turns: number;
+  estimate_exceeded_runs: number;
+  over_budget_tokens: number;
+  over_budget_turns: number;
+  cost_tracked?: boolean;
+  spent_cost_micros?: number;
+  reserved_cost_micros?: number;
+  available_cost_micros?: number;
+  wrapup_cost_micros?: number;
+  estimate_excess_cost_micros?: number;
+  over_budget_cost_micros?: number;
+}
+
 export interface TaskAutoscalerStatus {
+  budget?: TaskRunBudget;
   task_id: string;
   task_name: string;
   desired_workers: number;
@@ -2367,6 +2600,9 @@ export interface TaskAutoscalerStatus {
 }
 
 export interface AutoscalerStatus {
+  dispatch_limit?: number;
+  dispatch_held?: number;
+  dispatch_block_reason?: string;
   mode: "auto" | "fixed" | string;
   fixed_workers: number;
   min_workers: number;
@@ -2540,6 +2776,7 @@ export interface FindingDiff {
 }
 
 export interface ScheduledJob {
+  eligible_after?: string;
   id: number;
   name: string;
   enabled: boolean;
@@ -2558,6 +2795,11 @@ export interface ScheduledJob {
 }
 
 export interface ScheduledJobRun {
+  scheduled_for?: string;
+  claimed_at?: string;
+  skipped_intervals?: number;
+  comparison_status?: "reserved" | "pending" | "baseline" | "compared" | "incomparable" | "error";
+  no_longer_observed?: number;
   id: number;
   job_id: number;
   task_id?: number;
@@ -2590,6 +2832,22 @@ export interface AssetCategoriesResponse {
   p0_count: number;
   p1_count: number;
   high_priority_assets: Asset[];
+}
+
+export interface AssetPrioritySummary {
+  total_all: number;
+  high_priority_count: number;
+  p0_count: number;
+  p1_count: number;
+  high_priority_assets: {
+    id: number;
+    type: NewAssetType;
+    target: string;
+    status_code?: number;
+    triage_category: string;
+    triage_score: number;
+    priority_tier: "P0" | "P1";
+  }[];
 }
 
 // ---- Action Reports, Evolution Radar & Delegation ----

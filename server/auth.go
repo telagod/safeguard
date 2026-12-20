@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -664,6 +665,18 @@ func (s *Server) approver(r *http.Request) string {
 		return ""
 	}
 	return jwtSubject(tok, s.jwtKey)
+}
+
+// approvalActor adds an opaque correlation tag to human approvals. It
+// represents one validated login session, never a separate user identity.
+// Do not persist the session handle, authorization header or a client label.
+func (s *Server) approvalActor(r *http.Request) db.ApprovalActor {
+	a := db.ApprovalActor{Subject: s.approver(r), RemoteAddr: clientIP(r, s.trustedProxies)}
+	if c := requestClaims(r); c != nil && c.ID != "" && c.Subject != "" {
+		sum := sha256.Sum256([]byte("safeguard/approval-session/v1\x00" + c.ID))
+		a.Session = hex.EncodeToString(sum[:12])
+	}
+	return a
 }
 
 // extractToken reads the JWT from Authorization: Bearer only. URLs must never

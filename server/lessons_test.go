@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Autumn-27/norma/llm"
 
 	"github.com/telagod/safeguard/db"
 )
@@ -177,5 +180,94 @@ VALUES ($1,'xss','Reflected XSS','reflected in search','high','confirmed')`, tas
 	}
 	if out.Count != 1 || !strings.Contains(out.Block, "[positive,") {
 		t.Fatalf("terminal status did not extract: count=%d block=%q", out.Count, out.Block)
+	}
+}
+
+func TestCachedLessonReaderFollowsScopeAndSupport(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	key := "synthetic-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	company, _, err := m.pg.Companies().UpsertCompany(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.pg.Exec("DELETE FROM companies WHERE id=$1", company)
+	task, err := m.pg.CreateTaskWithOptions("synthetic", "test", db.TaskCreateOptions{Name: key, CompanyIDs: []int64{company}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.pg.DeleteTask(task.ID)
+	var lesson int64
+	var supportIDs []int64
+	for _, detail := range []string{"support-one", "support-two"} {
+		var id int64
+		if err := m.pg.QueryRow(`INSERT INTO findings(task_id,vulnclass,summary,severity,status)
+ VALUES($1,'cue','sample-action',$2,'confirmed') RETURNING id`, task.ID, detail).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		supportIDs = append(supportIDs, id)
+		defer m.pg.Exec("DELETE FROM findings WHERE id=$1", id)
+	}
+	if _, err := m.pg.ExtractLessonsForTask(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.pg.QueryRow(`SELECT lesson_id FROM rsi_lesson_evidence WHERE source_kind='finding' AND source_id=$1`, supportIDs[0]).Scan(&lesson); err != nil {
+		t.Fatal(err)
+	}
+	defer m.pg.Exec("DELETE FROM rsi_lessons WHERE id=$1", lesson)
+	s := &Server{m: m}
+	h := taskLLMStreamHooks{readLessons: s.taskLessonReader(strconv.FormatInt(task.ID, 10))}
+	req := llm.CompletionRequest{System: make([]string, 1, 2)}
+	req.System[0] = "base"
+	check := func(one, two bool) {
+		t.Helper()
+		outgoing, err := h.currentRequest(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		system := strings.Join(outgoing.System, " ")
+		if strings.Contains(system, "support-one") != one || strings.Contains(system, "support-two") != two || strings.Contains(system, "sample-action") != (one || two) {
+			t.Fatal("unexpected lesson content on cached request")
+		}
+		if req.System[:2][1] != "" {
+			t.Fatal("modified cached system segments")
+		}
+	}
+	t.Setenv("SAFEGUARD_RSI_LESSONS", "shadow")
+	check(false, false)
+	t.Setenv("SAFEGUARD_RSI_LESSONS", "inject")
+	check(true, true)
+	if _, err := m.pg.Exec("UPDATE rsi_lesson_evidence SET withdrawn_at=now() WHERE lesson_id=$1 AND source_id=$2", lesson, supportIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	check(false, true)
+	setScope := func(approved bool) {
+		t.Helper()
+		if _, err := m.pg.Exec("UPDATE task_scope SET approved_by_operator=$1 WHERE task_id=$2 AND company_id=$3", approved, task.ID, company); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setScope(false)
+	check(false, false)
+	setScope(true)
+	check(false, true)
+	if _, err := m.pg.Exec("UPDATE rsi_lesson_evidence SET withdrawn_at=now() WHERE lesson_id=$1 AND source_id=$2", lesson, supportIDs[1]); err != nil {
+		t.Fatal(err)
+	}
+	check(false, false)
+	if _, err := m.pg.ExtractLessonsForTask(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(false, false)
+	list, err := m.pg.TaskLessons(t.Context(), task.ID, 50)
+	if err != nil || len(list) != 0 {
+		t.Fatalf("preview still contains withdrawn lesson: count=%d err=%v", len(list), err)
+	}
+	var modes int
+	if err := m.pg.QueryRow("SELECT count(DISTINCT mode) FROM rsi_lesson_usage WHERE task_id=$1 AND lesson_id=$2", task.ID, lesson).Scan(&modes); err != nil || modes != 2 {
+		t.Fatalf("modes=%d err=%v", modes, err)
 	}
 }

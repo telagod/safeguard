@@ -86,3 +86,16 @@ test("taskCreated resets taskMode and coverageProfile to defaults", () => {
   assert.equal(s.form.taskMode, "goal");
   assert.equal(s.form.coverageProfile, "web_api");
 });
+test("opening suggests the active company and closing clears both draft credential fields", () => {
+  const opened = reduce([{ type: "openChanged", open: true, companyId: 11 }]);
+  assert.deepEqual(opened.form.companyIDs, [11]);
+  const draft = createTaskSheetReducer(opened, {
+    type: "formFieldChanged",
+    patch: { credentials: [{}], rawCredentials: "draft" },
+  });
+  const closed = createTaskSheetReducer(draft, { type: "openChanged", open: false });
+  assert.deepEqual(closed.form.credentials, []);
+  assert.equal(closed.form.rawCredentials.length, 0);
+  assert.deepEqual(reduce([{ type: "openChanged", open: true, companyId: 12 }]).form.companyIDs, [12]);
+  assert.deepEqual(reduce([{ type: "openChanged", open: true, companyId: null }]).form.companyIDs, []);
+});

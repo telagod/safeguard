@@ -47,6 +47,7 @@ import {
   ReportStateBadge,
   VerificationBadge,
 } from "../_components/findings-table";
+import { useFindingWrites } from "../_state/use-finding-writes";
 import { FindingLineageView } from "./lineage";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
@@ -66,6 +67,48 @@ function fmtTime(ts: string) {
   return new Date(ts).toLocaleString(intlLocale);
 }
 
+function verificationSource(source?: string) {
+  switch (source) {
+    case "report":
+      return t("Report");
+    case "retest":
+      return t("Retest");
+    case "verifier":
+      return t("Verifier");
+    case "assessment":
+      return t("Assessment");
+    case "legacy":
+      return t("Legacy");
+    default:
+      return source?.trim() ? source : t("Unknown");
+  }
+}
+
+function verificationClaim(claim?: string) {
+  switch (claim) {
+    case "quotes_matched":
+      return t("Quotes matched");
+    case "quotes_unconfirmed":
+      return t("Quotes unconfirmed");
+    case "reproduced":
+      return t("Reproduced");
+    case "fixed":
+      return t("Fixed");
+    case "confirmed":
+      return t("Confirmed");
+    case "rejected":
+      return t("Rejected");
+    case "evidence_changed":
+      return t("Evidence changed");
+    case "verified":
+      return t("Verified");
+    case "unverified":
+      return t("Unverified");
+    default:
+      return claim?.trim() ? claim : t("Unknown");
+  }
+}
+
 // FieldRow is one label/value line in the right-hand status panel.
 function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -76,14 +119,27 @@ function FieldRow({ label, children }: { label: string; children: React.ReactNod
   );
 }
 
-function FindingDetailInner() {
-  const router = useRouter();
+function FindingDetailRoute() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const backHref = findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task"));
   const contextTaskId = searchParams.get("context_task") ?? "";
+  return (
+    <FindingDetailInner
+      key={JSON.stringify([id, contextTaskId])}
+      id={id}
+      contextTaskId={contextTaskId}
+      backHref={backHref}
+    />
+  );
+}
+
+function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; contextTaskId: string; backHref: string }) {
+  const router = useRouter();
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
+  const { pendingIds, beginWrite } = useFindingWrites();
+  const saving = pendingIds.has(id);
   const [deepenOpen, setDeepenOpen] = React.useState(false);
   const [startingChat, setStartingChat] = React.useState(false);
   const [tab, setTab] = useQueryState("tab", "overview", ["overview", "lineage"]);
@@ -120,52 +176,55 @@ function FindingDetailInner() {
   const changeSeverity = React.useCallback(
     async (next: Severity) => {
       if (!finding || finding.inherited || next === finding.severity) return;
-      const prev = finding.severity;
-      setFinding({ ...finding, severity: next });
+      const finish = beginWrite([id]);
+      if (!finish) return;
       try {
         const updated = await api.setFindingSeverity(id, next);
         setFinding(updated);
         toast.success(t('Severity changed to "{label}"', { label: statusMeta("severity", next).label }));
       } catch (e) {
-        setFinding((cur) => (cur ? { ...cur, severity: prev } : cur));
         toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+      } finally {
+        finish();
       }
     },
-    [finding, id],
+    [beginWrite, finding, id],
   );
 
   const changeStatus = React.useCallback(
     async (next: FindingStatus) => {
       if (!finding || finding.inherited || next === finding.status) return;
-      const prev = finding.status;
-      setFinding({ ...finding, status: next });
+      const finish = beginWrite([id]);
+      if (!finish) return;
       try {
         const updated = await api.setFindingStatus(id, next);
         setFinding(updated);
         toast.success(t('Status changed to "{label}"', { label: statusMeta("finding", next).label }));
       } catch (e) {
-        setFinding((cur) => (cur ? { ...cur, status: prev } : cur));
         toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+      } finally {
+        finish();
       }
     },
-    [finding, id],
+    [beginWrite, finding, id],
   );
 
   const changeReportState = React.useCallback(
     async (next: FindingReportState) => {
       if (!finding || finding.inherited || next === (finding.report_state ?? "none")) return;
-      const prev = finding.report_state ?? "none";
-      setFinding({ ...finding, report_state: next });
+      const finish = beginWrite([id]);
+      if (!finish) return;
       try {
         const updated = await api.setFindingReportState(id, next);
         setFinding(updated);
         toast.success(t('Report stage changed to "{label}"', { label: REPORT_STATE_META[next].label }));
       } catch (e) {
-        setFinding((cur) => (cur ? { ...cur, report_state: prev } : cur));
         toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+      } finally {
+        finish();
       }
     },
-    [finding, id],
+    [beginWrite, finding, id],
   );
 
   if (!finding) {
@@ -411,7 +470,11 @@ function FindingDetailInner() {
                   {finding.inherited ? (
                     <StatusBadge domain="severity" value={finding.severity} dot />
                   ) : (
-                    <Select value={finding.severity} onValueChange={(v) => changeSeverity(v as Severity)}>
+                    <Select
+                      disabled={saving}
+                      value={finding.severity}
+                      onValueChange={(v) => changeSeverity(v as Severity)}
+                    >
                       <SelectTrigger size="sm" className="h-7 w-auto border-none px-1 shadow-none focus-visible:ring-0">
                         <StatusBadge domain="severity" value={finding.severity} dot />
                       </SelectTrigger>
@@ -433,7 +496,11 @@ function FindingDetailInner() {
                   {finding.inherited ? (
                     <StatusBadge domain="finding" value={finding.status} dot />
                   ) : (
-                    <Select value={finding.status} onValueChange={(v) => changeStatus(v as FindingStatus)}>
+                    <Select
+                      disabled={saving}
+                      value={finding.status}
+                      onValueChange={(v) => changeStatus(v as FindingStatus)}
+                    >
                       <SelectTrigger size="sm" className="h-7 w-auto border-none px-1 shadow-none focus-visible:ring-0">
                         <StatusBadge domain="finding" value={finding.status} dot />
                       </SelectTrigger>
@@ -455,6 +522,7 @@ function FindingDetailInner() {
                     <ReportStateBadge state={finding.report_state} />
                   ) : (
                     <Select
+                      disabled={saving}
                       value={finding.report_state ?? "none"}
                       onValueChange={(v) => changeReportState(v as FindingReportState)}
                     >
@@ -475,10 +543,25 @@ function FindingDetailInner() {
                 </FieldRow>
 
                 {/* Verification: automated outcome; the note explains any state other than verified */}
-                {finding.verification_status && (
+                {(finding.verification_status ||
+                  finding.verification_source ||
+                  finding.verification_claim ||
+                  finding.verification_evidence_version != null) && (
                   <FieldRow label={t("Verification")}>
-                    <VerificationBadge finding={finding} />
-                    {finding.verification_status !== "verified" && finding.verification_note?.trim() && (
+                    <VerificationBadge finding={finding} showMissing />
+                    <div className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
+                      {t("Source")} · {verificationSource(finding.verification_source)} ·{" "}
+                      {verificationClaim(finding.verification_claim)}
+                      {finding.evidence_version != null && (
+                        <p>
+                          {t("Evidence version")} · {finding.evidence_version}
+                        </p>
+                      )}
+                      <p>
+                        {t("Evidence version at verification")} · {finding.verification_evidence_version ?? "—"}
+                      </p>
+                    </div>
+                    {finding.verification_note?.trim() && (
                       <p className="whitespace-pre-wrap break-words text-muted-foreground text-xs">
                         {finding.verification_note}
                       </p>
@@ -582,7 +665,7 @@ function FindingDetailInner() {
 export default function FindingDetailPage() {
   return (
     <React.Suspense fallback={null}>
-      <FindingDetailInner />
+      <FindingDetailRoute />
     </React.Suspense>
   );
 }

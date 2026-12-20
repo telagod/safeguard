@@ -2,7 +2,12 @@
 
 package server
 
-import "errors"
+import (
+	"errors"
+	"syscall"
+)
+
+func execPermissionChangeTime(*syscall.Stat_t) string { return "" }
 
 // PR_SET_NO_NEW_PRIVS is Linux only. The privilege drop is never enabled elsewhere
 // (execPrivilegeSupported is false), so this only keeps the unix code compiling and

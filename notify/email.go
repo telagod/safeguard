@@ -93,7 +93,7 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	client, err := emailDial(ctx, addr, host, implicitTLS)
 	if err != nil {
-		return 0, err
+		return 0, retryableRejection{err}
 	}
 	defer client.Close()
 
@@ -102,7 +102,7 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	if !implicitTLS {
 		if ok, _ := client.Extension("STARTTLS"); ok {
 			if err := client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
-				return 0, fmt.Errorf("STARTTLS failed: %w", err)
+				return 0, retryableRejection{fmt.Errorf("STARTTLS failed: %w", err)}
 			}
 		}
 	}
@@ -130,7 +130,7 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	}
 	w, err := client.Data()
 	if err != nil {
-		return 0, fmt.Errorf("SMTP DATA failed: %w", err)
+		return 0, retryableRejection{fmt.Errorf("SMTP DATA failed: %w", err)}
 	}
 	if _, err := w.Write([]byte(msg)); err != nil {
 		return 0, fmt.Errorf("failed to write the email body: %w", err)
@@ -207,7 +207,7 @@ func smtpStageError(what string, err error) error {
 	if code >= 500 && code < 600 {
 		return Permanent(fmt.Errorf("%s: %w", what, err))
 	}
-	return fmt.Errorf("%s: %w", what, err)
+	return retryableRejection{fmt.Errorf("%s: %w", what, err)}
 }
 
 // smtpReplyCode extracts the leading three-digit reply code from SMTP error

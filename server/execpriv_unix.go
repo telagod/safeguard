@@ -5,6 +5,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/telagod/safeguard/agent"
+	"github.com/telagod/safeguard/internal/localfiles"
 	"golang.org/x/sys/unix"
 )
 
@@ -38,21 +40,38 @@ func execPrivilegeSupported() bool { return true }
 
 func serverIsRoot() bool { return os.Geteuid() == 0 }
 
-// applyExecCredential runs c as the executor identity. The server's own children
-// (custom tools) use it directly; the Norma children go through the shims. Call it
-// after c.Env is set: it points HOME and XDG_CACHE_HOME at the executor's home.
+// applyExecCredential drops credentials in the child before it runs any code.
+// On Linux the already unprivileged child goes through the same no_new_privs
+// shim as Bash. Explicit parameters survive because the child already has the
+// executor identity. A failed setup must prevent Cmd.Start.
 func applyExecCredential(c *exec.Cmd, p ExecPrivilege) {
-	if !p.Enabled {
+	if !p.Enabled || c.Err != nil {
 		return
+	}
+	if err := validateExecutorIDs(int(p.UID), int(p.GID)); err != nil {
+		c.Err = err
+		return
+	}
+	if runtime.GOOS == "linux" {
+		if c.Path == "" || len(c.Args) == 0 {
+			c.Err = errors.New("missing executor command")
+			return
+		}
+		self, args, err := execDropCommand(p, c.Path, c.Args[1:])
+		if err != nil {
+			c.Err = err
+			return
+		}
+		c.Path, c.Args = self, append([]string{self}, args...)
 	}
 	if c.SysProcAttr == nil {
 		c.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	c.SysProcAttr.Credential = &syscall.Credential{Uid: p.UID, Gid: p.GID, Groups: []uint32{p.GID}}
+	if c.Env == nil {
+		c.Env = agentProcessEnv(p)
+	}
 	if home := execHomeEnv(); home != nil {
-		if c.Env == nil {
-			c.Env = os.Environ()
-		}
 		c.Env = append(c.Env, home...) // later entries win in exec.Cmd
 	}
 }
@@ -67,28 +86,41 @@ func execHomeEnv() []string {
 	return []string{"HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, ".cache")}
 }
 
+// Neither executor directory is a separate storage volume. Reject binds on
+// the entry and anywhere below it before granting access to the executor.
+func prepareExecPrivateDir(dataDir, name string, uid, gid int, mode os.FileMode) (string, error) {
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.OpenRoot(abs)
+	if err != nil {
+		return "", err
+	}
+	defer data.Close()
+	dir, err := localfiles.OpenChild(data, name, mode)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	if err := localfiles.CheckTreeMounts(dir, "."); err != nil {
+		return "", err
+	}
+	f, err := dir.Open(".")
+	if err != nil {
+		return "", err
+	}
+	if err := errors.Join(setOpenedDirectoryIdentity(f, uid, gid, mode), f.Close()); err != nil {
+		return "", err
+	}
+	return filepath.Join(abs, name), nil
+}
+
 // prepareExecHome creates the executor's home, owned by the executor, and records
 // its path for the shims and applyExecCredential.
 func prepareExecHome(p ExecPrivilege, dataDir string) error {
-	abs, err := filepath.Abs(dataDir)
+	home, err := prepareExecPrivateDir(dataDir, execHomeDir, int(p.UID), int(p.GID), 0o700)
 	if err != nil {
-		return err
-	}
-	home := filepath.Join(abs, execHomeDir)
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		return err
-	}
-	fi, err := os.Lstat(home)
-	if err != nil {
-		return err
-	}
-	if !fi.IsDir() {
-		return fmt.Errorf("%s is not a directory", home)
-	}
-	if err := os.Lchown(home, int(p.UID), int(p.GID)); err != nil {
-		return err
-	}
-	if err := os.Chmod(home, 0o700); err != nil {
 		return err
 	}
 	return os.Setenv(envExecHome, home)
@@ -104,28 +136,7 @@ const execScriptDir = "exec-scripts"
 // The run directory is no place for the script: the executor can write there, and
 // could turn the script's directory into a symlink that root then writes through.
 func prepareExecScriptDir(p ExecPrivilege, dataDir string) (string, error) {
-	abs, err := filepath.Abs(dataDir)
-	if err != nil {
-		return "", err
-	}
-	dir := filepath.Join(abs, execScriptDir)
-	if err := os.Mkdir(dir, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
-		return "", err
-	}
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		return "", err
-	}
-	if !fi.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", dir)
-	}
-	if err := os.Lchown(dir, 0, int(p.GID)); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(dir, 0o750); err != nil {
-		return "", err
-	}
-	return dir, nil
+	return prepareExecPrivateDir(dataDir, execScriptDir, 0, int(p.GID), 0o750)
 }
 
 // prepareNormaTaskDir creates dir, the directory Norma keeps background-task output
@@ -245,10 +256,15 @@ func prepareExecScript(p ExecPrivilege, path string) error {
 	if !p.Enabled {
 		return nil
 	}
-	if err := os.Chown(path, -1, int(p.GID)); err != nil {
+	f, err := openExecRegular(path)
+	if err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o640)
+	defer f.Close()
+	if err := f.Chown(-1, int(p.GID)); err != nil {
+		return err
+	}
+	return f.Chmod(0o640)
 }
 
 // PrepareExecPrivilege sets up the state the executor needs before the server opens
@@ -270,6 +286,19 @@ func prepareExecScript(p ExecPrivilege, path string) error {
 // under the temp directory (prepareNormaTaskDir); it fails when that directory is
 // already there and the executor can write in it or replace it.
 func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) error {
+	if p.Enabled {
+		if err := validateExecutorIDs(int(p.UID), int(p.GID)); err != nil {
+			return err
+		}
+		if err := checkPanelFileLocations(dataDir, keyDir, configPath); err != nil {
+			return err
+		}
+		// A later isolation probe cannot undo a privileged operation through
+		// an ancestor that the executor was free to replace during startup.
+		if failures := replaceableDirFailures([]string{dataDir, keyDir, configDir(configPath)}, p.UID, p.GID); len(failures) > 0 {
+			return errors.New(strings.Join(failures, "; "))
+		}
+	}
 	// The config file can hold the database DSN, so tighten it on every start,
 	// including a non-root local start with the executor drop disabled. Only a
 	// root server can also force root ownership; otherwise owner-only 0600 is
@@ -280,52 +309,68 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 	if !p.Enabled {
 		return nil
 	}
+	if keyDir != "" {
+		for _, name := range []string{jwtKeyFilename, "secret.key"} {
+			if err := restrictPanelFile(filepath.Join(keyDir, name), true, true); err != nil {
+				return err
+			}
+		}
+	}
 	gid := int(p.GID)
 	if err := shareRunDirs(dataDir, p.UID, gid); err != nil {
 		return fmt.Errorf("share the run directories with the executor group: %w", err)
-	}
-	agent.SetRunDirMaker(func(base, leaf string) error { return makeRunDir(base, leaf, gid) })
-	agent.SetSpillDirMaker(
-		func(base, dir string) error { return makeSpillDir(base, dir, gid) },
-		func(dir string) error { return shareSpillFiles(dir, gid) },
-	)
-	// The file tools open the paths the agent names inside the server: they do it as
-	// the executor too (agent/filetools_identity.go).
-	if agent.FileToolIdentitySupported() {
-		agent.SetFileToolIdentity(&agent.FileToolIdentity{UID: p.UID, GID: p.GID})
-	} else {
-		log.Printf("[exec] the agent's file tools keep the server's identity on this platform: only their path confinement applies")
-	}
-	if err := prepareExecHome(*p, dataDir); err != nil {
-		return fmt.Errorf("prepare the executor home: %w", err)
 	}
 	scriptDir, err := prepareExecScriptDir(*p, dataDir)
 	if err != nil {
 		return fmt.Errorf("prepare the executor script directory: %w", err)
 	}
-	p.ScriptDir = scriptDir
 	if err := prepareNormaTaskDir(filepath.Join(os.TempDir(), "norma"), *p); err != nil {
 		return fmt.Errorf("prepare the background-task output directory: %w", err)
 	}
-	tasks := filepath.Join(dataDir, "tasks")
-	for _, name := range []string{"jwt.key", "secret.key"} {
-		if keyDir == "" {
-			break
-		}
-		path := filepath.Join(keyDir, name)
-		if _, err := os.Stat(path); err == nil {
-			if err := ownByRoot(path); err != nil {
-				return fmt.Errorf("restrict %s to root: %w", path, err)
-			}
-			if err := os.Chmod(path, 0o600); err != nil {
-				return fmt.Errorf("restrict %s to root: %w", path, err)
-			}
-		}
+	if err := prepareExecHome(*p, dataDir); err != nil {
+		return fmt.Errorf("prepare the executor home: %w", err)
 	}
+	// Publish process-wide settings only once every preparation has succeeded.
+	p.ScriptDir = scriptDir
+	agent.SetRunDirMaker(func(base, leaf string) error { return makeRunDir(base, leaf, gid) })
+	agent.SetSpillDirMaker(
+		func(base, dir string) error { return makeSpillDir(base, dir, gid) },
+		func(dir string) error { return shareSpillFiles(dir, gid) },
+	)
+	if agent.FileToolIdentitySupported() {
+		agent.SetFileToolIdentity(&agent.FileToolIdentity{UID: p.UID, GID: p.GID})
+	} else {
+		log.Printf("[exec] the agent's file tools keep the server's identity on this platform: only their path confinement applies")
+	}
+	tasks := filepath.Join(dataDir, "tasks")
 	// Files and directories the server creates from now on are group-writable, so
 	// the executor can write what the server puts in a run directory.
 	syscall.Umask(0o002)
 	log.Printf("[exec] agent processes run as uid %d gid %d; the run directories under %s are shared with that group", p.UID, p.GID, tasks)
+	return nil
+}
+
+// Refuse a layout that would expose the just-restricted files when a run tree
+// is shared on this or any later start.
+func checkPanelFileLocations(dataDir string, paths ...string) error {
+	base, err := filepath.Abs(dataDir)
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		for _, dir := range []string{"tasks", "sessions", "spill", execHomeDir, execScriptDir} {
+			if isWithinRoot(filepath.Join(base, dir), abs) {
+				return fmt.Errorf("panel keys and configuration must be outside %s", dir)
+			}
+		}
+	}
 	return nil
 }
 
@@ -334,65 +379,90 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 // the file readable by a non-root owner, which is why an enabled executor drop
 // (a root server) insists on root ownership too. A missing file is fine.
 func restrictConfigFile(path string, rootOwned bool) error {
+	return restrictPanelFile(path, rootOwned, false)
+}
+
+// openExecRegular pins the parent and the single-link regular file before
+// changing any permissions. Only a genuinely absent entry is optional.
+func openExecRegular(path string) (*os.File, error) {
+	dir := filepath.Dir(path)
+	want, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !want.IsDir() {
+		return nil, errPathEscape
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	got, err := root.Stat(".")
+	if err != nil || !os.SameFile(want, got) {
+		return nil, errPathEscape
+	}
+	return localfiles.OpenRegular(root, filepath.Base(path), nil)
+}
+
+func restrictPanelFile(path string, rootOwned, key bool) error {
 	if path == "" {
 		return nil
 	}
-	if _, err := os.Stat(path); err != nil {
-		return nil // absent: the server may be configured by environment instead
+	f, err := openExecRegular(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	if rootOwned {
-		if err := ownByRoot(path); err != nil {
-			return fmt.Errorf("restrict %s to root: %w", path, err)
-		}
-	}
-	fi, err := os.Stat(path)
 	if err != nil {
-		return nil
+		return fmt.Errorf("restrict %s: %w", path, err)
 	}
-	if fi.Mode().Perm()&0o077 == 0 {
-		return nil
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("restrict %s to 0600: %w", path, err)
-	}
-	log.Printf("[config] %s set to 0600: it can hold the database DSN", path)
-	return nil
-}
-
-// ownByRoot makes root the owner of a key or config file that another user owns:
-// mode 0600 alone leaves the file readable by its owner, which could be the
-// executor uid (a file created by an agent process, or on the host under the uid
-// the executor has in the container).
-func ownByRoot(path string) error {
-	fi, err := os.Stat(path)
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil {
 		return err
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid == 0 {
-		return nil
+	if !ok || st.Nlink != 1 {
+		return fmt.Errorf("cannot verify ownership and link count of %s", path)
 	}
-	if err := os.Chown(path, 0, -1); err != nil {
-		return err
+	if rootOwned && st.Uid != 0 {
+		if err := f.Chown(0, -1); err != nil {
+			return fmt.Errorf("restrict %s to root: %w", path, err)
+		}
 	}
-	log.Printf("[exec] %s was owned by uid %d; it is now owned by root", path, st.Uid)
+	if key || fi.Mode()&^os.FileMode(0o600) != 0 {
+		if err := f.Chmod(0o600); err != nil {
+			return fmt.Errorf("restrict %s to 0600: %w", path, err)
+		}
+	}
 	return nil
 }
-
-// runDirMode is the mode of a run directory: group-writable, and setgid so what is
-// created in it keeps the executor group.
-const runDirMode = 0o775 | os.ModeSetgid
 
 // setDirOwner makes dir root:gid with mode. dir is opened without following a
 // symlink and changed through the descriptor, so a planted link is refused and
 // never changes another directory.
 func setDirOwner(dir string, gid int, mode os.FileMode) error {
+	return setDirectoryIdentity(dir, 0, gid, mode)
+}
+
+func setDirectoryIdentity(dir string, uid, gid int, mode os.FileMode) error {
 	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err := f.Chown(0, gid); err != nil {
+	return setOpenedDirectoryIdentity(f, uid, gid, mode)
+}
+
+func setOpenedDirectoryIdentity(f *os.File, uid, gid int, mode os.FileMode) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) == uid && int(st.Gid) == gid && fi.Mode() == os.ModeDir|mode {
+		return nil // Preserve ctime and a valid migration record on a no-op.
+	}
+	if err := f.Chown(uid, gid); err != nil {
 		return err
 	}
 	return f.Chmod(mode)
@@ -410,9 +480,8 @@ func makeRunDir(base, leaf string, gid int) error {
 // reads what the server writes there and cannot create, rename or remove an entry.
 const spillDirMode = 0o750
 
-// makeSpillDir creates the spill directory dir below base (<base>/spill/tasks/<id>
-// or <base>/spill/sessions/<id>): root-owned with the executor as its group, below
-// root:root 0755 parents.
+// makeSpillDir protects task and session output directories, including a
+// worker's i<N> subdirectory, with root ownership and executor group read access.
 func makeSpillDir(base, dir string, gid int) error {
 	return makeLeafDir(base, dir, gid, spillDirMode)
 }
@@ -430,16 +499,20 @@ func shareSpillFiles(dir string, gid int) error {
 		if !e.Type().IsRegular() {
 			continue
 		}
-		f, err := os.OpenFile(filepath.Join(dir, e.Name()), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		f, err := openExecRegular(filepath.Join(dir, e.Name()))
 		if err != nil {
 			return err
 		}
-		err = f.Chown(0, gid)
+		info, err := f.Stat()
 		if err == nil {
-			err = f.Chmod(0o640)
+			st, ok := info.Sys().(*syscall.Stat_t)
+			if !ok || st.Uid != 0 || int(st.Gid) != gid || info.Mode() != 0o640 {
+				if err = f.Chown(0, gid); err == nil {
+					err = f.Chmod(0o640)
+				}
+			}
 		}
-		f.Close()
-		if err != nil {
+		if err := errors.Join(err, f.Close()); err != nil {
 			return err
 		}
 	}
@@ -452,11 +525,52 @@ func shareRestoredSpillDir(p ExecPrivilege, dir string) error {
 	if !p.Enabled {
 		return nil
 	}
-	gid := int(p.GID)
-	if err := setDirOwner(dir, gid, spillDirMode); err != nil {
+	// Archives contain one task and optionally its intent-specific outputs.
+	if err := checkExecEntryMounts(dir); err != nil {
 		return err
 	}
-	return shareSpillFiles(dir, gid)
+	return shareSpillTree(dir, int(p.GID), true, nil)
+}
+
+// Check the entry itself as well as all descendants. The immediate parent
+// may reside on its own storage volume.
+func checkExecEntryMounts(path string) error {
+	parent, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return localfiles.CheckTreeMounts(parent, filepath.Base(path))
+}
+
+// Cache each protected output directory separately. Creating a new spill in
+// i<N> changes its own mtime, not the task directory's. A group change must
+// invalidate all of them, including outputs written before the first restart.
+func shareSpillTree(dir string, gid int, task bool, cache *execPermissionCache) error {
+	share := func(path string) error {
+		return cache.share(path, gid, func() error {
+			if err := setDirOwner(path, gid, spillDirMode); err != nil {
+				return err
+			}
+			return shareSpillFiles(path, gid)
+		})
+	}
+	if err := share(dir); err != nil || !task {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "i") || !agent.IsRunDirName(entry.Name()) {
+			continue
+		}
+		if err := share(filepath.Join(dir, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // makeLeafDir creates the directory leaf below base with mode and the group gid.
@@ -468,28 +582,50 @@ func makeLeafDir(base, leaf string, gid int, leafMode os.FileMode) error {
 		return fmt.Errorf("%s is not below %s", leaf, base)
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
-	dir := base
-	for i, part := range parts {
-		dir = filepath.Join(dir, part)
+	data, err := os.OpenRoot(base)
+	if err != nil {
+		return err
+	}
+	defer data.Close()
+	for i := range parts {
 		group, mode := 0, os.FileMode(0o755)
-		if i == len(parts)-1 {
+		// Keep the task's protected output directory intact while creating
+		// a nested worker spill directory.
+		if i == len(parts)-1 || (leafMode == spillDirMode && i == 2 && parts[0] == "spill" && parts[1] == "tasks") {
 			group, mode = gid, leafMode
 		}
-		if err := os.Mkdir(dir, mode.Perm()); err != nil && !errors.Is(err, fs.ErrExist) {
+		dir, err := localfiles.OpenDataDir(data, filepath.Join(parts[:i+1]...), mode.Perm())
+		if err != nil {
 			return err
 		}
-		if err := setDirOwner(dir, group, mode); err != nil {
+		if i == len(parts)-1 {
+			err = localfiles.CheckTreeMounts(dir, ".")
+		}
+		if err == nil {
+			err = setPinnedDirOwner(dir, group, mode)
+		}
+		if err := errors.Join(err, dir.Close()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func setPinnedDirOwner(dir *os.Root, gid int, mode os.FileMode) error {
+	f, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(setOpenedDirectoryIdentity(f, 0, gid, mode), f.Close())
+}
+
 // shareRunDirs applies the run-directory layout to what is on disk: tasks/ and
 // sessions/ become root:root 0755, each task directory too, and each run directory
 // (sessions/<id>, tasks/<id>/main, tasks/<id>/i<N>) is shared with the executor
 // group with what it holds, like the older entries of a task directory.
-// Unchanged roots with a completed migration need no recursive walk.
+// Existing task, worker, and session spill directories receive separate
+// read-only group access. Completed migrations still check mount boundaries
+// before reusing the cached permission record.
 func shareRunDirs(dataDir string, uid uint32, gid int) error {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return err
@@ -503,43 +639,95 @@ func shareRunDirs(dataDir string, uid uint32, gid int) error {
 		cache.uid = uid
 		defer cache.root.Close()
 	}
+	data, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return err
+	}
+	defer data.Close()
 	for _, sub := range []string{"tasks", "sessions"} {
-		root := filepath.Join(dataDir, sub)
-		if err := os.Mkdir(root, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := shareExistingRuns(data, dataDir, sub, gid, false, cache); err != nil {
 			return err
 		}
-		if err := setDirOwner(root, 0, 0o755); err != nil {
+	}
+	// Do not create spill trees for deployments that have never used them.
+	spill, err := localfiles.OpenDataDir(data, "spill", 0)
+	if err == nil {
+		if err := errors.Join(setPinnedDirOwner(spill, 0, 0o755), spill.Close()); err != nil {
 			return err
 		}
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			return err
+		for _, sub := range []string{"tasks", "sessions"} {
+			if err := shareExistingRuns(data, dataDir, sub, gid, true, cache); err != nil {
+				return err
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if cache != nil {
+		log.Printf("[exec] run-directory permissions: reused=%d migrated=%d elapsed=%s", cache.reused, cache.migrated, time.Since(started).Round(time.Millisecond))
+	}
+	return nil
+}
+
+// Inspect one storage volume before touching any of its tasks. This also
+// runs on a cache hit. Bind mounts do not necessarily change the metadata
+// used by the permission migration cache.
+func shareExistingRuns(data *os.Root, base, sub string, gid int, spill bool, cache *execPermissionCache) error {
+	rel, mode := sub, os.FileMode(0o755)
+	if spill {
+		rel, mode = filepath.Join("spill", sub), 0
+	}
+	root, err := localfiles.OpenDataDir(data, rel, mode)
+	if spill && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := localfiles.CheckTreeMounts(root, "."); err != nil {
+		return err
+	}
+	if err := setPinnedDirOwner(root, 0, 0o755); err != nil {
+		return err
+	}
+	f, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	for {
+		entries, readErr := f.ReadDir(128)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return readErr
 		}
 		for _, e := range entries {
-			if !e.IsDir() {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
-			dir := filepath.Join(root, e.Name())
 			if sub == "tasks" {
-				// Only a canonical task ID names a task directory. A delete staging
-				// directory (.delete-staging-<id>-*) left by an interrupted deletion
-				// stays owner-only, like any other entry.
+				// Staging and other non-task entries must stay owner only.
 				if id, ok := canonicalTaskID(e.Name()); !ok || id != e.Name() {
 					continue
 				}
+			}
+			dir := filepath.Join(base, rel, e.Name())
+			switch {
+			case spill:
+				err = shareSpillTree(dir, gid, sub == "tasks", cache)
+			case sub == "tasks":
 				err = shareTaskDirWithCache(dir, gid, cache)
-			} else {
+			default:
 				err = cache.share(dir, gid, func() error { return shareRunDir(dir, gid) })
 			}
 			if err != nil {
 				return err
 			}
 		}
+		if errors.Is(readErr, io.EOF) {
+			return nil
+		}
 	}
-	if cache != nil {
-		log.Printf("[exec] run-directory permissions: reused=%d migrated=%d elapsed=%s", cache.reused, cache.migrated, time.Since(started).Round(time.Millisecond))
-	}
-	return nil
 }
 
 // shareTaskDir makes a task directory root:root 0755 and shares the run directories
@@ -548,9 +736,13 @@ func shareRunDirs(dataDir string, uid uint32, gid int) error {
 // stay where they are and are shared with the executor group again, as the whole
 // tree was. The task directory itself stays root-only, so the executor can change
 // what is inside such an entry and cannot rename, remove or add one. A symlink
-// among them is not followed.
+// among them is not followed. Operator screenshots in task-level uploads
+// remain private to the panel, including after a restore.
 func shareTaskDir(taskDir string, gid int) error {
 	// Restores always repair the entire extracted tree, regardless of startup state.
+	if err := checkExecEntryMounts(taskDir); err != nil {
+		return err
+	}
 	return shareTaskDirWithCache(taskDir, gid, nil)
 }
 
@@ -565,7 +757,7 @@ func shareTaskDirWithCache(taskDir string, gid int, cache *execPermissionCache) 
 	for _, e := range entries {
 		path := filepath.Join(taskDir, e.Name())
 		if !agent.IsRunDirName(e.Name()) {
-			err = cache.share(path, gid, func() error { return shareWithExecGroup(path, gid) })
+			err = cache.share(path, gid, func() error { return shareExecTree(path, gid, true) })
 		} else if e.IsDir() {
 			err = cache.share(path, gid, func() error { return shareRunDir(path, gid) })
 		}
@@ -601,7 +793,11 @@ func shareRestoredTaskDir(p ExecPrivilege, taskDir string) error {
 // use the descriptor: replacing a name after the open cannot redirect them to a
 // root-only key outside the run directory.
 func shareWithExecGroup(root string, gid int) error {
-	f, err := os.OpenFile(root, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	return shareExecTree(root, gid, false)
+}
+
+func shareExecTree(root string, gid int, legacyEntry bool) error {
+	f, err := os.OpenFile(root, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_NOCTTY, 0)
 	if errors.Is(err, syscall.ELOOP) {
 		// Older task directories can contain symlinks. Like WalkDir, leave the
 		// destination alone; only the link itself receives the executor group.
@@ -611,22 +807,52 @@ func shareWithExecGroup(root string, gid int) error {
 		return err
 	}
 	defer f.Close()
-	return shareOpenedExecEntry(f, gid)
+	parent, err := os.Open(filepath.Dir(root))
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(localfiles.CheckSameMount(parent, f), parent.Close()); err != nil {
+		return err
+	}
+	return shareOpenedExecEntry(f, gid, legacyEntry)
 }
 
-func shareOpenedExecEntry(f *os.File, gid int) error {
+// The caller pins the file relative to the opened task uploads directory.
+// A digest in an untrusted name cannot authorize following a link, sharing a
+// target or handing arbitrary content to the executor account.
+func protectOperatorImage(file *os.File) error {
+	st, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || !localfiles.SingleLink(file, st) {
+		return errPathEscape
+	}
+	if err := file.Chmod(0o600); err != nil {
+		return err
+	}
+	return file.Chown(os.Geteuid(), os.Getegid())
+}
+
+func shareOpenedExecEntry(f *os.File, gid int, legacyEntry bool) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err
 	}
 	if info.Mode().IsRegular() {
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Nlink > 1 {
-			if ok && allowPreSharedHardLink(st, gid) {
+		if !ok || st.Nlink != 1 {
+			if ok && st.Nlink > 1 && allowPreSharedHardLink(st, gid) {
+				// Changing permissions would also modify every other alias.
+				if legacyEntry && info.Mode().Perm()&0o007 != 0 {
+					return errors.New("cannot restrict a publicly accessible legacy hard link")
+				}
 				return nil
 			}
 			return fmt.Errorf("refusing to share a file with another hard link")
 		}
+	} else if !info.IsDir() {
+		return fmt.Errorf("refusing to share a special file (%s)", info.Mode().Type())
 	}
 	if err := f.Chown(-1, gid); err != nil {
 		return err
@@ -635,39 +861,60 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	if info.IsDir() {
 		mode = (info.Mode().Perm() | 0o070) | os.ModeSetgid
 	}
+	// A legacy entry sits directly under the traversable 0755 task parent.
+	// Restrict this entry once, preserving normal modes below it and in runs.
+	if legacyEntry {
+		mode &^= 0o007
+	}
 	if err := f.Chmod(mode); err != nil {
 		return err
 	}
 	if !info.IsDir() {
 		return nil
 	}
-	entries, err := f.ReadDir(-1)
-	if err != nil {
-		return err
-	}
+	operatorUploads := legacyEntry && filepath.Base(f.Name()) == "uploads"
 	changed := false
-	for _, entry := range entries {
-		name := entry.Name() // one component, relative to the open directory
-		fd, err := unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if errors.Is(err, syscall.ELOOP) {
-			if err := unix.Fchownat(int(f.Fd()), name, -1, gid, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	for {
+		// A single task directory can contain many files. Avoid retaining
+		// an unbounded DirEntry slice at every level of recursion.
+		names, readErr := f.Readdirnames(128)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return readErr
+		}
+		for _, name := range names {
+			fd, err := unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+			if errors.Is(err, syscall.ELOOP) {
+				if err := unix.Fchownat(int(f.Fd()), name, -1, gid, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				continue
+			}
+			if err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
-			continue
+			child := os.NewFile(uintptr(fd), name)
+			if err := localfiles.CheckSameMount(f, child); err != nil {
+				child.Close()
+				return fmt.Errorf("entry crosses a mount: %w", err)
+			}
+			var childErr error
+			if operatorUploads && stagedImageDigest.MatchString(name) {
+				childErr = protectOperatorImage(child)
+			} else {
+				childErr = shareOpenedExecEntry(child, gid, false)
+			}
+			closeErr := child.Close()
+			if errors.Is(childErr, errExecPermissionTreeChanged) {
+				changed = true // Finish the other entries, but do not cache this walk.
+			} else if childErr != nil {
+				return fmt.Errorf("%s: %w", name, childErr)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("%s: %w", name, closeErr)
+			}
 		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		child := os.NewFile(uintptr(fd), name)
-		childErr := shareOpenedExecEntry(child, gid)
-		closeErr := child.Close()
-		if errors.Is(childErr, errExecPermissionTreeChanged) {
-			changed = true // Finish the other entries, but do not cache this walk.
-		} else if childErr != nil {
-			return fmt.Errorf("%s: %w", name, childErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("%s: %w", name, closeErr)
+		if errors.Is(readErr, io.EOF) {
+			break
 		}
 	}
 	// Agents can still be writing inside a workspace during panel startup. Check
@@ -690,6 +937,9 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 func InstallBashShim(p ExecPrivilege) error {
 	if !p.Enabled {
 		return nil
+	}
+	if err := validateExecutorIDs(int(p.UID), int(p.GID)); err != nil {
+		return err
 	}
 	realBash, err := exec.LookPath("bash")
 	if err != nil {
@@ -765,13 +1015,15 @@ func runBashShim(argv []string) {
 // PR_SET_NO_NEW_PRIVS is set first, before the identity changes, on the calling
 // thread. The shims call this with their thread locked (runBashShim, runDropShim),
 // so the same thread goes on to exec the destination and the flag is inherited by it and
-// everything it forks. Custom tools take SysProcAttr.Credential in the server and do
-// not pass through this shim, so the flag is a known gap there.
+// everything it forks.
 func enterExecutor(uid, gid int) error {
+	if err := validateExecutorIDs(uid, gid); err != nil {
+		return err
+	}
 	if err := setNoNewPrivsFn(); err != nil {
 		return fmt.Errorf("no_new_privs must be set before the executor identity is applied: %w", err)
 	}
-	if os.Getuid() != uid || os.Getgid() != gid {
+	if os.Getuid() != uid || os.Geteuid() != uid || os.Getgid() != gid || os.Getegid() != gid {
 		if err := sealExecutorEnv(); err != nil {
 			return err
 		}
@@ -793,7 +1045,7 @@ func runDropShim(args []string) {
 	}
 	uid, errU := strconv.Atoi(args[0])
 	gid, errG := strconv.Atoi(args[1])
-	if errU != nil || errG != nil || len(args) < 4 {
+	if errU != nil || errG != nil || validateExecutorIDs(uid, gid) != nil || len(args) < 4 {
 		shimFail(errors.New("drop shim: malformed identity or command"))
 	}
 	command := args[3]
@@ -817,15 +1069,18 @@ func execIDsFromEnv() (int, int, error) {
 	if errU != nil || errG != nil {
 		return 0, 0, errors.New("executor identity missing from the environment")
 	}
-	return uid, gid, nil
+	return uid, gid, validateExecutorIDs(uid, gid)
 }
 
 // dropTo switches the calling process to uid and gid, for good: the supplementary
 // groups, gid and uid all change, and the result is checked. A process already
 // running as the executor (a nested bash) passes straight through.
 func dropTo(uid, gid int) error {
-	if os.Getuid() == uid && os.Getgid() == gid {
-		return nil
+	if err := validateExecutorIDs(uid, gid); err != nil {
+		return err
+	}
+	if os.Getuid() == uid && os.Geteuid() == uid && os.Getgid() == gid && os.Getegid() == gid {
+		return checkExecutorGroups(gid)
 	}
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("cannot switch to uid %d: the process is not root", uid)
@@ -839,8 +1094,16 @@ func dropTo(uid, gid int) error {
 	if err := syscall.Setuid(uid); err != nil {
 		return fmt.Errorf("setuid %d: %w", uid, err)
 	}
-	if os.Getuid() != uid || os.Geteuid() != uid || os.Getgid() != gid {
+	if os.Getuid() != uid || os.Geteuid() != uid || os.Getgid() != gid || os.Getegid() != gid {
 		return fmt.Errorf("privilege drop to %d:%d did not take effect", uid, gid)
+	}
+	return checkExecutorGroups(gid)
+}
+
+func checkExecutorGroups(gid int) error {
+	groups, err := os.Getgroups()
+	if err != nil || len(groups) != 1 || groups[0] != gid {
+		return fmt.Errorf("executor requires only supplementary group %d, got %v (error %v)", gid, groups, err)
 	}
 	return nil
 }

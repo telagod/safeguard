@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -71,6 +70,7 @@ func LoadMCPProfiles(path string) (map[string]MCPProfile, error) {
 }
 
 type MCPRequest struct {
+	PolicyRevision    int64            `json:"policy_revision,omitempty"`
 	Server            string           `json:"server"`
 	Method            string           `json:"method"`
 	Name              string           `json:"name,omitempty"`
@@ -101,7 +101,7 @@ type MCPRunner interface {
 
 func (c *Client) MCP(ctx context.Context, taskID string, req MCPRequest) (MCPResponse, error) {
 	var out MCPResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/mcp", req, &out)
+	err := c.executionRequest(ctx, taskID, "mcp", req.PolicyRevision, req, &out)
 	return out, err
 }
 
@@ -112,9 +112,7 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req MCPRequest
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, MCPMaxBytes))
-	d.DisallowUnknownFields() // In particular, image/command/env/mounts are not request fields.
-	if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || !mcpNameRE.MatchString(req.Server) || (req.Method != "list" && req.Method != "call") || req.TimeoutMS < 1 || req.TimeoutMS > MaxTimeoutMS-10000 {
+	if !readRunnerJSON(w, r, MCPMaxBytes, &req) || !mcpNameRE.MatchString(req.Server) || (req.Method != "list" && req.Method != "call") || req.TimeoutMS < 1 || req.TimeoutMS > MaxTimeoutMS-10000 {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
@@ -136,7 +134,19 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "task-scoped stdio MCP requires the Docker backend")
 		return
 	}
-	out, err := b.MCP(r.Context(), taskID, req)
+	ctx, release, err := rs.admit(r, taskID, req.PolicyRevision, "")
+	if err != nil {
+		writeRunnerErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	defer release()
+	out, err := b.MCP(ctx, taskID, req)
+	defer boundRunnerReply(ctx, w)()
+	if !rs.resultAllowed(ctx, r, taskID) {
+		release()
+		writeRunnerErr(w, http.StatusConflict, "execution lease expired or revoked")
+		return
+	}
 	// A request deadline is not a runner outage. Preserve any session reset,
 	// but do not turn an ordinary timeout into the transport's unavailable error.
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

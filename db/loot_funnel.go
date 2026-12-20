@@ -1923,14 +1923,15 @@ UPDATE findings SET
     funnel_reason = $6,
     verifier_key = $7,
     value_tier = CASE WHEN $8 <> '' THEN $8 ELSE value_tier END,
-    verification_status = $9,
-    status = $10,
     verified_at = now()
 WHERE id = $1`,
 		findingID, string(metaBytes), nextCat, nextFunnelStage, nextFunnelVerdict,
 		firstNonEmptyLootStr(best.ModelsSummary, best.BillingTier, best.ActualRequest),
-		nextVerifier, nextTier, nextVerStatus, nextStatus,
+		nextVerifier, nextTier,
 	); err != nil {
+		return nil, nil, err
+	}
+	if err := applyAutomatedDispositionTx(tx, findingID, nextStatus); err != nil {
 		return nil, nil, err
 	}
 
@@ -1994,6 +1995,11 @@ RETURNING id, finding_id, task_id, verifier_key, gate_stage, verdict, liveness, 
 		_ = json.Unmarshal(rawMeta, &run.Metadata)
 	}
 
+	if anyUsable || nextVerStatus != curVerStatus {
+		if _, err := recordVerificationTx(tx, findingID, verificationRecord{Source: "verifier", Claim: nextFunnelVerdict, Status: nextVerStatus, Reference: run.ID}); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}

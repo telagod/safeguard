@@ -1,16 +1,16 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"io"
-	"log"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -22,14 +22,51 @@ import (
 const taskNetSubnetBits = 27
 
 type dockerNetworkListEntry struct {
-	Name   string `json:"Name"`
-	Driver string `json:"Driver"`
-	IPAM   struct {
-		Config []struct {
-			Subnet  string `json:"Subnet"`
-			Gateway string `json:"Gateway"`
-		} `json:"Config"`
+	ID       string `json:"Id"`
+	Name     string `json:"Name"`
+	Driver   string `json:"Driver"`
+	Internal bool   `json:"Internal"`
+	IPAM     struct {
+		Config dockerIPAMConfig `json:"Config"`
 	} `json:"IPAM"`
+}
+
+type dockerSubnet struct {
+	Subnet  string `json:"Subnet"`
+	Gateway string `json:"Gateway"`
+}
+type dockerIPAMConfig []dockerSubnet
+
+func (c *dockerIPAMConfig) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(raw, []byte("null")) {
+		*c = nil // host and null networks need no IPAM
+		return nil
+	}
+	if len(raw) > 64<<10 {
+		return errors.New("oversized Docker network configuration")
+	}
+	var subnets []dockerSubnet
+	if err := json.Unmarshal(raw, &subnets); err != nil || len(subnets) > 128 {
+		return errors.New("invalid Docker network configuration")
+	}
+	*c = subnets
+	return nil
+}
+
+func (b *DockerBackend) networkList(ctx context.Context) ([]dockerNetworkListEntry, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("list networks: HTTP %d", resp.StatusCode)
+	}
+	var nets []dockerNetworkListEntry
+	if err := decodeDockerList(resp.Body, &nets); err != nil {
+		return nil, fmt.Errorf("list networks: %w", err)
+	}
+	return nets, nil
 }
 
 func taskNetSlotBase(pool netip.Prefix, slot uint64) netip.Addr {
@@ -48,9 +85,7 @@ func taskIDHash(taskID string) uint64 {
 }
 
 // allocateTaskSubnet picks a free /27 from TaskNetPool for a new task network.
-// Returns ok=false (not an error) when the Docker network list cannot be read,
-// letting callers keep the legacy behavior instead of blocking task creation
-// on an inspect failure; an invalid configured pool fails closed.
+// An unavailable inventory cannot establish that a subnet is safe.
 func (b *DockerBackend) allocateTaskSubnet(ctx context.Context, taskID string) (netip.Prefix, netip.Addr, bool, error) {
 	rawPool := strings.TrimSpace(b.cfg.TaskNetPool)
 	if rawPool == "" {
@@ -61,54 +96,63 @@ func (b *DockerBackend) allocateTaskSubnet(ctx context.Context, taskID string) (
 		return netip.Prefix{}, netip.Addr{}, false, fmt.Errorf("invalid task network pool %q", rawPool)
 	}
 	pool = pool.Masked()
-	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
+	nets, err := b.networkList(ctx)
 	if err != nil {
-		log.Printf("[runner] task network pool inspect failed, using Docker default: %v", err)
-		return netip.Prefix{}, netip.Addr{}, false, nil
-	}
-	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	resp.Body.Close()
-	if rerr != nil || resp.StatusCode != http.StatusOK {
-		log.Printf("[runner] task network pool list HTTP %d failed, using Docker default", resp.StatusCode)
-		return netip.Prefix{}, netip.Addr{}, false, nil
-	}
-	var nets []dockerNetworkListEntry
-	if err := json.Unmarshal(body, &nets); err != nil {
-		log.Printf("[runner] task network pool list decode failed, using Docker default: %v", err)
-		return netip.Prefix{}, netip.Addr{}, false, nil
+		return netip.Prefix{}, netip.Addr{}, false, err
 	}
 	used := make([]netip.Prefix, 0, len(nets))
 	for _, n := range nets {
+		if n.Name == "" {
+			return netip.Prefix{}, netip.Addr{}, false, errors.New("missing network name")
+		}
 		for _, c := range n.IPAM.Config {
-			if p, perr := netip.ParsePrefix(strings.TrimSpace(c.Subnet)); perr == nil && p.Addr().Is4() {
+			if c.Subnet == "" {
+				continue
+			}
+			p, err := netip.ParsePrefix(c.Subnet)
+			if err != nil {
+				return netip.Prefix{}, netip.Addr{}, false, errors.New("invalid existing Docker subnet")
+			}
+			if p.Addr().Is4() && pool.Overlaps(p) {
 				used = append(used, p.Masked())
 			}
 		}
 	}
-	slots := uint64(1) << uint(taskNetSubnetBits-pool.Bits())
-	start := taskIDHash(taskID) % slots
-	for i := uint64(0); i < slots; i++ {
-		slot := (start + i) % slots
-		base := taskNetSlotBase(pool, slot)
-		pfx := netip.PrefixFrom(base, taskNetSubnetBits).Masked()
-		if !pool.Contains(pfx.Addr()) {
-			continue
-		}
-		conflict := false
-		for _, u := range used {
-			if pfx.Overlaps(u) {
-				conflict = true
-				break
-			}
-		}
-		if conflict {
-			continue
-		}
-		gw := pfx.Addr().Next()
-		if !gw.IsValid() || !pfx.Contains(gw) {
-			return netip.Prefix{}, netip.Addr{}, false, errors.New("task network gateway calculation failed")
-		}
-		return pfx, gw, true, nil
+	if slot, ok := freeTaskSlot(pool, taskIDHash(taskID), used); ok {
+		pfx := netip.PrefixFrom(taskNetSlotBase(pool, slot), taskNetSubnetBits)
+		return pfx, pfx.Addr().Next(), true, nil
 	}
 	return netip.Prefix{}, netip.Addr{}, false, fmt.Errorf("task network pool %s has no free subnets", pool)
+}
+
+// Search in the same cyclic order as the original first-fit allocator.
+// Skip whole occupied ranges instead of checking every slot against every
+// subnet. A narrower-than-/27 allocation still occupies its enclosing slot.
+func freeTaskSlot(pool netip.Prefix, hash uint64, used []netip.Prefix) (uint64, bool) {
+	slots := uint64(1) << (taskNetSubnetBits - pool.Bits())
+	start := hash % slots
+	slices.SortFunc(used, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+	base := pool.Addr().As4()
+	find := func(slot, limit uint64) (uint64, bool) {
+		for _, p := range used {
+			if p.Bits() <= pool.Bits() {
+				return 0, false
+			}
+			addr := p.Addr().As4()
+			first := uint64(binary.BigEndian.Uint32(addr[:])-binary.BigEndian.Uint32(base[:])) >> (32 - taskNetSubnetBits)
+			if first > slot {
+				break
+			}
+			count := uint64(1) << max(0, taskNetSubnetBits-p.Bits())
+			slot = max(slot, first+count)
+			if slot >= limit {
+				return 0, false
+			}
+		}
+		return slot, slot < limit
+	}
+	if slot, ok := find(start, slots); ok {
+		return slot, true
+	}
+	return find(0, start)
 }

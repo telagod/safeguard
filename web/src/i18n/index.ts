@@ -10,12 +10,6 @@
 //
 // To translate the UI into another language, add locales/<code>.json and register it below.
 
-import fr from "./locales/fr.json";
-import ptBR from "./locales/pt-BR.json";
-import tr from "./locales/tr.json";
-import vi from "./locales/vi.json";
-import zhCN from "./locales/zh-CN.json";
-
 export type Locale = "tr" | "en" | "fr" | "pt-BR" | "zh-CN" | "vi";
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
@@ -33,13 +27,14 @@ export const LOCALES: { code: Locale; label: string }[] = [
 
 const STORAGE_KEY = "safeguard.locale";
 
-const DICTIONARIES: Record<Locale, Record<string, string>> = {
-  tr: tr as Record<string, string>,
-  en: {},
-  fr: fr as Record<string, string>,
-  "pt-BR": ptBR as Record<string, string>,
-  "zh-CN": zhCN as Record<string, string>,
-  vi: vi as Record<string, string>,
+// Use static paths so each translation is its own cacheable chunk. Only the
+// selected language is loaded, and browser input never becomes an import path.
+const dictionaries = {
+  tr: () => import("./locales/tr.json"),
+  fr: () => import("./locales/fr.json"),
+  "pt-BR": () => import("./locales/pt-BR.json"),
+  "zh-CN": () => import("./locales/zh-CN.json"),
+  vi: () => import("./locales/vi.json"),
 };
 
 const INTL_LOCALES: Record<Locale, string> = {
@@ -73,14 +68,23 @@ function detectLocale(): Locale {
   return DEFAULT_LOCALE;
 }
 
-export const locale: Locale = detectLocale();
+// Module-level labels also call t(), so resolve the dictionary before their
+// initialization. Keep login and navigation usable if a chunk is unavailable.
+const requestedLocale = detectLocale();
+const translations: Record<string, string> | null =
+  requestedLocale === "en"
+    ? {}
+    : await dictionaries[requestedLocale]()
+        .then((module) => module.default)
+        .catch(() => null);
+export const locale: Locale = translations ? requestedLocale : DEFAULT_LOCALE;
 
 if (typeof document !== "undefined") document.documentElement.lang = locale;
 
 /** BCP 47 tag for Intl / toLocaleString calls, e.g. date.toLocaleString(intlLocale). */
 export const intlLocale = INTL_LOCALES[locale];
 
-const dict = DICTIONARIES[locale];
+const dict: Record<string, string> = translations ?? {};
 
 export type TVars = Record<string, string | number>;
 
@@ -91,7 +95,7 @@ export function t(key: string, vars?: TVars): string {
 }
 
 export function setLocale(next: Locale) {
-  if (next === locale) return;
+  if (next === locale && translations !== null) return;
   try {
     window.localStorage.setItem(STORAGE_KEY, next);
   } catch {

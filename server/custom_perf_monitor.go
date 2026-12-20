@@ -73,23 +73,27 @@ type RunnerPerfStatus struct {
 
 // TaskAutoscalerStatus describes autoscaling telemetry for one running task.
 type TaskAutoscalerStatus struct {
-	TaskID           string  `json:"task_id"`
-	TaskName         string  `json:"task_name"`
-	DesiredWorkers   int     `json:"desired_workers"`
-	ActiveWorkers    int     `json:"active_workers"`
-	BusyWorkers      int     `json:"busy_workers"`
-	LLMCap           int     `json:"llm_cap"`
-	ServerCap        int     `json:"server_cap"`
-	RateLimitBackoff int     `json:"rate_limit_backoff"`
-	EffectiveRPS     float64 `json:"effective_rps"`
-	EffectiveRPM     float64 `json:"effective_rpm"`
-	ProfileCount     int     `json:"profile_count"`
-	Rotating         bool    `json:"rotating"`
-	Reason           string  `json:"reason"`
+	Budget           *taskBudgetStatus `json:"budget,omitempty"`
+	TaskID           string            `json:"task_id"`
+	TaskName         string            `json:"task_name"`
+	DesiredWorkers   int               `json:"desired_workers"`
+	ActiveWorkers    int               `json:"active_workers"`
+	BusyWorkers      int               `json:"busy_workers"`
+	LLMCap           int               `json:"llm_cap"`
+	ServerCap        int               `json:"server_cap"`
+	RateLimitBackoff int               `json:"rate_limit_backoff"`
+	EffectiveRPS     float64           `json:"effective_rps"`
+	EffectiveRPM     float64           `json:"effective_rpm"`
+	ProfileCount     int               `json:"profile_count"`
+	Rotating         bool              `json:"rotating"`
+	Reason           string            `json:"reason"`
 }
 
 // AutoscalerStatus summarizes dynamic worker autoscaling state across the server.
 type AutoscalerStatus struct {
+	DispatchLimit       int                    `json:"dispatch_limit"`
+	DispatchHeld        int                    `json:"dispatch_held"`
+	DispatchBlockReason string                 `json:"dispatch_block_reason,omitempty"`
 	Mode                string                 `json:"mode"`
 	FixedWorkers        int                    `json:"fixed_workers"`
 	MinWorkers          int                    `json:"min_workers"`
@@ -149,6 +153,7 @@ type perfMonitor struct {
 	mu             sync.RWMutex
 	sampleMu       sync.Mutex // serializes collectSample so prevCPU / EMA / history remain monotonic
 	hasSample      bool
+	incompleteHost bool
 	hasPrevCPU     bool
 	prevCPU        cpuTimes
 	lastRunner     RunnerPerfStatus
@@ -308,6 +313,7 @@ func (pm *perfMonitor) collectSample(ctx context.Context) SystemMetricsSnapshot 
 	}
 
 	var cpuPct float64
+	var cpuValid bool
 	if curCPU, ok := pm.sampleCPU(); ok {
 		if !pm.hasPrevCPU {
 			// Brief initial delta so the very first snapshot is populated immediately.
@@ -315,6 +321,7 @@ func (pm *perfMonitor) collectSample(ctx context.Context) SystemMetricsSnapshot 
 				if cur2, ok2 := pm.sampleCPU(); ok2 {
 					if p, valid := calcCPUPercentDelta(curCPU, cur2); valid {
 						cpuPct = p
+						cpuValid = true
 					}
 					curCPU = cur2
 				}
@@ -322,6 +329,7 @@ func (pm *perfMonitor) collectSample(ctx context.Context) SystemMetricsSnapshot 
 			pm.hasPrevCPU = true
 		} else if p, valid := calcCPUPercentDelta(pm.prevCPU, curCPU); valid {
 			cpuPct = p
+			cpuValid = true
 		}
 		pm.prevCPU = curCPU
 	}
@@ -425,6 +433,9 @@ func (pm *perfMonitor) collectSample(ctx context.Context) SystemMetricsSnapshot 
 	pm.latest.Host = host
 	pm.latest.Process = proc
 	pm.latest.Runner = runner
+	// On Linux a failed probe must not look like a genuinely idle machine.
+	// Other platforms deliberately lack these probes (custom_perf_other.go).
+	pm.incompleteHost = runtime.GOOS == "linux" && (!cpuValid || !hasMem || memSnap.totalBytes == 0 || dTotal == 0)
 	pm.hasSample = true
 	pm.mu.Unlock()
 
@@ -470,13 +481,10 @@ func defaultHostPressure(h HostMetrics, cpuHigh, memHigh int) string {
 	cpuCrit := math.Min(98, cpuH+10)
 	memCrit := math.Min(95, memH+7)
 
-	effMem := math.Max(h.MemEMA, h.CgroupMemPercent)
-	if effMem == 0 {
-		effMem = math.Max(h.MemPercent, h.CgroupMemPercent)
-	}
-	effCPU := h.CPUEMA
-	if effCPU == 0 {
-		effCPU = h.CPUPercent
+	effMem := max(h.MemEMA, h.MemPercent, h.CgroupMemPercent)
+	effCPU := max(h.CPUEMA, h.CPUPercent)
+	if h.CgroupMemLimitBytes > 0 && h.CgroupMemUsedBytes >= h.CgroupMemLimitBytes {
+		return "critical"
 	}
 	availMB := h.MemAvailableBytes / (1 << 20)
 	if h.CgroupMemLimitBytes > 0 && h.CgroupMemLimitBytes >= h.CgroupMemUsedBytes {
@@ -517,6 +525,33 @@ func (pm *perfMonitor) LatestHost() (HostMetrics, bool) {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 	return pm.latest.Host, pm.hasSample
+}
+
+// Read the timestamp, health and measurements atomically. An old snapshot
+// cannot keep authorizing new work if the sampler becomes unresponsive.
+func (pm *perfMonitor) admissionHost(now time.Time) (HostMetrics, time.Time, string) {
+	if pm == nil {
+		return HostMetrics{}, time.Time{}, "telemetry_missing"
+	}
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	at := time.Unix(pm.latest.TimestampUnix, 0)
+	if !pm.hasSample || pm.latest.TimestampUnix <= 0 {
+		return HostMetrics{}, time.Time{}, "telemetry_missing"
+	}
+	if at.After(now) || now.Sub(at) > 3*perfSampleInterval {
+		return HostMetrics{}, at, "telemetry_stale"
+	}
+	h := pm.latest.Host
+	if pm.incompleteHost || h.CPUCores <= 0 || h.MemAvailableBytes > h.MemTotalBytes || (runtime.GOOS == "linux" && h.MemTotalBytes == 0) {
+		return HostMetrics{}, at, "telemetry_incomplete"
+	}
+	for _, v := range []float64{h.CPUPercent, h.CPUEMA, h.MemPercent, h.MemEMA, h.CgroupMemPercent, h.DiskPercent} {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+			return HostMetrics{}, at, "telemetry_invalid"
+		}
+	}
+	return h, at, ""
 }
 
 func (pm *perfMonitor) Snapshot(ctx context.Context) SystemMetricsSnapshot {

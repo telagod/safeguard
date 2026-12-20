@@ -14,6 +14,9 @@ import (
 
 var ErrSideBusy = errors.New("the current session already has a side question being answered")
 var ErrSideParentGone = errors.New("the side question's parent session has been deleted or archived")
+var ErrSideParentMismatch = errors.New("side question checkpoint has an inconsistent parent")
+
+const sideParentColumns = `COALESCE(conversation_id,0),COALESCE(task_id,0),COALESCE(exploration_id,0),COALESCE(intent_id,0)`
 
 // Lock the real parent before the side session, also covering soft task/intent
 // deletion. A delayed checkpoint cannot recreate data after archive cleanup.
@@ -54,19 +57,39 @@ func (d *DB) SaveSideSnapshot(ctx context.Context, s sidequestion.Snapshot) erro
 	if err = lockSideParent(ctx, tx, s.Parent); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO side_question_sessions(session_key,conversation_id,task_id,exploration_id,intent_id,run_id,version,snapshot)
+	res, err := tx.ExecContext(ctx, `INSERT INTO side_question_sessions(session_key,conversation_id,task_id,exploration_id,intent_id,run_id,version,snapshot)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(session_key) DO UPDATE SET run_id=EXCLUDED.run_id,version=EXCLUDED.version,snapshot=EXCLUDED.snapshot
-WHERE (side_question_sessions.run_id,side_question_sessions.version)<(EXCLUDED.run_id,EXCLUDED.version)`,
+WHERE (side_question_sessions.run_id,side_question_sessions.version)<(EXCLUDED.run_id,EXCLUDED.version)
+AND (side_question_sessions.conversation_id,side_question_sessions.task_id,side_question_sessions.exploration_id,side_question_sessions.intent_id)
+IS NOT DISTINCT FROM (EXCLUDED.conversation_id,EXCLUDED.task_id,EXCLUDED.exploration_id,EXCLUDED.intent_id)`,
 		s.Parent.Key(), nullableSideID(s.Parent.ConversationID), nullableSideID(s.Parent.TaskID), nullableSideID(s.Parent.ExplorationID), nullableSideID(s.Parent.IntentID), s.RunID, s.Version, string(jsonbClean(b)))
 	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		// A newer checkpoint for this parent is a normal no-op.
+		if _, err := lockSideSession(ctx, tx, s.Parent.Key()); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
 
 func (d *DB) SideSnapshot(ctx context.Context, key string) (*sidequestion.Snapshot, error) {
+	return d.readSideSnapshot(ctx, key, false)
+}
+
+func (d *DB) readSideSnapshot(ctx context.Context, key string, metadata bool) (*sidequestion.Snapshot, error) {
+	projection := "snapshot"
+	if metadata {
+		projection = `jsonb_build_object('parent',snapshot->'parent','captured_at',snapshot->'captured_at','model',snapshot->'model')`
+	}
 	var b []byte
-	err := d.QueryRowContext(ctx, `SELECT snapshot FROM side_question_sessions WHERE session_key=$1`, key).Scan(&b)
+	var p sidequestion.Parent
+	err := d.QueryRowContext(ctx, `SELECT `+sideParentColumns+`,`+projection+` FROM side_question_sessions WHERE session_key=$1`, key).
+		Scan(&p.ConversationID, &p.TaskID, &p.ExplorationID, &p.IntentID, &b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -74,8 +97,13 @@ func (d *DB) SideSnapshot(ctx context.Context, key string) (*sidequestion.Snapsh
 		return nil, err
 	}
 	var s sidequestion.Snapshot
-	err = json.Unmarshal(b, &s)
-	return &s, err
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, err
+	}
+	if p.Key() != key || s.Parent != p {
+		return nil, ErrSideParentMismatch
+	}
+	return &s, nil
 }
 
 // SideSnapshotMeta holds only the header metadata needed by GET /side-questions,
@@ -86,19 +114,11 @@ type SideSnapshotMeta struct {
 }
 
 func (d *DB) SideSnapshotMeta(ctx context.Context, key string) (*SideSnapshotMeta, error) {
-	var b []byte
-	err := d.QueryRowContext(ctx, `SELECT jsonb_build_object('captured_at', snapshot->'captured_at', 'model', snapshot->'model') FROM side_question_sessions WHERE session_key=$1`, key).Scan(&b)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
+	s, err := d.readSideSnapshot(ctx, key, true)
+	if err != nil || s == nil {
 		return nil, err
 	}
-	var m SideSnapshotMeta
-	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, err
-	}
-	return &m, nil
+	return &SideSnapshotMeta{CapturedAt: s.CapturedAt, Model: s.Model}, nil
 }
 
 const sideCols = `id,ordinal,session_key,generation,client_id,question,answer,status,error,model,snapshot_at,created_at,sequence,usage,context_info`
@@ -181,6 +201,24 @@ func (d *DB) SideReplay(ctx context.Context, key string) ([]sidequestion.Exchang
 	return out, rows.Err()
 }
 
+// Check the stored parent again under the session lock. A cached snapshot
+// alone cannot establish which row will receive a new request or be cleared.
+func lockSideSession(ctx context.Context, tx *sql.Tx, key string) (int64, error) {
+	var generation int64
+	var stored, parent sidequestion.Parent
+	var raw []byte
+	err := tx.QueryRowContext(ctx, `SELECT generation,`+sideParentColumns+`,snapshot->'parent'
+FROM side_question_sessions WHERE session_key=$1 FOR UPDATE`, key).
+		Scan(&generation, &stored.ConversationID, &stored.TaskID, &stored.ExplorationID, &stored.IntentID, &raw)
+	if err != nil {
+		return 0, err
+	}
+	if stored.Key() != key || json.Unmarshal(raw, &parent) != nil || parent != stored {
+		return 0, ErrSideParentMismatch
+	}
+	return generation, nil
+}
+
 func (d *DB) StartSideRequest(ctx context.Context, s sidequestion.Snapshot, clientID, question string) (*sidequestion.Exchange, bool, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
@@ -190,8 +228,8 @@ func (d *DB) StartSideRequest(ctx context.Context, s sidequestion.Snapshot, clie
 	if err = lockSideParent(ctx, tx, s.Parent); err != nil {
 		return nil, false, err
 	}
-	var generation int64
-	if err = tx.QueryRowContext(ctx, `SELECT generation FROM side_question_sessions WHERE session_key=$1 FOR UPDATE`, s.Parent.Key()).Scan(&generation); err != nil {
+	generation, err := lockSideSession(ctx, tx, s.Parent.Key())
+	if err != nil {
 		return nil, false, err
 	}
 	e, err := scanSide(tx.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND generation=$2 AND client_id=$3`, s.Parent.Key(), generation, clientID))
@@ -248,6 +286,11 @@ func (d *DB) ClearSideHistory(ctx context.Context, key string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := lockSideSession(ctx, tx, key); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE side_question_sessions SET generation=generation+1,memory='{}' WHERE session_key=$1`, key); err != nil {
 		return err
 	}

@@ -48,6 +48,19 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
 {{- required "existingSecret is required: create a Secret with POSTGRES_PASSWORD and SAFEGUARD_RUNNER_TOKEN (see values.yaml) and set its name" .Values.existingSecret -}}
 {{- end -}}
 
+{{/* Keep the panel and runner in lockstep even when schema checks are skipped. */}}
+{{- define "safeguard.runIsolation" -}}
+{{- if not (has .Values.sandbox.runIsolation (list "required" "shared")) -}}
+{{- fail "sandbox.runIsolation must be required or shared" -}}
+{{- end -}}
+{{- range $key := list "SAFEGUARD_RUN_ISOLATION" "SAFEGUARD_SANDBOX" "SAFEGUARD_ALLOW_UNISOLATED" -}}
+{{- if hasKey ($.Values.panel.env | default dict) $key -}}
+{{- fail (printf "panel.env.%s is reserved by the chart" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- .Values.sandbox.runIsolation -}}
+{{- end -}}
+
 {{- define "safeguard.dataClaim" -}}
 {{- .Values.persistence.data.existingClaim | default (printf "%s-data" (include "safeguard.fullname" .)) -}}
 {{- end -}}

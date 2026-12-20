@@ -33,10 +33,12 @@ type lootFunnelCacheEntry struct {
 }
 
 type dbReadCache struct {
-	mu         sync.RWMutex
-	agents     map[string]agentCacheEntry
-	settings   map[string]settingCacheEntry
-	lootFunnel map[LootFunnelFilter]lootFunnelCacheEntry
+	mu                sync.RWMutex
+	agentGeneration   uint64
+	settingGeneration uint64
+	agents            map[string]agentCacheEntry
+	settings          map[string]settingCacheEntry
+	lootFunnel        map[LootFunnelFilter]lootFunnelCacheEntry
 }
 
 var (
@@ -80,32 +82,39 @@ func cloneAgent(a *Agent) *Agent {
 	return &cp
 }
 
-func (d *DB) getCachedAgent(key string, now time.Time) (*Agent, bool, bool) {
+func (d *DB) getCachedAgent(key string, now time.Time) (*Agent, bool, bool, uint64) {
 	c := readCacheFor(d)
 	if c == nil {
-		return nil, false, false
+		return nil, false, false, 0
 	}
 	c.mu.RLock()
 	ent, ok := c.agents[key]
+	generation := c.agentGeneration
 	c.mu.RUnlock()
 	if !ok || now.After(ent.expiresAt) {
-		return nil, false, false
+		return nil, false, false, generation
 	}
-	return cloneAgent(ent.agent), ent.found, true
+	return cloneAgent(ent.agent), ent.found, true, generation
 }
 
-func (d *DB) putCachedAgent(key string, a *Agent, now time.Time) {
+// A read that started before invalidation cannot repopulate the cache
+// with a superseded policy, including a cached negative lookup.
+func (d *DB) putCachedAgent(key string, a *Agent, now time.Time, generation uint64) bool {
 	c := readCacheFor(d)
 	if c == nil {
-		return
+		return false
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if generation != c.agentGeneration {
+		return false
+	}
 	c.agents[key] = agentCacheEntry{
 		agent:     cloneAgent(a),
 		found:     a != nil,
 		expiresAt: now.Add(agentCacheTTL),
 	}
-	c.mu.Unlock()
+	return true
 }
 
 func (d *DB) invalidateAgentCache() {
@@ -114,6 +123,7 @@ func (d *DB) invalidateAgentCache() {
 		return
 	}
 	c.mu.Lock()
+	c.agentGeneration++
 	clear(c.agents)
 	c.mu.Unlock()
 }
@@ -124,6 +134,7 @@ func (d *DB) invalidateSettingCache(keys ...string) {
 		return
 	}
 	c.mu.Lock()
+	c.settingGeneration++
 	if len(keys) == 0 {
 		clear(c.settings)
 	} else {
@@ -147,6 +158,7 @@ func (d *DB) GetSettingCached(key string, ttl time.Duration) (string, bool, erro
 	now := time.Now()
 	c.mu.RLock()
 	ent, hit := c.settings[key]
+	generation := c.settingGeneration
 	c.mu.RUnlock()
 	if hit && now.Before(ent.expiresAt) {
 		return ent.value, ent.ok, nil
@@ -156,14 +168,25 @@ func (d *DB) GetSettingCached(key string, ttl time.Duration) (string, bool, erro
 	if err != nil {
 		return "", false, err
 	}
-	c.mu.Lock()
-	c.settings[key] = settingCacheEntry{
-		value:     val,
-		ok:        ok,
-		expiresAt: time.Now().Add(ttl),
+	if !c.cacheSetting(key, settingCacheEntry{value: val, ok: ok, expiresAt: now.Add(ttl)}, generation) {
+		// A write may have finished while the query was in flight. Do not
+		// revive its previous value (or a miss) for another full TTL. Bound
+		// contention to one uncached read instead of a retry loop.
+		return d.GetSetting(key)
 	}
-	c.mu.Unlock()
 	return val, ok, nil
+}
+
+// Generation is checked under the same lock as the insertion. A single
+// counter also fences negative lookups without per-key generation state.
+func (c *dbReadCache) cacheSetting(key string, entry settingCacheEntry, generation uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if generation != c.settingGeneration {
+		return false
+	}
+	c.settings[key] = entry
+	return true
 }
 
 func normalizeLootFunnelCacheKey(f LootFunnelFilter) LootFunnelFilter {

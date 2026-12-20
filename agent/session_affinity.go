@@ -26,6 +26,23 @@ import (
 type affinityBudgetKey struct{}
 type affinityBudget struct{ used atomic.Bool }
 
+type routingSessionKey struct{}
+
+// WithIsolatedModelSession gives a one-shot model call its own routing and
+// prompt-cache identity. Retries keep this ID, while local accounting still
+// sees the original transcript session. The provider's policy decides whether
+// to send any routing hints.
+func WithIsolatedModelSession(ctx context.Context) context.Context {
+	return context.WithValue(ctx, routingSessionKey{}, uuid.NewString())
+}
+
+func routingSessionID(ctx context.Context) string {
+	if id, ok := ctx.Value(routingSessionKey{}).(string); ok {
+		return id
+	}
+	return transcript.SessionIDFrom(ctx)
+}
+
 // affinityProvider establishes one recovery budget per logical invocation,
 // including all HTTP attempts performed inside Norma.
 type affinityProvider struct {
@@ -104,7 +121,7 @@ func (t *affinityTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		}
 		return nil, err
 	}
-	sid := transcript.SessionIDFrom(req.Context())
+	sid := routingSessionID(req.Context())
 	if sid == "" || !generationRequest(req, t.format) {
 		return t.base.RoundTrip(req)
 	}

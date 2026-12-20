@@ -24,7 +24,11 @@ func TestNetworkAccessOperatorApprovalAndRevocation(t *testing.T) {
 	tid, _ := strconv.ParseInt(task.ID, 10, 64)
 	t.Cleanup(func() { _ = f.pg.DeleteTask(tid) })
 	prev := agent.CurrentSandboxExecutor()
-	runner := &stubSandboxClient{}
+	runner := &revocationSandbox{}
+	f.s.engine = NewEngine(f.m)
+	f.s.engine.SetSandbox(runner, sandbox.ModeRequired, f.m.dir)
+	f.s.sandboxMode = sandbox.ModeRequired
+	f.s.sandboxClient = runner
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
 	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
 	ctx := agent.WithSandboxRunInfo(t.Context(), taskSandboxRunInfo(f.pg, t.TempDir(), task.ID))
@@ -91,6 +95,16 @@ func TestNetworkAccessOperatorApprovalAndRevocation(t *testing.T) {
 	f.s.taskScopeDelete(w, r)
 	if w.Code != 200 {
 		t.Fatalf("revoke API: %d %s", w.Code, w.Body)
+	}
+	if len(runner.revoked) != 1 || runner.revoked[0].id != task.ID || runner.revoked[0].revision <= runner.execs[0].PolicyRevision || !task.lifecycleSnapshot().Paused {
+		t.Fatal("revocation returned before retiring the old proxy")
+	}
+	if _, err := agent.ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); err == nil || len(runner.execs) != 1 {
+		t.Fatal("dispatch continued during pause")
+	}
+	// Release only the fixture's pause, without starting real workers.
+	if err := f.m.SetTaskPaused(task.ID, false); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := panelPolicy.ResolveAndCheck(ctx, "198.51.100.7"); err == nil {
 		t.Fatalf("revoked dial: %v", err)

@@ -26,10 +26,20 @@ func noNewPrivsOfThread(t *testing.T) string {
 	return ""
 }
 
+// The isolated job must prove a transition. An inherited bit would let a
+// no-op setter pass. Local test processes may already be confined by their host.
+func requireClearNoNewPrivsInIsolatedTest(t *testing.T) {
+	t.Helper()
+	if os.Getenv("SAFEGUARD_ISOLATED_MOUNT_TEST") == "1" && noNewPrivsOfThread(t) != "0" {
+		t.Fatal("isolated test requires NoNewPrivs = 0 before setting the flag")
+	}
+}
+
 // PR_SET_NO_NEW_PRIVS is per thread: the check reads the thread that set it.
 func TestSetNoNewPrivilegesSetsTheFlag(t *testing.T) {
+	// The flag cannot be cleared. Exit locked so Go retires this thread.
 	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	requireClearNoNewPrivsInIsolatedTest(t)
 	if err := setNoNewPrivileges(); err != nil {
 		t.Fatal(err)
 	}

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"iter"
 	"os"
+	"strconv"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
@@ -207,11 +207,21 @@ func TestContextTelemetryFlagOffAndOnPostgres(t *testing.T) {
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
 	}
-	defer pg.Close()
+	t.Cleanup(func() { pg.Close() })
 
-	stamp := time.Now().UnixNano()
-	taskOff := fmt.Sprintf("ctx-off-%d", stamp)
-	taskOn := fmt.Sprintf("ctx-on-%d", stamp)
+	// Use the exploration actually assigned to each fixture. Fixed session
+	// numbers can refer to an unrelated task when the package tests share PG.
+	newTask := func(role string) (string, string) {
+		t.Helper()
+		task, err := pg.CreateTask("context telemetry", "synthetic "+role, nil, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pg.DeleteTask(task.ID) })
+		return strconv.FormatInt(task.ID, 10), fmt.Sprintf("exp%d-%s", task.ExplorationID, role)
+	}
+	taskOff, sessionOff := newTask("worker-i1")
+	taskOn, sessionOn := newTask("planner")
 	t.Cleanup(func() {
 		_, _ = pg.Exec(`DELETE FROM llm_context WHERE task_id IN ($1,$2)`, taskOff, taskOn)
 		_, _ = pg.Exec(`DELETE FROM llm_usage WHERE task_id IN ($1,$2)`, taskOff, taskOn)
@@ -250,7 +260,7 @@ func TestContextTelemetryFlagOffAndOnPostgres(t *testing.T) {
 		t.Fatal("expected telemetry disabled when SAFEGUARD_CONTEXT_TELEMETRY=0")
 	}
 	recOff := Wrap(syntheticTelemetryProvider{usage: wantUsage}, pg, "claude-test", "prof-a", "", "", func() bool { return false })
-	ctxOff := transcript.WithSessionID(WithTaskID(context.Background(), taskOff), "exp1-worker-i1")
+	ctxOff := transcript.WithSessionID(WithTaskID(context.Background(), taskOff), sessionOff)
 	var streamText string
 	for ev, err := range recOff.Stream(ctxOff, req) {
 		if err != nil {
@@ -282,7 +292,7 @@ func TestContextTelemetryFlagOffAndOnPostgres(t *testing.T) {
 		t.Fatal("expected telemetry enabled when SAFEGUARD_CONTEXT_TELEMETRY=1")
 	}
 	recOn := Wrap(syntheticTelemetryProvider{usage: wantUsage}, pg, "claude-test", "prof-a", "", "", func() bool { return false })
-	ctxOn := transcript.WithSessionID(WithTaskID(context.Background(), taskOn), "exp2-planner")
+	ctxOn := transcript.WithSessionID(WithTaskID(context.Background(), taskOn), sessionOn)
 	for _, err := range recOn.Stream(ctxOn, req) {
 		if err != nil {
 			t.Fatal(err)

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { DestinationPins } from "@/components/destination-pins";
 import { TablePagination } from "@/components/table-pagination";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -35,11 +36,13 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useApprovalQueue } from "@/hooks/use-approval-queue";
+import { useQueryState } from "@/hooks/use-query-state";
+import { snapshotLabel, useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { isCurrentRequest, type Receipt, readApprovals, submitApprovals } from "@/lib/approval-state";
 import { formatShortDateTime } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
 import type {
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -51,6 +54,16 @@ import type {
 import { cn } from "@/lib/utils";
 
 import { approvalRecordsReducer, initialApprovalRecordsState } from "./_state/approval-records.reducer";
+import {
+  ApprovalSummary,
+  approvalDeadline,
+  approvalLifetime,
+  approvalMessage,
+  approvalOrigin,
+  approvedAction,
+  DecisionSession,
+  receiptLabel,
+} from "./approval-summary";
 
 function source(row: InterceptApprovalRow) {
   if (row.decision_source) return row.decision_source;
@@ -59,7 +72,7 @@ function source(row: InterceptApprovalRow) {
 }
 
 function originLabel(row: InterceptApprovalRow) {
-  if (row.task_id) return row.task_id;
+  if (row.task_id) return t("Task #{id}", { id: row.task_id });
   if (row.conversation_id) return t("Conversation #{id}", { id: row.conversation_id });
   return "—";
 }
@@ -159,7 +172,9 @@ function MatchCell({ row, showReason = true }: { row: InterceptApprovalRow; show
   const reason = row.reason?.replace(/^\[model\]\s*/, "");
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      {source(row) === "model" ? (
+      {source(row) === "target" ? (
+        <Badge variant="outline">{t("Destination approval")}</Badge>
+      ) : source(row) === "model" ? (
         <Badge variant="outline">
           <BotIcon />
           {t("Model decision")}
@@ -351,17 +366,17 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
   );
 }
 
-type Decide = (id: number, decision: "allowed" | "denied") => Promise<void>;
+type Decide = (row: InterceptDetail, decision: "allowed" | "denied") => Promise<void>;
 
-function DecisionActions({ row, busy, decide }: { row: InterceptApprovalRow; busy: boolean; decide: Decide }) {
+function DecisionActions({ row, busy, decide }: { row: InterceptDetail; busy: boolean; decide: Decide }) {
   if (row.status !== "pending") return null;
   return (
     <div className="flex flex-wrap gap-2">
-      <Button size="sm" disabled={busy} onClick={() => void decide(row.id, "allowed")}>
+      <Button size="sm" disabled={busy} onClick={() => void decide(row, "allowed")}>
         <CheckIcon data-icon="inline-start" />
-        {t("Allow")}
+        {row.decision_source === "target" ? t("Authorize destination") : t("Allow once")}
       </Button>
-      <Button size="sm" variant="destructive" disabled={busy} onClick={() => void decide(row.id, "denied")}>
+      <Button size="sm" variant="destructive" disabled={busy} onClick={() => void decide(row, "denied")}>
         <XIcon data-icon="inline-start" />
         {t("Deny")}
       </Button>
@@ -371,12 +386,19 @@ function DecisionActions({ row, busy, decide }: { row: InterceptApprovalRow; bus
 
 // AlwaysAllowAction creates an argv allow rule from a pending Bash request.
 // The prefix comes from the server; the request itself stays pending.
-function AlwaysAllowAction({ id, prefix }: { id: number; prefix?: string }) {
+function AlwaysAllowAction({ detail, disabled }: { detail: InterceptDetail; disabled: boolean }) {
+  const [open, setOpen] = React.useState(false);
+  const id = detail.id;
+  const prefix = detail.always_allow_prefix;
   const [busy, setBusy] = React.useState(false);
   async function create() {
     setBusy(true);
     try {
-      const res = await api.interceptAlwaysAllow(id);
+      const fresh = await api.interceptDetail(id, AbortSignal.timeout(15000));
+      if (disabled || !prefix || !isCurrentRequest(detail, fresh) || fresh.always_allow_prefix !== prefix)
+        throw new Error(t("Request changed. Review it again."));
+      const res = await api.interceptAlwaysAllow(id, fresh.review_revision);
+      setOpen(false);
       toast.success(
         res.created
           ? t("Rule created, the request is still pending approval")
@@ -389,16 +411,43 @@ function AlwaysAllowAction({ id, prefix }: { id: number; prefix?: string }) {
     }
   }
   return (
-    <div className="flex flex-col gap-1">
-      <Button size="sm" variant="outline" className="self-start" disabled={busy} onClick={() => void create()}>
-        {prefix ? t('Always allow "{prefix} *"', { prefix }) : t("Always allow")}
+    <AlertDialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
+      <Button
+        size="sm"
+        variant="outline"
+        className="self-start"
+        disabled={disabled || !prefix || busy}
+        onClick={() => setOpen(true)}
+      >
+        {t("Create global rule")}
       </Button>
-      <p className="text-muted-foreground text-xs">
-        {t(
-          "The prefix does not constrain flags, and it does not cover what the program does next (git hooks, npm scripts, docker images).",
-        )}
-      </p>
-    </div>
+      <AlertDialogContent className="max-h-[85dvh] overflow-y-auto">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("Create global rule")}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t("Applies globally until disabled or deleted. This request stays pending.")}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <code className="whitespace-pre-wrap [overflow-wrap:anywhere]">{prefix} *</code>
+        <p className="text-muted-foreground text-xs">
+          {t(
+            "The prefix does not constrain flags, and it does not cover what the program does next (git hooks, npm scripts, docker images).",
+          )}
+        </p>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy}>{t("Cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            disabled={disabled || !prefix || busy}
+            onClick={(event) => {
+              event.preventDefault();
+              void create();
+            }}
+          >
+            {t("Create global rule")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -419,53 +468,41 @@ export function ApprovalDetail({
   defaultExpanded?: boolean;
   onResolved?: (status: "allowed" | "denied" | "timeout") => void;
 }) {
-  const [detail, setDetail] = React.useState<InterceptDetail | null>(null);
-  const [error, setError] = React.useState("");
-  const [retry, setRetry] = React.useState(0);
   const [more, setMore] = React.useState(defaultExpanded);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Status, refresh and retry invalidate details without closing the panel.
+  const [poll, setPoll] = React.useState(true);
+  const snapshot = useSnapshot(
+    `${row.id}:${row.status}:${revision}`,
+    (signal) => api.interceptDetail(row.id, signal),
+    poll ? 5000 : 0,
+  );
+  const detail = snapshot.value?.id === row.id ? snapshot.value : undefined;
+  const error = snapshot.error?.message;
   React.useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function load() {
-      try {
-        const next = await api.interceptDetail(row.id);
-        if (cancelled) return;
-        setDetail(next);
-        setError("");
-        if (next.status !== "pending") onResolved?.(next.status);
-        if (next.status === "pending" || next.audit?.execution_status === "awaiting_result")
-          timer = setTimeout(() => void load(), 5000);
-      } catch (e) {
-        if (!cancelled) setError((e as Error).message || t("Failed to load details"));
-      }
-    }
-    void load();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [row.id, row.status, revision, retry, onResolved]);
-
-  // Row updates are authoritative until the lazy detail has caught up.
-  const current = detail?.status === row.status ? detail : row;
+    if (!detail) return;
+    if (detail.status !== "pending") onResolved?.(detail.status);
+    setPoll(detail.status === "pending" || detail.audit?.execution_status === "awaiting_result");
+  }, [detail, onResolved]);
+  const current = detail && (detail.status !== "pending" || row.status === "pending") ? detail : row;
+  const canDecide = !readOnly && !snapshot.error && isCurrentRequest(row, detail);
   const audit = detail?.audit;
-  let execution = audit ? executionLabels[audit.execution_status] : t("Not recorded");
-  if (row.status === "pending") execution = t("Not started");
+  const executionStatus = audit?.execution_status ?? current.execution_status;
+  let execution = executionStatus ? executionLabels[executionStatus] : t("Not recorded");
+  if (current.status === "pending") execution = t("Not started");
   if (audit && audit.correlation !== "exact" && audit.effective_action === "allow")
     execution = t("No linked execution result");
-  const command = typeof row.tool_input?.command === "string" ? row.tool_input.command : undefined;
+  const command = typeof current.tool_input?.command === "string" ? current.tool_input.command : undefined;
   let initialLabel = source(row) === "model" ? t("Model initial decision") : t("Rule initial decision");
+  if (source(row) === "target") initialLabel = t("Destination approval");
   if (audit?.model_fallback) initialLabel = t("Model error fallback");
 
   return (
     <div className="flex min-w-0 flex-col gap-4 p-3 sm:p-5">
       <div className="grid min-w-0 gap-5 rounded-xl border bg-muted/20 p-4 lg:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-3">
+          <ApprovalSummary row={current} />
           <CodeBlock
             label={t("{agent} · tool request", { agent: current.agent_name || current.conv_agent_key || t("Agent") })}
-            text={JSON.stringify(row.tool_input ?? {}, null, 2)}
+            text={JSON.stringify(current.tool_input ?? {}, null, 2)}
           />
           {command ? (
             <Collapsible>
@@ -481,7 +518,8 @@ export function ApprovalDetail({
             </Collapsible>
           ) : null}
           <p className="text-muted-foreground text-xs">
-            {t("Execution result:")} <span className="text-foreground">{detail ? execution : t("Loading…")}</span>
+            {t("Execution result:")}{" "}
+            <span className="text-foreground">{detail ? execution : snapshotLabel(snapshot)}</span>
           </p>
         </div>
         <div className="flex min-w-0 flex-col gap-4 lg:border-l lg:pl-5">
@@ -496,10 +534,10 @@ export function ApprovalDetail({
             {current.reason?.replace(/^\[model\]\s*/, "") || t("No approval reason recorded")}
           </p>
           {audit?.decision_reason ? <p className="text-sm">{audit.decision_reason}</p> : null}
-          {audit?.effective_action ? (
-            <p className="text-sm">{t("Final action: {action}", { action: actionLabels[audit.effective_action] })}</p>
-          ) : null}
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs">
+          {current.status !== "pending" && (
+            <p className="text-sm">{t("Final action: {action}", { action: approvedAction(current) })}</p>
+          )}
+          <dl className="grid grid-cols-[fit-content(42%)_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs [overflow-wrap:anywhere]">
             <dt className="text-muted-foreground">{t("Source")}</dt>
             <dd className="break-words">
               <ApprovalOrigin row={current} detail />
@@ -512,6 +550,7 @@ export function ApprovalDetail({
             <dd>
               <DecidedByBadge row={current} />
             </dd>
+            {current.status !== "pending" && <DecisionSession session={audit?.approver_session} />}
             {row.risk ? (
               <>
                 <dt className="text-muted-foreground">{t("Risk")}</dt>
@@ -543,10 +582,22 @@ export function ApprovalDetail({
               </>
             ) : null}
           </dl>
-          {!readOnly ? <DecisionActions row={current} busy={busy} decide={decide} /> : null}
-          {!readOnly && current.status === "pending" && row.tool_name === "Bash" ? (
-            <AlwaysAllowAction id={row.id} prefix={detail?.always_allow_prefix} />
-          ) : null}
+          {!readOnly && detail?.decision_source === "target" && (detail.task_id || detail.conversation_id) && (
+            <DestinationPins
+              scope={
+                detail.task_id
+                  ? { kind: "tasks", id: detail.task_id }
+                  : { kind: "conversations", id: String(detail.conversation_id) }
+              }
+            />
+          )}
+          {!readOnly && current.status === "pending" && detail && (
+            <>
+              {!canDecide && <span role="alert">{t("Request changed. Review it again.")}</span>}
+              <DecisionActions row={detail} busy={busy || !canDecide} decide={decide} />
+              {detail.always_allow_prefix && <AlwaysAllowAction detail={detail} disabled={busy || !canDecide} />}
+            </>
+          )}
         </div>
       </div>
       {error ? (
@@ -554,7 +605,7 @@ export function ApprovalDetail({
           <AlertDescription>
             <div className="flex flex-wrap items-center gap-2">
               <span>{t("Failed to load details: {error}", { error })}</span>
-              <Button variant="outline" size="sm" onClick={() => setRetry((v) => v + 1)}>
+              <Button variant="outline" size="sm" onClick={() => void snapshot.refresh()}>
                 {t("Retry")}
               </Button>
             </div>
@@ -651,7 +702,7 @@ export function ApprovalDetail({
               ) : null}
               <CodeBlock
                 label={`${initialLabel}: ${actionLabels[audit.initial_action] ?? audit.initial_action}`}
-                text={audit.initial_reason.replace(/^\[model\]\s*/, "")}
+                text={(audit.initial_reason ?? "").replace(/^\[model\]\s*/, "")}
               />
               {audit.judge_answers?.length ? (
                 <CodeBlock
@@ -705,28 +756,11 @@ export function ApprovalDetail({
   );
 }
 
-// Hidden cells do not occupy table columns. Keep the detail span in sync so
-// expansion cannot create empty columns and leave a gap in the selected row.
-const approvalBreakpoints = ["(min-width: 40rem)", "(min-width: 48rem)", "(min-width: 64rem)", "(min-width: 80rem)"];
-function subscribeColumns(onChange: () => void) {
-  const queries = approvalBreakpoints.map((query) => window.matchMedia(query));
-  for (const query of queries) query.addEventListener("change", onChange);
-  return () => {
-    for (const query of queries) query.removeEventListener("change", onChange);
-  };
-}
-function visibleColumnCount() {
-  const matches = approvalBreakpoints.map((query) => window.matchMedia(query).matches);
-  return 3 + Number(matches[0]) + Number(matches[1]) + 3 * Number(matches[2]) + 2 * Number(matches[3]);
-}
-function serverColumnCount() {
-  return 10;
-}
-
 type Selection = { selected: Set<number>; toggle: (id: number) => void; toggleAll: () => void };
 
-// Server limit on ids per batch-decide call (maxBatchDecide in server/intercept.go).
-const batchDecideMax = 100;
+function readDetail(id: number) {
+  return api.interceptDetail(id, AbortSignal.timeout(15000));
+}
 
 function ApprovalTable({
   rows,
@@ -735,6 +769,7 @@ function ApprovalTable({
   revision,
   label,
   selection,
+  reviewId,
 }: {
   rows: InterceptApprovalRow[];
   busy: boolean;
@@ -742,10 +777,15 @@ function ApprovalTable({
   revision: number;
   label: string;
   selection?: Selection;
+  reviewId?: number;
 }) {
-  const [expanded, setExpanded] = React.useState<Set<number>>(() => new Set());
-  const columns =
-    React.useSyncExternalStore(subscribeColumns, visibleColumnCount, serverColumnCount) + (selection ? 1 : 0);
+  // A link from the workbench expands exactly one live request. It must
+  // never select it for batch processing or confirm a decision.
+  const [expanded, setExpanded] = React.useState<Set<number>>(() => new Set(reviewId ? [reviewId] : []));
+  const target = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => {
+    if (reviewId) target.current?.focus();
+  }, [reviewId]);
   const selectedCount = selection ? rows.filter((row) => selection.selected.has(row.id)).length : 0;
   let allChecked: boolean | "indeterminate" = selectedCount > 0 ? "indeterminate" : false;
   if (selectedCount > 0 && selectedCount === rows.length) allChecked = true;
@@ -759,223 +799,154 @@ function ApprovalTable({
     });
   }
   return (
-    <Table className="table-fixed" aria-label={label}>
-      <TableHeader>
-        <TableRow>
-          {selection ? (
-            <TableHead className="w-10">
-              <Checkbox
-                aria-label={t("Select all pending approvals on this page")}
-                checked={allChecked}
-                disabled={busy || !rows.length}
-                onCheckedChange={() => selection.toggleAll()}
-              />
-            </TableHead>
-          ) : null}
-          <TableHead className="w-10">
-            <span className="sr-only">{t("Expand details")}</span>
-          </TableHead>
-          <TableHead className="hidden w-14 sm:table-cell">#</TableHead>
-          <TableHead className="w-28">{t("Tool")}</TableHead>
-          <TableHead className="hidden md:table-cell">{t("Source")}</TableHead>
-          <TableHead className="hidden lg:table-cell">{t("Matched rule")}</TableHead>
-          <TableHead className="hidden xl:table-cell">{t("Arguments")}</TableHead>
-          <TableHead className="w-24">{t("Status")}</TableHead>
-          <TableHead className="hidden w-24 lg:table-cell">{t("Decided by")}</TableHead>
-          <TableHead className="hidden w-36 lg:table-cell">{t("Requested at")}</TableHead>
-          <TableHead className="hidden w-36 xl:table-cell">{t("Decided at")}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => {
-          const open = expanded.has(row.id);
-          const panelID = `${prefix}-${row.id}`;
-          return (
-            <React.Fragment key={row.id}>
-              <TableRow
-                data-state={open ? "selected" : undefined}
-                className="cursor-pointer"
-                onClick={() => toggle(row.id)}
-              >
-                {selection ? (
-                  <TableCell onClick={(e) => e.stopPropagation()}>
-                    <Checkbox
-                      aria-label={t("Select approval #{id}", { id: row.id })}
-                      checked={selection.selected.has(row.id)}
-                      disabled={busy || row.status !== "pending"}
-                      onCheckedChange={() => selection.toggle(row.id)}
-                    />
-                  </TableCell>
-                ) : null}
-                <TableCell>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={
-                      open ? t("Collapse approval #{id}", { id: row.id }) : t("Expand approval #{id}", { id: row.id })
-                    }
-                    aria-expanded={open}
-                    aria-controls={open ? panelID : undefined}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggle(row.id);
-                    }}
-                  >
-                    {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
-                  </Button>
-                </TableCell>
-                <TableCell className="hidden text-muted-foreground sm:table-cell">{row.id}</TableCell>
-                <TableCell>
-                  <div className="flex min-w-0 flex-col items-start gap-1">
-                    <code className="block max-w-full truncate text-xs">{row.tool_name}</code>
-                    <RiskBadge risk={row.risk} />
-                  </div>
-                </TableCell>
-                <TableCell className="hidden md:table-cell">
-                  <div className="flex flex-col gap-1">
-                    <span className="truncate" title={originLabel(row)}>
-                      <ApprovalOrigin row={row} />
-                    </span>
-                    <span className="truncate text-muted-foreground text-xs">
-                      {row.agent_name || row.conv_agent_key}
-                    </span>
-                  </div>
-                </TableCell>
-                <TableCell className="hidden lg:table-cell">
-                  <MatchCell row={row} />
-                </TableCell>
-                <TableCell className="hidden xl:table-cell">
-                  <code className="block truncate text-muted-foreground text-xs">{JSON.stringify(row.tool_input)}</code>
-                </TableCell>
-                <TableCell>
+    <fieldset aria-label={label} className="min-w-0 divide-y">
+      {selection && (
+        <label htmlFor={`${prefix}-all`} className="flex items-center gap-3 p-3 text-sm">
+          <Checkbox
+            id={`${prefix}-all`}
+            checked={allChecked}
+            disabled={busy || !rows.length}
+            onCheckedChange={selection.toggleAll}
+          />
+          {t("Select all {count} pending requests", { count: rows.length })}
+        </label>
+      )}
+      {rows.map((row) => {
+        const open = expanded.has(row.id);
+        const panelID = `${prefix}-${row.id}`;
+        const checked = selection?.selected.has(row.id);
+        return (
+          <article key={row.id} className={cn("min-w-0", checked && "bg-primary/5")}>
+            <div className="flex items-start gap-2 p-3 sm:gap-3">
+              {selection && (
+                <Checkbox
+                  className="mt-2"
+                  aria-label={t("Select approval #{id}", { id: row.id }) + " · " + approvalOrigin(row)}
+                  checked={!!checked}
+                  disabled={busy || row.status !== "pending"}
+                  onCheckedChange={() => selection.toggle(row.id)}
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  ref={reviewId === row.id ? target : undefined}
+                  data-approval-id={row.id}
+                  className="flex w-full min-w-0 gap-2 rounded-md text-start focus-visible:outline-2 focus-visible:outline-ring"
+                  aria-expanded={open}
+                  aria-controls={open ? panelID : undefined}
+                  onClick={() => toggle(row.id)}
+                >
+                  {open ? (
+                    <ChevronDownIcon className="mt-1 size-4 shrink-0" />
+                  ) : (
+                    <ChevronRightIcon className="mt-1 size-4 shrink-0" />
+                  )}
+                  <span className="sr-only">
+                    {open ? t("Collapse approval #{id}", { id: row.id }) : t("Expand approval #{id}", { id: row.id })}
+                  </span>
+                  <ApprovalSummary row={row} compact />
+                </button>
+                <div className="mt-2 flex flex-wrap items-center gap-2 pl-6 text-xs">
+                  <RiskBadge risk={row.risk} />
                   <StatusBadge status={row.status} />
-                </TableCell>
-                <TableCell className="hidden lg:table-cell">
-                  <DecidedByBadge row={row} />
-                </TableCell>
-                <TableCell className="hidden text-muted-foreground text-xs lg:table-cell">
-                  {formatShortDateTime(row.created_at, { empty: "—" })}
-                </TableCell>
-                <TableCell className="hidden text-muted-foreground text-xs xl:table-cell">
-                  {formatShortDateTime(row.decided_at, { empty: "—" })}
-                </TableCell>
-              </TableRow>
-              {open ? (
-                <TableRow className="hover:bg-transparent has-aria-expanded:bg-transparent">
-                  <TableCell colSpan={columns} className="whitespace-normal p-0">
-                    <section id={panelID} aria-label={t("Approval details #{id}", { id: row.id })}>
-                      <ApprovalDetail row={row} busy={busy} decide={decide} revision={revision} />
-                    </section>
-                  </TableCell>
-                </TableRow>
-              ) : null}
-            </React.Fragment>
-          );
-        })}
-      </TableBody>
-    </Table>
+                  {row.status !== "pending" && (
+                    <>
+                      <DecidedByBadge row={row} />
+                      <span>
+                        {t("Final action: {action}", {
+                          action: approvedAction(row),
+                        })}
+                      </span>
+                      <span>
+                        {t("Execution result:")}{" "}
+                        {row.execution_status ? executionLabels[row.execution_status] : t("Unknown")}
+                      </span>
+                    </>
+                  )}
+                  <ApprovalOrigin row={row} />
+                  <span className="text-muted-foreground">
+                    {t("Requested at")} {formatShortDateTime(row.created_at, { empty: "—" })}
+                  </span>
+                  {row.decided_at && (
+                    <span className="text-muted-foreground">
+                      {t("Decided at")} {formatShortDateTime(row.decided_at)}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="hidden min-w-0 max-w-[35%] text-sm lg:block">
+                <MatchCell row={row} />
+              </div>
+            </div>
+            {open && (
+              <section id={panelID} aria-label={t("Approval details #{id}", { id: row.id })}>
+                <ApprovalDetail row={row} busy={busy} decide={decide} revision={revision} />
+              </section>
+            )}
+          </article>
+        );
+      })}
+    </fieldset>
   );
 }
 
-export function ApprovalRecords({ taskId }: { taskId?: string }) {
+export function ApprovalRecords({
+  taskId,
+  onRefresh,
+}: {
+  taskId?: string;
+  onRefresh?: (invalidate?: boolean) => Promise<void>;
+}) {
   const [state, dispatch] = React.useReducer(approvalRecordsReducer, initialApprovalRecordsState);
-  const { filter, pagination, list, pendingRows, revision, batch } = state;
+  const { filter, pagination, batch } = state;
   const { page, size: pageSize } = pagination;
-  const { items: rows, total } = list;
-  // Skeleton until the first load for the current filter settles; spinner while a manual refresh runs.
-  const loading = !list.loaded;
-  const refreshing = list.loading;
-  const { history: error, pending: pendingError } = state.errors;
+  const history = useSnapshot(JSON.stringify([taskId, page, pageSize, filter]), (signal) =>
+    taskId
+      ? api.interceptTaskPage(taskId, page, pageSize, filter, signal)
+      : api.interceptHistoryPage(page, pageSize, filter, signal),
+  );
+  const globalQueue = useApprovalQueue();
+  // A task review reads just its own queue and is independent of sidebar count failures.
+  const taskQueue = useSnapshot(taskId ?? null, async (signal) => ({
+    pending: await api.interceptPending(signal, taskId),
+  }));
+  const queue = taskId === undefined ? globalQueue : taskQueue;
+  const rows = history.value?.items ?? [];
+  const total = history.value?.total ?? 0;
+  const pendingRows = queue.value?.pending ?? [];
+  const error = history.error?.message;
+  const pendingError = queue.error ? queue.error.message || t("Unavailable") : undefined;
+  const loading = !history.value && !error;
+  const refreshing = history.refreshing || queue.refreshing;
+  const [revision, bumpRevision] = React.useReducer((v) => v + 1, 0);
   const deciding = state.requests.decide.pending;
   const selected = state.selection;
-  const { decision: batchDecision, errors: batchErrors } = batch;
-  const request = React.useRef(0);
+  const batchDecision = batch.decision;
   const decisionLock = React.useRef(false);
   const filterID = React.useId();
   const filtered = Boolean(filter.status || filter.decision_source || filter.decided_by);
-
-  // A task can stay mounted while the user switches between task details.
-  // Reset the cursor so the new scope always starts at its newest records.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: taskId intentionally resets pagination when scope changes.
+  const [receipts, setReceipts] = React.useState<Receipt[]>([]);
+  const [sandboxNote, setSandboxNote] = React.useState(false);
+  const [review, setReview] = React.useState<InterceptDetail[]>([]);
+  const root = React.useRef<HTMLDivElement>(null);
+  const nextFocus = React.useRef<number | null>(null);
   React.useEffect(() => {
-    dispatch({ type: "pagination/pageChanged", page: 1 });
-  }, [taskId]);
-
-  const load = React.useCallback(
-    async (manual = false) => {
-      const id = ++request.current;
-      if (manual) dispatch({ type: "list/loadStarted" });
-      try {
-        // The approval queue is independent of the current history page and its
-        // filter. Older requests must remain actionable even when newer decisions
-        // fill the page or a filter would hide them.
-        const [history, pending] = await Promise.allSettled([
-          taskId
-            ? api.interceptTaskPage(taskId, page, pageSize, filter)
-            : api.interceptHistoryPage(page, pageSize, filter),
-          api.interceptPending(),
-        ]);
-        if (id !== request.current) return;
-        dispatch({
-          type: "loadSettled",
-          history:
-            history.status === "fulfilled"
-              ? { ok: true, value: history.value }
-              : { ok: false, error: (history.reason as Error).message || t("Failed to load") },
-          pending:
-            pending.status === "fulfilled"
-              ? { ok: true, value: pending.value }
-              : { ok: false, error: (pending.reason as Error).message || t("Failed to load") },
-          manual,
-        });
-      } catch (e) {
-        if (id === request.current)
-          dispatch({ type: "historyFailed", error: (e as Error).message || t("Failed to load") });
-      } finally {
-        if (id === request.current) dispatch({ type: "list/loadFinished" });
-      }
-    },
-    [taskId, page, pageSize, filter],
-  );
-  const latestLoad = React.useRef(load);
-  latestLoad.current = load;
-
-  React.useEffect(() => {
-    void load();
-    const stopPolling = setVisibleInterval(() => void load(), 5000);
-    return () => {
-      request.current++;
-      stopPolling();
-    };
-  }, [load]);
-
-  const changeFilter = (next: InterceptApprovalFilter) => {
-    // An in-flight response for the old filter must not repopulate the table.
-    request.current++;
-    dispatch({ type: "filterChanged", filter: next });
-  };
-
-  const decide: Decide = async (id, decision) => {
-    if (decisionLock.current) return;
-    decisionLock.current = true;
-    dispatch({ type: "request/started", key: "decide" });
-    try {
-      await api.interceptDecide(id, decision);
-      // Invalidate a list request started before this decision.
-      request.current++;
-      // Optimistically drop the decided item from the independent pending queue
-      // for instant feedback; the re-fetch below reconciles with server truth.
-      dispatch({ type: "decided", id, decision, at: new Date().toISOString() });
-      toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
-      // Re-fetch counts and rows: a decided item may no longer match the filter.
-      await latestLoad.current(true);
-    } catch (e) {
-      toast.error((e as Error).message);
-      await latestLoad.current(true);
-    } finally {
-      decisionLock.current = false;
-      dispatch({ type: "request/finished", key: "decide" });
-    }
+    const next = nextFocus.current;
+    if (next === null || deciding || queue.refreshing) return;
+    nextFocus.current = null;
+    const buttons = root.current?.querySelectorAll<HTMLButtonElement>("[data-pending] [data-approval-id]");
+    (buttons?.[Math.min(next, buttons.length - 1)] ?? root.current?.querySelector("h1"))?.focus();
+  }, [deciding, queue.refreshing]);
+  const changeFilter = (next: InterceptApprovalFilter) => dispatch({ type: "filterChanged", filter: next });
+  const reload = async (invalidate = false) => {
+    bumpRevision();
+    await Promise.all([
+      globalQueue.refresh(invalidate),
+      taskQueue.refresh(invalidate),
+      history.refresh(invalidate),
+      onRefresh?.(invalidate),
+    ]);
   };
 
   const historyById = new Map(rows.map((row) => [row.id, row]));
@@ -990,7 +961,16 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     }));
   // Only rows still in the pending queue count as selected.
   const selectedRows = pending.filter((row) => selected.has(row.id));
+  const missingRisk = selectedRows.some((row) => !row.risk);
   const selectedHigh = selectedRows.filter((row) => row.risk?.level === "high").length;
+  const reviewCurrent =
+    !queue.error &&
+    review.length > 0 &&
+    review.length === selectedRows.length &&
+    review.every((detail) => {
+      const row = selectedRows.find((item) => item.id === detail.id);
+      return !!row && isCurrentRequest(row, detail);
+    });
   const selection: Selection = {
     selected,
     toggle: (id) => dispatch({ type: "selection/toggled", id }),
@@ -1002,67 +982,108 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       ),
   };
 
-  // Each id is decided by the server exactly like a single decision. The server
-  // takes at most 100 ids per call (maxBatchDecide in server/intercept.go) and
-  // the pending queue is not paginated, so the selection goes out in sequential
-  // chunks of at most batchDecideMax ids. If a chunk cannot be sent (network
-  // error, 400), sending stops: its ids and the later ones stay selected with
-  // the error, and chunks already decided stay decided. A failed id stays
-  // pending and selected, with its error listed.
-  const batchDecide = async (decision: "allowed" | "denied") => {
-    const ids = selectedRows.map((row) => row.id);
-    if (!ids.length || decisionLock.current) return;
+  async function beginReview(decision: "allowed" | "denied") {
+    if (decisionLock.current) return;
     decisionLock.current = true;
     dispatch({ type: "request/started", key: "decide" });
-    let decided = 0;
-    const failed: { id: number; error: string }[] = [];
     try {
-      for (let start = 0; start < ids.length; start += batchDecideMax) {
-        try {
-          const res = await api.interceptBatchDecide(ids.slice(start, start + batchDecideMax), decision);
-          decided += res.decided;
-          for (const r of res.results) if (!r.ok) failed.push({ id: r.id, error: r.error || t("Not decided") });
-        } catch (e) {
-          const error = t("Not sent: {error}", { error: (e as Error).message || t("request failed") });
-          for (const id of ids.slice(start)) failed.push({ id, error });
-          break;
-        }
+      const details = await readApprovals(
+        selectedRows.map((row) => row.id),
+        readDetail,
+      );
+      if (!selectedRows.every((row) => isCurrentRequest(row, details.get(row.id)))) {
+        toast.error(t("Request changed. Review it again."));
+        void reload(true);
+        return;
       }
-      request.current++;
-      dispatch({ type: "batchDecided", failed });
-      if (failed.length)
-        toast.error(
-          decision === "allowed"
-            ? t("{decided} allowed, {failed} not decided (see the errors listed above)", {
-                decided,
-                failed: failed.length,
-              })
-            : t("{decided} denied, {failed} not decided (see the errors listed above)", {
-                decided,
-                failed: failed.length,
-              }),
-        );
-      else
-        toast.success(
-          decision === "allowed" ? t("{count} allowed", { count: decided }) : t("{count} denied", { count: decided }),
-        );
+      setReview(selectedRows.flatMap((row) => details.get(row.id) ?? []));
+      dispatch({ type: "batchChanged", patch: { decision } });
     } finally {
       decisionLock.current = false;
       dispatch({ type: "request/finished", key: "decide" });
+    }
+  }
+
+  const save = async (details: InterceptDetail[], decision: "allowed" | "denied", single = false) => {
+    if (!details.length || decisionLock.current) return;
+    decisionLock.current = true;
+    dispatch({ type: "request/started", key: "decide" });
+    try {
+      const ids = details.map((row) => row.id);
+      const fresh = await readApprovals(ids, readDetail);
+      if (!details.every((row) => isCurrentRequest(row, fresh.get(row.id)))) {
+        toast.error(t("Request changed. Review it again."));
+        return;
+      }
+      const result = await submitApprovals(
+        ids,
+        decision,
+        single
+          ? async ([id], choice) => {
+              const response = await api.interceptDecide(id, choice, fresh.get(id)?.review_revision);
+              return {
+                ...response,
+                decided: response.ok ? 1 : 0,
+                failed: response.ok ? 0 : 1,
+                results: [{ id, ok: response.ok }],
+              };
+            }
+          : (chunk, choice) => {
+              const versions: Record<number, string> = {};
+              for (const id of chunk) {
+                const revision = fresh.get(id)?.review_revision;
+                if (revision) versions[id] = revision;
+              }
+              return api.interceptBatchDecide(chunk, choice, Object.keys(versions).length ? versions : undefined);
+            },
+        readDetail,
+      );
+      setReceipts(result.receipts);
+      setSandboxNote(result.sandboxNote);
+      const pendingRetry = result.receipts.filter((r) => r.outcome === "pending").map((r) => r.id);
+      const remaining = single ? [...selected].filter((id) => !ids.includes(id)) : [];
+      dispatch({ type: "selection/set", ids: [...remaining, ...pendingRetry] });
+      if (result.receipts.every((r) => r.outcome === "saved")) {
+        toast.success(approvalMessage(decision === "allowed", result.sandboxNote));
+        const index = pending.findIndex((row) => ids.includes(row.id));
+        if (index >= 0) nextFocus.current = index;
+      } else toast.warning(t("Check the individual receipts before retrying."));
+    } finally {
       dispatch({ type: "batchChanged", patch: { decision: null } });
-      await latestLoad.current(true);
+      setReview([]);
+      void reload(true);
+      decisionLock.current = false;
+      dispatch({ type: "request/finished", key: "decide" });
     }
   };
+  const decide: Decide = (row, decision) => save([row], decision, true);
+  const groups = new Map<string, InterceptDetail[]>();
+  for (const item of review) {
+    const label = [approvalOrigin(item), approvalLifetime(item), approvalDeadline(item)].join(" · ");
+    const group = groups.get(label) ?? [];
+    group.push(item);
+    groups.set(label, group);
+  }
+  const [reviewParam] = useQueryState("review", "");
+  const reviewId =
+    !taskId && /^[1-9]\d*$/.test(reviewParam) && Number.isSafeInteger(Number(reviewParam))
+      ? Number(reviewParam)
+      : undefined;
+  const requested = reviewId && pending.some((row) => row.id === reviewId) ? reviewId : undefined;
   const title = taskId ? t("Interception approval") : t("Approval records");
   return (
-    <div className="flex min-w-0 flex-col gap-5">
+    <div ref={root} className="flex min-w-0 flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <ClipboardListIcon className="size-5 text-muted-foreground" />
-          <h1 className="font-semibold text-xl">{title}</h1>
-          {pending.length ? <Badge variant="secondary">{t("{count} pending", { count: pending.length })}</Badge> : null}
+          <h1 tabIndex={-1} className="font-semibold text-xl">
+            {title}
+          </h1>
+          {!pendingError && pending.length ? (
+            <Badge variant="secondary">{t("{count} pending", { count: pending.length })}</Badge>
+          ) : null}
         </div>
-        <Button variant="outline" size="sm" onClick={() => void load(true)} disabled={loading || refreshing}>
+        <Button variant="outline" size="sm" onClick={() => void reload()} disabled={refreshing}>
           <RefreshCwIcon data-icon="inline-start" className={cn(refreshing && "animate-spin")} />
           {t("Refresh")}
         </Button>
@@ -1072,94 +1093,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           "Expand a record to view the tool request and approval decision, along with the context and execution result at the time.",
         )}
       </p>
-      <FieldGroup className="flex-row flex-wrap items-end gap-3" aria-label={t("Approval record filters")}>
-        <Field className="w-full sm:w-40">
-          <FieldLabel htmlFor={`${filterID}-status`}>{t("Approval status")}</FieldLabel>
-          <Select
-            value={filter.status ?? "all"}
-            onValueChange={(value) =>
-              changeFilter({
-                ...filter,
-                status: value === "all" ? undefined : (value as InterceptApprovalFilter["status"]),
-              })
-            }
-          >
-            <SelectTrigger id={`${filterID}-status`}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectItem value="all">{t("All statuses")}</SelectItem>
-                <SelectItem value="denied">{t("Denied")}</SelectItem>
-                <SelectItem value="pending">{t("Pending approval")}</SelectItem>
-                <SelectItem value="allowed">{t("Allowed")}</SelectItem>
-                <SelectItem value="timeout">{t("Timed out")}</SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </Field>
-        <Field className="w-full sm:w-40">
-          <FieldLabel htmlFor={`${filterID}-source`}>{t("Decision source")}</FieldLabel>
-          <Select
-            value={filter.decision_source ?? "all"}
-            onValueChange={(value) =>
-              changeFilter({
-                ...filter,
-                decision_source: value === "all" ? undefined : (value as InterceptApprovalFilter["decision_source"]),
-              })
-            }
-          >
-            <SelectTrigger id={`${filterID}-source`}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectItem value="all">{t("All sources")}</SelectItem>
-                <SelectItem value="model">{t("Model decision")}</SelectItem>
-                <SelectItem value="rule">{t("Rule decision")}</SelectItem>
-                <SelectItem value="unknown">{t("Unknown source")}</SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </Field>
-        <Field className="w-full sm:w-40">
-          <FieldLabel htmlFor={`${filterID}-decided-by`}>{t("Decided by")}</FieldLabel>
-          <Select
-            value={filter.decided_by ?? "all"}
-            onValueChange={(value) =>
-              changeFilter({
-                ...filter,
-                decided_by: value === "all" ? undefined : (value as InterceptApprovalFilter["decided_by"]),
-              })
-            }
-          >
-            <SelectTrigger id={`${filterID}-decided-by`}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectItem value="all">{t("All actors")}</SelectItem>
-                <SelectItem value="model">{t("AI-decided")}</SelectItem>
-                <SelectItem value="human">{t("Human")}</SelectItem>
-                <SelectItem value="rule">{t("Rule")}</SelectItem>
-                <SelectItem value="system">{t("System")}</SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </Field>
-        {filtered ? (
-          <Button variant="ghost" size="sm" onClick={() => changeFilter({})}>
-            {t("Clear filters")}
-          </Button>
-        ) : null}
-      </FieldGroup>
-      {error ? (
-        <Alert variant="destructive">
-          <AlertDescription>
-            {t("Failed to load records: {error}. Click Refresh to retry.", { error })}
-          </AlertDescription>
-        </Alert>
-      ) : null}
       {pendingError ? (
         <Alert variant="destructive">
           <AlertDescription>
@@ -1167,30 +1100,46 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           </AlertDescription>
         </Alert>
       ) : null}
-      {batchErrors.length ? (
-        <Alert variant="destructive">
-          <AlertDescription>
-            <p>{t("{count} selected request(s) were not decided and stay pending:", { count: batchErrors.length })}</p>
-            <ul className="list-disc pl-4">
-              {batchErrors.map((f) => (
-                <li key={f.id}>
-                  #{f.id}: {f.error}
+      <div className="text-muted-foreground text-xs">
+        {taskId ? t("Task #{id}", { id: taskId }) : t("All companies")} · {t("Pending approvals")} ·{" "}
+        {snapshotLabel(queue)}
+      </div>
+      <div role="status" aria-live="polite" className="empty:hidden">
+        {receipts.length > 0 && (
+          <div className="space-y-2 rounded-lg border p-3 text-sm">
+            <strong>{t("Decision receipts")}</strong>
+            {sandboxNote && <p>{approvalMessage(true, true)}</p>}
+            <ul className="max-h-48 overflow-y-auto">
+              {receipts.map((r) => (
+                <li key={r.id}>
+                  #{r.id} · {receiptLabel(r)}
                 </li>
               ))}
             </ul>
-          </AlertDescription>
-        </Alert>
+          </div>
+        )}
+      </div>
+      {reviewId &&
+      queue.value?.pending &&
+      !pendingError &&
+      !requested &&
+      !receipts.some((row) => row.id === reviewId) ? (
+        <p role="status" className="rounded-md border bg-muted/30 px-3 py-2 text-sm">
+          {t("Request #{id} is no longer in the pending queue.", { id: reviewId })}
+        </p>
       ) : null}
       {pending.length ? (
-        <section className="overflow-hidden rounded-xl border">
+        <section data-pending className="overflow-hidden rounded-xl border">
           <div className="flex items-center gap-2 border-b bg-muted/40 px-4 py-3 font-medium text-sm">
             <ShieldAlertIcon className="size-4" />
             {t("Pending ({count})", { count: pending.length })}
             <span className="text-muted-foreground text-xs">{t("expand to allow or deny")}</span>
           </div>
           <ApprovalTable
+            key={reviewId ?? "queue"}
+            reviewId={requested}
             rows={pending}
-            busy={deciding}
+            busy={deciding || !!pendingError}
             decide={decide}
             revision={revision}
             label={t("Pending approvals")}
@@ -1201,8 +1150,8 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
             <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
-                disabled={deciding || !selectedRows.length}
-                onClick={() => dispatch({ type: "batchChanged", patch: { decision: "allowed" } })}
+                disabled={deciding || !!pendingError || !selectedRows.length}
+                onClick={() => void beginReview("allowed")}
               >
                 <CheckIcon data-icon="inline-start" />
                 {t("Approve selected")}
@@ -1210,8 +1159,8 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
               <Button
                 size="sm"
                 variant="destructive"
-                disabled={deciding || !selectedRows.length}
-                onClick={() => dispatch({ type: "batchChanged", patch: { decision: "denied" } })}
+                disabled={deciding || !!pendingError || !selectedRows.length}
+                onClick={() => void beginReview("denied")}
               >
                 <XIcon data-icon="inline-start" />
                 {t("Deny selected")}
@@ -1220,13 +1169,14 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           </div>
         </section>
       ) : null}
+      {taskId && <DestinationPins scope={{ kind: "tasks", id: taskId }} />}
       <AlertDialog
         open={batchDecision != null}
         onOpenChange={(open) => {
           if (!open && !deciding) dispatch({ type: "batchChanged", patch: { decision: null } });
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent className="max-h-[88dvh] overflow-y-auto">
           <AlertDialogHeader>
             <AlertDialogTitle>
               {batchDecision === "denied"
@@ -1234,20 +1184,38 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
                 : t("Approve {count} request(s)?", { count: selectedRows.length })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {selectedHigh
-                ? t("{count} of them are high risk.", { count: selectedHigh })
-                : t("None of them is high risk.")}{" "}
-              {t("Each request is decided on its own; one that cannot be decided stays pending and is listed.")}
+              {missingRisk
+                ? t("Risk unknown")
+                : selectedHigh
+                  ? t("{count} of them are high risk.", { count: selectedHigh })
+                  : t("None of them is high risk.")}{" "}
+              {t("Check each scope before confirming. Execution is tracked separately.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {!reviewCurrent && <p role="alert">{t("Request changed. Review it again.")}</p>}
+          {[...groups].map(([label, items]) => (
+            <section key={label} className="space-y-2">
+              <h3 className="font-medium text-sm">{label}</h3>
+              {items.map((item) => (
+                <div key={item.id} className="space-y-1 rounded-lg border p-2">
+                  <ApprovalSummary row={item} />
+                  <RiskBadge risk={selectedRows.find((row) => row.id === item.id)?.risk} />
+                  <p className="whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{item.reason}</p>
+                  <pre className="whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">
+                    {JSON.stringify(item.tool_input, null, 2)}
+                  </pre>
+                </div>
+              ))}
+            </section>
+          ))}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deciding}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               variant={batchDecision === "denied" ? "destructive" : "default"}
-              disabled={deciding || !selectedRows.length}
+              disabled={deciding || !reviewCurrent}
               onClick={(event) => {
                 event.preventDefault();
-                if (batchDecision) void batchDecide(batchDecision);
+                if (batchDecision && reviewCurrent) void save(review, batchDecision);
               }}
             >
               {batchDecision === "denied" ? t("Deny selected") : t("Approve selected")}
@@ -1256,6 +1224,101 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         </AlertDialogContent>
       </AlertDialog>
       <section className="overflow-hidden rounded-xl border">
+        <h2 className="p-4 font-semibold">
+          {t("Approval records")} · {snapshotLabel(history)}
+        </h2>
+        <div className="px-4 pb-4">
+          <FieldGroup className="flex-row flex-wrap items-end gap-3" aria-label={t("Approval record filters")}>
+            <Field className="w-full sm:w-40">
+              <FieldLabel htmlFor={`${filterID}-status`}>{t("Approval status")}</FieldLabel>
+              <Select
+                value={filter.status ?? "all"}
+                onValueChange={(value) =>
+                  changeFilter({
+                    ...filter,
+                    status: value === "all" ? undefined : (value as InterceptApprovalFilter["status"]),
+                  })
+                }
+              >
+                <SelectTrigger id={`${filterID}-status`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="all">{t("All statuses")}</SelectItem>
+                    <SelectItem value="denied">{t("Denied")}</SelectItem>
+                    <SelectItem value="pending">{t("Pending approval")}</SelectItem>
+                    <SelectItem value="allowed">{t("Allowed")}</SelectItem>
+                    <SelectItem value="timeout">{t("Timed out")}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field className="w-full sm:w-40">
+              <FieldLabel htmlFor={`${filterID}-source`}>{t("Decision source")}</FieldLabel>
+              <Select
+                value={filter.decision_source ?? "all"}
+                onValueChange={(value) =>
+                  changeFilter({
+                    ...filter,
+                    decision_source:
+                      value === "all" ? undefined : (value as InterceptApprovalFilter["decision_source"]),
+                  })
+                }
+              >
+                <SelectTrigger id={`${filterID}-source`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="all">{t("All sources")}</SelectItem>
+                    <SelectItem value="model">{t("Model decision")}</SelectItem>
+                    <SelectItem value="rule">{t("Rule decision")}</SelectItem>
+                    <SelectItem value="target">{t("Destination approval")}</SelectItem>
+                    <SelectItem value="unknown">{t("Unknown source")}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field className="w-full sm:w-40">
+              <FieldLabel htmlFor={`${filterID}-decided-by`}>{t("Decided by")}</FieldLabel>
+              <Select
+                value={filter.decided_by ?? "all"}
+                onValueChange={(value) =>
+                  changeFilter({
+                    ...filter,
+                    decided_by: value === "all" ? undefined : (value as InterceptApprovalFilter["decided_by"]),
+                  })
+                }
+              >
+                <SelectTrigger id={`${filterID}-decided-by`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="all">{t("All actors")}</SelectItem>
+                    <SelectItem value="model">{t("AI-decided")}</SelectItem>
+                    <SelectItem value="human">{t("Human")}</SelectItem>
+                    <SelectItem value="rule">{t("Rule")}</SelectItem>
+                    <SelectItem value="system">{t("System")}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+            {filtered ? (
+              <Button variant="ghost" size="sm" onClick={() => changeFilter({})}>
+                {t("Clear filters")}
+              </Button>
+            ) : null}
+          </FieldGroup>
+          {error ? (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {t("Failed to load records: {error}. Click Refresh to retry.", { error })}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+        </div>
         <div className="border-b px-4 py-3 font-medium text-sm">
           {filtered ? t("Filtered results ({total})", { total }) : t("All records ({total})", { total })}
         </div>
@@ -1288,7 +1351,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         {rows.length ? (
           <ApprovalTable
             rows={rows}
-            busy={deciding}
+            busy={deciding || !!error || !!pendingError}
             decide={decide}
             revision={revision}
             label={t("Approval record list")}

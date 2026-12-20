@@ -26,16 +26,20 @@ type TaskScope struct {
 	CompanyID *int64 `json:"company_id,omitempty"`
 	// CompanyName is resolved for kind=company so callers can label a scope row
 	// without a second lookup. Empty when the row is not a company reference.
-	CompanyName        string `json:"company_name,omitempty"`
-	CollectionID       *int64 `json:"collection_id,omitempty"`
-	CollectionName     string `json:"collection_name,omitempty"`
-	Domain             string `json:"domain,omitempty"`
-	Net                string `json:"net,omitempty"`
-	Value              string `json:"value,omitempty"`
-	Source             string `json:"source"`
-	Reason             string `json:"reason,omitempty"`
-	Expanded           bool   `json:"expanded,omitempty"`
-	ApprovedByOperator bool   `json:"approved_by_operator"`
+	CompanyName           string `json:"company_name,omitempty"`
+	CollectionID          *int64 `json:"collection_id,omitempty"`
+	CollectionName        string `json:"collection_name,omitempty"`
+	Domain                string `json:"domain,omitempty"`
+	Net                   string `json:"net,omitempty"`
+	Value                 string `json:"value,omitempty"`
+	Source                string `json:"source"`
+	Reason                string `json:"reason,omitempty"`
+	Expanded              bool   `json:"expanded,omitempty"`
+	ApprovedByOperator    bool   `json:"approved_by_operator"`
+	PendingOperatorReview bool   `json:"pending_operator_review"`
+	ReviewRejected        bool   `json:"review_rejected,omitempty"`
+	ReviewRevision        string `json:"review_revision,omitempty"`
+	ReviewHint            string `json:"review_hint,omitempty"`
 }
 
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
@@ -469,8 +473,11 @@ func (s *AssetStore) ListTaskScope(taskID int64) ([]TaskScope, error) {
 SELECT ts.id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''),
        COALESCE(ts.collection_id,0), COALESCE(col.name,''), COALESCE(ts.domain,''),
        COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,''), COALESCE(ts.expanded,false),
-       COALESCE(ts.approved_by_operator,false)
+       COALESCE(ts.approved_by_operator,false),r.revision IS NOT NULL AND r.decision IS NULL,
+       COALESCE(r.decision='reject',false),COALESCE(r.revision::text,''),COALESCE(r.hint,'')
 FROM task_scope ts
+LEFT JOIN sandbox_scope_reviews r ON r.task_id=ts.task_id AND r.scope_id=ts.id
+ AND (r.decision IS NULL OR (r.decision='reject' AND r.regranted_at IS NULL))
 LEFT JOIN companies c ON c.id=ts.company_id
 LEFT JOIN asset_collections col ON col.id=ts.collection_id
 WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
@@ -482,7 +489,7 @@ WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
 	for rows.Next() {
 		var t TaskScope
 		var cid, colID int64
-		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &colID, &t.CollectionName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason, &t.Expanded, &t.ApprovedByOperator); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &colID, &t.CollectionName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason, &t.Expanded, &t.ApprovedByOperator, &t.PendingOperatorReview, &t.ReviewRejected, &t.ReviewRevision, &t.ReviewHint); err != nil {
 			return nil, err
 		}
 		t.TaskID = taskID
@@ -523,12 +530,14 @@ type CoverageByType struct {
 // auto row under a declared domain or IP root (declaredScopeFilter); Tested = those anchored to at
 // least one fact node in the exploration.
 type Coverage struct {
-	Enabled     bool             `json:"enabled"`     // whether the asset coverage feature is on; when false the other fields are zero
-	ScopeRows   int              `json:"scope_rows"`  // 0 → scope not anchored
-	Denominator int              `json:"denominator"` // number of assets in scope
-	Tested      int              `json:"tested"`      // tested (approximate)
-	Pct         *float64         `json:"pct"`         // coverage; null when the denominator is 0
-	ByType      []CoverageByType `json:"by_type"`     // total/tested per asset type
+	Enabled             bool             `json:"enabled"`     // whether the asset coverage feature is on; when false the other fields are zero
+	ScopeRows           int              `json:"scope_rows"`  // 0 → scope not anchored
+	Denominator         int              `json:"denominator"` // number of assets in scope
+	Tested              int              `json:"tested"`      // union of local and direct-source fact anchors (historical API name)
+	LocalFactAssets     int              `json:"local_fact_assets"`
+	InheritedFactAssets int              `json:"inherited_fact_assets"`
+	Pct                 *float64         `json:"pct"`     // coverage; null when the denominator is 0
+	ByType              []CoverageByType `json:"by_type"` // total/tested per asset type
 	// Coverage ledger (entries, gaps, unexamined, findings_by_class, completeness),
 	// flattened into the same document; nil when the feature is off.
 	*CoverageLedger
@@ -587,6 +596,11 @@ destination AS (
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
        ))
   ) AND ` + declaredScopeFilter + `
+    AND (NOT EXISTS (SELECT 1 FROM task_scope tc
+                     WHERE tc.task_id=$1 AND tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true)
+         OR a.company_id IS NULL
+         OR a.company_id IN (SELECT tc.company_id FROM task_scope tc
+                             WHERE tc.task_id=$1 AND tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true))
 ),
 tested AS (
   SELECT DISTINCT ea.asset_id
@@ -616,6 +630,7 @@ FROM destination t GROUP BY t.type ORDER BY t.type`, taskID, expID)
 		cov.ByType = append(cov.ByType, bt)
 		cov.Denominator += bt.Total
 		cov.Tested += bt.Tested
+		cov.LocalFactAssets += bt.Tested
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -697,13 +712,26 @@ func (s *AssetStore) BuildCoverageGraph(taskID, _ int64) (*CoverageGraphData, er
 	if taskID <= 0 {
 		return g, nil
 	}
-	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
+	// This operator-only view follows readAssetBasis for an IP stored
+	// solely in the host field. Do not change the shared task query.
+	// UNION by asset ID also handles facts and overlapping source scopes.
+	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`,
+operator_target AS (
+  SELECT id FROM target
+  UNION
+  SELECT a.id
+  FROM context_tasks ctx JOIN task_scope ts ON ts.task_id=ctx.task_id
+  JOIN assets a ON a.domain IS DISTINCT FROM a.ip
+                AND a.domain ~ '^[[:xdigit:]:./[:space:]]+$'
+                AND ts.net >>= try_inet(a.domain)
+  WHERE ts.kind IN ('ip','cidr') AND `+declaredScopeFilter+` AND `+contextCompanyFilter+`
+)
 SELECT a.id, a.type, COALESCE(a.company_id,0),
        COALESCE(a.domain,''), COALESCE(a.root_domain,''), COALESCE(a.ip,''),
        COALESCE(a.url,''), COALESCE(a.port,0), COALESCE(a.service_type,''),
        COALESCE(a.app_name,''), COALESCE(a.page_title,''), COALESCE(a.status_code,0),
        (a.id IN (SELECT asset_id FROM tested)) AS tested
-FROM assets a JOIN target t ON t.id = a.id
+FROM assets a JOIN operator_target t ON t.id = a.id
 ORDER BY a.id`, taskID)
 	if err != nil {
 		return nil, err

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -13,55 +14,55 @@ import (
 func TestDockerRecoveredWorkerStartsAfterProxyReconciliation(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+	b := NewDockerBackend(DockerConfig{DeploymentID: "fixture", WorkspaceRoot: root, AuditRoot: t.TempDir()})
 	labels := func(component string) map[string]string {
-		return map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "t1", LabelComponent: component}
+		return map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "t1", LabelComponent: component}
 	}
 	var proxyStarted, workerStarted, oldProxyRemoved atomic.Bool
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /containers/json":
 			_ = json.NewEncoder(w).Encode([]any{
-				map[string]any{"Id": "old-proxy", "Labels": labels(ComponentProxy), "State": "exited"},
-				map[string]any{"Id": "old-worker", "Labels": labels(ComponentWorker), "State": "exited"},
+				map[string]any{"Id": sha256Hex("old-proxy"), "Labels": labels(ComponentProxy), "State": "exited"},
+				map[string]any{"Id": sha256Hex("old-worker"), "Labels": labels(ComponentWorker), "State": "exited"},
 			})
-		case "GET /networks/safeguard-task-t1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": labels(ComponentWorker)})
+		case "GET /networks/safeguard-task-fixture-t1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Name": r.URL.Path[len("/networks/"):], "Id": sha256Hex("network-id"), "Driver": "bridge", "Internal": true, "Labels": labels(ComponentWorker)})
 		case "GET /networks/egress-net":
-			_, _ = w.Write([]byte("{}"))
+			_, _ = w.Write([]byte(fixtureEgress))
 		case "GET /networks":
-			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
-		case "DELETE /containers/old-proxy":
+			_, _ = w.Write([]byte(strings.Replace(dockerNets, "safeguard-task-fixture-n1", "safeguard-task-fixture-t1", 1)))
+		case "DELETE /containers/" + sha256Hex("old-proxy"):
 			oldProxyRemoved.Store(true)
 			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /containers/safeguard-egress-t1", "POST /networks/egress-net/connect":
+		case "POST /networks/" + sha256Hex("egress-bridge") + "/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
-			if name := r.URL.Query().Get("name"); name != "safeguard-egress-t1" {
+			if name := r.URL.Query().Get("name"); name != "safeguard-egress-fixture-t1" {
 				t.Errorf("unexpected container creation: %s", name)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "new-proxy"})
-		case "POST /containers/new-proxy/start":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("new-proxy")})
+		case "POST /containers/" + sha256Hex("new-proxy") + "/start":
 			proxyStarted.Store(true)
 			w.WriteHeader(http.StatusNoContent)
-		case "POST /containers/old-worker/start":
+		case "POST /containers/" + sha256Hex("old-worker") + "/start":
 			if !proxyStarted.Load() {
 				t.Error("worker started before the proxy was reconciled")
 			}
 			workerStarted.Store(true)
 			w.WriteHeader(http.StatusNoContent)
-		case "POST /containers/old-worker/exec":
+		case "POST /containers/" + sha256Hex("old-worker") + "/exec":
 			if !workerStarted.Load() {
 				http.Error(w, "worker is not running", http.StatusConflict)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
-		case "POST /exec/exec-1/start":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("exec-1")})
+		case "POST /exec/" + sha256Hex("exec-1") + "/start":
 			w.WriteHeader(http.StatusOK)
-		case "GET /exec/exec-1/json":
-			_, _ = w.Write([]byte("{\"ExitCode\":0,\"Running\":false}"))
+		case "GET /exec/" + sha256Hex("exec-1") + "/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ID": sha256Hex("exec-1"), "ContainerID": sha256Hex("old-worker"), "ExitCode": 0, "Running": false})
 		default:
 			http.NotFound(w, r)
 		}

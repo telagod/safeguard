@@ -15,9 +15,11 @@ import (
 
 // dockerNets answers GET /networks: egress-net (IPv4 and ULA), the task network,
 // the default bridge, and a macvlan LAN whose gateway is a router, not the host.
-const dockerNets = `[
- {"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16","Gateway":"172.18.0.1"},{"Subnet":"fd5e:1c2a:9b40::/64"}]}},
- {"Name":"safeguard-task-n1","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.25.0.0/16","Gateway":"172.25.0.1"}]}},
+var fixtureEgress = `{"Name":"egress-net","Id":"` + sha256Hex("egress-bridge") + `","Driver":"bridge","Internal":false}`
+
+var dockerNets = `[
+ {"Name":"egress-net","Id":"` + sha256Hex("egress-bridge") + `","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16","Gateway":"172.18.0.1"},{"Subnet":"fd5e:1c2a:9b40::/64"}]}},
+ {"Name":"safeguard-task-fixture-n1","Id":"` + sha256Hex("network-id") + `","Driver":"bridge","Internal":true,"IPAM":{"Config":[{"Subnet":"172.25.0.0/16","Gateway":"172.25.0.1"}]}},
  {"Name":"bridge","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.17.0.0/16","Gateway":"172.17.0.1"}]}},
  {"Name":"lan","Driver":"macvlan","IPAM":{"Config":[{"Subnet":"192.168.1.0/24","Gateway":"192.168.1.1"}]}}]`
 
@@ -32,7 +34,7 @@ type fakeProxyDocker struct {
 
 func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 	root := t.TempDir()
-	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+	b := NewDockerBackend(DockerConfig{DeploymentID: "fixture", WorkspaceRoot: root, AuditRoot: t.TempDir()})
 	f := &fakeProxyDocker{nets: dockerNets}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -43,25 +45,28 @@ func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 				w.WriteHeader(http.StatusInternalServerError)
 			}
 			_, _ = w.Write([]byte(f.nets))
-		case "GET /networks/safeguard-task-n1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true,
-				"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "n1"}})
+		case "GET /networks/safeguard-task-fixture-n1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Name": r.URL.Path[len("/networks/"):], "Id": sha256Hex("network-id"), "Driver": "bridge", "Internal": true,
+				"Labels": map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "n1"}})
 		case "GET /networks/egress-net":
-			_, _ = w.Write([]byte(`{}`))
-		case "DELETE /containers/safeguard-egress-n1":
+			_, _ = w.Write([]byte(fixtureEgress))
+		case "POST /networks/egress-net/connect":
+			t.Error("egress bridge attached by mutable name")
+			w.WriteHeader(409)
+		case "DELETE /containers/" + sha256Hex("egress-fixture-n1"):
 			f.removes++
 		case "POST /containers/create":
-			if r.URL.Query().Get("name") == "safeguard-egress-n1" {
+			if r.URL.Query().Get("name") == "safeguard-egress-fixture-n1" {
 				var spec struct{ Env []string }
 				_ = json.NewDecoder(r.Body).Decode(&spec)
 				f.env, f.creates = spec.Env, f.creates+1
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": strings.TrimPrefix(r.URL.Query().Get("name"), "safeguard-")})
-		case "POST /containers/worker-n1/exec":
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
-		case "POST /exec/exec-1/start":
-		case "GET /exec/exec-1/json":
-			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex(strings.TrimPrefix(r.URL.Query().Get("name"), "safeguard-"))})
+		case "POST /containers/" + sha256Hex("worker-fixture-n1") + "/exec":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("exec-1")})
+		case "POST /exec/" + sha256Hex("exec-1") + "/start":
+		case "GET /exec/" + sha256Hex("exec-1") + "/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ID": sha256Hex("exec-1"), "ContainerID": sha256Hex("worker-fixture-n1"), "ExitCode": 0, "Running": false})
 		default: // starts, network connects, other removals
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -172,7 +177,7 @@ func TestDockerProxyNeverListFailsClosed(t *testing.T) {
 			t.Errorf("networks %q: Exec with a new scope succeeded", nets)
 		}
 		f.mu.Lock()
-		if f.creates != 1 || f.removes != 2 {
+		if f.creates != 1 || f.removes != 1 {
 			t.Errorf("networks %q: %d proxies created, %d removed; want the first removed and no second", nets, f.creates, f.removes)
 		}
 		f.mu.Unlock()

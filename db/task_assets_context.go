@@ -23,10 +23,9 @@ context_tasks AS (
   WHERE relation.task_id=$1
 )`
 
-const contextCoverageCTE = directTaskContextCTE + `,
-target AS (
-  SELECT DISTINCT a.id, a.type,
-         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+// Shared membership predicate for the legacy listing and operator assessment.
+// Keep the latter's denominator identical without projecting labels or bodies.
+const coverageScopeJoin = `
   FROM assets a
   JOIN task_scope ts ON (
        (ts.kind='company'     AND a.company_id = ts.company_id)
@@ -40,7 +39,28 @@ target AS (
        ))
   )
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+`
+
+// Cross-company scope is opt-in. A task with approved company rows
+// may also see unassigned assets, but never those owned by a different company.
+const contextCompanyCTE = directTaskContextCTE + `,
+task_companies AS (
+  SELECT DISTINCT ts.company_id
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ts.kind='company' AND ts.company_id IS NOT NULL AND ts.approved_by_operator=true
+)`
+
+const contextCompanyFilter = `(NOT EXISTS (SELECT 1 FROM task_companies)
+    OR a.company_id IS NULL OR a.company_id IN (SELECT company_id FROM task_companies))`
+
+const contextCoverageCTE = contextCompanyCTE + `,
+target AS (
+  SELECT DISTINCT a.id, a.type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+` + coverageScopeJoin + `
   WHERE ` + declaredScopeFilter + `
+    AND ` + contextCompanyFilter + `
 	UNION
 	SELECT a.id, a.type,
 	       COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
@@ -48,12 +68,16 @@ target AS (
 	JOIN exploration_anchors ea ON ea.asset_id=a.id
 	JOIN exploration_nodes en ON en.id=ea.node_id AND en.kind='fact'
 	JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
+	WHERE ` + contextCompanyFilter + `
 ),
 tested AS (
-  SELECT DISTINCT ea.asset_id
+  SELECT ea.asset_id, bool_or(ctx.task_id=$1) AS local_fact
   FROM exploration_anchors ea
   JOIN exploration_nodes en ON en.id=ea.node_id AND en.kind='fact'
+  JOIN assets a ON a.id=ea.asset_id
   JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
+  WHERE ` + contextCompanyFilter + `
+  GROUP BY ea.asset_id
 )`
 
 // scopeTargetCTE selects every asset that BELONGS to the current task's (and its
@@ -66,6 +90,12 @@ tested AS (
 // tested set — it is pure "in declared scope", independent of what has already
 // been touched. Used by the agent's list_assets so a query returns the task's
 // relevant assets, not the whole shared store.
+//
+// When the task (or a direct source) is associated with one or more approved
+// companies, scope membership is additionally bounded to those companies:
+// assets are global and a reused IP:port may still be owned by another company
+// from an earlier run, so an ip/cidr/domain rule alone must never surface
+// another company's assets in this task's asset library.
 const scopeTargetCTE = `
 context_tasks AS (
   SELECT t.id AS task_id
@@ -76,6 +106,12 @@ context_tasks AS (
   FROM task_relations relation
   JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
   WHERE relation.task_id=$1
+),
+task_companies AS (
+  SELECT DISTINCT ts.company_id
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ts.kind='company' AND ts.company_id IS NOT NULL AND ts.approved_by_operator=true
 ),
 target AS (
   SELECT DISTINCT a.id
@@ -92,6 +128,7 @@ target AS (
        ))
   )
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ` + contextCompanyFilter + `
 )`
 
 // ListTaskScopeWithSources returns the current task's scope followed by the
@@ -101,9 +138,12 @@ func (s *AssetStore) ListTaskScopeWithSources(taskID int64) ([]TaskScope, error)
 SELECT ts.id, ts.task_id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''),
        COALESCE(ts.collection_id,0), COALESCE(col.name,''), COALESCE(ts.domain,''),
        COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,''), COALESCE(ts.expanded,false),
-       COALESCE(ts.approved_by_operator,false)
+       COALESCE(ts.approved_by_operator,false),r.revision IS NOT NULL AND r.decision IS NULL,
+       COALESCE(r.decision='reject',false),COALESCE(r.revision::text,''),COALESCE(r.hint,'')
 FROM task_scope ts
 JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+LEFT JOIN sandbox_scope_reviews r ON r.task_id=ts.task_id AND r.scope_id=ts.id
+ AND (r.decision IS NULL OR (r.decision='reject' AND r.regranted_at IS NULL))
 LEFT JOIN companies c ON c.id=ts.company_id
 LEFT JOIN asset_collections col ON col.id=ts.collection_id
 ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
@@ -115,7 +155,7 @@ ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
 	for rows.Next() {
 		var scope TaskScope
 		var companyID, collectionID int64
-		if err := rows.Scan(&scope.ID, &scope.TaskID, &scope.Kind, &companyID, &scope.CompanyName, &collectionID, &scope.CollectionName, &scope.Domain, &scope.Net, &scope.Value, &scope.Source, &scope.Reason, &scope.Expanded, &scope.ApprovedByOperator); err != nil {
+		if err := rows.Scan(&scope.ID, &scope.TaskID, &scope.Kind, &companyID, &scope.CompanyName, &collectionID, &scope.CollectionName, &scope.Domain, &scope.Net, &scope.Value, &scope.Source, &scope.Reason, &scope.Expanded, &scope.ApprovedByOperator, &scope.PendingOperatorReview, &scope.ReviewRejected, &scope.ReviewRevision, &scope.ReviewHint); err != nil {
 			return nil, err
 		}
 		if companyID > 0 {
@@ -136,24 +176,30 @@ ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
 // alone (insert_assets, asset_ids) no longer adds an asset. No row is copied.
 func (s *AssetStore) TaskCoverageWithSources(taskID int64) (*Coverage, error) {
 	cov := &Coverage{ByType: []CoverageByType{}}
-	_ = s.db.QueryRow(`WITH `+directTaskContextCTE+`
-SELECT count(*) FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id`, taskID).Scan(&cov.ScopeRows)
+	if err := s.db.QueryRow(`WITH `+directTaskContextCTE+`
+SELECT count(*) FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id`, taskID).Scan(&cov.ScopeRows); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
 SELECT target.type, count(*) AS total,
-       count(*) FILTER (WHERE target.id IN (SELECT asset_id FROM tested)) AS tested
-FROM target GROUP BY target.type ORDER BY target.type`, taskID)
+       count(tested.asset_id) AS tested,
+       count(*) FILTER (WHERE tested.local_fact)
+FROM target LEFT JOIN tested ON tested.asset_id=target.id GROUP BY target.type ORDER BY target.type`, taskID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var byType CoverageByType
-		if err := rows.Scan(&byType.Type, &byType.Total, &byType.Tested); err != nil {
+		var local int
+		if err := rows.Scan(&byType.Type, &byType.Total, &byType.Tested, &local); err != nil {
 			return nil, err
 		}
 		cov.ByType = append(cov.ByType, byType)
 		cov.Denominator += byType.Total
 		cov.Tested += byType.Tested
+		cov.LocalFactAssets += local
+		cov.InheritedFactAssets += byType.Tested - local
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -348,7 +394,18 @@ context_assets AS (
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 )
 SELECT COALESCE(a.domain,''), COALESCE(a.ip,''), COALESCE(a.url,'')
-FROM assets a JOIN context_assets ctx ON ctx.id=a.id`, taskID)
+FROM assets a JOIN context_assets ctx ON ctx.id=a.id
+WHERE NOT EXISTS (
+        SELECT 1 FROM task_scope tc
+        JOIN context_tasks tctx ON tctx.task_id=tc.task_id
+        WHERE tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true
+      )
+   OR a.company_id IS NULL
+   OR a.company_id IN (
+        SELECT tc.company_id FROM task_scope tc
+        JOIN context_tasks tctx ON tctx.task_id=tc.task_id
+        WHERE tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true
+      )`, taskID)
 	if err != nil {
 		return nil, err
 	}

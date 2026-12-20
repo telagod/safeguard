@@ -13,7 +13,7 @@ func TestClosedJudgeAnswersStored(t *testing.T) {
 	const task = "closed-judge-audit"
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, task) })
 	f := &fakeCompleter{reply: closedReply(map[string]string{QPentestAction: "yes", QLiveConfig: "unknown"})}
-	dec, _ := judgeWith(t.Context(), closedCfg(), nil, f.complete, "Bash", benignArgs)
+	dec, _ := JudgeWithConfig(t.Context(), closedCfg(), nil, f.complete, "Bash", benignArgs)
 	const reason = "[model] ask live_config=unknown: ev live_config"
 	if dec.Action != "ask" || dec.Message != reason {
 		t.Fatalf("decision %s %q, want ask %q", dec.Action, dec.Message, reason)

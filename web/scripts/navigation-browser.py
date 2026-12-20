@@ -39,7 +39,7 @@ with sync_playwright() as p:
         selected(second)
     for args in [
         ('/function/tasks','Current tasks','Archived','tab=archived'),
-        ('/function/tasks/detail?id=t-acme-web','Sessions','Findings','tab=findings'),
+        ('/function/tasks/detail?id=t-acme-web','Weaknesses','Retests','tab=retests'),
         ('/function/findings/detail?id=f-1','Overview','Exploration graph','tab=lineage'),
         ('/function/findings','All findings','By task','view=grouped'),
         ('/function/assets','Companies','Root domains','tab=root_domain'),
@@ -51,23 +51,38 @@ with sync_playwright() as p:
         run(args[0],lambda args=args: roundtrip(*args))
     def task_finding():
         page.goto(base+'/function/tasks/detail?id=t-acme-web&tab=findings',wait_until='domcontentloaded')
-        selected('Findings')
+        selected('Weaknesses')
         page.get_by_role('link',name='Details',exact=True).first.click()
         expect(page).to_have_url(re.compile('from_task=t-acme-web'))
         selected('Overview')
         page.go_back()
-        selected('Findings')
+        selected('Weaknesses')
         page.go_forward()
         selected('Overview')
         back=page.locator('header a[href*="tab=findings"]')
         expect(back).to_have_count(1)
         back.click()
-        selected('Findings')
+        selected('Weaknesses')
     run('task → finding → browser back/forward → contextual return',task_finding)
     def invalid_tab():
         page.goto(base+'/function/tasks/detail?id=t-acme-web&tab=invalid',wait_until='domcontentloaded')
-        selected('Sessions')
+        selected('Weaknesses')
+        expect(page.locator('[data-task-view=findings]')).to_have_attribute('aria-pressed', 'true')
     run('invalid tab fallback', invalid_tab)
+    def task_views():
+        page.goto(base+'/function/tasks/detail?id=t-acme-web&tab=sessions', wait_until='domcontentloaded')
+        selected('Sessions')
+        expect(page.locator('[data-task-view=progress]')).to_have_attribute('aria-pressed', 'true')
+        page.locator('[data-task-view=findings]').click()
+        selected('Weaknesses')
+        expect(page).to_have_url(re.compile('tab=findings'))
+        page.go_back()
+        selected('Sessions')
+        page.go_forward()
+        selected('Weaknesses')
+        page.reload()
+        selected('Weaknesses')
+    run('sessions deep link → findings → browser back/forward and reload', task_views)
     def chats():
         page.goto(base+'/chat?c=1',wait_until='domcontentloaded')
         one=page.locator('button[title="Double-click to rename"]').filter(has_text='Discussion on the acme admin entry point')

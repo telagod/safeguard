@@ -100,9 +100,11 @@ func (s TargetScope) scopeName() string {
 
 // targetWaiter is one request row a call waits on.
 type targetWaiter struct {
-	target  TargetRequest
-	id      int64 // 0 = the open request was decided in between: nothing to wait for
-	created bool  // this call wrote the row
+	target       TargetRequest
+	id           int64      // 0 = the open request was decided in between: nothing to wait for
+	created      bool       // this call wrote the row
+	deadline     *time.Time // bound for a merged ask only
+	ruleDeadline bool
 }
 
 // RequestTargets asks a human to approve the endpoints of one gated call that no
@@ -210,12 +212,8 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	// The merged row first: its rule timeout runs from the creation of the row.
 	if merged != nil {
 		var ruleTimeout <-chan time.Time
-		if mergedAsk.TimeoutEnabled {
-			secs := mergedAsk.TimeoutSeconds
-			if secs <= 0 {
-				secs = 60
-			}
-			timer := time.NewTimer(time.Duration(secs) * time.Second)
+		if merged.deadline != nil {
+			timer := time.NewTimer(time.Until(*merged.deadline))
 			defer timer.Stop()
 			ruleTimeout = timer.C
 		}
@@ -231,6 +229,10 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			}
 			return blocked(merged, TargetApprovalPending, mergedGateOffReason)
 		case waitRuleTimeout:
+			if !merged.ruleDeadline {
+				status, reason = "timeout", "no approval within the wait bound"
+				break
+			}
 			status, reason = "timeout", "approval timed out"
 			if mergedAsk.TimeoutAction == "allow" {
 				reason += `; the timeout action "allow" was overridden, because a timeout cannot pin a destination`
@@ -309,6 +311,21 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	dec.Message = targetReason(scope, t, ask, nameOnly)
 	audit := auditFor(ctx, dec, input, "pending")
 	audit.MergedAsk = ask != nil
+	// Plain target requests survive their caller's wait bound. Only a merged
+	// ask dies with the call. Neither kind may pin by timing out.
+	deadlineEnabled := ask != nil && scope.WaitBound > 0
+	audit.TimeoutEnabled = &deadlineEnabled
+	audit.TimeoutAction = "deny"
+	ruleDeadline := false
+	if deadlineEnabled {
+		duration := scope.WaitBound
+		if dec.TimeoutEnabled && approvalTimeout(dec) <= duration {
+			duration = approvalTimeout(dec)
+			ruleDeadline = true
+		}
+		deadline := time.Now().UTC().Add(duration)
+		audit.ExpiresAt = &deadline
+	}
 	target := db.InterceptTarget{
 		Host: t.Host, Port: t.Port, Kind: t.Kind,
 		ResolvedIPs: t.ResolvedIPs, Resolver: t.Resolver, ResolvedAt: t.ResolvedAt,
@@ -328,7 +345,7 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	if err != nil {
 		return nil, err
 	}
-	w := &targetWaiter{target: t, id: id, created: created}
+	w := &targetWaiter{target: t, id: id, created: created, deadline: audit.ExpiresAt, ruleDeadline: ruleDeadline}
 	if !created {
 		return w, nil
 	}

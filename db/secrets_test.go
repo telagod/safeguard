@@ -65,6 +65,7 @@ var plainSecrets = []string{"sk-plain-llm", "mcp-plain-tok", "plain-pass", "hook
 
 // secretSettingValues cover every secret setting written by the fixture.
 var secretSettingValues = map[string]string{
+	"private_egress_proxy":    "http://isolated.invalid:8888",
 	"dnslog_config":           `{"enabled":true,"server":"https://dnslog.example","token":"dnslog-plain"}`,
 	"brave_search_api_key":    "brave-plain",
 	"tavily_search_api_key":   "tavily-plain",
@@ -80,7 +81,7 @@ var secretSettingValues = map[string]string{
 
 const llmProxyPlain = "http://u:llmproxy-plain-pass@llm-proxy.example:3128"
 
-const deleteSecretSettings = `DELETE FROM settings WHERE key IN ('brave_search_api_key','tavily_search_api_key','keenable_search_api_key','web_search_proxy','global_proxy','shodan_api_key','shodan_proxy','fofa_api_key','fofa_proxy','update_github_token','dnslog_config')`
+const deleteSecretSettings = `DELETE FROM settings WHERE key IN ('brave_search_api_key','tavily_search_api_key','keenable_search_api_key','web_search_proxy','global_proxy','private_egress_proxy','shodan_api_key','shodan_proxy','fofa_api_key','fofa_proxy','update_github_token','dnslog_config')`
 
 // secretFixture writes one secret to each location, through the db API or, for
 // a legacy database, as raw plaintext SQL.

@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -26,16 +28,66 @@ const (
 
 // ---------- settling state ----------
 
-func (e *Engine) isSettling(taskID string) bool {
-	v, _ := e.settling.Load(taskID)
-	b, _ := v.(bool)
-	return b
+// The unique marker prevents a delayed finalizer from clearing the barrier
+// installed for a different run of the same task.
+type settleMarker struct {
+	active   bool
+	deadline bool
+	review   string
 }
 
-// markSettling flips settling on; returns true only for the first caller.
-func (e *Engine) markSettling(taskID string) bool {
-	_, loaded := e.settling.LoadOrStore(taskID, true)
-	return !loaded
+const (
+	// Stable tag in planner_progress.reason survives changes to the help text.
+	settlementReviewTag = "[settlement_unconfirmed] "
+	reviewInstructions  = "Review required. Check task activity, goals and usage. Keep the task paused or archive it after review."
+	deadlineReview      = settlementReviewTag + "Deadline settlement unconfirmed. " + reviewInstructions
+	budgetReview        = settlementReviewTag + "Run budget exhausted. Settlement unconfirmed. " + reviewInstructions
+)
+
+func (e *Engine) localSettlementReview(taskID string) string {
+	if e != nil {
+		if v, ok := e.settling.Load(taskID); ok {
+			if marker, _ := v.(*settleMarker); marker != nil {
+				return marker.review
+			}
+		}
+	}
+	return ""
+}
+
+func requiresSettlementReview(p db.PlanningProgress) bool {
+	return p.State == "needs_attention" && strings.HasPrefix(p.Reason, settlementReviewTag)
+}
+
+// Do not let ordinary admission reset an unresolved final decision. The
+// in-process barrier also covers a failed pause write. On reload a durable
+// pause retains its review reason, separate from ordinary planner failures.
+func (e *Engine) settlementReview(t *Task, paused bool) error {
+	if review := e.localSettlementReview(t.ID); review != "" {
+		return errors.New(review)
+	}
+	if !paused || t.Store == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	p, err := t.Store.PlanningProgress(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot verify the paused task's review state: %w", err)
+	}
+	if requiresSettlementReview(p) {
+		return errors.New(p.Reason)
+	}
+	return nil
+}
+
+func (e *Engine) isSettling(taskID string) bool {
+	v, _ := e.settling.Load(taskID)
+	if marker, ok := v.(*settleMarker); ok {
+		return marker.active
+	}
+	b, _ := v.(bool)
+	return b
 }
 
 // ---------- in-flight count (worker.Execute + planner.Plan), used for drain ----------
@@ -200,9 +252,10 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			return // already finished (goals met / failed) — nothing to time out
 		}
-		// User pause only (lifecycle flag): Engine.IsPaused also covers the
-		// queue-admission and delete barriers, which do not freeze the budget.
-		if t.lifecycleSnapshot().Paused {
+		// Never enter a final round through an admission or pause barrier.
+		// Only a user pause credits time back to the persisted deadline.
+		life := t.lifecycleSnapshot()
+		if life.Paused || life.Queued || e.IsPaused(t.ID) {
 			if sleepCtx(ctx, deadlinePollInterval) {
 				return
 			}
@@ -236,7 +289,40 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 // task run budget is exhausted (budget.go) instead of the deadline: same sequence,
 // the final round carries the budget wrap-up words.
 func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
-	if !e.markSettling(t.ID) {
+	if ctx.Err() != nil || e.IsDeleting(t.ID) {
+		return
+	}
+	if e.m == nil || e.m.pg == nil {
+		// Even with no ledger connection, hard limits must cancel existing work.
+		if e.budgetHardExhausted(t.ID) {
+			e.cancelExec(t.ID, agent.AbortSettleDrainTimeout)
+		}
+		return
+	}
+	marker := &settleMarker{active: true, deadline: !budget}
+	if _, loaded := e.settling.LoadOrStore(t.ID, marker); loaded {
+		return
+	}
+	id, parseErr := strconv.ParseInt(t.ID, 10, 64)
+	if parseErr != nil {
+		e.settling.CompareAndDelete(t.ID, marker)
+		return
+	}
+	defer func() {
+		if !isTerminalStatus(t.lifecycleSnapshot().Status) && e.settling.CompareAndDelete(t.ID, marker) {
+			e.coordStarted.Delete(t.ID)
+		}
+	}()
+	if !e.canSettle(t) {
+		return
+	}
+	revision, revErr := e.m.pg.TaskWorkRevision(id)
+	if revErr != nil {
+		log.Printf("[deadline] task %s could not verify run revision: %v", t.ID, revErr)
+		if e.beginTaskOperation(t.ID) {
+			defer e.decInflight(t.ID)
+			e.blockSettlement(t, marker, "Task revision unavailable during settlement")
+		}
 		return
 	}
 	if budget {
@@ -245,7 +331,7 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 		log.Printf("[deadline] task %s reached the timeout limit, entering the settle sequence", t.ID)
 	}
 
-	hardBudget := budget && e.budgetHardExhausted(t.ID)
+	hardBudget := e.budgetHardExhausted(t.ID)
 	if hardBudget {
 		// Lifetime spend already exceeded budget + wrap-up reserve: cancel any
 		// in-flight planner/worker calls immediately instead of letting them burn
@@ -274,9 +360,9 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	// its wrap-up reserve, skip the final planner round so an over-budget task never
 	// burns extra LLM calls while settling.
 	var met bool
-	if hardBudget || (budget && e.budgetHardExhausted(t.ID)) {
+	if hardBudget || e.budgetHardExhausted(t.ID) {
 		hardBudget = true
-		log.Printf("[budget] task %s lifetime spend exceeded hard ceiling, skipping final planner round", t.ID)
+		log.Printf("[budget] task %s spend blocked or unavailable, skipping final planner round", t.ID)
 	} else {
 		met = e.runFinalPlannerRound(ctx, t, budget)
 	}
@@ -291,6 +377,10 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	// timeout state (a resource limit ended it; no new task status), is marked by an
 	// activity record, and stores tasks.end_reason=budget with the status (read back by
 	// the coverage ledger's completeness; cleared when a revive starts a new run).
+	if e.budgetUnavailable(t.ID) || !e.dispatchAllowed() {
+		e.blockSettlement(t, marker, "Budget accounting or dispatch ownership was not confirmed")
+		return
+	}
 	status := "timeout"
 	if met {
 		status = "done"
@@ -298,33 +388,102 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	endReason := ""
 	if budget {
 		endReason = db.EndReasonBudget
-		if t.Store != nil {
-			summary := "Task run budget exhausted: forced wrap-up done, task stopped (final state " + status + ")"
+	}
+	if ctx.Err() != nil || !e.canSettle(t) {
+		return
+	}
+	won, err := e.m.setTaskTerminal(t.ID, status, endReason, &revision)
+	if !won && err == nil && status == "done" {
+		// A final round cannot declare success while work or required coverage
+		// remains. Record the limit only if this is still the same revision.
+		status = "timeout"
+		won, err = e.m.setTaskTerminal(t.ID, status, endReason, &revision)
+	}
+	switch {
+	case err != nil:
+		log.Printf("[deadline] task %s failed to settle the terminal state: %v", t.ID, err)
+		e.blockSettlement(t, marker, "Task settlement could not be confirmed")
+	case won:
+		log.Printf("[deadline] task %s settle complete, terminal state=%s", t.ID, status)
+		if budget && t.Store != nil {
+			summary := "Task run budget exhausted: task stopped (final state " + status + ")"
 			if hardBudget {
 				summary = "Task run budget exhausted beyond wrap-up reserve: skipped final planner round, task stopped (final state " + status + ")"
 			}
 			e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 		}
+	default:
+		log.Printf("[deadline] task %s changed before settlement, outcome discarded", t.ID)
+		e.blockSettlement(t, marker, "Task changed during settlement")
 	}
-	if e.m == nil {
+}
+
+// Resolution and drain can take time. An operator pause or queue transfer
+// during either wait must not be followed by a new final call.
+func (e *Engine) canSettle(t *Task) bool {
+	life := t.lifecycleSnapshot()
+	return !life.Paused && !life.Queued && !isTerminalStatus(life.Status) &&
+		!e.IsPaused(t.ID) && !e.IsDeleting(t.ID)
+}
+
+// An uncommitted final decision is never a reason to retry a final round or
+// leave the task running without its deadline. Quarantine the same active run
+// for review. Preserve a concurrent pause, queue transfer, deletion or finish.
+func (e *Engine) blockSettlement(t *Task, marker *settleMarker, reason string) {
+	e.m.taskStateMu.Lock()
+	current, _ := e.settling.Load(t.ID)
+	life := t.lifecycleSnapshot()
+	if current != marker || life.Paused || life.Queued || isTerminalStatus(life.Status) || e.IsDeleting(t.ID) {
+		e.m.taskStateMu.Unlock()
 		return
 	}
-	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason)
-	switch {
-	case err != nil:
-		log.Printf("[deadline] task %s failed to settle the terminal state: %v", t.ID, err)
-	case won:
-		log.Printf("[deadline] task %s settle complete, terminal state=%s", t.ID, status)
-	default:
-		log.Printf("[deadline] task %s was already terminal when settling, keeping the original state", t.ID)
+	review := deadlineReview
+	if !marker.deadline {
+		review = budgetReview
 	}
+	// Replacing the marker prevents the old coordinator's deferred cleanup
+	// from removing the review barrier or letting a second final round start.
+	if !e.settling.CompareAndSwap(t.ID, marker, &settleMarker{active: true, review: review}) {
+		e.m.taskStateMu.Unlock()
+		return
+	}
+	e.paused.Store(t.ID, true)
+	e.cancelExec(t.ID, errors.New(review))
+	err := e.m.applyTaskPauseLocked(t.ID, false)
+	e.m.taskStateMu.Unlock()
+	if errors.Is(err, db.ErrDispatchLost) {
+		// Keep the local barrier. The successor owns durable state and
+		// must not inherit a new review reason from this callback.
+		return
+	}
+	reason += ". " + review
+	if err != nil {
+		log.Printf("[deadline] task %s could not persist settlement pause: %v", t.ID, err)
+		reason += " Persistent pause unconfirmed."
+	}
+	if t.Store == nil || e.IsDeleting(t.ID) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	snapshot, err := t.Store.PlanningSnapshot(ctx)
+	if err == nil {
+		err = t.Store.SavePlanningProgress(ctx, snapshot, "needs_attention", review, nil)
+	}
+	if errors.Is(err, db.ErrDispatchLost) {
+		return
+	}
+	if err != nil {
+		log.Printf("[deadline] task %s could not persist review reason: %v", t.ID, err)
+	}
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", IsError: true, Summary: reason})
 }
 
 // runFinalPlannerRound drives exactly ONE terminal planner round with the
 // task-timeout planner words (final goal judgment; no new intents). Waits for the
 // LLM to be ready (bounded by ctx) so a completable task isn't mis-judged timeout.
 func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool) (met bool) {
-	if e.IsDeleting(t.ID) {
+	if ctx.Err() != nil || !e.canSettle(t) {
 		return false
 	}
 	planner, _ := e.snapshotFor(t)
@@ -332,20 +491,24 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool)
 		if sleepCtx(ctx, deadlinePollInterval) {
 			return false
 		}
-		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
-			return false
-		}
-		if e.IsDeleting(t.ID) {
+		if !e.canSettle(t) {
 			return false
 		}
 		planner, _ = e.snapshotFor(t)
 	}
+	if ctx.Err() != nil || !e.canSettle(t) {
+		return false
+	}
 	// Independent ctx (not wired to execCancel, so a pause/hard cancel cannot interrupt this
 	// final round), with Final injecting the task-timeout words.
 	fctx := e.clockCtx(ctx, t, !budget)
+	fctx, meter, ok := e.reservePlannerRound(fctx, t, true, budget)
+	if !ok {
+		return false
+	}
+	defer meter.Finish()
 	label := "task timeout settle"
 	if budget {
-		fctx = e.budgetRoundCtx(fctx, t, true)
 		label = "task budget settle"
 	}
 	if !e.beginTaskOperation(t.ID) {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +12,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/norma/llm"
+	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/guard"
 	"github.com/telagod/safeguard/intercept"
@@ -59,8 +63,7 @@ func (s *Server) wireInterceptReviewer() {
 		if err != nil {
 			return "", profileID, err
 		}
-		ctx = llmrec.WithWorker(ctx, judgeWorkerLane)
-		text, err := streamCollectText(ctx, prov, system, user, closedJudgeMaxTokens)
+		text, err := closedReviewCompletion(ctx, prov, system, user)
 		return text, profileID, err
 	})
 }
@@ -68,6 +71,10 @@ func (s *Server) wireInterceptReviewer() {
 // closedJudgeMaxTokens bounds the closed-question reply: eight short answers
 // with one evidence line of at most 200 characters each.
 const closedJudgeMaxTokens = 1536
+
+func closedReviewCompletion(ctx context.Context, prov llm.Provider, system, user string) (string, error) {
+	return streamCollectText(llmrec.WithWorker(ctx, judgeWorkerLane), prov, system, user, closedJudgeMaxTokens)
+}
 
 // judgeProvider resolves the judge profile (0 → active/default) to a provider.
 func (s *Server) judgeProvider(profileID int64) (llm.Provider, int64, error) {
@@ -94,10 +101,33 @@ func reviewCompletion(ctx context.Context, prov llm.Provider, prompt string, inp
 	return streamCollectText(ctx, prov, prompt, string(user), 1024)
 }
 
-// streamCollectText runs a single non-streaming-style completion (thinking off,
-// low temperature, bounded output) and returns the concatenated text. The
-// budget includes the explanation and complete closing JSON delimiters.
+// MaxTokens is sent to the provider. Independently bound the aggregate
+// deltas, including any unexpected thinking output, on this side.
+const (
+	judgeMaxStreamBytes  = 64 << 10
+	judgeMaxStreamEvents = 16 << 10
+)
+
+// Keep upstream response bodies and URLs out of approval prompts and logs.
+// The original error remains available to errors.Is and errors.As.
+type judgeStreamFailure struct{ cause error }
+
+func (e judgeStreamFailure) Error() string { return "judge provider stream failed" }
+func (e judgeStreamFailure) Unwrap() error { return e.cause }
+
+// The reviewer has no tools. A prefix that happens to contain valid JSON is
+// not a verdict if the provider later signals truncation or cancellation.
 func streamCollectText(ctx context.Context, prov llm.Provider, system, user string, maxTokens int) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if prov == nil {
+		return "", errors.New("no judge provider")
+	}
+	// Each judge call is an independent conversation, even inside a worker
+	// turn. Allocate once here so transport retries keep the same route.
+	ctx, cancel := context.WithCancel(agent.WithIsolatedModelSession(ctx))
+	defer cancel()
 	temp := 0.0
 	req := llm.CompletionRequest{
 		System:      []string{system},
@@ -107,13 +137,65 @@ func streamCollectText(ctx context.Context, prov llm.Provider, system, user stri
 		Thinking:    "disabled",
 	}
 	var sb strings.Builder
+	var started, finished, stopped bool
+	bytesLeft, eventsLeft := judgeMaxStreamBytes, judgeMaxStreamEvents
 	for ev, err := range prov.Stream(ctx, req) {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		if err != nil {
-			return "", err
+			return "", judgeStreamFailure{err}
 		}
-		if ev.Type == llm.SETextDelta {
+		if len(ev.Text) > bytesLeft || eventsLeft == 0 {
+			return "", errors.New("judge stream exceeds local output limit")
+		}
+		bytesLeft -= len(ev.Text)
+		eventsLeft--
+		if stopped || ev.ToolName != "" || ev.ToolID != "" {
+			return "", errors.New("unexpected judge stream event")
+		}
+		if ev.StopReason != "" {
+			// A finish reason is meaningful only on a terminal delta or
+			// stop event. An ordinary stop marker may follow a final delta.
+			if finished || (ev.Type != llm.SEMessageDelta && ev.Type != llm.SEMessageStop) {
+				return "", errors.New("invalid judge stream completion marker")
+			}
+			switch ev.StopReason {
+			case "stop", "end_turn", "stop_sequence":
+				finished = true
+			default:
+				return "", errors.New("judge provider did not complete the verdict")
+			}
+		}
+		switch ev.Type {
+		case llm.SEMessageStart:
+			if started || finished || sb.Len() != 0 {
+				return "", errors.New("unexpected judge message boundary")
+			}
+			started = true
+		case llm.SETextDelta:
+			if finished {
+				return "", errors.New("text after judge verdict")
+			}
 			sb.WriteString(ev.Text)
+		case llm.SEMessageStop:
+			stopped = true
+		case llm.SEMessageDelta, llm.SEThinkingDelta, llm.SEThinkingSignature, llm.SERedactedThinking:
+			// Metadata and private reasoning are never part of the verdict.
+		default:
+			return "", errors.New("non-text event in judge reply")
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// Adapters signal completion via a stop event or a final delta. EOF by
+	// itself cannot distinguish success from a truncated transport.
+	if !finished && !stopped {
+		return "", errors.New("incomplete judge message")
+	}
+	if !utf8.ValidString(sb.String()) {
+		return "", errors.New("invalid encoding in judge reply")
 	}
 	return sb.String(), nil
 }
@@ -244,11 +326,18 @@ func pendingDTO(p db.InterceptPending) interceptPendingDTO {
 }
 
 func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	taskID := params.Get("task_id")
+	if err != nil || (params.Has("task_id") && (len(params["task_id"]) != 1 || strings.TrimSpace(taskID) == "" || !utf8.ValidString(taskID) || strings.ContainsRune(taskID, 0))) {
+		writeErr(w, http.StatusBadRequest, "Invalid task_id")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	pending, err := pg.ListPendingIntercepts()
+	pending, err := pg.ListPendingInterceptsForTask(r.Context(), taskID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -399,7 +488,8 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Decision string `json:"decision"` // "allowed" | "denied"
+		Decision       string `json:"decision"` // "allowed" | "denied"
+		ReviewRevision string `json:"review_revision"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -411,7 +501,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	// On a destination request "allowed" pins the addresses the request displayed.
 	// Every human decision records who took it and from where.
-	if err := s.m.interceptor.Decide(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies)); err != nil {
+	if err := s.m.interceptor.DecideReviewedAs(id, req.Decision == "allowed", s.approvalActor(r), req.ReviewRevision); err != nil {
 		if errors.Is(err, intercept.ErrAlreadyDecided) {
 			writeErr(w, 409, err.Error())
 			return
@@ -450,8 +540,9 @@ type batchDecideResult struct {
 // target pin) is reported for that id and does not stop the others.
 func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs      []int64 `json:"ids"`
-		Decision string  `json:"decision"` // "allowed" | "denied"
+		IDs             []int64          `json:"ids"`
+		ReviewRevisions map[int64]string `json:"review_revisions"`
+		Decision        string           `json:"decision"` // "allowed" | "denied"
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -472,17 +563,21 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, fmt.Sprintf("bad pending id %d", id))
 			return
 		}
+		if req.ReviewRevisions != nil && req.ReviewRevisions[id] == "" {
+			writeErr(w, 400, fmt.Sprintf("missing review revision for pending id %d", id))
+			return
+		}
 		if !seen[id] {
 			seen[id] = true
 			ids = append(ids, id)
 		}
 	}
-	approver, addr := s.approver(r), clientIP(r, s.trustedProxies)
+	actor := s.approvalActor(r)
 	results := make([]batchDecideResult, 0, len(ids))
 	decided := 0
 	for _, id := range ids {
 		res := batchDecideResult{ID: id, OK: true}
-		if err := s.m.interceptor.Decide(id, req.Decision == "allowed", approver, addr); err != nil {
+		if err := s.m.interceptor.DecideReviewedAs(id, req.Decision == "allowed", actor, req.ReviewRevisions[id]); err != nil {
 			res.OK, res.Error = false, err.Error()
 		} else {
 			decided++
@@ -522,8 +617,13 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not found")
 		return
 	}
-	if p.Status != "pending" {
-		writeErr(w, 409, "the request is no longer pending")
+	if r.Header.Get("If-Match") == "" {
+		writeErr(w, http.StatusPreconditionRequired, "Creating a persistent rule requires If-Match with the reviewed request revision")
+		return
+	}
+	if p.Status != "pending" || (p.ExpiresAt != nil && !time.Now().Before(*p.ExpiresAt)) ||
+		r.Header.Get("If-Match") != strconv.Quote(p.ReviewRevision) {
+		writeErr(w, 409, "the request has changed, expired or is no longer pending")
 		return
 	}
 	prefix, err := intercept.AlwaysAllowPrefix(p.ToolName, p.ToolInput)
@@ -547,8 +647,11 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Timeout fields take the rule form's defaults.
-	rule, err := pg.CreateInterceptRule("always-allow: "+strings.Join(prefix, " "), "tool_input", "argv", string(pattern),
-		"allow", "", alwaysAllowPriority, true, true, 60, "deny")
+	rule, err := pg.CreateReviewedAllowRule(id, p.ReviewRevision, "always-allow: "+strings.Join(prefix, " "), string(pattern), alwaysAllowPriority)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeErr(w, 409, "the request has changed, expired or is no longer pending")
+		return
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -728,23 +831,24 @@ func (s *Server) interceptSetToolConfig(w http.ResponseWriter, r *http.Request) 
 // interceptGetJudgeConfig returns the resolved judge configuration. Prompt is the
 // effective prompt (built-in template when unset), so the UI can prefill it.
 func (s *Server) interceptGetJudgeConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.m.interceptor.GetJudgeConfig())
+	cfg, err := s.m.interceptor.GetJudgeConfigContext(r.Context())
+	if err != nil {
+		if errors.Is(err, intercept.ErrInvalidJudgeConfig) {
+			writeErr(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		writeErr(w, http.StatusServiceUnavailable, "review settings unavailable")
+		return
+	}
+	writeJSON(w, 200, cfg)
 }
 
 // interceptSetJudgeConfig persists the judge configuration.
 func (s *Server) interceptSetJudgeConfig(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		intercept.JudgeConfig
-		WorkerPublicEgressNoApproval *bool `json:"worker_public_egress_no_approval"`
-	}
+	var req intercept.JudgeConfigUpdate
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
-	}
-	if req.WorkerPublicEgressNoApproval != nil {
-		req.JudgeConfig.WorkerPublicEgressNoApproval = *req.WorkerPublicEgressNoApproval
-	} else {
-		req.JudgeConfig.WorkerPublicEgressNoApproval = s.m.interceptor.GetJudgeConfig().WorkerPublicEgressNoApproval
 	}
 	switch req.FailAction {
 	case "allow", "ask", "deny":
@@ -764,8 +868,15 @@ func (s *Server) interceptSetJudgeConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "ask_timeout_action must be allow or deny")
 		return
 	}
-	if err := s.m.interceptor.SetJudgeConfig(req.JudgeConfig); err != nil {
-		writeErr(w, 500, err.Error())
+	if err := s.m.interceptor.UpdateJudgeConfig(r.Context(), req); err != nil {
+		if errors.Is(err, intercept.ErrInvalidJudgeConfig) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeErr(w, http.StatusServiceUnavailable, "could not save review settings")
+		return
+	}
+	if !s.confirmScopeEdit(w, 0) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -805,6 +916,9 @@ type interceptRuleReq struct {
 }
 
 func validateInterceptRuleReq(req interceptRuleReq) error {
+	if !intercept.ValidApprovalTimeout(req.TimeoutSeconds) {
+		return errors.New("invalid approval timeout_seconds")
+	}
 	if req.Name == "" {
 		return fmt.Errorf("name cannot be empty")
 	}
@@ -872,7 +986,7 @@ func (s *Server) interceptDetail(w http.ResponseWriter, r *http.Request) {
 		*db.InterceptDetail
 		AlwaysAllowPrefix string `json:"always_allow_prefix,omitempty"`
 	}{InterceptDetail: detail}
-	if detail.Status == "pending" {
+	if detail.Status == "pending" && (detail.ExpiresAt == nil || time.Now().Before(*detail.ExpiresAt)) {
 		if prefix, err := intercept.AlwaysAllowPrefix(detail.ToolName, detail.ToolInput); err == nil {
 			out.AlwaysAllowPrefix = strings.Join(prefix, " ")
 		}

@@ -104,6 +104,9 @@ func (s *Server) taskInterceptCreateRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if !s.confirmScopeEdit(w, taskID) {
+		return
+	}
 	writeJSON(w, 200, rule)
 }
 
@@ -136,6 +139,9 @@ func (s *Server) taskInterceptUpdateRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if !s.confirmScopeEdit(w, taskID) {
+		return
+	}
 	writeJSON(w, 200, rule)
 }
 
@@ -157,6 +163,9 @@ func (s *Server) taskInterceptDeleteRule(w http.ResponseWriter, r *http.Request)
 	deleted, err := pg.Assets().DeleteTaskInterceptRule(taskID, ruleID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
+		return
+	}
+	if !s.confirmScopeEdit(w, taskID) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"deleted": deleted})
@@ -186,6 +195,9 @@ func (s *Server) taskInterceptToggleRule(w http.ResponseWriter, r *http.Request)
 	}
 	if err := pg.Assets().ToggleTaskInterceptRule(taskID, ruleID, req.Enabled); err != nil {
 		writeErr(w, 500, err.Error())
+		return
+	}
+	if !s.confirmScopeEdit(w, taskID) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": req.Enabled})

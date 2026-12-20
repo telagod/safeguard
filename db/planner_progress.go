@@ -71,8 +71,10 @@ func (s *ExplorationStore) PlanningProgress(ctx context.Context) (PlanningProgre
 	return out, err
 }
 func (s *ExplorationStore) ResetPlanningProgress(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM planner_progress WHERE exploration_id=$1`, s.expID)
-	return err
+	return s.db.CommitTaskTransition(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM planner_progress WHERE exploration_id=$1`, s.expID)
+		return err
+	})
 }
 
 // SavePlanningProgress records a round outcome. A provider, storage or timeout
@@ -84,14 +86,16 @@ func (s *ExplorationStore) SavePlanningProgress(ctx context.Context, snapshot Pl
 	if state != "active" && state != "waiting" && state != "stalled" && state != "needs_attention" {
 		return fmt.Errorf("invalid planning progress state")
 	}
-	if _, err := s.upsertPlanningProgress(ctx, snapshot, state, reason, next); err != nil {
+	return s.db.CommitTaskTransition(ctx, func(tx *sql.Tx) error {
+		failures, err := s.upsertPlanningProgress(ctx, tx, snapshot, state, reason, next)
+		if err != nil || state != "stalled" || failures < MaxPlanningFailures {
+			return err
+		}
+		// Record the review barrier in the same epoch and transaction as
+		// the final failed cycle. A successor must never see just the count.
+		_, err = tx.ExecContext(ctx, `UPDATE planner_progress SET state='needs_attention',next_check_at=NULL WHERE exploration_id=$1`, s.expID)
 		return err
-	}
-	// At most MaxPlanningFailures failed recovery cycles for unchanged input.
-	// Only actual new graph input or an explicit Resume resets this circuit;
-	// never mark done.
-	_, err := s.db.ExecContext(ctx, `UPDATE planner_progress SET state='needs_attention',next_check_at=NULL WHERE exploration_id=$1 AND state='stalled' AND failures>=$2`, s.expID, MaxPlanningFailures)
-	return err
+	})
 }
 
 // RecordPlanningRetry records a round that failed with a provider, storage or
@@ -100,25 +104,27 @@ func (s *ExplorationStore) SavePlanningProgress(ctx context.Context, snapshot Pl
 // The failure after the 30 min wait moves the task to needs_attention, so a
 // persistent error costs MaxPlanningFailures+1 attempts in all, never more.
 func (s *ExplorationStore) RecordPlanningRetry(ctx context.Context, snapshot PlanningSnapshot, reason string, now time.Time) error {
-	failures, err := s.upsertPlanningProgress(ctx, snapshot, "retrying", reason, nil)
-	if err != nil {
+	return s.db.CommitTaskTransition(ctx, func(tx *sql.Tx) error {
+		failures, err := s.upsertPlanningProgress(ctx, tx, snapshot, "retrying", reason, nil)
+		if err != nil {
+			return err
+		}
+		if delay, ok := PlanningRetryDelay(failures); ok {
+			_, err = tx.ExecContext(ctx, `UPDATE planner_progress SET next_check_at=$2 WHERE exploration_id=$1`, s.expID, now.Add(delay))
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE planner_progress SET state='needs_attention',next_check_at=NULL WHERE exploration_id=$1`, s.expID)
 		return err
-	}
-	if delay, ok := PlanningRetryDelay(failures); ok {
-		_, err = s.db.ExecContext(ctx, `UPDATE planner_progress SET next_check_at=$2 WHERE exploration_id=$1`, s.expID, now.Add(delay))
-		return err
-	}
-	_, err = s.db.ExecContext(ctx, `UPDATE planner_progress SET state='needs_attention',next_check_at=NULL WHERE exploration_id=$1`, s.expID)
-	return err
+	})
 }
 
 // upsertPlanningProgress writes the row and returns the failures it now holds.
 // Every failed round counts, an empty one (stalled) and a provider, storage or
 // timeout error (retrying) alike: a retrying upsert keeps counting rather than
 // resetting the circuit, so a persistent error cannot retry forever.
-func (s *ExplorationStore) upsertPlanningProgress(ctx context.Context, snapshot PlanningSnapshot, state, reason string, next *time.Time) (int, error) {
+func (s *ExplorationStore) upsertPlanningProgress(ctx context.Context, tx *sql.Tx, snapshot PlanningSnapshot, state, reason string, next *time.Time) (int, error) {
 	var failures int
-	err := s.db.QueryRowContext(ctx, `INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at)
+	err := tx.QueryRowContext(ctx, `INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at)
         VALUES($1,$2,$3,$4,CASE WHEN $2 IN ('stalled','needs_attention','retrying') THEN 1 ELSE 0 END,$5)
         ON CONFLICT(exploration_id) DO UPDATE SET state=EXCLUDED.state,reason=EXCLUDED.reason,fingerprint=EXCLUDED.fingerprint,
         failures=CASE WHEN EXCLUDED.state IN ('stalled','needs_attention','retrying') THEN

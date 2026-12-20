@@ -199,7 +199,7 @@ var ErrTargetGateDisabled = errors.New("the target gate was disabled before the 
 // approvals refused after the task gate was disabled.
 func systemDenyTargetRequest(tx *sql.Tx, id int64, reason string) error {
 	_, err := tx.Exec(`UPDATE intercept_pending SET status='denied', decided_at=NOW(), decided_by='system',
-	audit=CASE WHEN audit IS NULL THEN NULL ELSE (audit - 'approver' - 'approver_addr') ||
+	audit=CASE WHEN audit IS NULL THEN NULL ELSE (audit - 'approver' - 'approver_addr' - 'approver_session') ||
 		jsonb_build_object(
 			'effective_action', 'deny',
 			'decision_reason', $2::text,
@@ -297,6 +297,10 @@ func (d *DB) FindOrCreateTargetRequest(r TargetRequest) (id int64, created bool,
 		ruleID = &r.RuleID
 	}
 	taskID, convID := r.Scope.pendingScope()
+	if r.Host == "" || r.Port < 0 || r.Port > 65535 || r.Audit == nil || len(r.Audit.Targets) != 1 ||
+		r.Audit.Targets[0].Host != r.Host || r.Audit.Targets[0].Port != r.Port {
+		return 0, false, errors.New("the reviewed destination does not match the request")
+	}
 	key := TargetKey(r.Host, r.Port)
 	err = d.QueryRow(`
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit, target_key)
@@ -362,6 +366,16 @@ type TargetAddresses struct {
 // approves it): on approval, resolved gives the addresses to pin when the
 // request displays none. A request that displays addresses ignores resolved.
 func (d *DB) ResolveTargetRequestWith(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
+	return d.ResolveReviewedTarget(id, allowed, approver, remoteAddr, resolved, "")
+}
+
+// ResolveReviewedTarget revalidates the request under the same lock as the
+// pin write. A late or stale click must leave no new pin behind.
+func (d *DB) ResolveReviewedTarget(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses, revision string) (pin *TargetPin, ok bool, err error) {
+	return d.ResolveReviewedTargetAs(id, allowed, ApprovalActor{Subject: approver, RemoteAddr: remoteAddr}, resolved, revision)
+}
+
+func (d *DB) ResolveReviewedTargetAs(id int64, allowed bool, actor ApprovalActor, resolved *TargetAddresses, revision string) (pin *TargetPin, ok bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, false, err
@@ -394,13 +408,18 @@ WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&taskGateEnabl
 	var taskID sql.NullString
 	var convID sql.NullInt64
 	var raw []byte
-	err = tx.QueryRow(`SELECT task_id, conversation_id, audit FROM intercept_pending
-WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Scan(&taskID, &convID, &raw)
+	var key string
+	err = tx.QueryRow(`SELECT task_id,conversation_id,audit,target_key FROM intercept_pending
+ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL AND decision_source='target'
+  AND ($2='' OR xmin::text=$2) AND `+approvalUnexpired+` FOR UPDATE`, id, revision).Scan(&taskID, &convID, &raw, &key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if taskID != initialTaskID || taskID.Valid == convID.Valid {
+		return nil, false, fmt.Errorf("destination request %d changed scope", id)
 	}
 	if allowed && taskID.Valid && !taskGateEnabled {
 		if err := systemDenyTargetRequest(tx, id, TargetGateDisabledReason); err != nil {
@@ -422,6 +441,10 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		if len(audit.Targets) != 1 {
 			return nil, false, fmt.Errorf("destination request %d records %d targets, want 1", id, len(audit.Targets))
 		}
+		target := audit.Targets[0]
+		if target.Host == "" || target.Port < 0 || target.Port > 65535 || key != TargetKey(target.Host, target.Port) {
+			return nil, false, fmt.Errorf("destination request %d no longer matches the reviewed destination", id)
+		}
 		reason = "user approved the destination; the displayed addresses were pinned"
 		if t := &audit.Targets[0]; len(t.ResolvedIPs) == 0 && resolved != nil {
 			t.ResolvedIPs, t.Resolver, t.ResolvedAt = resolved.IPs, resolved.Resolver, resolved.ResolvedAt
@@ -433,7 +456,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 				return nil, false, fmt.Errorf("destination request %d: task id %q: %w", id, taskID.String, err)
 			}
 		}
-		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, remoteAddr); err != nil {
+		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], actor.Subject, actor.RemoteAddr); err != nil {
 			return nil, false, err
 		}
 		status, action = "allowed", "allow"
@@ -449,18 +472,17 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		"effective_action": action, "decision_reason": reason, "execution_status": execution,
 		"targets": audit.Targets,
 	}
-	if approver != "" {
-		fields["approver"] = approver
-	}
-	if remoteAddr != "" {
-		fields["approver_addr"] = remoteAddr
-	}
+	actor.apply(fields)
 	patch, err := json.Marshal(fields)
 	if err != nil {
 		return nil, false, err
 	}
-	if _, err := tx.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by='human',
-	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, patch); err != nil {
+	result, err := tx.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by='human',
+ audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1 AND status='pending' AND `+approvalUnexpired, id, status, patch)
+	if err != nil {
+		return nil, false, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return nil, false, err
 	}
 	if err := tx.Commit(); err != nil {

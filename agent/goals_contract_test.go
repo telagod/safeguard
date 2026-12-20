@@ -288,3 +288,37 @@ func TestDecomposeGoalsNoProviderReturnsSentinel(t *testing.T) {
 		t.Fatalf("expected no goals returned, got %+v", got)
 	}
 }
+func TestDecomposeGoalsRefusesPartialSubmission(t *testing.T) {
+	for _, tc := range []struct{ name, tool, args string }{
+		{"goal", "set_goals", `{"goals":[{"text":"first"},{"text":"  "}]}`},
+		{"constraint", "set_constraints", `{"constraints":[{"text":"rule","type":"deny"},{"text":"  "}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := guardTaskStore(t)
+			p := &scriptedDecomposerProvider{turns: [][]llm.StreamEvent{
+				toolCallTurn("tc_1", tc.tool, tc.args),
+				toolCallTurn("tc_2", "set_goals", `{"text":"another"}`),
+				plainTextTurn("done"),
+			}}
+			if result, err := DecomposeGoals(t.Context(), p, t.TempDir(), "sample", "", nil, ts, 0, nil); len(result) != 0 || !errors.Is(err, ErrGoalDecompositionContract) {
+				t.Fatalf("accepted a partial batch: %d %v", len(result), err)
+			}
+		})
+	}
+}
+
+func TestGoalSubmissionRequiresOwnRows(t *testing.T) {
+	ts := guardTaskStore(t)
+	other, err := ts.AddGoal(map[string]any{"text": "other actor"}, "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := new(goalSubmission)
+	if result, err := r.read(t.Context(), ts); err != nil || len(result) != 0 {
+		t.Fatalf("counted unrelated goals %v", err)
+	}
+	r.record([]int64{other}, false)
+	if _, err := r.read(t.Context(), ts); !errors.Is(err, ErrGoalDecompositionContract) {
+		t.Fatalf("accepted wrong owner %v", err)
+	}
+}

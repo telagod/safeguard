@@ -25,6 +25,8 @@ import type { Company } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useCompanyStore } from "@/stores/company/company-store";
 
+import { NavRowContent } from "./nav-row";
+
 // The active company narrows every page that reads assets. "All companies" is
 // the default and the way back out; it is never persisted as a sentinel, the
 // store holds null for it.
@@ -62,6 +64,9 @@ export function CompanySwitcher() {
   }, [open, companyId]);
 
   const active = companyId === null ? null : (companies.find((c) => c.id === companyId) ?? null);
+  const title = companyId === null ? t("All companies") : active?.name || companyName || t("Company");
+
+  const subtitle = active ? t("{count} assets", { count: active.asset_count }) : t("Company");
 
   const select = (id: number | null, name = "") => {
     setCompany(id, name);
@@ -74,37 +79,28 @@ export function CompanySwitcher() {
       <SidebarMenuItem>
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>
-            <SidebarMenuButton
-              size="lg"
-              aria-label={t("Switch company")}
-              className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
-            >
-              {active ? (
-                <Avatar className="size-8 shrink-0 rounded-md">
-                  {active.logo ? <AvatarImage src={active.logo} alt={active.name} /> : null}
-                  <AvatarFallback className="rounded-md text-xs">
-                    {(active.name.trim()[0] ?? "?").toUpperCase()}
-                  </AvatarFallback>
-                </Avatar>
-              ) : (
-                <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sidebar-accent">
-                  <LayersIcon className="size-4" />
-                </div>
-              )}
-              <div className="grid flex-1 text-left leading-tight">
-                <span className="truncate font-medium text-sm">{companyName || t("All companies")}</span>
-                <span className="truncate text-muted-foreground text-xs">
-                  {companyId === null
-                    ? t("Every destination in view")
-                    : active
-                      ? t("{count} assets", { count: active.asset_count })
-                      : t("Company")}
-                </span>
-              </div>
-              <ChevronsUpDown className="ml-auto size-4 shrink-0 opacity-60" />
+            <SidebarMenuButton size="lg" aria-label={t("Switch company")} className="font-medium" tooltip={title}>
+              <NavRowContent
+                icon={
+                  active ? (
+                    <Avatar size="sm">
+                      {active.logo ? <AvatarImage src={active.logo} alt="" /> : null}
+                      <AvatarFallback>{(active.name.trim()[0] ?? "?").toUpperCase()}</AvatarFallback>
+                    </Avatar>
+                  ) : (
+                    <LayersIcon />
+                  )
+                }
+                label={title}
+                description={companyId === null ? t("All assets") : subtitle}
+                trailing={<ChevronsUpDown aria-hidden="true" />}
+              />
             </SidebarMenuButton>
           </PopoverTrigger>
-          <PopoverContent className="w-64 p-0" align="start">
+          <PopoverContent className="w-64 max-w-[calc(100vw-1rem)] p-0" align="start">
+            <p className="border-b px-3 py-2 text-muted-foreground text-xs">
+              {t("Company filters change what you see. They do not restrict access to other companies.")}
+            </p>
             <Command>
               <CommandInput placeholder={t("Search company…")} />
               <CommandList>
@@ -139,7 +135,14 @@ export function CompanySwitcher() {
             </Command>
             <div className="border-t p-2">
               <Button variant="ghost" size="sm" className="w-full justify-start" asChild>
-                <Link prefetch={false} href="/function/assets">
+                <Link
+                  prefetch={false}
+                  href="/function/assets"
+                  onClick={() => {
+                    setOpen(false);
+                    if (isMobile) setOpenMobile(false);
+                  }}
+                >
                   {t("Manage companies")}
                 </Link>
               </Button>

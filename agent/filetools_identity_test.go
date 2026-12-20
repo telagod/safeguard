@@ -15,6 +15,32 @@ func TestRunAsFileToolIdentityWithoutIdentity(t *testing.T) {
 	}
 }
 
+func TestFileToolIdentityIsImmutable(t *testing.T) {
+	t.Cleanup(func() { SetFileToolIdentity(nil) })
+	want := FileToolIdentity{UID: 10001, GID: 10002}
+	input := want
+	SetFileToolIdentity(&input)
+	input = FileToolIdentity{}
+	if !FileToolIdentityMatches(want) || FileToolIdentityMatches(input) {
+		t.Fatal("the caller changed the published identity")
+	}
+	SetFileToolIdentity(nil)
+	if FileToolIdentityMatches(input) {
+		t.Fatal("nil identity matched an explicit identity")
+	}
+}
+
+func TestFileToolIdentityRefusesPrivilegedOrInvalidIDs(t *testing.T) {
+	t.Cleanup(func() { SetFileToolIdentity(nil) })
+	for _, id := range []FileToolIdentity{{0, 10001}, {10001, 0}, {^uint32(0), 10001}, {10001, 1 << 31}} {
+		SetFileToolIdentity(&id)
+		ran := false
+		if err := RunAsFileToolIdentity(func() { ran = true }); err == nil || ran {
+			t.Fatalf("identity %+v: err=%v ran=%v", id, err, ran)
+		}
+	}
+}
+
 // A process that cannot change its ids (not root, or not Linux) gets an error and fn
 // does not run: the file tools fail closed instead of running as the server.
 func TestRunAsFileToolIdentityFailsClosed(t *testing.T) {

@@ -478,7 +478,7 @@ func TestMarkdownLeavesOutTriagedFindings(t *testing.T) {
 		4: {FindingMeta: db.FindingMeta{ID: 40, Status: db.FindingIgnored}},
 	}
 	md := Markdown(Input{Title: "t", Findings: findings, Quality: rows})
-	for _, want := range []string{"Confirmed findings: **2**", "real-idor", "fixed-ssrf",
+	for _, want := range []string{"Included **2**", "Confirmed findings: **1**", "real-idor", "fixed-ssrf",
 		"Left out after triage (false positive, duplicate or ignored): 3"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("missing %q in\n%s", want, md)
@@ -494,5 +494,29 @@ func TestMarkdownLeavesOutTriagedFindings(t *testing.T) {
 	md = Markdown(Input{Title: "t", Findings: []*db.Node{triaged(2, "fp-sqli", db.FindingFalsePositive)}})
 	if !strings.Contains(md, "Confirmed findings: **0**") || !strings.Contains(md, "_No weaknesses confirmed this time._") {
 		t.Errorf("all-triaged report still claims findings:\n%s", md)
+	}
+}
+
+func TestMarkdownSeparatesInclusionReviewAndVerification(t *testing.T) {
+	pending := reportNode(2, "low", "pending")
+	pending.Payload = []byte(strings.Replace(string(pending.Payload), "{", `{"status":"pending",`, 1))
+	in := Input{Title: "sample", GoalsPendingReview: 1,
+		Findings: []*db.Node{reportNode(1, "high", "fixed"), pending, reportNode(3, "medium", "ignored")},
+		Quality: map[int64]db.FindingQuality{
+			1: {FindingMeta: db.FindingMeta{ID: 1, Status: db.FindingFixed}, VerificationStatus: db.VerificationVerified, VerificationSource: "retest", VerificationClaim: "fixed"},
+			2: {FindingMeta: db.FindingMeta{ID: 2, Status: db.FindingPending}, VerificationStatus: db.VerificationUnverified},
+			3: {FindingMeta: db.FindingMeta{ID: 3, Status: db.FindingIgnored}},
+		},
+		Coverage: &db.CoverageLedger{Disposition: &db.FrontierDisposition{Total: db.MaxFrontierCellsPerTask, Waived: db.MaxFrontierCellsPerTask}},
+	}
+	md := Markdown(in)
+	for _, want := range []string{"Included **2** · Pending **1**", "Confirmed findings: **1**", "or ignored): 1", "retest · fixed", "Goals requiring review", "The cell limit was reached", "Waived 2000", "Self-reported negatives 0"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	in.Quality[2] = db.FindingQuality{FindingMeta: db.FindingMeta{ID: 2, Status: db.FindingFalsePositive}}
+	if md := Markdown(in); !strings.Contains(md, "Included **1** · Pending **0**") || !strings.Contains(md, "or ignored): 2") {
+		t.Fatal("stale node status took precedence over current triage")
 	}
 }

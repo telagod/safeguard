@@ -19,16 +19,19 @@ import (
 // printed, never silently dropped — a report that hides its own weakness is
 // worth less than one that states it.
 type Quality struct {
-	PoE                   int
-	Verification          string
-	VerificationNote      string
-	ConfidenceRationale   string
-	Counterevidence       string
-	TrafficCount          int
-	RecordID              int64  // standalone findings-table id; 0 = no row
-	Report                string // reporter-written detailed report body (Markdown)
-	EvidenceVersion       int64  // version of the evidence bound to the row
-	ReportEvidenceVersion int64  // evidence version the stored report was written against
+	PoE                         int
+	Verification                string
+	VerificationSource          string
+	VerificationClaim           string
+	VerificationEvidenceVersion *int64
+	VerificationNote            string
+	ConfidenceRationale         string
+	Counterevidence             string
+	TrafficCount                int
+	RecordID                    int64  // standalone findings-table id; 0 = no row
+	Report                      string // reporter-written detailed report body (Markdown)
+	EvidenceVersion             int64  // version of the evidence bound to the row
+	ReportEvidenceVersion       int64  // evidence version the stored report was written against
 
 	// Missing marks a finding node with no standalone findings row at all: no
 	// PoE level, no verification state and no traffic binding was ever recorded.
@@ -67,9 +70,10 @@ func qualityFromRows(nodeID int64, rows map[int64]db.FindingQuality) Quality {
 		return Quality{Missing: true}
 	}
 	return Quality{
-		PoE:                   q.PoeLevel,
-		Verification:          q.VerificationStatus,
-		VerificationNote:      q.VerificationNote,
+		PoE:                q.PoeLevel,
+		Verification:       q.VerificationStatus,
+		VerificationNote:   q.VerificationNote,
+		VerificationSource: q.VerificationSource, VerificationClaim: q.VerificationClaim, VerificationEvidenceVersion: q.VerificationEvidenceVersion,
 		ConfidenceRationale:   q.ConfidenceRationale,
 		Counterevidence:       q.Counterevidence,
 		TrafficCount:          q.TrafficCount,
@@ -83,9 +87,10 @@ func qualityFromRows(nodeID int64, rows map[int64]db.FindingQuality) Quality {
 // qualityFromDBFinding builds a Quality from a standalone findings row.
 func qualityFromDBFinding(f *db.DBFinding) Quality {
 	return Quality{
-		PoE:                   f.PoELevel,
-		Verification:          f.VerificationStatus,
-		VerificationNote:      f.VerificationNote,
+		PoE:                f.PoELevel,
+		Verification:       f.VerificationStatus,
+		VerificationNote:   f.VerificationNote,
+		VerificationSource: f.VerificationSource, VerificationClaim: f.VerificationClaim, VerificationEvidenceVersion: f.VerificationEvidenceVersion,
 		ConfidenceRationale:   f.ConfidenceRationale,
 		Counterevidence:       f.Counterevidence,
 		TrafficCount:          f.TrafficCount,
@@ -120,7 +125,18 @@ func qualityBulletsLang(q Quality, alwaysProof bool, d localeDict) string {
 		fmt.Fprintf(&b, d.FindingRecordLine, q.RecordID)
 	}
 	fmt.Fprintf(&b, d.PoELevelLine, q.PoE)
+	if q.VerificationEvidenceVersion != nil && *q.VerificationEvidenceVersion != q.EvidenceVersion {
+		q.Verification = db.VerificationNotAssessed
+		q.VerificationClaim = "evidence_changed"
+	}
 	fmt.Fprintf(&b, d.VerificationLine, verificationLabelLang(q.Verification, d))
+	if q.VerificationSource != "" && (q.VerificationClaim != "" || q.Verification == db.VerificationVerified) {
+		version := ""
+		if q.VerificationEvidenceVersion != nil {
+			version = fmt.Sprintf(" · v%d", *q.VerificationEvidenceVersion)
+		}
+		fmt.Fprintf(&b, d.VerificationSourceLine, oneLine(q.VerificationSource), nz(oneLine(q.VerificationClaim), "—"), version)
+	}
 	// alwaysProof is true for the task report, which has no traffic section of its own.
 	// The findings export passes false: when anything is bound its traffic section
 	// already states the count ("bindings: N"), so a bullet would be the same number

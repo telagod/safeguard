@@ -3,6 +3,7 @@ import {
   egressRecentLimit,
   newestFirstEgressEntries,
   olderEgressEntriesHidden,
+  validEgressView,
 } from "@/lib/task-egress-view";
 
 import assert from "node:assert/strict";
@@ -74,4 +75,20 @@ test("two identical hits in the same timestamp get distinct row keys (#1066)", (
   assert.notEqual(keyA, keyB);
   // Distinct entries keep distinct keys too.
   assert.notEqual(egressEntryKey(0, a), egressEntryKey(0, entry({ host: "other.example" })));
+});
+
+test("egress responses reject array fallbacks and malformed rows without hiding degraded snapshots", () => {
+  for (const response of [
+    [],
+    null,
+    {},
+    { sandbox_mode: "required", entries: {} },
+    { sandbox_mode: "required", entries: [null] },
+    { sandbox_mode: "required", domains: "not an array" },
+    { sandbox_mode: "required", entries: [entry({ ts: 42 })] },
+  ]) {
+    assert.equal(validEgressView(response), false);
+  }
+  assert.ok(validEgressView({ sandbox_mode: "required", entries: null, domains: null, scope_error: "unavailable" }));
+  assert.ok(validEgressView({ sandbox_mode: "required", domains: ["sample.test"], entries: [entry()] }));
 });

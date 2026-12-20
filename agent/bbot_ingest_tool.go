@@ -13,6 +13,7 @@ import (
 
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/internal/localfiles"
 )
 
 // bbotMaxLineBytes caps one line of a bbot JSONL file, its newline included. A
@@ -78,22 +79,7 @@ func openBbotOutputIn(base, dir, p string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s is %w %s", p, err, w.dir)
 	}
-	// Lstat: a symlink is refused even when it stays inside the working directory,
-	// and a FIFO is not opened (that would block).
-	if fi, err := w.Lstat(rel); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
-		return nil, errNotRegular
-	}
-	f, err := w.Open(rel)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkOpened(f); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
+	return localfiles.OpenRegular(w.Root, rel, nil)
 }
 
 // ingestBbot reads a bbot output file and splits it by the typed scope_distance:
@@ -136,6 +122,9 @@ func (t *ToolSet) runIngestBbot(ctx context.Context, in json.RawMessage, tc *act
 	dir := ""
 	if tc != nil {
 		dir = tc.WorkingDir
+	}
+	if err := t.checkImportRoot(ctx, dir); err != nil {
+		return actool.Errorf(err.Error()), nil
 	}
 	f, err := openBbotOutput(t.workBase, dir, a.Path)
 	if err != nil {

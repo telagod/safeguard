@@ -30,6 +30,7 @@ import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { FindingDeepenDialog, type FindingDeepenTarget } from "@/components/finding-deepen-dialog";
+import { PlaintextNotice } from "@/components/plaintext-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -566,6 +567,8 @@ export function BriefingsWorkbench() {
           </Button>
         </div>
       </div>
+
+      <PlaintextNotice />
 
       {/* Funnel Stage Filter Bar */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">

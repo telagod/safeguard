@@ -52,9 +52,14 @@ type llmActivityMetadata struct {
 }
 
 type taskLLMRuntime struct {
-	s        *Server
-	taskID   string
-	agentKey string
+	readLessons func(context.Context) string
+	// Only the dedicated compactor serializes generated graph summaries
+	// as user text. Interactive runtimes must preserve operator input.
+	generatedUserText bool
+	s                 *Server
+	taskID            string
+	explorationID     int64
+	agentKey          string
 }
 
 type taskLLMError struct {
@@ -173,9 +178,12 @@ func llmProfilePinFrom(ctx context.Context) (int64, bool) {
 }
 
 type taskLLMStreamHooks struct {
-	current    func(context.Context) (taskLLMSelection, error)
-	exhaust    func(taskLLMSelection, error) (db.TaskLLMTransition, error)
-	transition func(taskLLMSelection, db.TaskLLMTransition, error)
+	lessonHistory     lessonHistoryReader
+	generatedUserText bool
+	readLessons       func(context.Context) string
+	current           func(context.Context) (taskLLMSelection, error)
+	exhaust           func(taskLLMSelection, error) (db.TaskLLMTransition, error)
+	transition        func(taskLLMSelection, db.TaskLLMTransition, error)
 	// recordHealth reports one physical provider attempt to the process-wide
 	// breaker. It keeps /system/llm/ truthful for every selection whose provider
 	// is not already the failover Pool (the chain, a bound agent, the global
@@ -341,7 +349,10 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 		}
 	}
 	return taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
+		readLessons:       r.readLessons,
+		lessonHistory:     r.lessonHistoryReader(),
+		generatedUserText: r.generatedUserText,
+		current:           func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
 		recordHealth: func(ctx context.Context, profileID int64, stream, committed bool, err error) {
 			recordHealthWithRules(ctx, profileID, stream, committed, err, nil)
 		},
@@ -364,7 +375,7 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 }
 
 func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	ctx = llmrec.WithTaskID(ctx, r.taskID)
+	ctx = llmrec.WithTaskAgent(ctx, r.taskID, r.explorationID, r.agentKey)
 	return streamTaskLLM(ctx, r.taskID, req, r.streamHooks())
 }
 
@@ -374,8 +385,23 @@ func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) 
 // duplicated model output or tool execution (the "committed" bookkeeping the
 // streaming path needs is unnecessary here).
 func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	ctx = llmrec.WithTaskID(ctx, r.taskID)
+	ctx = llmrec.WithTaskAgent(ctx, r.taskID, r.explorationID, r.agentKey)
 	return completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
+}
+
+// Always derive from the original request. A retry must never reuse text
+// authorized only for an earlier attempt or mutate cached system segments.
+func (h taskLLMStreamHooks) currentRequest(ctx context.Context, req llm.CompletionRequest) (llm.CompletionRequest, error) {
+	req, err := filterLessonHistory(ctx, req, h.lessonHistory, h.generatedUserText)
+	if err != nil {
+		return llm.CompletionRequest{}, err
+	}
+	if h.readLessons != nil {
+		if block := h.readLessons(ctx); block != "" {
+			req.System = append(slices.Clone(req.System), block)
+		}
+	}
+	return req, ctx.Err()
 }
 
 func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) (llm.Message, string, llm.Usage, error) {
@@ -398,7 +424,14 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		// fails as a whole — no partially delivered output — so any transient failure can be retried verbatim.
 		retries, backoffOf := sameProviderRetryPolicy(selection.retry)
 		for attempt := 0; ; attempt++ {
-			msg, sr, usage, callErr = selection.provider.Complete(ctx, req)
+			if !agent.BudgetAllowsCall(ctx) {
+				return llm.Message{}, "", total, agent.ErrTaskBudgetExhausted
+			}
+			outgoing, err := hooks.currentRequest(ctx, req)
+			if err != nil {
+				return llm.Message{}, "", total, err
+			}
+			msg, sr, usage, callErr = selection.provider.Complete(ctx, outgoing)
 			total.Add(usage)
 			if hooks.recordHealthWithRules != nil {
 				hooks.recordHealthWithRules(ctx, selection.healthProfileID, false, false, callErr, selection.errorRules)
@@ -510,7 +543,16 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				pending = nil
 				streamErr = nil
 				attemptUsage = llm.Usage{}
-				for event, err := range selection.provider.Stream(ctx, req) {
+				if !agent.BudgetAllowsCall(ctx) {
+					yield(llm.StreamEvent{}, agent.ErrTaskBudgetExhausted)
+					return
+				}
+				outgoing, err := hooks.currentRequest(ctx, req)
+				if err != nil {
+					yield(llm.StreamEvent{}, err)
+					return
+				}
+				for event, err := range selection.provider.Stream(ctx, outgoing) {
 					if err != nil {
 						streamErr = err
 						break
@@ -856,10 +898,10 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	if bundle := s.taskAgents[t.ID]; bundle != nil {
 		return bundle
 	}
-	goalRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "goals"}
-	plannerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "planner"}
-	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker"}
-	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
+	goalRuntime := &taskLLMRuntime{s: s, taskID: t.ID, explorationID: t.ExpID, agentKey: "goals"}
+	plannerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, explorationID: t.ExpID, agentKey: "planner"}
+	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, explorationID: t.ExpID, agentKey: "worker"}
+	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, explorationID: t.ExpID, agentKey: "mainagent"}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	window := workerRuntime.CompactionWindow()
 	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
@@ -894,15 +936,18 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set
 	// (agentsForTask) is exactly what the engine actually drives through the authoritative
 	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction streams when the active profile streams so a reverse proxy does not cut large summaries at its non-streaming timeout.
-	compactor := agent.NewCompactor(plannerRuntime, "task-router")
+	// Background compression is not a lesson consumer.
+	compactionRuntime := *plannerRuntime
+	compactionRuntime.generatedUserText = true
+	compactor := agent.NewCompactor(&compactionRuntime, "task-router")
 	compactor.SetStreaming(func() bool {
 		cfg, ok := plannerRuntime.activeCfg()
 		return ok && cfg.Stream
 	})
 	pl.SetCompactor(compactor)
-	// RSI shadow mode: select evidence-backed lessons for this task. Off by
-	// default; shadow logs what would be shown, inject appends the block.
-	s.wireTaskLessons(t, wk, pl)
+	// The cached bundle never retains the body of a revocable lesson.
+	plannerRuntime.readLessons = s.taskLessonReader(t.ID)
+	workerRuntime.readLessons = plannerRuntime.readLessons
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
 	main.SetFindingRecorder(s.evidenceStore())
 	main.SetOnFindingIntelUpdated(s.onFindingIntelUpdated)

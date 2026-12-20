@@ -5,6 +5,8 @@ import * as React from "react";
 import Link from "next/link";
 
 import {
+  ActivityIcon,
+  ArrowUpRightIcon,
   CpuIcon,
   ExternalLinkIcon,
   FlaskConicalIcon,
@@ -18,6 +20,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useDispatchEditor, WorkerSettingsCard } from "@/components/dispatch-settings";
 import { SystemUpdateCard } from "@/components/system-update-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,6 +29,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { useSnapshot } from "@/hooks/use-snapshot";
 import { locale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
@@ -39,7 +43,10 @@ import {
   systemSettingsPageReducer,
 } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
-import { ProxyNetworkSection, type SettingsCategoryKey } from "./proxy-network-section";
+import { type SettingsCategoryKey as NetworkCategory, ProxyNetworkSection } from "./proxy-network-section";
+import { SystemStatus } from "./system-status";
+
+type SettingsCategoryKey = NetworkCategory | "overview";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
@@ -54,7 +61,14 @@ function rich(s: string): React.ReactNode[] {
 
 function parseCategoryHash(hash: string): SettingsCategoryKey | null {
   const key = hash.replace(/^#/, "").trim();
-  if (key === "proxy" || key === "traffic" || key === "runtime" || key === "search" || key === "agent") {
+  if (
+    key === "overview" ||
+    key === "proxy" ||
+    key === "traffic" ||
+    key === "runtime" ||
+    key === "search" ||
+    key === "agent"
+  ) {
     return key;
   }
   return null;
@@ -88,15 +102,7 @@ export default function SystemSettingsPage() {
   const { set: tavilyKeySet, input: tavilyKeyInput } = apiKeys.tavily;
   const { set: keenableKeySet, input: keenableKeyInput } = apiKeys.keenable;
   const { set: shodanKeySet, input: shodanKeyInput } = apiKeys.shodan;
-  const {
-    pythonInterpreter: pyInterp,
-    workers,
-    workerScaleMode,
-    workerAutoMin,
-    workerAutoMax,
-    workerAutoCpuHigh,
-    workerAutoMemHigh,
-  } = runtime;
+  const { pythonInterpreter: pyInterp } = runtime;
   const saving = requests.save.pending;
   const savingKey = requests.braveKey.pending;
   const savingTavilyKey = requests.tavilyKey.pending;
@@ -109,19 +115,26 @@ export default function SystemSettingsPage() {
   const savingGlobalProxy = requests.globalProxy.pending;
   const savingPrivateEgress = requests.privateEgress.pending;
   const savingRotation = requests.proxyRotation.pending;
-  const savingWorkers = requests.workers.pending;
   const savingLanguage = requests.language.pending;
   const testing = requests.test.pending;
   const testingGlobalProxy = requests.globalProxyTest.pending;
   // Pure frontend preference: bypasses /api/settings, reads and writes localStorage directly.
   const sendMode = useChatSendMode();
 
-  const [activeCategory, setActiveCategory] = React.useState<SettingsCategoryKey>("proxy");
+  const [activeCategory, setActiveCategory] = React.useState<SettingsCategoryKey>("overview");
+  const workersEditor = useDispatchEditor("workers", activeCategory === "runtime");
+  const confirmed = workersEditor.saved;
+  React.useEffect(() => {
+    if (confirmed)
+      dispatch({
+        type: "runtimeChanged",
+        patch: { dispatchAvailable: true, workerScaleMode: confirmed.worker_scale_mode },
+      });
+  }, [confirmed]);
 
   React.useEffect(() => {
     const syncFromHash = () => {
-      const fromHash = parseCategoryHash(window.location.hash);
-      if (fromHash) setActiveCategory(fromHash);
+      setActiveCategory(parseCategoryHash(window.location.hash) ?? "overview");
     };
     syncFromHash();
     window.addEventListener("hashchange", syncFromHash);
@@ -138,68 +151,14 @@ export default function SystemSettingsPage() {
   const apply = React.useCallback((s: Settings) => dispatch({ type: "settingsLoaded", settings: s }), []);
   const setSwitch = (key: SettingsSwitch, value: boolean) => dispatch({ type: "switchChanged", key, value });
 
+  // Initial settings are a prerequisite for editing. Do not enable a
+  // form populated with fallback values after a failed read.
+  const initial = useSnapshot("settings", api.settings, 0);
   React.useEffect(() => {
-    api
-      .settings()
-      .then(apply)
-      .catch(() => undefined)
-      .finally(() => dispatch({ type: "loadFinished" }));
-  }, [apply]);
-
-  const saveWorkers = () => {
-    if (workerScaleMode === "fixed") {
-      const n = Number(workers);
-      if (!Number.isInteger(n) || n <= 0) {
-        toast.error(t("Concurrency must be an integer greater than 0"));
-        return;
-      }
-      dispatch({ type: "request/started", key: "workers" });
-      api
-        .setSettings({ worker_scale_mode: "fixed", workers: n })
-        .then((s) => {
-          apply(s);
-          toast.success(t("Saved fixed worker concurrency (applied to live tasks)"));
-        })
-        .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
-        .finally(() => dispatch({ type: "request/finished", key: "workers" }));
-      return;
-    }
-    const minW = Number(workerAutoMin);
-    const maxW = Number(workerAutoMax);
-    const cpuH = Number(workerAutoCpuHigh);
-    const memH = Number(workerAutoMemHigh);
-    if (!Number.isInteger(minW) || minW < 1 || minW > 128) {
-      toast.error(t("Min workers must be an integer between 1 and 128"));
-      return;
-    }
-    if (!Number.isInteger(maxW) || maxW < minW || maxW > 128) {
-      toast.error(t("Max workers must be an integer between min workers and 128"));
-      return;
-    }
-    if (!Number.isInteger(cpuH) || cpuH < 40 || cpuH > 98) {
-      toast.error(t("CPU high threshold must be an integer between 40 and 98"));
-      return;
-    }
-    if (!Number.isInteger(memH) || memH < 40 || memH > 98) {
-      toast.error(t("Memory high threshold must be an integer between 40 and 98"));
-      return;
-    }
-    dispatch({ type: "request/started", key: "workers" });
-    api
-      .setSettings({
-        worker_scale_mode: "auto",
-        worker_auto_min: minW,
-        worker_auto_max: maxW,
-        worker_auto_cpu_high: cpuH,
-        worker_auto_mem_high: memH,
-      })
-      .then((s) => {
-        apply(s);
-        toast.success(t("Saved worker autoscaling settings (applied to live tasks)"));
-      })
-      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
-      .finally(() => dispatch({ type: "request/finished", key: "workers" }));
-  };
+    if (!initial.value) return;
+    apply(initial.value);
+    dispatch({ type: "loadFinished" });
+  }, [apply, initial.value]);
 
   const savePython = () => {
     dispatch({ type: "request/started", key: "save" });
@@ -227,7 +186,16 @@ export default function SystemSettingsPage() {
     dispatch({ type: "request/started", key: "save" });
     api
       .setSettings({ traffic_capture: v })
-      .then(apply)
+      .then((s) => {
+        apply(s);
+        if (s.browser_sync === "failed") {
+          toast.warning(
+            t(
+              "Traffic capture saved, but the browser MCP could not be updated and does not follow it. See the server log.",
+            ),
+          );
+        }
+      })
       .catch(() => setSwitch("trafficCapture", !v)) // revert on failure
       .finally(() => dispatch({ type: "request/finished", key: "save" }));
   };
@@ -518,6 +486,13 @@ export default function SystemSettingsPage() {
     badge: string;
   }[] = [
     {
+      key: "overview",
+      label: t("Overview"),
+      description: t("System status"),
+      icon: ActivityIcon,
+      badge: "",
+    },
+    {
       key: "proxy",
       label: t("Proxy & Network"),
       description: t("Egress routing, multi-IP pool & health"),
@@ -536,7 +511,12 @@ export default function SystemSettingsPage() {
       label: t("Runtime & Scaling"),
       description: t("Worker concurrency & Python path"),
       icon: CpuIcon,
-      badge: workerScaleMode === "auto" ? t("Auto") : t("Fixed"),
+      badge:
+        workersEditor.failed || !runtime.dispatchAvailable
+          ? "—"
+          : runtime.workerScaleMode === "auto"
+            ? t("Auto")
+            : t("Fixed"),
     },
     {
       key: "search",
@@ -555,20 +535,42 @@ export default function SystemSettingsPage() {
   ];
 
   return (
-    <div className="flex flex-1 flex-col gap-4 md:gap-6">
+    <div className="flex flex-1 flex-col gap-4">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">{t("System settings")}</h1>
-        <p className="text-muted-foreground text-sm">
-          {t("Manage egress proxies, traffic recording, worker autoscaling, search providers, and UI preferences.")}
-        </p>
       </div>
 
       <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
         {/* Category Navigation */}
-        <nav
-          aria-label={t("Settings categories")}
-          className="flex gap-1.5 overflow-x-auto pb-1 lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-visible lg:pb-0"
-        >
+        <nav aria-label={t("Settings categories")} className="grid min-w-0 grid-cols-1 gap-1.5 lg:w-56 lg:shrink-0">
+          <div className="min-w-0 lg:hidden">
+            <Select
+              value={activeCategory}
+              onValueChange={(value) => {
+                const next = categories.find((c) => c.key === value);
+                if (next) selectCategory(next.key);
+              }}
+            >
+              <SelectTrigger
+                id="settings-category"
+                aria-label={t("Settings categories")}
+                className="w-full min-w-0 whitespace-normal text-left data-[size=default]:h-auto data-[size=default]:min-h-10 [&_span]:line-clamp-none"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent
+                position="popper"
+                className="w-[var(--radix-select-trigger-width)] max-w-[calc(100vw-2rem)]"
+              >
+                {categories.map(({ key, label, icon: Icon }) => (
+                  <SelectItem value={key} key={key} className="min-h-10 whitespace-normal">
+                    <Icon className="size-4 shrink-0" />
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           {categories.map((cat) => {
             const Icon = cat.icon;
             const active = activeCategory === cat.key;
@@ -579,7 +581,7 @@ export default function SystemSettingsPage() {
                 aria-current={active ? "page" : undefined}
                 onClick={() => selectCategory(cat.key)}
                 className={cn(
-                  "flex shrink-0 items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors lg:w-full",
+                  "hidden min-w-0 items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors lg:flex lg:w-full",
                   active
                     ? "border-primary/40 bg-primary/10 text-foreground shadow-xs"
                     : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground",
@@ -588,13 +590,17 @@ export default function SystemSettingsPage() {
                 <div className="flex min-w-0 items-start gap-2.5">
                   <Icon className={cn("mt-0.5 size-4 shrink-0", active && "text-primary")} />
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-medium">{cat.label}</div>
-                    <div className="text-muted-foreground hidden truncate text-xs lg:block">{cat.description}</div>
+                    <div className="text-sm font-medium [overflow-wrap:anywhere]">{cat.label}</div>
+                    <div className="text-muted-foreground mt-0.5 text-xs leading-4 [overflow-wrap:anywhere]">
+                      {cat.description}
+                    </div>
                   </div>
                 </div>
-                <Badge variant={active ? "secondary" : "outline"} className="shrink-0 text-[10px]">
-                  {cat.badge}
-                </Badge>
+                {cat.badge && (
+                  <Badge variant={active ? "secondary" : "outline"} className="shrink-0 text-[11px]">
+                    {loaded ? cat.badge : "—"}
+                  </Badge>
+                )}
               </button>
             );
           })}
@@ -602,7 +608,60 @@ export default function SystemSettingsPage() {
 
         {/* Category Content */}
         <div className="min-w-0 flex-1 space-y-4">
-          {activeCategory === "proxy" && (
+          {initial.error && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 p-4 text-sm text-destructive"
+            >
+              {t("Failed to load settings.")}
+              <Button variant="outline" size="sm" disabled={initial.refreshing} onClick={() => void initial.refresh()}>
+                {t("Retry")}
+              </Button>
+            </div>
+          )}
+          {activeCategory === "overview" && (
+            <>
+              <div className="divide-y rounded-lg border text-sm">
+                <Link
+                  href="/system/llm"
+                  className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-muted/50"
+                >
+                  {t("Model profiles")} <ArrowUpRightIcon className="size-4 text-muted-foreground" />
+                </Link>
+                <button
+                  type="button"
+                  className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-muted/50"
+                  onClick={() => selectCategory("traffic")}
+                >
+                  {t("Traffic capture")}
+                  <span className="ml-auto text-xs text-muted-foreground">
+                    {loaded ? (trafficCapture ? t("On") : t("Off")) : "—"}
+                  </span>
+                  <ArrowUpRightIcon className="size-4 text-muted-foreground" />
+                </button>
+                <Link
+                  href="/system/intercept"
+                  className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-muted/50"
+                >
+                  {t("Interception Rules")} <ArrowUpRightIcon className="size-4 text-muted-foreground" />
+                </Link>
+                <button
+                  type="button"
+                  className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-muted/50"
+                  onClick={() => selectCategory("agent")}
+                >
+                  {t("Agent & Preferences")} <ArrowUpRightIcon className="size-4 text-muted-foreground" />
+                </button>
+              </div>
+              <SystemStatus />
+            </>
+          )}
+          {activeCategory !== "overview" && !loaded && !initial.error && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {t("Loading…")}
+            </p>
+          )}
+          {loaded && activeCategory === "proxy" && (
             <ProxyNetworkSection
               loaded={loaded}
               trafficCapture={trafficCapture}
@@ -627,7 +686,7 @@ export default function SystemSettingsPage() {
             />
           )}
 
-          {activeCategory === "traffic" && (
+          {loaded && activeCategory === "traffic" && (
             <div className="space-y-4">
               <Card>
                 <CardHeader>
@@ -710,144 +769,9 @@ export default function SystemSettingsPage() {
             </div>
           )}
 
-          {activeCategory === "runtime" && (
+          {loaded && activeCategory === "runtime" && (
             <div className="space-y-4">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <CpuIcon className="size-4" />
-                    {t("Work concurrency · worker agent scaling")}
-                  </CardTitle>
-                  <CardDescription>
-                    {rich(
-                      t(
-                        "By default, worker concurrency per task scales dynamically from LLM rate limits, 429 backoff, and server CPU/memory pressure. Changes <b>apply live to running tasks</b> without killing in-flight work.",
-                      ),
-                    )}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="flex flex-col gap-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="worker-scale-mode" className="text-sm font-normal text-muted-foreground">
-                      {t("Scaling mode")}
-                    </Label>
-                    <Select
-                      value={workerScaleMode}
-                      disabled={!loaded || savingWorkers}
-                      onValueChange={(v) =>
-                        dispatch({ type: "runtimeChanged", patch: { workerScaleMode: v as "auto" | "fixed" } })
-                      }
-                    >
-                      <SelectTrigger id="worker-scale-mode" className="w-72">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="auto">{t("Auto (LLM rate-limit & server status)")}</SelectItem>
-                        <SelectItem value="fixed">{t("Fixed count")}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  {workerScaleMode === "fixed" ? (
-                    <div className="flex items-center gap-2">
-                      <Label htmlFor="worker-fixed-count" className="text-sm font-normal text-muted-foreground">
-                        {t("Workers per task")}
-                      </Label>
-                      <Input
-                        id="worker-fixed-count"
-                        type="number"
-                        min={1}
-                        className="w-28 font-mono text-sm"
-                        placeholder="3"
-                        value={workers}
-                        disabled={!loaded || savingWorkers}
-                        onChange={(e) => dispatch({ type: "runtimeChanged", patch: { workers: e.target.value } })}
-                      />
-                      <Button onClick={saveWorkers} disabled={!loaded || savingWorkers}>
-                        {t("Save")}
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-3">
-                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                        <div className="flex flex-col gap-1">
-                          <Label htmlFor="worker-auto-min" className="text-xs text-muted-foreground">
-                            {t("Min workers")}
-                          </Label>
-                          <Input
-                            id="worker-auto-min"
-                            type="number"
-                            min={1}
-                            max={128}
-                            className="font-mono text-sm"
-                            value={workerAutoMin}
-                            disabled={!loaded || savingWorkers}
-                            onChange={(e) =>
-                              dispatch({ type: "runtimeChanged", patch: { workerAutoMin: e.target.value } })
-                            }
-                          />
-                        </div>
-                        <div className="flex flex-col gap-1">
-                          <Label htmlFor="worker-auto-max" className="text-xs text-muted-foreground">
-                            {t("Max workers")}
-                          </Label>
-                          <Input
-                            id="worker-auto-max"
-                            type="number"
-                            min={1}
-                            max={128}
-                            className="font-mono text-sm"
-                            value={workerAutoMax}
-                            disabled={!loaded || savingWorkers}
-                            onChange={(e) =>
-                              dispatch({ type: "runtimeChanged", patch: { workerAutoMax: e.target.value } })
-                            }
-                          />
-                        </div>
-                        <div className="flex flex-col gap-1">
-                          <Label htmlFor="worker-auto-cpu" className="text-xs text-muted-foreground">
-                            {t("CPU high (%)")}
-                          </Label>
-                          <Input
-                            id="worker-auto-cpu"
-                            type="number"
-                            min={40}
-                            max={98}
-                            className="font-mono text-sm"
-                            value={workerAutoCpuHigh}
-                            disabled={!loaded || savingWorkers}
-                            onChange={(e) =>
-                              dispatch({ type: "runtimeChanged", patch: { workerAutoCpuHigh: e.target.value } })
-                            }
-                          />
-                        </div>
-                        <div className="flex flex-col gap-1">
-                          <Label htmlFor="worker-auto-mem" className="text-xs text-muted-foreground">
-                            {t("Memory high (%)")}
-                          </Label>
-                          <Input
-                            id="worker-auto-mem"
-                            type="number"
-                            min={40}
-                            max={98}
-                            className="font-mono text-sm"
-                            value={workerAutoMemHigh}
-                            disabled={!loaded || savingWorkers}
-                            onChange={(e) =>
-                              dispatch({ type: "runtimeChanged", patch: { workerAutoMemHigh: e.target.value } })
-                            }
-                          />
-                        </div>
-                      </div>
-                      <div className="flex justify-end">
-                        <Button onClick={saveWorkers} disabled={!loaded || savingWorkers}>
-                          {t("Save")}
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
+              <WorkerSettingsCard model={workersEditor} />
 
               <Card>
                 <CardHeader>
@@ -864,9 +788,10 @@ export default function SystemSettingsPage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-col gap-3">
-                  <div className="flex items-center gap-2">
+                  <div className="grid min-w-0 grid-cols-1 gap-2 sm:flex sm:items-center">
                     <Input
-                      className="font-mono text-sm"
+                      className="min-w-0 font-mono text-sm"
+                      aria-label={t("Custom scripts · Python interpreter")}
                       placeholder={t("/usr/bin/python3 (empty = auto-detect)")}
                       value={pyInterp}
                       disabled={!loaded || saving}
@@ -874,12 +799,14 @@ export default function SystemSettingsPage() {
                         dispatch({ type: "runtimeChanged", patch: { pythonInterpreter: e.target.value } })
                       }
                     />
-                    <Button variant="outline" onClick={detectPython} disabled={!loaded || saving}>
-                      {t("Re-detect")}
-                    </Button>
-                    <Button onClick={savePython} disabled={!loaded || saving}>
-                      {t("Save")}
-                    </Button>
+                    <div className="flex flex-wrap justify-end gap-2 sm:shrink-0">
+                      <Button variant="outline" onClick={detectPython} disabled={!loaded || saving}>
+                        {t("Re-detect")}
+                      </Button>
+                      <Button onClick={savePython} disabled={!loaded || saving}>
+                        {t("Save")}
+                      </Button>
+                    </div>
                   </div>
                 </CardContent>
               </Card>
@@ -888,7 +815,7 @@ export default function SystemSettingsPage() {
             </div>
           )}
 
-          {activeCategory === "search" && (
+          {loaded && activeCategory === "search" && (
             <div className="space-y-4">
               <Card>
                 <CardHeader>
@@ -1321,7 +1248,7 @@ export default function SystemSettingsPage() {
             </div>
           )}
 
-          {activeCategory === "agent" && (
+          {loaded && activeCategory === "agent" && (
             <div className="space-y-4">
               <Card>
                 <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">

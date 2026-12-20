@@ -31,18 +31,18 @@ import type {
 
 import type { FindingEdit, FindingReport } from "../_components/findings-table";
 
-// List views: flat = one big cross-task table (default); grouped = collapsible groups by task;
-// asset = left asset tree + the findings under that subtree on the right.
-export type FindingView = "flat" | "grouped" | "asset";
+// The inbox and table share one cross-task page. The grouped and asset views add their own scope.
+export type FindingView = "inbox" | "flat" | "grouped" | "asset";
 
-export const FINDING_VIEWS: FindingView[] = ["flat", "grouped", "asset"];
+export const FINDING_VIEWS: FindingView[] = ["inbox", "flat", "grouped", "asset"];
 
-// One-shot snapshot of the asset tree. Unlike the other two views, the asset view doesn't poll:
+// One-shot snapshot of the asset tree. Unlike the other views, the asset view doesn't poll:
 // it re-queries on view entry, filter changes, or finding mutations made on this page.
 export interface AssetTreeState {
   nodes: FindingAssetNode[];
   findingTotal: number;
   truncated: boolean;
+  failed: boolean;
   droppedKinds: string[];
   loaded: boolean;
   loading: boolean;
@@ -52,6 +52,7 @@ export const EMPTY_ASSET_TREE: AssetTreeState = {
   nodes: [],
   findingTotal: 0,
   truncated: false,
+  failed: false,
   droppedKinds: [],
   loaded: false,
   loading: false,
@@ -59,6 +60,7 @@ export const EMPTY_ASSET_TREE: AssetTreeState = {
 
 // In the grouped view, every expanded task group carries its own pagination state, independent of the others.
 export interface GroupFindingsState {
+  refreshFailed?: boolean;
   items: Finding[];
   total: number;
   page: number;
@@ -108,6 +110,18 @@ export type FindingsFilters = {
 /** Filters persisted to localStorage (everything except the search box). */
 export type FindingListPreferences = Omit<FindingsFilters, "search" | "query">;
 
+export type FindingLinks = { task: string; status: FindingStatus | ""; sort: FindingSort | "" };
+
+// Only reset the fields that left the URL. A view change or a rerender
+// must not replace unrelated manual filters or restored preferences.
+export function linkedFilterChanges(previous: FindingLinks, next: FindingLinks) {
+  const patch: Partial<FindingListPreferences> = {};
+  if (previous.task !== next.task) patch.task = next.task || "all";
+  if (previous.status !== next.status) patch.status = next.status || "all";
+  if (previous.sort !== next.sort) patch.sort = next.sort || "severity";
+  return Object.keys(patch).length ? patch : null;
+}
+
 export type AssetViewState = {
   tree: AssetTreeState;
   /** Selected asset node key; null = all assets. */
@@ -115,6 +129,8 @@ export type AssetViewState = {
 };
 
 export type GroupedViewState = {
+  loaded: boolean;
+  failed: boolean;
   groups: FindingGroup[];
   groupTotal: number;
   /** Findings across all groups under the current filters (the group API's finding_total). */
@@ -166,6 +182,7 @@ export type FindingsPageState = {
   /** The active company the views were last reset for; undefined = all companies. */
   company: string | undefined;
   flat: ListState<Finding>;
+  flatFailed: boolean;
   /** The flat (and asset) view's pager; one-based pages. */
   pagination: Pagination;
   asset: AssetViewState;
@@ -208,12 +225,14 @@ export type FindingsPageAction =
       droppedKinds: string[];
     }
   | { type: "assetTreeLoadFailed" }
+  | { type: "groupsLoadFailed" }
   | { type: "groupsLoaded"; groups: FindingGroup[]; groupTotal: number; findingTotal: number }
   | { type: "groupToggled"; key: string; open: boolean }
-  | { type: "groupLoadStarted"; key: string; page: number; pageSize: number }
+  | { type: "groupLoadStarted"; key: string; page: number; pageSize: number; replacePage?: boolean }
   | { type: "groupLoaded"; key: string; items: Finding[]; total: number; page: number; pageSize: number }
   | { type: "groupLoadFailed"; key: string; page: number; pageSize: number }
   | { type: "findingsUpdated"; update: (current: Finding[]) => Finding[] }
+  | { type: "decisionSaved"; ids: string[]; patch: { status: FindingStatus } | { report_state: FindingReportState } }
   | { type: "findingTotalsDecremented" }
   | { type: "findingDeleted"; findingId: string; rowKey: string }
   | { type: "statsLoaded"; stats: FindingStats }
@@ -229,6 +248,7 @@ export type FindingsPageAction =
   | { type: "retestStarted"; retest: ActiveFindingRetest }
   | { type: "rowExpanded"; key: string; edit: FindingEdit }
   | { type: "rowCollapsed" }
+  | { type: "editSaved"; key: string; edit: FindingEdit }
   | { type: "editChanged"; edit: FindingEditUpdate }
   | { type: "reportLoadStarted"; key: string }
   | { type: "reportLoaded"; key: string; text: string }
@@ -252,9 +272,12 @@ export function createInitialFindingsPageState(): FindingsPageState {
       query: "",
     },
     flat: EMPTY_FLAT_STATE,
+    flatFailed: false,
     pagination: createPagination(20, 1),
     asset: { tree: EMPTY_ASSET_TREE, scope: null },
     grouped: {
+      loaded: false,
+      failed: false,
       groups: [],
       groupTotal: 0,
       findingTotal: 0,
@@ -295,9 +318,18 @@ function resetViews(state: FindingsPageState): FindingsPageState {
   return {
     ...state,
     flat: EMPTY_FLAT_STATE,
+    flatFailed: false,
     pagination: toFirstPage(state.pagination),
     asset: { tree: EMPTY_ASSET_TREE, scope: null },
-    grouped: { ...state.grouped, expanded: new Set(), findings: {} },
+    grouped: {
+      loaded: false,
+      failed: false,
+      groups: [],
+      groupTotal: 0,
+      findingTotal: 0,
+      expanded: new Set(),
+      findings: {},
+    },
     groupPagination: toFirstPage(state.groupPagination),
     expandedRow: { ...state.expandedRow, key: null },
   };
@@ -320,18 +352,38 @@ function withReport(state: FindingsPageState, key: string, report: FindingReport
 }
 
 export function findingsPageReducer(state: FindingsPageState, action: FindingsPageAction): FindingsPageState {
-  if (isPaginationAction(action)) return setSlice(state, "pagination", paginationReducer(state.pagination, action));
-  if (isListAction<Finding>(action)) return setSlice(state, "flat", listReducer(state.flat, action));
+  if (isPaginationAction(action)) {
+    const pagination = paginationReducer(state.pagination, action);
+    if (pagination === state.pagination) return state;
+    return { ...state, pagination, flat: EMPTY_FLAT_STATE, flatFailed: false };
+  }
+  if (isListAction<Finding>(action)) {
+    const flat = listReducer(state.flat, action);
+    const flatFailed = action.type === "list/loadFailed" || (action.type === "list/loadStarted" && state.flatFailed);
+    return { ...state, flat, flatFailed };
+  }
   if (isSelectionAction<string>(action)) return setSlice(state, "selection", selectionReducer(state.selection, action));
   if (isRequestAction<FindingsRequestKey>(action)) {
     return setSlice(state, "requests", requestReducer(state.requests, action));
   }
   switch (action.type) {
-    case "groupPagination":
-      return setSlice(state, "groupPagination", paginationReducer(state.groupPagination, action.action));
-    case "viewChanged":
+    case "groupPagination": {
+      const groupPagination = paginationReducer(state.groupPagination, action.action);
+      if (groupPagination === state.groupPagination) return state;
+      return {
+        ...state,
+        groupPagination,
+        grouped: { ...state.grouped, groups: [], loaded: false, failed: false },
+      };
+    }
+    case "viewChanged": {
       if (action.view === state.view) return state;
-      return { ...state, view: action.view };
+      const next = { ...state, view: action.view, expandedRow: { key: null, edit: null } };
+      // A tree node scopes only the asset view. Never show those rows as a global page or vice versa.
+      return state.asset.scope && (state.view === "asset" || action.view === "asset")
+        ? { ...next, flat: EMPTY_FLAT_STATE, flatFailed: false, pagination: toFirstPage(state.pagination) }
+        : next;
+    }
     case "preferencesRestored": {
       const restored = withFilters(state, action.filters);
       return { ...restored, view: action.view ?? restored.view, preferencesHydrated: true };
@@ -342,11 +394,22 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
       return withFilters(state, { query: state.filters.search.trim() });
     case "companyChanged":
       if (action.company === state.company) return state;
-      return resetViews({ ...state, company: action.company });
+      return {
+        ...createInitialFindingsPageState(),
+        view: state.view,
+        preferencesHydrated: state.preferencesHydrated,
+        company: action.company,
+      };
     case "assetScopeSelected":
       // A different asset node is a different result set: back to page one in the same update.
       if (action.scope === state.asset.scope) return state;
-      return { ...state, asset: { ...state.asset, scope: action.scope }, pagination: toFirstPage(state.pagination) };
+      return {
+        ...state,
+        asset: { ...state.asset, scope: action.scope },
+        flat: EMPTY_FLAT_STATE,
+        flatFailed: false,
+        pagination: toFirstPage(state.pagination),
+      };
     case "assetTreeLoadStarted":
       return { ...state, asset: { ...state.asset, tree: { ...state.asset.tree, loading: true } } };
     case "assetTreeLoaded":
@@ -358,6 +421,7 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
             nodes: action.nodes,
             findingTotal: action.findingTotal,
             truncated: action.truncated,
+            failed: false,
             droppedKinds: action.droppedKinds,
             loaded: true,
             loading: false,
@@ -365,12 +429,19 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
         },
       };
     case "assetTreeLoadFailed":
-      return { ...state, asset: { ...state.asset, tree: { ...state.asset.tree, loading: false } } };
+      return {
+        ...state,
+        asset: { ...state.asset, tree: { ...state.asset.tree, loading: false, failed: true } },
+      };
+    case "groupsLoadFailed":
+      return { ...state, grouped: { ...state.grouped, failed: true } };
     case "groupsLoaded":
       return {
         ...state,
         grouped: {
           ...state.grouped,
+          loaded: true,
+          failed: false,
           groups: action.groups,
           groupTotal: action.groupTotal,
           findingTotal: action.findingTotal,
@@ -383,7 +454,7 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
       return { ...state, grouped: { ...state.grouped, expanded } };
     }
     case "groupLoadStarted": {
-      const current = state.grouped.findings[action.key];
+      const current = action.replacePage ? undefined : state.grouped.findings[action.key];
       return withGroupFindings(state, {
         ...state.grouped.findings,
         [action.key]: {
@@ -393,6 +464,7 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
           pageSize: action.pageSize,
           loaded: current?.loaded ?? false,
           loading: true,
+          ...(current?.refreshFailed && { refreshFailed: true }),
         },
       });
     }
@@ -420,6 +492,7 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
             loaded: false,
           }),
           loading: false,
+          ...(state.grouped.findings[action.key]?.loaded && { refreshFailed: true }),
         },
       });
     // Rewrites the same findings in both view caches at once, so switching views never shows stale state.
@@ -432,6 +505,36 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
         ...state,
         flat: { ...state.flat, items: action.update(state.flat.items) },
         grouped: { ...state.grouped, findings },
+      };
+    }
+    // A response may arrive after a poll, a filter change or navigation.
+    // Apply it only to matching rows that are still in each snapshot.
+    case "decisionSaved": {
+      const ids = new Set(action.ids);
+      const { status, reportState } = state.filters;
+      const patch = action.patch;
+      const hide =
+        "status" in patch
+          ? status !== "all" && patch.status !== status
+          : reportState !== "all" && patch.report_state !== reportState;
+      const matches = (item: Finding) => Boolean(item.finding_id && ids.has(item.finding_id));
+      function update<T extends { items: Finding[]; total: number }>(snapshot: T): T {
+        if (!snapshot.items.some(matches)) return snapshot;
+        const items = hide
+          ? snapshot.items.filter((item) => !matches(item))
+          : snapshot.items.map((item) => (matches(item) ? { ...item, ...patch } : item));
+        return { ...snapshot, items, total: Math.max(0, snapshot.total - (snapshot.items.length - items.length)) };
+      }
+      const findings: Record<string, GroupFindingsState> = {};
+      let removed = 0;
+      for (const [key, group] of Object.entries(state.grouped.findings)) {
+        findings[key] = update(group);
+        removed += group.items.length - findings[key].items.length;
+      }
+      return {
+        ...state,
+        flat: update(state.flat),
+        grouped: { ...state.grouped, findings, findingTotal: Math.max(0, state.grouped.findingTotal - removed) },
       };
     }
     case "findingTotalsDecremented":
@@ -493,6 +596,9 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
       };
     case "rowExpanded":
       return { ...state, expandedRow: { ...state.expandedRow, key: action.key, edit: action.edit } };
+    case "editSaved":
+      if (state.expandedRow.key !== action.key || state.expandedRow.edit !== action.edit) return state;
+      return { ...state, expandedRow: { key: null, edit: null } };
     case "rowCollapsed":
       return { ...state, expandedRow: { ...state.expandedRow, key: null, edit: null } };
     case "editChanged": {

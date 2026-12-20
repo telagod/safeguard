@@ -30,3 +30,9 @@ test("behaviorSynced replaces local edits and is a no-op when unchanged", () => 
   const edited = reduce([{ type: "behaviorChanged", patch: { maxParallel: "12" } }], s);
   assert.equal(reduce([{ type: "behaviorSynced", policy: {} }], edited).behavior.maxParallel, "5");
 });
+test("legacy cross-task policy is presented as task-scoped, while disabled merging is preserved", () => {
+  for (const mode of [undefined, "all", "by_task"]) {
+    assert.equal(createAgentTriggersTabState({ trigger_merge_mode: mode }).behavior.mergeMode, "by_task");
+  }
+  assert.equal(reduce([{ type: "behaviorSynced", policy: { trigger_merge_mode: "none" } }]).behavior.mergeMode, "none");
+});

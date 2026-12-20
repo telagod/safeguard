@@ -34,7 +34,8 @@ func TestPauseShiftsTaskDeadlineOnResume(t *testing.T) {
 	if _, err := m.StampTaskFirstRun(task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pg.Exec(`UPDATE tasks SET status='running' WHERE id=$1`, id); err != nil {
+	// Publish the same running state to the manager and the durable row.
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
 	var before time.Time

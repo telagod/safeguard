@@ -86,7 +86,7 @@ var errWorkControlConflict = errors.New("work control conflict")
 // A NOA budget refusal is deterministic and never reached the provider, so a
 // rerun would only fail the same way.
 func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
-	return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err) && !errors.Is(err, agent.ErrNoaBudget)
+	return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err) && !errors.Is(err, agent.ErrNoaBudget) && !errors.Is(err, agent.ErrTaskBudgetExhausted)
 }
 
 // Engine drives the event-driven exploration loop with real LLM agents
@@ -115,12 +115,14 @@ type Engine struct {
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
-	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
-	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
-	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
-	killDataDir  string
-	killExecPriv ExecPrivilege
-	dropCnt      sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
+	goalFP          sync.Map // taskID -> string (sorted open-goal ids joined)
+	paused          sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
+	stopLocks       [64]sync.Mutex
+	stopUnconfirmed sync.Map // taskID -> bool, execution barrier cannot be lifted until the stop is acknowledged
+	deleting        sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
+	killDataDir     string
+	killExecPriv    ExecPrivilege
+	dropCnt         sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
 	// task operation. Once BeginDelete returns, every admitted writer is reflected
@@ -162,7 +164,7 @@ type Engine struct {
 	stamped      sync.Map // taskID -> bool, whether first_run_at has been stamped (once per process)
 	inflight     sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
 	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
-	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
+	budgets      sync.Map // taskID -> *budgetAccount, run budget meter (nil = no budget configured; see engine_budget.go)
 
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
@@ -171,10 +173,12 @@ type Engine struct {
 	resolveAuthoritative bool
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
-	readiness     func() bool
-	proxyCheck    func(context.Context) error
-	workerTarget  func(t *Task) int
-	workerMetrics sync.Map // taskID -> *taskWorkerPoolState
+	readiness       func() bool
+	proxyCheck      func(context.Context) error
+	workerTarget    func(t *Task) int
+	workerAdmission *workerAutoscaler
+	dispatchLease   *db.DispatchLease
+	workerMetrics   sync.Map // taskID -> *taskWorkerPoolState
 }
 
 type taskRuntime struct {
@@ -218,15 +222,93 @@ func (e *Engine) SetNetworkAccessReviewer(fn agent.NetworkAccessReviewer) {
 	e.networkAccessReviewerMu.Unlock()
 }
 
-func (e *Engine) killSandboxTask(taskID string) {
-	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
-		return
+func (e *Engine) killSandboxTask(taskID string) error {
+	if e.sandboxMode != sandbox.ModeRequired {
+		return nil
 	}
-	kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if e.sandboxClient == nil {
+		return sandbox.ErrRunnerUnavailable
+	}
+	kctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	if _, err := e.sandboxClient.Kill(kctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
-		log.Printf("[sandbox] kill task %s: %v", taskID, err)
+	reply, err := e.sandboxClient.Kill(kctx, taskID)
+	if err != nil {
+		return err
 	}
+	if !reply.Killed {
+		return errors.New("runner did not confirm stop")
+	}
+	return nil
+}
+
+func (e *Engine) StopUnconfirmed(taskID string) bool {
+	_, pending := e.stopUnconfirmed.Load(taskID)
+	return pending
+}
+
+// A pause is a durable ban on new claims. Stopping existing work is a
+// separate operation and cannot be inferred from the pause bit.
+func (e *Engine) confirmTaskStop(taskID string) error {
+	return e.confirmStop(taskID, false)
+}
+
+// A watcher may have waited behind another pause followed by a resume. It
+// may drain existing revocations only, never revoke or kill a new consumer.
+func (e *Engine) confirmStop(taskID string, pendingOnly bool) error {
+	tid, _ := strconv.ParseUint(taskID, 10, 64)
+	defer e.lockTaskStop(tid)()
+	return e.confirmStopLocked(taskID, tid, pendingOnly)
+}
+
+func (e *Engine) lockTaskStop(tid uint64) func() {
+	lock := &e.stopLocks[tid%uint64(len(e.stopLocks))]
+	lock.Lock()
+	return lock.Unlock
+}
+
+func (e *Engine) confirmStopLocked(taskID string, tid uint64, pendingOnly bool) error {
+	if pendingOnly {
+		if e.IsDeleting(taskID) {
+			return db.ErrSandboxRevocationPending
+		}
+	} else {
+		e.stopUnconfirmed.Store(taskID, true)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	// In-flight calls can arrive after a plain Kill has returned. Retire the
+	// revision of a registered worker first. Legacy tasks without a lease
+	// still need a verified Kill, never a fabricated delete receipt.
+	var err error
+	if !pendingOnly && e.sandboxMode == sandbox.ModeRequired && e.m != nil && e.m.pg != nil && tid > 0 {
+		_, err = e.m.pg.BeginSandboxStop(ctx, int64(tid), false)
+	}
+	var sourceHandled bool
+	if err == nil {
+		sourceHandled, err = e.confirmPolicyRevocations(ctx, taskID)
+	}
+	if !pendingOnly {
+		if e.sandboxMode != sandbox.ModeRequired {
+			err = errors.Join(err, e.killLocalTask(taskID))
+		} else if !sourceHandled {
+			err = errors.Join(err, e.killSandboxTask(taskID))
+		}
+	}
+	// Pending teardown survives a runner receipt and an ordinary pause.
+	// A later narrowing edit can also have superseded this stop.
+	if err == nil && e.m != nil && e.m.pg != nil && tid > 0 {
+		var pending bool
+		pending, _, err = e.m.pg.SandboxRevocationStatusContext(ctx, int64(tid))
+		if pending {
+			err = db.ErrSandboxRevocationPending
+		}
+	}
+	if err != nil {
+		log.Printf("[engine] task %s stop unconfirmed: %v", taskID, err)
+		return err
+	}
+	e.stopUnconfirmed.Delete(taskID)
+	return nil
 }
 
 func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
@@ -256,22 +338,18 @@ func (e *Engine) SetKillSwitchConfig(dataDir string, priv ExecPrivilege) {
 	e.killExecPriv = priv
 }
 
-func (e *Engine) killLocalTask(taskID string) {
+func (e *Engine) killLocalTask(taskID string) error {
 	taskDir := ""
 	if e.killDataDir != "" && taskID != "" {
 		taskDir = filepath.Join(e.killDataDir, "tasks", taskID)
 	}
-	_ = KillLocalTaskProcesses(taskDir, e.killExecPriv)
+	return KillLocalTaskProcesses(taskDir, e.killExecPriv)
 }
 
-func (e *Engine) Pause(taskID string, cause error) {
+func (e *Engine) Pause(taskID string, cause error) error {
 	e.paused.Store(taskID, true)
 	e.cancelExec(taskID, cause)
-	if e.sandboxMode == sandbox.ModeRequired {
-		e.killSandboxTask(taskID)
-	} else {
-		e.killLocalTask(taskID)
-	}
+	return e.confirmTaskStop(taskID)
 }
 
 // BeginDelete installs an execution barrier before task data/files are removed.
@@ -287,9 +365,8 @@ func (e *Engine) BeginDelete(taskID string) bool {
 	e.paused.Store(taskID, true)
 	e.deleteMu.Unlock()
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
-	if e.sandboxMode == sandbox.ModeRequired {
-		e.killSandboxTask(taskID)
-	} else {
+	// Sandbox teardown follows the database admission hold, outside concMu.
+	if e.sandboxMode != sandbox.ModeRequired {
 		e.killLocalTask(taskID)
 	}
 	return true
@@ -407,7 +484,8 @@ func (e *Engine) StopTask(taskID string) {
 	e.deleteMu.Unlock()
 
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
-	e.killSandboxTask(taskID)
+	// The server already drained sandbox consumers before committing the
+	// delete/archive. A late, unversioned kill could affect a restored task.
 	e.runtimeMu.Lock()
 	rt := e.runtimes[taskID]
 	if rt != nil {
@@ -436,6 +514,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.lastAct.Delete(taskID)
 	e.llmCalls.Delete(taskID)
 	e.paused.Delete(taskID)
+	e.stopUnconfirmed.Delete(taskID)
 	e.dropCnt.Delete(taskID)
 	e.plannerRound.Delete(taskID)
 	e.settling.Delete(taskID)
@@ -475,7 +554,7 @@ func (e *Engine) Resume(t *Task) {
 	}
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
-	if e.IsDeleting(t.ID) {
+	if e.IsDeleting(t.ID) || e.StopUnconfirmed(t.ID) {
 		return
 	}
 	e.paused.Delete(t.ID)
@@ -487,21 +566,22 @@ func (e *Engine) Resume(t *Task) {
 // nudges a fresh planning round, leaving the pause and admission state alone.
 // Only operator actions call it, after Resume: the resume task control (whose
 // admission resumes the task, or queues it) and resume_planning.
-func (e *Engine) ResumePlanning(t *Task) {
-	if t == nil || e.IsDeleting(t.ID) {
-		return
+func (e *Engine) ResumePlanning(t *Task) error {
+	if t == nil || e.IsDeleting(t.ID) || e.StopUnconfirmed(t.ID) {
+		return errors.New("task unavailable for planning recovery")
 	}
 	if t.Store != nil {
 		// A round still running can save its failure after this reset; it
 		// sees the counter change and clears the state again (plannerLoop).
-		t.planResets.Add(1)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 		if err := t.Store.ResetPlanningProgress(ctx); err != nil {
-			log.Printf("[planner] task %s could not clear recovery state on resume: %v", t.ID, err)
+			return fmt.Errorf("cannot reset planning progress: %w", err)
 		}
-		cancel()
+		t.planResets.Add(1)
 	}
 	t.Notify()
+	return nil
 }
 
 // execContextFor returns a live per-task context derived from parent, recreating
@@ -515,12 +595,23 @@ func (e *Engine) execContextFor(parent context.Context, taskID string) context.C
 		cancel(agent.AbortPausedRaceGuard)
 		return c
 	}
-	if c := e.execCtx[taskID]; c != nil && c.Err() == nil {
-		return c
+	meter := agent.IntentBudgetMeter(parent)
+	c := e.execCtx[taskID]
+	if c == nil || c.Err() != nil {
+		// A task may outlive the worker that first created its cancellation
+		// tree. Keep the parent's deadline, cause and scope, but never share
+		// that worker's reservation with another round.
+		if meter != nil {
+			parent = agent.WithIntentMeter(parent, nil)
+		}
+		var cancel context.CancelCauseFunc
+		c, cancel = context.WithCancelCause(parent)
+		e.execCtx[taskID] = c
+		e.execCancel[taskID] = cancel
 	}
-	c, cancel := context.WithCancelCause(parent)
-	e.execCtx[taskID] = c
-	e.execCancel[taskID] = cancel
+	if meter != nil {
+		return agent.WithIntentMeter(c, meter)
+	}
 	return c
 }
 
@@ -959,12 +1050,32 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // Run starts the planner loop + N worker loops for a task. The loops always run
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
-func (e *Engine) Run(ctx context.Context, t *Task) {
+func (e *Engine) Run(ctx context.Context, t *Task) error {
+	if !e.dispatchAllowed() {
+		return db.ErrDispatchLost
+	}
+	if e.m != nil && e.m.pg != nil && t.Store != nil {
+		if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil && id > 0 {
+			pending, _, err := e.m.pg.InitializationState(id)
+			if err != nil {
+				return err
+			}
+			if pending {
+				return db.ErrTaskInitializationPending
+			}
+		}
+	}
+	if e.StopUnconfirmed(t.ID) {
+		return errStopUnconfirmed
+	}
+	if e.budgetUnavailable(t.ID) {
+		return errBudgetUnknown
+	}
 	if e.sandboxMode == sandbox.ModeRequired {
 		if e.sandboxClient == nil {
 			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (SAFEGUARD_SANDBOX=required)", t.ID)
 			e.paused.Store(t.ID, true)
-			return
+			return sandbox.ErrRunnerUnavailable
 		}
 		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		h, err := e.sandboxClient.Health(hctx)
@@ -979,7 +1090,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 					Summary: "sandbox runner unavailable (SAFEGUARD_SANDBOX=required): task paused, no local fallback",
 				})
 			}
-			return
+			return sandbox.ErrRunnerUnavailable
 		}
 	} else if e.sandboxMode == sandbox.ModeOff && t.Store != nil {
 		_, _ = t.Store.AppendActivity(db.Activity{
@@ -998,24 +1109,24 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 					Summary: fmt.Sprintf("Proxy IP isolation blocked task startup (%v): task paused without direct fallback", err),
 				})
 			}
-			return
+			return err
 		}
 	}
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
-		return
+		return errors.New("task is being deleted")
 	}
 	if _, loaded := e.started.LoadOrStore(t.ID, true); loaded {
 		e.deleteMu.RUnlock()
 		t.Notify() // already running — just nudge a planning round
-		return
+		return nil
 	}
 	rt := e.registerTaskRoutines(ctx, t.ID, 3)
 	e.deleteMu.RUnlock()
 	if rt == nil {
 		e.started.Delete(t.ID)
-		return
+		return errors.New("engine is draining")
 	}
 	// Loud, not silent (#830): a chat-spawned task can carry scope rows that
 	// grant no egress (agent-stamped company links stay unapproved), leaving
@@ -1044,6 +1155,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	if has, _ := t.Store.HasRunnableOrRunningIntent(); !has {
 		t.Notify() // kick the first planning round (acted on once LLM is ready)
 	}
+	return nil
 }
 
 // plannerHeartbeatInterval parses a task's planner heartbeat interval.
@@ -1169,9 +1281,22 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// goalless (human direct-inject) branch: when the task has no open goals the
 		// planner does not run — running it would re-judge met→cancelExec and kill intents
 		// the user injected directly via the main agent. Whether to end is decided by the
-		// frontier instead: open/running intents remain → stay running and wait silently; intents all drained → land in done. The whole branch is pure Go, triggers no LLM calls, and writes no planning-round marker.
+		// frontier instead: open/running/paused intents remain → stay running and wait silently; intents all drained → land in done. The whole branch is pure Go, triggers no LLM calls, and writes no planning-round marker.
+		taskIDInt, parseErr := strconv.ParseInt(t.ID, 10, 64)
+		if parseErr != nil || e.m.pg == nil {
+			return
+		}
+		revision, readErr := e.m.pg.TaskWorkRevision(taskIDInt)
+		if readErr != nil {
+			log.Printf("[planner] task %s revision unavailable: %v", t.ID, readErr)
+			return
+		}
 		open, err := t.Store.HasOpenGoal()
-		if err == nil && !open {
+		if err != nil {
+			log.Printf("[planner] task %s goal status unavailable: %v", t.ID, err)
+			return
+		}
+		if !open {
 			// Coverage mode: an uncovered frontier cell keeps the task open the way an
 			// open goal does, so the round below plans work for it instead of this
 			// branch settling done. A frontier that cannot be read settles nothing.
@@ -1183,9 +1308,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if err == nil && !open {
 			t.drainTriggers() // discard accumulated done/finding triggers to avoid unbounded growth in long goalless sessions
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
-				// Frontier drained and no running intents → settle. Use the Guarded variant for
+				// Frontier drained and no running or paused intents → settle. Use the Guarded variant for
 				// the CAS, to avoid stepping on concurrent pause/delete/timeout-settlement state transitions.
-				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
+				if won, err := e.m.setTaskTerminal(t.ID, "done", "", &revision); err != nil {
 					log.Printf("[goalless] task %s failed to settle into done: %v", t.ID, err)
 				} else if won {
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
@@ -1228,6 +1353,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if ectx.Err() != nil || e.IsDeleting(t.ID) {
 			return
 		}
+		roundCtx, roundMeter, admitted := e.reservePlannerRound(ectx, t, false, false)
+		if !admitted {
+			return
+		}
+		defer roundMeter.Finish()
 		log.Printf("[planner] task %s planning… (trigger: %s)", t.ID, src)
 		// round marker: each Plan() is one planner round; emit a boundary so the
 		// UI can separate rounds in the transcript (kind='round').
@@ -1241,12 +1371,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				triggers = append(triggers, agent.TriggerEvent{Kind: "planning_recovery", Detail: state.Reason})
 			}
 		}
-		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
-		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false), t.ID)
+		pctx := e.withTaskSandbox(e.plannerGateContext(roundCtx, t, intercept.DefaultTargetWaitBound), t.ID)
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
 		e.EndLLMCall(t.ID)
+		roundMeter.Finish() // confirm metering before publishing a terminal outcome
+		if e.budgetUnavailable(t.ID) || !e.dispatchAllowed() {
+			return
+		}
 		e.WakeWorkers(t.ID)
 		lastRoundEnd = time.Now()
 		// A Resume during this round cleared the recovery state, and the
@@ -1261,11 +1394,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
-		case met:
+		case met && err == nil && ectx.Err() == nil && !e.IsPaused(t.ID) && t.planResets.Load() == resets:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
-			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
-				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
+			won, err := e.m.setTaskTerminal(t.ID, "done", "", &revision)
+			if err != nil || !won {
+				if err != nil {
+					log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
+				}
+				return
 			}
 			// Task judged complete → cancel the running workers at once: whatever their
 			// in-flight intents produce no longer matters. The next worker-loop pass claims
@@ -1418,7 +1555,7 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
-		claimed := e.runWorkerStep(ctx, t, name, worker)
+		claimed := e.runWorkerStep(ctx, t, name, worker, nil)
 		e.decInflight(t.ID)
 		if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
 			return
@@ -1429,8 +1566,28 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 // runWorkerStep claims one intent from the frontier and fully settles it via
 // runIntent. Returns false when nothing was claimable. The pool worker loop is its
 // only caller.
-func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) bool {
-	intent, token := e.claimNext(t, name)
+func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker, stepFn func(context.Context, *Task, string, *agent.Worker) bool) bool {
+	// A read-only candidate check keeps idle polls out of the durable ledger.
+	// The actual claim still requires both admission and its own database CAS.
+	var candidates []*db.Node
+	if stepFn == nil {
+		if ctx.Err() != nil || e.budgetBlocksClaim(t.ID) || !e.workerAdmission.planAllowed() {
+			return false
+		}
+		candidates, _ = t.Store.ReadyFrontier(20)
+		if len(candidates) == 0 {
+			return false
+		}
+	}
+	ctx, release, err := e.reserveWorker(ctx, t.ID)
+	if err != nil {
+		return false
+	}
+	defer release()
+	if stepFn != nil {
+		return stepFn(ctx, t, name, worker)
+	}
+	intent, token := e.claimFrom(t, name, candidates)
 	if intent == nil {
 		return false
 	}
@@ -1554,7 +1711,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
-	workCtx = e.withTaskSandbox(workCtx, t.ID)
+	workCtx = agent.WithSandboxIntent(e.withTaskSandbox(workCtx, t.ID), iid)
 	if sg := e.statefulGuardForTask(); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
 		workCtx = intercept.WithStatefulActor(workCtx, t.ID, iid)
@@ -1562,7 +1719,11 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// Run budget (off by default): meter this run's calls; its effective budget is
 	// min(intent budget, task remaining above the wrap-up reserve).
-	workCtx, meter := e.budgetIntent(workCtx, t.ID)
+	meter := agent.IntentBudgetMeter(ctx)
+	workCtx = e.withDispatchCheck(workCtx)
+	if meter != nil {
+		workCtx = e.withRunMeter(agent.WithIntentMeter(workCtx, meter), t.ID, meter)
+	}
 	if intent.Origin == "seed" {
 		var seedOnce sync.Once
 		workCtx = agent.WithSeedWriteNotify(workCtx, func() {
@@ -1687,20 +1848,25 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	if errors.Is(err, agent.ErrSweepLoopDetected) || errors.Is(workCause, agent.ErrSweepLoopDetected) {
 		workCancel(agent.AbortOperatorHandoff)
-		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
+		// Settle before emitting, as for the failure loop below: a run that lost
+		// its claim did not pause the intent and must not ask for a reply to it.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after sweep loop: %v", name, t.ID, intent.ID, perr)
+			return true
 		}
+		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
 		e.touch(t.ID)
-		t.Notify()
+		t.Notify() // let the planner switch approach while the operator is asked
 		return true
 	}
 	if errors.Is(err, agent.ErrPollLoopDetected) || errors.Is(workCause, agent.ErrPollLoopDetected) {
 		workCancel(agent.AbortOperatorHandoff)
-		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
+		// Settle before emitting, as for the failure loop below.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after poll loop: %v", name, t.ID, intent.ID, perr)
+			return true
 		}
+		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
 		e.touch(t.ID)
 		return true
 	}
@@ -1713,9 +1879,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		// Settle before emitting: when the fenced claim write fails (e.g. the
 		// claim was lost to another worker) the intent is not paused by this
 		// run, and the handoff below would be a phantom activity. No
-		// t.Notify() here, like the operator-pause path: on a goalless task a
-		// notify lets plannerLoop see no active intent (paused is excluded)
-		// and mark the task done, stranding the operator request.
+		// t.Notify() here, like the operator-pause path: the operator's reply
+		// moves this intent on, not a planning round.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after failure loop: %v", name, t.ID, intent.ID, perr)
 			return true
@@ -1926,6 +2091,15 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	if node == nil || node.Kind != db.KindIntent {
 		return fmt.Errorf("intent not found")
 	}
+	ctx, releasePermit, err := e.reserveWorker(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if release {
+			releasePermit()
+		}
+	}()
 	token, err := t.Store.ClaimPausedIntentToken(intentID)
 	if err != nil {
 		return err
@@ -1943,6 +2117,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	release = false // ownership of the admission passes to the goroutine
 	go func() {
 		defer e.decInflight(t.ID)
+		defer releasePermit()
 		e.runIntent(ctx, t, "chat", worker, node, token, requestID, agentMessage)
 	}()
 	return nil
@@ -1973,6 +2148,10 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 
 func (e *Engine) claimNext(t *Task, name string) (*db.Node, string) {
 	fr, _ := t.Store.ReadyFrontier(20)
+	return e.claimFrom(t, name, fr)
+}
+
+func (e *Engine) claimFrom(t *Task, name string, fr []*db.Node) (*db.Node, string) {
 	for _, in := range fr {
 		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
 			return in, token

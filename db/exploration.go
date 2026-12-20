@@ -345,23 +345,47 @@ func (s *ExplorationStore) SetNodeState(id int64, state string) error {
 	return err
 }
 
-// UpdateGoalPayload rewrites a goal node's payload text (and optional vulnclass);
-// scoped to kind='goal' so it can never mutate an intent/fact by id. Returns an
-// error if no such goal exists in this exploration.
+// UpdateGoalPayload archives the superseded goal and its proofs before
+// changing the requirement. Only surrounding whitespace is insignificant.
 func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) error {
-	payload := map[string]any{"text": text}
-	if vulnclass != "" {
-		payload["vulnclass"] = vulnclass
+	text, vulnclass = strings.TrimSpace(text), strings.TrimSpace(vulnclass)
+	if text == "" {
+		return errors.New("goal text cannot be empty")
 	}
-	raw, _ := json.Marshal(payload)
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1 WHERE id=$2 AND exploration_id=$3 AND kind='goal'`, string(raw), id, s.expID)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("goal does not exist")
+	defer tx.Rollback()
+	var oldText, oldClass string
+	err = tx.QueryRow(`SELECT COALESCE(payload->>'text',''), COALESCE(payload->>'vulnclass','')
+        FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='goal' FOR UPDATE`, id, s.expID).Scan(&oldText, &oldClass)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("goal does not exist")
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(oldText) == text && strings.TrimSpace(oldClass) == vulnclass {
+		return nil
+	}
+	var updated int64
+	err = tx.QueryRow(`UPDATE exploration_nodes g SET
+        goal_history=COALESCE(goal_history,'[]'::jsonb) || jsonb_build_array(jsonb_build_object(
+            'revision',COALESCE(goal_revision,0),'payload',payload,'state',state,'superseded_at',now(),
+            'proofs',COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.src_id) FROM exploration_edges e
+                WHERE e.exploration_id=g.exploration_id AND e.dst_id=g.id AND e.rel='proves'),'[]'::jsonb))),
+        goal_revision=COALESCE(goal_revision,0)+1, content_version=content_version+1,
+        state='open',blocked_reason=NULL,completed_at=NULL,
+        payload=jsonb_strip_nulls(jsonb_build_object('text',$3::text,'vulnclass',NULLIF($4::text,'')))
+        WHERE id=$1 AND exploration_id=$2 AND kind='goal' RETURNING id`, id, s.expID, text, vulnclass).Scan(&updated)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`DELETE FROM exploration_edges WHERE exploration_id=$1 AND dst_id=$2 AND rel='proves'`, s.expID, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteGoal hard-deletes a goal node; scoped to kind='goal' so it can never drop
@@ -396,18 +420,36 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 // unfinished cells of exactly the reclaimed intents in the same statement.
 func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
 	var n int64
-	err := s.db.QueryRow(`WITH reclaimed AS (
+	const expired = `exploration_id=$1 AND kind='intent' AND state='running'
+      AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - $2 * INTERVAL '1 second')`
+	const reset = `WITH reclaimed AS (
     UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
-    WHERE exploration_id=$1 AND kind='intent' AND state='running'
-      AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - $2 * INTERVAL '1 second')
+    WHERE ` + expired + `
+      AND ` + tryIntentControlSQL + `
     RETURNING id
 ), released AS (
     UPDATE coverage_frontier SET state='untested', updated_at=now()
     WHERE task_id=(SELECT id FROM tasks WHERE exploration_id=$1)
       AND state='running' AND intent_id IN (SELECT id FROM reclaimed)
 )
-SELECT count(*) FROM reclaimed`, s.expID, IntentClaimTTL.Seconds()).Scan(&n)
-	return n, err
+SELECT count(*) FROM reclaimed`
+	if s.db.dispatch == nil {
+		err := s.db.QueryRow(reset, s.expID, IntentClaimTTL.Seconds()).Scan(&n)
+		return n, err
+	}
+	// The periodic idle check needs only one read. If any candidate exists,
+	// recheck expiry and claim control under the original owner's epoch.
+	var needed bool
+	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM exploration_nodes WHERE `+expired+`)`, s.expID, IntentClaimTTL.Seconds()).Scan(&needed); err != nil || !needed {
+		return 0, err
+	}
+	err := s.db.CommitTaskTransition(context.Background(), func(tx *sql.Tx) error {
+		return tx.QueryRow(reset, s.expID, IntentClaimTTL.Seconds()).Scan(&n)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // ReopenIntent flips ONE not-successfully-finished intent (blocked/exhausted/stopped)
@@ -455,7 +497,7 @@ func (s *ExplorationStore) CompareAndSetIntentState(id int64, expected, state st
 	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
 	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET state=$1, blocked_reason=NULL, content_version=content_version+1, completed_at = CASE WHEN $5 THEN now() ELSE NULL END
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4`, state, id, s.expID, expected, terminal)
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4 AND `+tryIntentControlSQL, state, id, s.expID, expected, terminal)
 	if err != nil {
 		return false, err
 	}
@@ -473,52 +515,33 @@ type IntentCleanup struct {
 	Activities int64 `json:"activities"`
 }
 
-// SoftDeleteIntent soft-deletes an open/running/paused intent: it sets
-// state='deleted' and records the user-provided delete reason in the
-// delete_reason field, keeping the intent node and all its outputs/lineage
-// (unlike the old implementation, which attached a separate fact to the graph).
-// Returns the intent's summary from before deletion, for the planner
-// notification. Side conversations are cleaned up together with the deleted
-// state. The caller must stop any running worker first to avoid later writes.
+// SoftDeleteIntent retires an unclaimed open or paused intent and keeps its
+// outputs. A running intent requires CancelIntentControlled and a stop receipt.
 func (s *ExplorationStore) SoftDeleteIntent(id int64, reason string) (string, error) {
-	tx, err := s.db.Begin()
+	ctx := context.Background()
+	n, err := s.IntentForControl(ctx, id)
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
-
-	var state string
-	var rawPayload []byte
-	if err := tx.QueryRow(`SELECT state, payload FROM exploration_nodes
-		WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, id, s.expID).Scan(&state, &rawPayload); err != nil {
-		if err == sql.ErrNoRows {
-			return "", fmt.Errorf("intent not found")
-		}
+	if _, err = s.CancelIntentControlled(ctx, n, reason, false, nil); err != nil {
 		return "", err
 	}
-	if state != "running" && state != "paused" && state != "open" {
-		return "", fmt.Errorf("%w: intent state %s cannot be deleted", ErrIntentStateConflict, state)
+	var p struct {
+		Summary string `json:"summary"`
 	}
+	_ = json.Unmarshal(n.Payload, &p)
+	return p.Summary, nil
+}
+
+func (s *ExplorationStore) softDeleteIntentTx(tx *sql.Tx, id int64, reason string) error {
 	if _, err := tx.Exec(`UPDATE exploration_nodes
 		SET state='deleted', delete_reason=$3, blocked_reason=NULL,
 		    content_version=content_version+1, completed_at=now()
 		WHERE id=$1 AND exploration_id=$2`, id, s.expID, reason); err != nil {
-		return "", err
+		return err
 	}
-	// The main intent's audit trail is kept, but the side-question session is
-	// atomically cleaned up with the deleted state (the delayed snapshot would
-	// reject it).
-	if _, err := tx.Exec(`DELETE FROM side_question_sessions WHERE intent_id=$1`, id); err != nil {
-		return "", err
-	}
-	var summary string
-	var p map[string]any
-	if json.Unmarshal(rawPayload, &p) == nil {
-		if sm, ok := p["summary"].(string); ok {
-			summary = sm
-		}
-	}
-	return summary, tx.Commit()
+	_, err := tx.Exec(`DELETE FROM side_question_sessions WHERE intent_id=$1`, id)
+	return err
 }
 
 // CancelIntent physically deletes an intent plus all exclusively-owned
@@ -532,27 +555,18 @@ func (s *ExplorationStore) SoftDeleteIntent(id int64, reason string) (string, er
 // cleaned; a deleted finding has its findings-table row removed first (the
 // node_id FK is ON DELETE SET NULL, otherwise it would be orphaned). Edges are
 // CASCADE-cleaned with the nodes, and the whole cleanup stays in one
-// transaction. The caller must stop any running worker first to prevent later
-// writes.
+// transaction. Running workers require a confirmed stop first.
 func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
-	var out IntentCleanup
-	tx, err := s.db.Begin()
+	ctx := context.Background()
+	n, err := s.IntentForControl(ctx, id)
 	if err != nil {
-		return out, err
+		return IntentCleanup{}, err
 	}
-	defer tx.Rollback()
+	return s.CancelIntentControlled(ctx, n, "", true, nil)
+}
 
-	// Lock the intent row to confirm it exists (idempotent: already deleted → not
-	// found). State is not checked — hard deletion is valid for any state; the
-	// caller stops a running worker first.
-	if err := tx.QueryRow(`SELECT 1 FROM exploration_nodes
-		WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, id, s.expID).Scan(new(int)); err != nil {
-		if err == sql.ErrNoRows {
-			return out, fmt.Errorf("intent not found")
-		}
-		return out, err
-	}
-
+func (s *ExplorationStore) cancelIntentTx(tx *sql.Tx, id int64) (IntentCleanup, error) {
+	var out IntentCleanup
 	// Load the whole graph's nodes (to decide protected) and edges (to compute
 	// downward reachability + the parent sets). The graph is small for real tasks.
 	kind := map[int64]string{}
@@ -644,6 +658,10 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		}
 	}
 
+	if err := s.lockIntentCleanup(tx, id, ids); err != nil {
+		return out, err
+	}
+
 	// Each deleted intent: token rollup (preserving irreversible metering), then
 	// clear activity. The rollup row's node_id is NULL, so the node_id-based
 	// deletion below does not hit it.
@@ -703,7 +721,7 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	if removed != int64(len(ids)) {
 		return out, fmt.Errorf("intent cleanup changed concurrently")
 	}
-	return out, tx.Commit()
+	return out, nil
 }
 
 type tokenUsageBucket struct {
@@ -968,6 +986,9 @@ func (s *ExplorationStore) GetNodeContext(ctx context.Context, id int64) (*Node,
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
+	if err == nil && n.Kind == KindDigest {
+		err = s.filterDigestBodies(ctx, []*Node{n})
+	}
 	return n, err
 }
 
@@ -981,7 +1002,11 @@ func (s *ExplorationStore) Nodes(limit int) ([]*Node, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanNodes(rows)
+	nodes, err := scanNodes(rows)
+	if err == nil {
+		err = s.filterDigestBodies(context.Background(), nodes)
+	}
+	return nodes, err
 }
 
 // NodeFilter narrows a NodesPage query. Empty fields include every value.
@@ -1060,7 +1085,7 @@ func (s *ExplorationStore) NodesPage(f NodeFilter, page, size int) ([]*Node, int
 	if err != nil {
 		return nil, 0, err
 	}
-	return nodes, total, nil
+	return nodes, total, s.filterDigestBodies(context.Background(), nodes)
 }
 
 // NodesByIDs loads the given nodes of this exploration in id order. Used to
@@ -1083,7 +1108,11 @@ WHERE exploration_id=$1 AND id IN (`+strings.Join(marks, ",")+`) ORDER BY id`, a
 		return nil, err
 	}
 	defer rows.Close()
-	return scanNodes(rows)
+	nodes, err := scanNodes(rows)
+	if err == nil {
+		err = s.filterDigestBodies(context.Background(), nodes)
+	}
+	return nodes, err
 }
 
 // EdgesTouching returns every edge with one end among ids — the broadcast board
@@ -1347,15 +1376,14 @@ ORDER BY priority DESC, id ASC LIMIT $2`, s.expID, limit)
 	return scanNodes(rows)
 }
 
-// HasActiveIntent reports whether this exploration has any intent still in play
-// (state open OR running). Used to decide whether to kick the FIRST planner round:
-// a seeded task's intent may already have been claimed (open→running) by a worker
-// before the check, so counting only 'open' (Frontier) races with worker claim and
-// wrongly kicks a redundant first round. Counting open+running is race-proof.
+// HasActiveIntent reports whether this exploration has any intent still in play:
+// open, running or paused. plannerLoop uses it to decide whether a task with no
+// open goal is finished. A paused intent waits for the operator, and a done task
+// refuses the reply, so it keeps the task open until it is resumed or deleted.
 func (s *ExplorationStore) HasActiveIntent() (bool, error) {
 	var exists bool
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running'))`, s.expID).Scan(&exists)
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused'))`, s.expID).Scan(&exists)
 	return exists, err
 }
 
@@ -1409,7 +1437,7 @@ func (s *ExplorationStore) ClaimIntentToken(id int64, owner string) (string, err
 		return "", err
 	}
 	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1, unclaim_token=$4, last_heartbeat_at=now()
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND `+intentReadySQL, owner, id, s.expID, token)
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND `+intentReadySQL+` AND `+tryIntentControlSQL, owner, id, s.expID, token)
 	if err != nil {
 		return "", err
 	}
@@ -1430,7 +1458,7 @@ func (s *ExplorationStore) ClaimPausedIntentToken(id int64) (string, error) {
 	}
 	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET state='running', blocked_reason=NULL, content_version=content_version+1, completed_at=NULL, unclaim_token=$3, last_heartbeat_at=now()
-WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'`, id, s.expID, token)
+WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused' AND unclaim_token IS NULL AND `+tryIntentControlSQL, id, s.expID, token)
 	if err != nil {
 		return "", err
 	}

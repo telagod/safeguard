@@ -132,6 +132,8 @@ spec:
           image: {{ include "safeguard.image" (list . .Values.images.runner) | quote }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           env:
+            - name: SAFEGUARD_RUN_ISOLATION
+              value: {{ include "safeguard.runIsolation" . | quote }}
             - name: SAFEGUARD_RUNNER_BACKEND
               value: kubernetes
             - name: SAFEGUARD_RUNNER_ADDR
@@ -204,7 +206,7 @@ spec:
             tcpSocket:
               port: runner
             periodSeconds: 20
-          # Root only to chown each new task directory to 10001 (prepareDirs):
+          # Task parents stay root-owned. Only the audit leaf is handed to UID 10001.
           # CAP_CHOWN and nothing else, read-only root filesystem.
           securityContext:
             runAsUser: 0

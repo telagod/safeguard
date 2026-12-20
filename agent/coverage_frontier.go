@@ -20,8 +20,19 @@ func (t *ToolSet) loadCoverageFrontier(topN int) (*db.CoverageFrontierReport, er
 	if t.as == nil || t.taskID <= 0 {
 		return nil, nil
 	}
-	_, _, _ = t.as.RefreshFrontierFromTaskAssets(t.taskID)
-	return t.as.CoverageFrontierSummary(t.taskID, topN)
+	return readFreshFrontier(t.as, t.taskID, topN)
+}
+
+type frontierReader interface {
+	RefreshFrontierFromTaskAssets(int64) (int, bool, error)
+	CoverageFrontierSummary(int64, int) (*db.CoverageFrontierReport, error)
+}
+
+func readFreshFrontier(store frontierReader, taskID int64, topN int) (*db.CoverageFrontierReport, error) {
+	if _, _, err := store.RefreshFrontierFromTaskAssets(taskID); err != nil {
+		return nil, fmt.Errorf("coverage frontier refresh: %w", err)
+	}
+	return store.CoverageFrontierSummary(taskID, topN)
 }
 
 // coverageFrontierBlock returns the planner's Active-SLAM frontier block when
@@ -50,6 +61,7 @@ func renderCoverageFrontier(rep *db.CoverageFrontierReport, wrapup bool, env dat
 		db.FrontierStateUntested,
 		db.FrontierStateRunning,
 		db.FrontierStateVerifiedClean,
+		db.FrontierStateReportedClean,
 		db.FrontierStateVulnerable,
 		db.FrontierStateOutOfScope,
 		db.FrontierStateWaived,

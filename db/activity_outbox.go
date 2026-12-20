@@ -1,7 +1,10 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 )
@@ -56,20 +59,19 @@ func (s *ExplorationStore) FlushActivityOutbox() (int, error) {
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("activity outbox: no store")
 	}
-	rows, err := s.db.Query(`SELECT id, payload, attempts FROM activity_outbox WHERE exploration_id=$1 ORDER BY id`, s.expID)
+	rows, err := s.db.Query(`SELECT id, attempts FROM activity_outbox WHERE exploration_id=$1 ORDER BY id`, s.expID)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
 	type item struct {
 		id       int64
-		payload  []byte
 		attempts int
 	}
 	var items []item
 	for rows.Next() {
 		var it item
-		if err := rows.Scan(&it.id, &it.payload, &it.attempts); err != nil {
+		if err := rows.Scan(&it.id, &it.attempts); err != nil {
 			return 0, err
 		}
 		items = append(items, it)
@@ -79,35 +81,48 @@ func (s *ExplorationStore) FlushActivityOutbox() (int, error) {
 	}
 	stored := 0
 	for _, it := range items {
-		a, err := unmarshalActivity(it.payload)
-		if err != nil {
-			if _, delErr := s.db.Exec(`DELETE FROM activity_outbox WHERE id=$1`, it.id); delErr != nil {
-				return stored, delErr
-			}
-			continue
-		}
-		tx, err := s.db.Begin()
+		tx, err := s.db.beginDispatchTx(context.Background())
 		if err != nil {
 			return stored, err
+		}
+		// Another flush may have consumed or advanced the same item after
+		// the initial list. Only the transaction that took this exact row
+		// may append it. A failed append rolls the deletion back.
+		var payload []byte
+		err = tx.QueryRow(`DELETE FROM activity_outbox
+			WHERE id=$1 AND exploration_id=$2 AND attempts=$3 RETURNING payload`, it.id, s.expID, it.attempts).Scan(&payload)
+		if err != nil {
+			_ = tx.Rollback()
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return stored, err
+		}
+		a, err := unmarshalActivity(payload)
+		if err != nil {
+			if commitErr := tx.Commit(); commitErr != nil {
+				return stored, commitErr
+			}
+			continue
 		}
 		if _, err := s.appendActivity(tx, a); err != nil {
 			_ = tx.Rollback()
 			next := it.attempts + 1
 			if next >= activityOutboxMaxAttempts {
-				slog.Error("[activity] outbox entry dropped", "outbox_id", it.id, "exploration_id", s.expID, "attempts", next, "err", err)
-				if _, delErr := s.db.Exec(`DELETE FROM activity_outbox WHERE id=$1`, it.id); delErr != nil {
+				res, delErr := s.db.execDispatch(`DELETE FROM activity_outbox WHERE id=$1 AND exploration_id=$2 AND attempts=$3`, it.id, s.expID, it.attempts)
+				if delErr != nil {
 					return stored, delErr
+				}
+				if n, _ := res.RowsAffected(); n > 0 {
+					slog.Error("[activity] outbox entry dropped", "outbox_id", it.id, "exploration_id", s.expID, "attempts", next, "err", err)
 				}
 				continue
 			}
-			if _, updErr := s.db.Exec(`UPDATE activity_outbox SET attempts=$2, last_error=$3 WHERE id=$1`, it.id, next, err.Error()); updErr != nil {
+			if _, updErr := s.db.execDispatch(`UPDATE activity_outbox SET attempts=attempts+1, last_error=$4
+				WHERE id=$1 AND exploration_id=$2 AND attempts=$3`, it.id, s.expID, it.attempts, err.Error()); updErr != nil {
 				return stored, updErr
 			}
 			continue
-		}
-		if _, err := tx.Exec(`DELETE FROM activity_outbox WHERE id=$1`, it.id); err != nil {
-			_ = tx.Rollback()
-			return stored, err
 		}
 		if err := tx.Commit(); err != nil {
 			return stored, err

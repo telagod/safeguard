@@ -55,6 +55,7 @@ type ActionReport struct {
 	Audience       string                 `json:"audience"` // bug_bounty | blue_team | executive
 	Severity       string                 `json:"severity"`
 	ScopeKey       string                 `json:"scope_key"`
+	ScopeStats     *BriefingScopeStats    `json:"scope_stats,omitempty"`
 	RiskLevel      string                 `json:"risk_level"`
 	AssetCount     int                    `json:"asset_count"`
 	FindingCount   int                    `json:"finding_count"`
@@ -365,16 +366,18 @@ func ScoreFindingForBriefing(f *DBFinding, run *VerificationRun) int {
 
 // BriefingInputs aggregates verified findings, runs, traffic POE snapshots, and assets for Living Briefing synthesis.
 type BriefingInputs struct {
-	ScopeKey     string
-	TaskID       *int64
-	TaskTitle    string
-	TaskGoal     string
-	Assets       []*Asset
-	Findings     []*DBFinding
-	Runs         map[int64]*VerificationRun
-	Bindings     map[int64][]FindingTrafficBinding
-	RiskLevel    string
-	DefaultTitle string
+	ScopeStats        *BriefingScopeStats
+	SelectedFindingID *int64
+	ScopeKey          string
+	TaskID            *int64
+	TaskTitle         string
+	TaskGoal          string
+	Assets            []*Asset
+	Findings          []*DBFinding
+	Runs              map[int64]*VerificationRun
+	Bindings          map[int64][]FindingTrafficBinding
+	RiskLevel         string
+	DefaultTitle      string
 }
 
 func (d *DB) AssembleLivingBriefingInputs(taskID, companyID int64, findingIDs []int64, customTitle string) (*BriefingInputs, error) {
@@ -388,78 +391,40 @@ func (d *DB) AssembleLivingBriefingInputsLang(taskID, companyID int64, findingID
 		Bindings: map[int64][]FindingTrafficBinding{},
 	}
 	switch {
-	case len(findingIDs) == 1 && findingIDs[0] > 0:
-		in.ScopeKey = fmt.Sprintf("finding:%d", findingIDs[0])
 	case taskID > 0:
-		tid := taskID
-		in.TaskID = &tid
+		in.TaskID = &taskID
 		in.ScopeKey = fmt.Sprintf("task:%d", taskID)
-		if t, err := d.GetTask(taskID); err == nil && t != nil {
-			in.TaskTitle = strings.TrimSpace(t.Name)
-			if in.TaskTitle == "" {
-				in.TaskTitle = strings.TrimSpace(t.Description)
-			}
-			in.TaskGoal = strings.TrimSpace(t.Goal)
-		}
 	case companyID > 0:
 		in.ScopeKey = fmt.Sprintf("company:%d", companyID)
 	default:
 		in.ScopeKey = "global"
 	}
-
-	var all []*DBFinding
-	var err error
-	if len(findingIDs) > 0 {
-		for _, fid := range findingIDs {
-			if fid <= 0 {
-				continue
-			}
-			f, ferr := d.GetFinding(fid)
-			if ferr == nil && f != nil {
-				all = append(all, f)
-			}
-		}
-	} else {
-		flt := FindingFilter{Sort: "severity"}
-		if taskID > 0 {
-			flt.TaskID = fmt.Sprintf("%d", taskID)
-		}
-		if companyID > 0 {
-			flt.Company = fmt.Sprintf("%d", companyID)
-		}
-		all, err = d.ListFindingsFiltered(flt, 300)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if runs, rerr := d.ListVerificationRuns(taskID, 0, "", 300); rerr == nil {
-		for _, r := range runs {
-			if r.FindingID != nil {
-				if _, exists := in.Runs[*r.FindingID]; !exists {
-					in.Runs[*r.FindingID] = r
-				}
-			}
-		}
+	all, err := d.scopedBriefingFindings(in, taskID, companyID, findingIDs)
+	if err != nil {
+		return nil, err
 	}
 
 	assetIDSet := map[int64]bool{}
 	var active []*DBFinding
 	for _, f := range all {
-		st := strings.ToLower(strings.TrimSpace(f.Status))
-		if st == "false_positive" || st == "ignored" || st == "fixed" {
-			continue
+		runs, err := d.ListVerificationRuns(0, f.ID, "", 1)
+		if err != nil {
+			return nil, err
 		}
-		if strings.EqualFold(f.FunnelVerdict, "rejected") {
-			continue
-		}
-		if r := in.Runs[f.ID]; r == nil {
-			if singleRuns, srerr := d.ListVerificationRuns(0, f.ID, "", 1); srerr == nil && len(singleRuns) > 0 {
-				in.Runs[f.ID] = singleRuns[0]
+		if len(runs) > 0 {
+			if rtid := runs[0].TaskID; rtid != nil && (f.TaskID == nil || *rtid != *f.TaskID) {
+				return nil, ErrBriefingScope
 			}
+			in.Runs[f.ID] = runs[0]
 		}
-		if ft, ferr := FindingTrafficForRead(d, f.ID); ferr == nil && ft != nil && len(ft.Bindings) > 0 {
-			in.Bindings[f.ID] = ft.Bindings
+		if f.TrafficCount > 0 {
+			ft, err := FindingTrafficForRead(d, f.ID)
+			if err != nil {
+				return nil, err
+			}
+			if ft != nil {
+				in.Bindings[f.ID] = ft.Bindings
+			}
 		}
 		for _, aid := range f.AssetIDs {
 			if aid > 0 {
@@ -484,12 +449,19 @@ func (d *DB) AssembleLivingBriefingInputsLang(taskID, companyID int64, findingID
 		for id := range assetIDSet {
 			ids = append(ids, id)
 		}
-		if assets, aerr := d.Assets().GetByIDs(ids); aerr == nil {
-			in.Assets = assets
+		in.Assets, err = d.Assets().GetByIDs(ids)
+		if err != nil {
+			return nil, err
 		}
-	} else if taskID > 0 {
-		if assets, aerr := d.Assets().QueryByTask(taskID, "service", 80, 0); aerr == nil {
-			in.Assets = assets
+		for _, asset := range in.Assets {
+			if companyID > 0 && (asset.CompanyID == nil || *asset.CompanyID != companyID) {
+				return nil, ErrBriefingScope
+			}
+		}
+	} else if taskID > 0 && len(findingIDs) == 0 {
+		in.Assets, err = d.Assets().QueryByTask(taskID, "service", 80, 0)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -930,6 +902,7 @@ func BuildDeterministicLivingBriefingLang(in *BriefingInputs, audience, langCode
 		Audience:       validReportAudience(audience),
 		Severity:       in.RiskLevel,
 		ScopeKey:       in.ScopeKey,
+		ScopeStats:     in.ScopeStats,
 		RiskLevel:      in.RiskLevel,
 		AssetCount:     len(in.Assets),
 		FindingCount:   len(in.Findings),
@@ -954,7 +927,7 @@ func BuildDeterministicLivingBriefingLang(in *BriefingInputs, audience, langCode
 }
 
 func (in *BriefingInputs) FindingIDOnly() bool {
-	return strings.HasPrefix(in.ScopeKey, "finding:")
+	return in.SelectedFindingID != nil || strings.HasPrefix(in.ScopeKey, "finding:")
 }
 
 func RenderLivingBriefingMarkdown(r *ActionReport) string {
@@ -1005,20 +978,25 @@ func RenderLivingBriefingMarkdownLang(r *ActionReport, langCode string) string {
 	return b.String()
 }
 
-const actionReportCols = `id, finding_id, task_id, title, audience, severity, cvss_vector, cvss_score::float8, reproduction_md, impact_md, remediation_md, body_md, poe_snapshot_ids, status, scope_key, risk_level, asset_count, finding_count, asset_ids, loot_items, what_is_it, what_can_it_do, how_to_use, next_steps, generated_by, revision, change_summary, history, created_at, updated_at`
+const actionReportCols = `id, finding_id, task_id, title, audience, severity, cvss_vector, cvss_score::float8, reproduction_md, impact_md, remediation_md, body_md, poe_snapshot_ids, status, scope_key, risk_level, asset_count, finding_count, asset_ids, loot_items, what_is_it, what_can_it_do, how_to_use, next_steps, generated_by, revision, change_summary, history, created_at, updated_at, scope_stats`
 
 func scanActionReport(sc interface{ Scan(...any) error }) (*ActionReport, error) {
 	var r ActionReport
 	var fid, tid sql.NullInt64
-	var snapsRaw, assetIDsRaw, lootRaw, histRaw []byte
+	var snapsRaw, assetIDsRaw, lootRaw, histRaw, statsRaw []byte
 	if err := sc.Scan(
 		&r.ID, &fid, &tid, &r.Title, &r.Audience, &r.Severity, &r.CVSSVector, &r.CVSSScore,
 		&r.ReproductionMD, &r.ImpactMD, &r.RemediationMD, &r.BodyMD, &snapsRaw, &r.Status,
 		&r.ScopeKey, &r.RiskLevel, &r.AssetCount, &r.FindingCount, &assetIDsRaw, &lootRaw,
 		&r.WhatIsIt, &r.WhatCanItDo, &r.HowToUse, &r.NextSteps, &r.GeneratedBy, &r.Revision,
-		&r.ChangeSummary, &histRaw, &r.CreatedAt, &r.UpdatedAt,
+		&r.ChangeSummary, &histRaw, &r.CreatedAt, &r.UpdatedAt, &statsRaw,
 	); err != nil {
 		return nil, err
+	}
+	if len(statsRaw) > 0 {
+		if err := json.Unmarshal(statsRaw, &r.ScopeStats); err != nil {
+			return nil, err
+		}
 	}
 	if fid.Valid {
 		v := fid.Int64
@@ -1062,6 +1040,10 @@ func marshalJSONOrDefault(v any, fallback string) string {
 }
 
 func (d *DB) CreateActionReport(r *ActionReport) (*ActionReport, error) {
+	return insertActionReport(d, r)
+}
+
+func insertActionReport(d interface{ QueryRow(string, ...any) *sql.Row }, r *ActionReport) (*ActionReport, error) {
 	if r == nil || strings.TrimSpace(r.Title) == "" {
 		return nil, errors.New("title is required")
 	}
@@ -1089,10 +1071,10 @@ INSERT INTO action_reports(
     finding_id, task_id, title, audience, severity, cvss_vector, cvss_score,
     reproduction_md, impact_md, remediation_md, body_md, poe_snapshot_ids, status,
     scope_key, risk_level, asset_count, finding_count, asset_ids, loot_items,
-    what_is_it, what_can_it_do, how_to_use, next_steps, generated_by, revision, change_summary, history
+    what_is_it, what_can_it_do, how_to_use, next_steps, generated_by, revision, change_summary, history,scope_stats
 ) VALUES (
     $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,
-    $14,$15,$16,$17,$18::jsonb,$19::jsonb,$20,$21,$22,$23,$24,$25,$26,$27::jsonb
+    $14,$15,$16,$17,$18::jsonb,$19::jsonb,$20,$21,$22,$23,$24,$25,$26,$27::jsonb,$28::jsonb
 ) RETURNING `+actionReportCols,
 		r.FindingID, r.TaskID, strings.TrimSpace(r.Title), validReportAudience(r.Audience),
 		strings.ToLower(strings.TrimSpace(r.Severity)), r.CVSSVector, r.CVSSScore,
@@ -1100,7 +1082,7 @@ INSERT INTO action_reports(
 		strings.TrimSpace(r.ScopeKey), risk, r.AssetCount, r.FindingCount,
 		marshalJSONOrDefault(r.AssetIDs, "[]"), marshalJSONOrDefault(r.LootItems, "[]"),
 		r.WhatIsIt, r.WhatCanItDo, r.HowToUse, r.NextSteps, genBy, rev, r.ChangeSummary,
-		marshalJSONOrDefault(r.History, "[]"),
+		marshalJSONOrDefault(r.History, "[]"), marshalJSONOrDefault(r.ScopeStats, "null"),
 	)
 	return scanActionReport(row)
 }
@@ -1118,51 +1100,70 @@ func (d *DB) UpsertLivingActionReportLang(r *ActionReport, langCode string) (*Ac
 	}
 	dict := actionReportDictFor(langCode)
 	scope := strings.TrimSpace(r.ScopeKey)
-	if scope != "" {
-		existing, err := scanActionReport(d.QueryRow(`SELECT `+actionReportCols+` FROM action_reports WHERE scope_key=$1 AND status <> 'archived' ORDER BY id DESC LIMIT 1`, scope))
-		if err == nil && existing != nil {
-			prevRev := max(1, existing.Revision)
-			nextRev := prevRev + 1
-			deltaLoot := len(r.LootItems) - len(existing.LootItems)
-			deltaSign := fmt.Sprintf("%+d", deltaLoot)
-			if deltaLoot == 0 {
-				deltaSign = dict.DeltaZeroLabel
-			}
-			r.Revision = nextRev
-			r.ChangeSummary = fmt.Sprintf(dict.VNChangeSummaryFmt, nextRev, len(r.LootItems), deltaSign, r.FindingCount)
-			hist := append([]ActionReportRevision(nil), existing.History...)
-			hist = append(hist, ActionReportRevision{
-				Revision:      prevRev,
-				Title:         existing.Title,
-				ChangeSummary: existing.ChangeSummary,
-				FindingCount:  existing.FindingCount,
-				LootCount:     len(existing.LootItems),
-				UpdatedAt:     existing.UpdatedAt.UTC().Format(time.RFC3339),
-			})
-			if len(hist) > 20 {
-				hist = hist[len(hist)-20:]
-			}
-			r.History = hist
-			r.Status = "unread"
-			r.BodyMD = RenderLivingBriefingMarkdownLang(r, langCode)
+	if scope == "" {
+		return nil, ErrBriefingScope
+	}
+	audience := validReportAudience(r.Audience)
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	// Serialize first creation as well as updates, preserving distinct audiences.
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "action_report:"+scope+":"+audience); err != nil {
+		return nil, err
+	}
+	existing, err := scanActionReport(tx.QueryRow(`SELECT `+actionReportCols+` FROM action_reports
+ WHERE scope_key=$1 AND audience=$2 AND status <> 'archived' ORDER BY id DESC LIMIT 1 FOR UPDATE`, scope, audience))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if existing != nil {
+		prevRev := max(1, existing.Revision)
+		nextRev := prevRev + 1
+		deltaLoot := len(r.LootItems) - len(existing.LootItems)
+		deltaSign := fmt.Sprintf("%+d", deltaLoot)
+		if deltaLoot == 0 {
+			deltaSign = dict.DeltaZeroLabel
+		}
+		r.Revision = nextRev
+		r.ChangeSummary = fmt.Sprintf(dict.VNChangeSummaryFmt, nextRev, len(r.LootItems), deltaSign, r.FindingCount)
+		hist := append([]ActionReportRevision(nil), existing.History...)
+		hist = append(hist, ActionReportRevision{
+			Revision:      prevRev,
+			Title:         existing.Title,
+			ChangeSummary: existing.ChangeSummary,
+			FindingCount:  existing.FindingCount,
+			LootCount:     len(existing.LootItems),
+			UpdatedAt:     existing.UpdatedAt.UTC().Format(time.RFC3339),
+		})
+		if len(hist) > 20 {
+			hist = hist[len(hist)-20:]
+		}
+		r.History = hist
+		r.Status = "unread"
+		r.BodyMD = RenderLivingBriefingMarkdownLang(r, langCode)
 
-			row := d.QueryRow(`
+		row := tx.QueryRow(`
 UPDATE action_reports SET
     finding_id=$2, task_id=$3, title=$4, audience=$5, severity=$6, cvss_vector=$7, cvss_score=$8,
     reproduction_md=$9, impact_md=$10, remediation_md=$11, body_md=$12, poe_snapshot_ids=$13::jsonb, status='unread',
     risk_level=$14, asset_count=$15, finding_count=$16, asset_ids=$17::jsonb, loot_items=$18::jsonb,
     what_is_it=$19, what_can_it_do=$20, how_to_use=$21, next_steps=$22, generated_by=$23,
-    revision=$24, change_summary=$25, history=$26::jsonb
+    revision=$24, change_summary=$25, history=$26::jsonb,scope_stats=$27::jsonb
 WHERE id=$1 RETURNING `+actionReportCols,
-				existing.ID, r.FindingID, r.TaskID, strings.TrimSpace(r.Title), validReportAudience(r.Audience),
-				strings.ToLower(strings.TrimSpace(r.Severity)), r.CVSSVector, r.CVSSScore,
-				r.ReproductionMD, r.ImpactMD, r.RemediationMD, r.BodyMD, marshalJSONOrDefault(r.POESnapshotIDs, "[]"),
-				r.RiskLevel, r.AssetCount, r.FindingCount, marshalJSONOrDefault(r.AssetIDs, "[]"), marshalJSONOrDefault(r.LootItems, "[]"),
-				r.WhatIsIt, r.WhatCanItDo, r.HowToUse, r.NextSteps, r.GeneratedBy,
-				r.Revision, r.ChangeSummary, marshalJSONOrDefault(r.History, "[]"),
-			)
-			return scanActionReport(row)
+			existing.ID, r.FindingID, r.TaskID, strings.TrimSpace(r.Title), validReportAudience(r.Audience),
+			strings.ToLower(strings.TrimSpace(r.Severity)), r.CVSSVector, r.CVSSScore,
+			r.ReproductionMD, r.ImpactMD, r.RemediationMD, r.BodyMD, marshalJSONOrDefault(r.POESnapshotIDs, "[]"),
+			r.RiskLevel, r.AssetCount, r.FindingCount, marshalJSONOrDefault(r.AssetIDs, "[]"), marshalJSONOrDefault(r.LootItems, "[]"),
+			r.WhatIsIt, r.WhatCanItDo, r.HowToUse, r.NextSteps, r.GeneratedBy,
+			r.Revision, r.ChangeSummary, marshalJSONOrDefault(r.History, "[]"), marshalJSONOrDefault(r.ScopeStats, "null"),
+		)
+		saved, err := scanActionReport(row)
+		if err != nil {
+			return nil, err
 		}
+		return saved, tx.Commit()
 	}
 	r.Revision = 1
 	if strings.TrimSpace(r.ChangeSummary) == "" {
@@ -1172,7 +1173,11 @@ WHERE id=$1 RETURNING `+actionReportCols,
 		r.Status = "unread"
 	}
 	r.BodyMD = RenderLivingBriefingMarkdownLang(r, langCode)
-	return d.CreateActionReport(r)
+	saved, err := insertActionReport(tx, r)
+	if err != nil {
+		return nil, err
+	}
+	return saved, tx.Commit()
 }
 
 func (d *DB) ListActionReports(findingID int64, limit int) ([]*ActionReport, error) {

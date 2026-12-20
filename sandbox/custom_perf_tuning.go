@@ -39,6 +39,10 @@ func (b *DockerBackend) proxyNanoCPUs() int64 {
 // StartIdleReaper periodically removes idle worker containers (preserving
 // /workspace on disk) after WorkerIdleTimeout has elapsed with no active execs.
 func (b *DockerBackend) StartIdleReaper(ctx context.Context) {
+	b.startIdleReaper(ctx, nil)
+}
+
+func (b *DockerBackend) startIdleReaper(ctx context.Context, owner *ActiveRunner) {
 	if b == nil || b.cfg.WorkerIdleTimeout <= 0 {
 		return
 	}
@@ -53,7 +57,13 @@ func (b *DockerBackend) StartIdleReaper(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
+				if owner != nil && !owner.beginWork() {
+					return
+				}
 				b.reapIdleWorkersOnce(ctx, now)
+				if owner != nil {
+					owner.work.RUnlock()
+				}
 			}
 		}
 	}()

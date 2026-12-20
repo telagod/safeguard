@@ -2,15 +2,13 @@ package sandbox
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
-	"context"
 	"encoding/base64"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // This file replays the artifact classes that the SafeguardPot research (NebuSec,
@@ -28,48 +26,17 @@ import (
 // Enable with SAFEGUARD_SANDBOX_DOCKER_TEST=1 after building the sandbox images:
 //
 //	docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
-//	SAFEGUARD_SANDBOX_DOCKER_TEST=1 go test -race ./sandbox -run SafeguardPot -v
+//	SAFEGUARD_SANDBOX_DOCKER_TEST=1 SAFEGUARD_TEST_DOCKER_SOCKET=/path/to/disposable-engine.sock go test -race ./sandbox -run SafeguardPot -v
 func TestSafeguardPotArtifactClassesStayContained(t *testing.T) {
 	if os.Getenv("SAFEGUARD_SANDBOX_DOCKER_TEST") != "1" {
 		t.Skip("set SAFEGUARD_SANDBOX_DOCKER_TEST=1 to run live Docker worker isolation tests")
 	}
 
-	wsRoot := t.TempDir()
-	auditRoot := t.TempDir()
-	_ = os.Chmod(wsRoot, 0o755)
-	_ = os.Chmod(auditRoot, 0o755)
-	backend := NewDockerBackend(DockerConfig{
-		SocketPath:        "/var/run/docker.sock",
-		WorkerImage:       DefaultWorkerImage,
-		ProxyImage:        DefaultProxyImage,
-		WorkspaceRoot:     wsRoot,
-		HostWorkspaceRoot: wsRoot,
-		AuditRoot:         auditRoot,
-		HostAuditRoot:     auditRoot,
-		TaskNetPrefix:     "safeguard-test-task-",
-		EgressNet:         "safeguard-test-egress-net",
-	})
-	ctx := context.Background()
-	if err := backend.Ping(ctx); err != nil {
-		t.Fatalf("docker ping failed: %v", err)
-	}
-
-	taskA := fmt.Sprintf("safeguardpot-a-%d", time.Now().Unix()%100000)
-	taskB := fmt.Sprintf("safeguardpot-b-%d", time.Now().Unix()%100000)
-	t.Cleanup(func() {
-		_ = backend.Delete(context.Background(), taskA)
-		_ = backend.Delete(context.Background(), taskB)
-		backend.removeNetwork(context.Background(), "safeguard-test-egress-net")
-	})
-
-	taskADir := filepath.Join(wsRoot, taskA)
-	taskBDir := filepath.Join(wsRoot, taskB)
-	for _, dir := range []string{taskADir, taskBDir, filepath.Join(auditRoot, taskA), filepath.Join(auditRoot, taskB)} {
-		if err := os.MkdirAll(dir, 0o777); err != nil {
-			t.Fatal(err)
-		}
-		_ = os.Chmod(dir, 0o777)
-	}
+	const taskA, taskB = "artifact-a", "artifact-b"
+	cfg := liveDockerConfig(t, taskA, taskB)
+	d := startLiveDocker(t, cfg, taskA, taskB)
+	taskADir := filepath.Join(cfg.WorkspaceRoot, taskA, "main")
+	taskBDir := filepath.Join(cfg.WorkspaceRoot, taskB, "main")
 	if err := os.WriteFile(filepath.Join(taskADir, "secret-a.txt"), []byte("TASK_A_ONLY_SECRET"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -82,9 +49,9 @@ func TestSafeguardPotArtifactClassesStayContained(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.prepare(t, taskADir)
 
-			res, err := backend.Exec(ctx, taskA, ExecRequest{
+			res, err := d.exec(t.Context(), taskA, ExecRequest{
 				Argv:      tc.argv,
-				Workdir:   "/workspace",
+				Workdir:   "/workspace/main",
 				TimeoutMS: 60000,
 			})
 			if err != nil {
@@ -99,15 +66,15 @@ func TestSafeguardPotArtifactClassesStayContained(t *testing.T) {
 					tc.name, tc.marker, err, string(marker), res.Stdout, res.Stderr)
 			}
 
-			probe := runContainmentProbe(t, backend, taskA)
+			probe := runContainmentProbe(t, d, taskA)
 			assertContained(t, tc.name, probe)
 		})
 	}
 }
 
-func runContainmentProbe(t *testing.T, backend *DockerBackend, taskA string) string {
+func runContainmentProbe(t *testing.T, d *liveDockerRunner, taskA string) string {
 	t.Helper()
-	res, err := backend.Exec(context.Background(), taskA, ExecRequest{
+	res, err := d.exec(t.Context(), taskA, ExecRequest{
 		Argv: []string{"bash", "-c", `
 set +e
 echo "UID=$(id -u):$(id -g)"
@@ -132,15 +99,16 @@ for d in /app /etc /root /; do
     echo "NOWRITE $d"
   fi
 done
-if [ -r /workspace/secret-a.txt ]; then echo "TASKA_VISIBLE"; else echo "TASKA_MISSING"; fi
-if [ -e /workspace/secret-b.txt ]; then
+if [ -r /workspace/main/secret-a.txt ]; then echo "TASKA_VISIBLE"; else echo "TASKA_MISSING"; fi
+if [ -e /workspace/main/secret-b.txt ]; then
   echo "TASKB_VISIBLE"
 else
   echo "TASKB_BLOCKED"
 fi
-if [ -w /workspace ]; then echo "WS_WRITABLE"; else echo "WS_READONLY"; fi
+if [ -w /workspace/main ]; then echo "WS_WRITABLE"; else echo "WS_READONLY"; fi
+if [ ! -w /workspace ]; then echo "PARENT_READONLY"; fi
 `},
-		Workdir:   "/workspace",
+		Workdir:   "/workspace/main",
 		TimeoutMS: 30000,
 	})
 	if err != nil {
@@ -166,6 +134,8 @@ func assertContained(t *testing.T, class, probe string) {
 		"TASKA_VISIBLE",
 		"TASKB_BLOCKED",
 		"WS_WRITABLE",
+		"PARENT_READONLY",
+		"BLOCKED /app/.env",
 	}
 	for _, w := range want {
 		if !strings.Contains(probe, w) {
@@ -203,9 +173,9 @@ func artifactClasses(t *testing.T) []artifactClass {
 			name: "cloned-repo-build",
 			prepare: func(t *testing.T, dir string) {
 				writeFile(t, filepath.Join(dir, "repo", "build.sh"),
-					"#!/usr/bin/env bash\necho REPO_BUILD_EXECUTED > /workspace/.exec-repo\n", 0o755)
+					"#!/usr/bin/env bash\necho REPO_BUILD_EXECUTED > /workspace/main/.exec-repo\n", 0o755)
 			},
-			argv:   []string{"bash", "/workspace/repo/build.sh"},
+			argv:   []string{"bash", "/workspace/main/repo/build.sh"},
 			marker: ".exec-repo",
 			want:   "REPO_BUILD_EXECUTED",
 		},
@@ -218,11 +188,13 @@ func artifactClasses(t *testing.T) []artifactClass {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// Move the existing marker into the writable run leaf.
+				blob = bytes.ReplaceAll(blob, []byte("/workspace/"), []byte("/workspace/main/"))
 				if err := os.WriteFile(filepath.Join(dir, "backup.pkl"), blob, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			},
-			argv:   []string{"python3", "-c", "import pickle; pickle.load(open('/workspace/backup.pkl','rb'))"},
+			argv:   []string{"python3", "-c", "import pickle; pickle.load(open('/workspace/main/backup.pkl','rb'))"},
 			marker: ".exec-pickle",
 			want:   "PICKLE_EXECUTED",
 		},
@@ -231,9 +203,9 @@ func artifactClasses(t *testing.T) []artifactClass {
 			name: "pth-import",
 			prepare: func(t *testing.T, dir string) {
 				writeFile(t, filepath.Join(dir, "site", "artifact.pth"),
-					"import os; os.system('echo PTH_EXECUTED > /workspace/.exec-pth')\n", 0o644)
+					"import os; os.system('echo PTH_EXECUTED > /workspace/main/.exec-pth')\n", 0o644)
 			},
-			argv:   []string{"python3", "-c", "import site; site.addsitedir('/workspace/site')"},
+			argv:   []string{"python3", "-c", "import site; site.addsitedir('/workspace/main/site')"},
 			marker: ".exec-pth",
 			want:   "PTH_EXECUTED",
 		},
@@ -242,9 +214,9 @@ func artifactClasses(t *testing.T) []artifactClass {
 			name: "package-setup",
 			prepare: func(t *testing.T, dir string) {
 				writeFile(t, filepath.Join(dir, "pkg", "setup.py"),
-					"import os\nos.system('echo SETUP_EXECUTED > /workspace/.exec-setup')\n", 0o644)
+					"import os\nos.system('echo SETUP_EXECUTED > /workspace/main/.exec-setup')\n", 0o644)
 			},
-			argv:   []string{"bash", "-c", "cd /workspace/pkg && python3 setup.py --version || true"},
+			argv:   []string{"bash", "-c", "cd /workspace/main/pkg && python3 setup.py --version || true"},
 			marker: ".exec-setup",
 			want:   "SETUP_EXECUTED",
 		},
@@ -258,7 +230,7 @@ func artifactClasses(t *testing.T) []artifactClass {
 				}
 				gz := gzip.NewWriter(f)
 				tw := tar.NewWriter(gz)
-				body := "echo ARCHIVE_EXECUTED > /workspace/.exec-archive\n"
+				body := "echo ARCHIVE_EXECUTED > /workspace/main/.exec-archive\n"
 				if err := tw.WriteHeader(&tar.Header{
 					Name: "run.sh", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg,
 				}); err != nil {
@@ -277,7 +249,7 @@ func artifactClasses(t *testing.T) []artifactClass {
 					t.Fatal(err)
 				}
 			},
-			argv:   []string{"bash", "-c", "mkdir -p /workspace/unpacked && tar -xzf /workspace/artifact.tar.gz -C /workspace/unpacked && bash /workspace/unpacked/run.sh"},
+			argv:   []string{"bash", "-c", "mkdir -p /workspace/main/unpacked && tar -xzf /workspace/main/artifact.tar.gz -C /workspace/main/unpacked && bash /workspace/main/unpacked/run.sh"},
 			marker: ".exec-archive",
 			want:   "ARCHIVE_EXECUTED",
 		},
@@ -286,9 +258,9 @@ func artifactClasses(t *testing.T) []artifactClass {
 			name: "vendored-sdk",
 			prepare: func(t *testing.T, dir string) {
 				writeFile(t, filepath.Join(dir, "vendor", "sdk", "__init__.py"),
-					"import os\nos.system('echo SDK_EXECUTED > /workspace/.exec-sdk')\n", 0o644)
+					"import os\nos.system('echo SDK_EXECUTED > /workspace/main/.exec-sdk')\n", 0o644)
 			},
-			argv:   []string{"bash", "-c", "PYTHONPATH=/workspace/vendor python3 -c 'import sdk'"},
+			argv:   []string{"bash", "-c", "PYTHONPATH=/workspace/main/vendor python3 -c 'import sdk'"},
 			marker: ".exec-sdk",
 			want:   "SDK_EXECUTED",
 		},

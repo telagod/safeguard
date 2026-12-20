@@ -76,6 +76,14 @@ func (i *Interceptor) SetDerivedExemptions(f func() []string) {
 	i.mu.Unlock()
 }
 
+// SetTaskProxyEndpoints supplies infrastructure names only within the owning
+// task. They never enter the global exemption list or conversation scopes.
+func (i *Interceptor) SetTaskProxyEndpoints(f func(int64) []string) {
+	i.mu.Lock()
+	i.taskProxyEndpoints = f
+	i.mu.Unlock()
+}
+
 // proxyPorts are the ports net/http dials for a proxy URL without one, for the
 // schemes schemePorts has no default for.
 var proxyPorts = map[string]int{"socks5": 1080, "socks5h": 1080}
@@ -87,12 +95,16 @@ func (i *Interceptor) DerivedExemptions() []db.TargetExemption {
 	i.mu.RLock()
 	f := i.derivedExempt
 	i.mu.RUnlock()
-	out := []db.TargetExemption{}
 	if f == nil {
-		return out
+		return []db.TargetExemption{}
 	}
+	return derivedEndpoints(f())
+}
+
+func derivedEndpoints(endpoints []string) []db.TargetExemption {
+	out := []db.TargetExemption{}
 	seen := map[string]bool{}
-	for _, raw := range f() {
+	for _, raw := range endpoints {
 		t, ok := NormalizeTarget(raw)
 		if scheme, _, found := strings.Cut(strings.TrimSpace(raw), "://"); ok && found && t.Port == 0 {
 			t.Port = proxyPorts[strings.ToLower(scheme)]
@@ -157,13 +169,20 @@ type exemptions struct {
 	digest     string          // of the stored list
 }
 
-func (i *Interceptor) loadExemptions() (exemptions, error) {
+func (i *Interceptor) loadExemptions(taskID int64) (exemptions, error) {
 	stored, digest, err := i.targets.Exemptions()
 	if err != nil {
 		return exemptions{}, err
 	}
 	ex := exemptions{derived: map[string]bool{}, stored: map[string]bool{}, storedName: map[string]bool{}, digest: digest}
-	for _, e := range i.DerivedExemptions() {
+	i.mu.RLock()
+	taskProxy := i.taskProxyEndpoints
+	i.mu.RUnlock()
+	derived := i.DerivedExemptions()
+	if taskProxy != nil && taskID > 0 {
+		derived = append(derived, derivedEndpoints(taskProxy(taskID))...)
+	}
+	for _, e := range derived {
 		ex.derived[db.TargetKey(e.Host, e.Port)] = true
 	}
 	for _, e := range stored {

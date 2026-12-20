@@ -16,9 +16,9 @@ import (
 func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+	b := NewDockerBackend(DockerConfig{DeploymentID: "fixture", WorkspaceRoot: root, AuditRoot: t.TempDir()})
 
-	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "6"}
+	labels := map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "6"}
 
 	var mu sync.Mutex
 	var proxyEnvs [][]string
@@ -28,51 +28,51 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /networks/safeguard-task-6":
-			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": labels})
+		case "GET /networks/safeguard-task-fixture-6":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Name": r.URL.Path[len("/networks/"):], "Id": sha256Hex("network-id"), "Driver": "bridge", "Internal": true, "Labels": labels})
 		case "GET /networks/egress-net":
-			_, _ = w.Write([]byte("{}"))
+			_, _ = w.Write([]byte(fixtureEgress))
 		case "GET /networks":
-			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
-		case "DELETE /containers/safeguard-egress-6":
+			_, _ = w.Write([]byte(strings.Replace(dockerNets, "safeguard-task-fixture-n1", "safeguard-task-fixture-6", 1)))
+		case "DELETE /containers/" + sha256Hex("proxy-1"), "DELETE /containers/" + sha256Hex("proxy-2"):
 			mu.Lock()
 			proxyDeletes++
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /containers/safeguard-worker-6":
+		case "DELETE /containers/safeguard-worker-fixture-6":
 			w.WriteHeader(http.StatusNotFound)
-		case "POST /networks/egress-net/connect":
+		case "POST /networks/" + sha256Hex("egress-bridge") + "/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
 			name := r.URL.Query().Get("name")
 			switch name {
-			case "safeguard-egress-6":
+			case "safeguard-egress-fixture-6":
 				var spec struct {
 					Env []string `json:"Env"`
 				}
 				_ = json.NewDecoder(r.Body).Decode(&spec)
 				mu.Lock()
 				proxySeq++
-				id := fmt.Sprintf("proxy-%d", proxySeq)
+				id := sha256Hex(fmt.Sprintf("proxy-%d", proxySeq))
 				proxyEnvs = append(proxyEnvs, spec.Env)
 				mu.Unlock()
 				_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
-			case "safeguard-worker-6":
+			case "safeguard-worker-fixture-6":
 				mu.Lock()
 				workerCreates++
 				mu.Unlock()
-				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("worker-1")})
 			default:
 				http.NotFound(w, r)
 			}
-		case "POST /containers/proxy-1/start", "POST /containers/proxy-2/start", "POST /containers/proxy-3/start", "POST /containers/worker-1/start":
+		case "POST /containers/" + sha256Hex("proxy-1") + "/start", "POST /containers/" + sha256Hex("proxy-2") + "/start", "POST /containers/" + sha256Hex("proxy-3") + "/start", "POST /containers/" + sha256Hex("worker-1") + "/start":
 			w.WriteHeader(http.StatusNoContent)
-		case "POST /containers/worker-1/exec":
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
-		case "POST /exec/exec-1/start":
+		case "POST /containers/" + sha256Hex("worker-1") + "/exec":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("exec-1")})
+		case "POST /exec/" + sha256Hex("exec-1") + "/start":
 			w.WriteHeader(http.StatusOK)
-		case "GET /exec/exec-1/json":
-			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+		case "GET /exec/" + sha256Hex("exec-1") + "/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ID": sha256Hex("exec-1"), "ContainerID": sha256Hex("worker-1"), "ExitCode": 0, "Running": false})
 		default:
 			http.NotFound(w, r)
 		}
@@ -114,8 +114,8 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 	if workerCreates != 1 {
 		t.Fatalf("workerCreates = %d, want 1 (proxy should update without recreating worker)", workerCreates)
 	}
-	if proxyDeletes != 3 || len(proxyEnvs) != 3 {
-		t.Fatalf("proxyDeletes=%d len(proxyEnvs)=%d, want 3/3", proxyDeletes, len(proxyEnvs))
+	if proxyDeletes != 2 || len(proxyEnvs) != 3 {
+		t.Fatalf("proxyDeletes=%d len(proxyEnvs)=%d, want 2/3", proxyDeletes, len(proxyEnvs))
 	}
 	if got := envVal(proxyEnvs[0], "SAFEGUARD_SCOPE_DOMAINS"); got != "" {
 		t.Fatalf("initial SAFEGUARD_SCOPE_DOMAINS = %q, want empty", got)

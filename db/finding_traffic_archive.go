@@ -28,18 +28,14 @@ func ArchiveEvidenceSnapshots(snapshot *TaskArchiveSnapshot) ([]TrafficEvidenceS
 	return out, nil
 }
 
-func restoreFindingTrafficTx(tx *sql.Tx, snapshot *TaskArchiveSnapshot) error {
-	snapshots, err := ArchiveEvidenceSnapshots(snapshot)
-	if err != nil {
-		return err
-	}
+func restoreFindingTrafficTx(tx *sql.Tx, snapshot *TaskArchiveSnapshot, snapshots []TrafficEvidenceSnapshot) error {
 	allowed := map[string]bool{}
 	for _, v := range snapshots {
 		if allowed[v.ID] {
 			return errors.New("duplicate archived evidence snapshot")
 		}
 		allowed[v.ID] = true
-		if err = InsertEvidenceSnapshotTx(tx, v); err != nil {
+		if err := InsertEvidenceSnapshotTx(tx, v); err != nil {
 			return err
 		}
 	}

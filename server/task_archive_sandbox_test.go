@@ -161,8 +161,12 @@ func TestTaskArchiveSandboxCleanupFailure(t *testing.T) {
 					t.Fatalf("cleanup failure consumed the archive package: %v", err)
 				}
 			}
-			// Already-removed resources are success on retry (including wrapped 404s).
+			// A generic route 404 cannot prove that the runner has queried its inventory.
 			client.deleteFn = func(context.Context, string) error { return fmt.Errorf("gone: %w", sandbox.ErrNotFound) }
+			if err := s.releaseTaskArchiveSandbox(task.ID); !errors.Is(err, sandbox.ErrNotFound) {
+				t.Fatalf("lost route accepted as cleanup: %v", err)
+			}
+			client.deleteFn = func(context.Context, string) error { return nil }
 			if err := queue(); err != nil {
 				t.Fatal(err)
 			}

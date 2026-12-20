@@ -144,6 +144,7 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 // ToolSet exposes the PG-backed dual graph (asset + exploration) to an LLM agent.
 // One ToolSet is created per planner/worker run; per-run signals live here.
 type ToolSet struct {
+	submission      *goalSubmission // only set during task initialization
 	planningOutcome planningOutcome
 	findingRecorder FindingRecorder
 	// triage, if set, is an advisory decision-model client used for closed-list
@@ -1773,6 +1774,13 @@ func normalizeOperatorMatchText(s string) string {
 }
 
 func (t *ToolSet) proveGoal() actool.CoreTool {
+	// Capture edited goal revisions before this round starts. A delayed
+	// judgment must never carry across an operator edit.
+	var revisions map[int64]int64
+	var revisionErr error
+	if t.ts != nil {
+		revisions, revisionErr = t.ts.GoalRevisions()
+	}
 	return t.writeExpTool("prove_goal", "Call when you judge that a finding/fact proves a goal met: links the evidence node to the goal node and marks the goal met. Evidence must belong to this task (facts or findings from linked tasks cannot close this task's goals). A finding closes a goal ONLY when it has at least one server-verified bound traffic_ref whose host matches the finding's asset (recomputed from current bindings, so a later bind_finding_traffic counts); an unbound finding stays recorded and visible but cannot close a goal. Non-HTTP goals (TCP, DNS, cloud without packets) can close with an observed task-scoped tool_output fact tied to a recorded tool_result activity in this task, or an observed operator_input fact that quotes a human message in this task. Facts with missing, unverified, or legacy provenance fail closed. A finding whose triage status is false_positive, duplicate, or ignored is refused. Any other evidence is refused and the goal stays open.",
 		obj(map[string]any{
 			"goal_id":     idp("goal node id"),
@@ -1892,11 +1900,12 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused: finding %d has status %q, and a false_positive, duplicate, or ignored finding never proves a goal. Goal %d stays open: prove it with a confirmed finding or with an observed fact.", ev, triage, goal)), nil
 				}
 			}
+			var check *db.FindingProofCheck
 			// A finding closes a goal only when server-side verification confirms at least
 			// one bound traffic_ref matching the finding's asset host (#124, P4.3).
 			// Lookup errors fail closed; unbound findings remain saved and visible.
 			if evidenceNode.Kind == db.KindFinding {
-				check, err := t.ts.VerifyFindingProofForNode(ctx, evidenceNode.ID, t.trafficProofChecker)
+				check, err = t.ts.VerifyFindingProofForNode(ctx, evidenceNode.ID, t.trafficProofChecker)
 				if err != nil {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): finding %d proof verification unavailable (%v). Goal %d stays open.", ev, err, goal)), nil
 				}
@@ -1904,31 +1913,24 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). The finding remains recorded and visible; bind at least one verified traffic_ref matching the finding's asset via bind_finding_traffic, or for non-HTTP goals prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message. Goal %d stays open.", ev, goal, check.Reason, goal)), nil
 				}
 			}
-			_ = t.ts.Link(ev, db.RelProves, goal)
-			_ = t.ts.SetNodeState(goal, "met")
-			// Each time a goal is marked met, check whether [all goals] of this task are
-			// met; if so, automatically judge the task complete (set GoalMet) — no need to
-			// rely on the model explicitly calling goal_met.
-			if goals, err := t.ts.ListByKind(db.KindGoal, 1000); err == nil && len(goals) > 0 {
-				allMet := true
-				for _, g := range goals {
-					if g.State != "met" {
-						allMet = false
-						break
-					}
+			if revisionErr != nil {
+				return actool.Errorf("goal revision unavailable: " + revisionErr.Error()), nil
+			}
+			total, unmet, err := t.ts.CommitGoalProof(ctx, goal, revisions[goal], evidenceNode, check, a.Reason)
+			if err != nil {
+				return actool.Errorf("goal proof was not committed: " + err.Error()), nil
+			}
+			if total > 0 && unmet == 0 {
+				blocker, ferr := t.coverageFrontierBlocker()
+				if ferr != nil {
+					return actool.Errorf(fmt.Sprintf("goal %d marked met, but coverage frontier check failed (%v); task stays open", goal, ferr)), nil
 				}
-				if allMet {
-					blocker, ferr := t.coverageFrontierBlocker()
-					if ferr != nil {
-						return actool.Errorf(fmt.Sprintf("goal %d marked met, but coverage frontier check failed (%v); task stays open", goal, ferr)), nil
-					}
-					if blocker != "" {
-						return actool.Text(fmt.Sprintf("goal %d marked met; task stays open because %s", goal, blocker)), nil
-					}
-					t.GoalMet = true
-					t.Reason = fmt.Sprintf("all %d goals are met (last triggered by goal %d)", len(goals), goal)
-					return actool.Text(fmt.Sprintf("goal %d marked met; all goals of this task are met — the task is automatically judged complete", goal)), nil
+				if blocker != "" {
+					return actool.Text(fmt.Sprintf("goal %d marked met; task stays open because %s", goal, blocker)), nil
 				}
+				t.GoalMet = true
+				t.Reason = fmt.Sprintf("all %d goals are met (last triggered by goal %d)", total, goal)
+				return actool.Text(fmt.Sprintf("goal %d marked met; all goals of this task are met — the task is automatically judged complete", goal)), nil
 			}
 			return actool.Text(fmt.Sprintf("goal %d marked met", goal)), nil
 		})
@@ -1937,7 +1939,7 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 func (t *ToolSet) goalMet() actool.CoreTool {
 	return t.writeExpTool("goal_met", "[End the entire task immediately] - succeeds only when the task has no open goal nodes (a task with no formal goal nodes, or after every goal is already marked met). If any goal is still open, this tool refuses and keeps the task open: prove each open goal with prove_goal(goal_id, evidence_id, reason), which completes the task automatically once the last goal is met. Do not call goal_met just to end a planning round when waiting on workers or dispatching 0 intents.",
 		obj(map[string]any{"reason": str("grounds for completion (must be evidence that the goals are truly met, not a round-ending reason like 'no new directions this round')")}, "reason"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct{ Reason string }
 			_ = json.Unmarshal(in, &a)
 			// goal_met ends the task only when no goal node is open (#124, F5). A task
@@ -1947,18 +1949,12 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 					return actool.Errorf(gerr.Error()), nil
 				}
 			}
-			goals, err := t.ts.ListByKind(db.KindGoal, 1000)
+			total, open, err := t.ts.CompletionGoalCounts(ctx)
 			if err != nil {
 				return actool.Errorf("goal_met refused: the goals of this task could not be read (" + err.Error() + "); the task stays open"), nil
 			}
-			open := 0
-			for _, g := range goals {
-				if g.State != "met" {
-					open++
-				}
-			}
 			if open > 0 {
-				return actool.Errorf(fmt.Sprintf("goal_met refused: %d of %d goals of this task are still open; the task stays open. Prove each one with prove_goal(goal_id, evidence_id, reason): the task completes automatically when its last goal is marked met.", open, len(goals))), nil
+				return actool.Errorf(fmt.Sprintf("goal_met refused: %d of %d goals of this task are still open; the task stays open. Prove each one with prove_goal(goal_id, evidence_id, reason): the task completes automatically when its last goal is marked met.", open, total)), nil
 			}
 			blocker, ferr := t.coverageFrontierBlocker()
 			if ferr != nil {
@@ -2532,8 +2528,12 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if of, _ := t.ts.OriginFactID(); of > 0 && id > 0 {
-		_ = t.ts.Link(of, db.RelSpawns, id) // goals descend from the task root (origin fact)
+	of, err := t.ts.OriginFactID()
+	if err == nil && of > 0 && id > 0 {
+		err = t.ts.Link(of, db.RelSpawns, id)
+	}
+	if t.submission != nil && err != nil {
+		return 0, fmt.Errorf("link submitted goal: %w", err)
 	}
 	return id, nil
 }
@@ -2580,6 +2580,7 @@ func (t *ToolSet) setGoals() actool.CoreTool {
 				ids[i] = id
 				addedTexts = append(addedTexts, strings.TrimSpace(it.Text))
 			}
+			t.submission.record(ids, len(errs) > 0)
 			if len(addedTexts) > 0 {
 				// Wake the planner (once for the whole batch). Prefer notifyGoal: one
 				// set_goals records a single "human added N goals: …" trigger instead of
@@ -2674,6 +2675,7 @@ func (t *ToolSet) setConstraints() actool.CoreTool {
 			for i, it := range items {
 				id, err := t.addOneConstraint(it)
 				if err != nil {
+					t.submission.record(nil, true)
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}

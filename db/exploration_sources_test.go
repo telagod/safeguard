@@ -390,7 +390,7 @@ func TestTaskAssetContextUsesDirectSourceScopeAndAnchors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cov.Denominator != 3 || cov.Tested != 2 {
+	if cov.Denominator != 3 || cov.Tested != 2 || cov.LocalFactAssets != 0 || cov.InheritedFactAssets != 2 {
 		t.Fatalf("combined coverage: %+v", cov)
 	}
 	untested, total, err := assets.ListUntestedAssetsWithSources(current.ID, "", 10, 0)

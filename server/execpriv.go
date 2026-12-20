@@ -25,6 +25,9 @@ import (
 const (
 	DefaultExecUID = 10001
 	DefaultExecGID = 10001
+	// Children inherit the executor group. Unrelated users cannot list or
+	// traverse the run directory even when files inside have other-read bits.
+	runDirMode = 0o770 | os.ModeSetgid
 )
 
 // execDropArg is the argv marker of the MCP drop shim:
@@ -44,6 +47,13 @@ type ExecPrivilege struct {
 	ScriptDir string
 }
 
+func validateExecutorIDs(uid, gid int) error {
+	if uid <= 0 || gid <= 0 || uid > 1<<31-1 || gid > 1<<31-1 {
+		return fmt.Errorf("-exec-uid and -exec-gid must name an unprivileged id (got uid %d, gid %d)", uid, gid)
+	}
+	return nil
+}
+
 // ResolveExecPrivilege turns the -exec-uid and -exec-gid options into an
 // ExecPrivilege. A negative uid disables the drop explicitly. explicit reports
 // whether the operator set either option: an explicit drop that cannot be applied
@@ -53,8 +63,8 @@ func ResolveExecPrivilege(uid, gid int, explicit bool) (ExecPrivilege, error) {
 		logExecOnce("[exec] agent processes keep the server's identity (-exec-uid=%d): no privilege drop", uid)
 		return ExecPrivilege{}, nil
 	}
-	if uid == 0 || gid <= 0 || uid > 1<<31-1 || gid > 1<<31-1 {
-		return ExecPrivilege{}, fmt.Errorf("-exec-uid and -exec-gid must name an unprivileged id (got uid %d, gid %d; 0 is root)", uid, gid)
+	if err := validateExecutorIDs(uid, gid); err != nil {
+		return ExecPrivilege{}, err
 	}
 	p := ExecPrivilege{Enabled: true, UID: uint32(uid), GID: uint32(gid)}
 	if !execPrivilegeSupported() {
@@ -122,6 +132,9 @@ func WithExecPrivilege(p ExecPrivilege) Option {
 func execDropCommand(p ExecPrivilege, command string, args []string) (string, []string, error) {
 	if !p.Enabled {
 		return command, args, nil
+	}
+	if err := validateExecutorIDs(int(p.UID), int(p.GID)); err != nil {
+		return "", nil, err
 	}
 	self, err := os.Executable()
 	if err != nil {

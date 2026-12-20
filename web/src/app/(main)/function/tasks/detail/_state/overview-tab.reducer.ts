@@ -15,22 +15,11 @@ import type {
   Stats,
   Task,
   TaskConstraint,
+  TaskCoverage,
   TaskGoal,
   TaskNode,
   TaskScopeRow,
 } from "@/lib/types";
-
-export type TaskCoverage = {
-  enabled: boolean;
-  scope_rows: number;
-  denominator: number;
-  tested: number;
-  pct: number | null;
-  by_type: { type: string; total: number; tested: number }[];
-  gaps?: { kind: string; surface?: string; risk_area: string; vector?: string }[];
-  completeness?: { complete: boolean; state: string; caveat: string };
-  frontier?: CoverageFrontierReport;
-};
 
 /** Data refreshed by the 3s poll. */
 export type OverviewData = {
@@ -156,7 +145,10 @@ export function overviewTabReducer(state: OverviewTabState, action: OverviewTabA
         },
       };
     case "coverageLoaded":
-      return { ...state, data: { ...state.data, coverage: action.coverage } };
+      return {
+        ...state,
+        data: { ...state.data, coverage: action.coverage, frontier: action.coverage.frontier ?? null },
+      };
     case "frontierLoaded":
       return { ...state, data: { ...state.data, frontier: action.frontier } };
     case "frontierWaiveOpened":

@@ -362,3 +362,20 @@ func TestWorkerIntentAutoScopeSeedsOnlyDeclaredScope(t *testing.T) {
 		t.Fatalf("worker intent frontier = %+v, want only the declared-scope asset", rep.TopUncovered)
 	}
 }
+
+type failedFrontierRefresh struct{ reads int }
+
+func (*failedFrontierRefresh) RefreshFrontierFromTaskAssets(int64) (int, bool, error) {
+	return 0, false, errors.New("refresh unavailable")
+}
+func (f *failedFrontierRefresh) CoverageFrontierSummary(int64, int) (*db.CoverageFrontierReport, error) {
+	f.reads++
+	return &db.CoverageFrontierReport{TaskMode: db.TaskModeCoverage}, nil
+}
+
+func TestCoverageRejectsStaleEmptyFrontier(t *testing.T) {
+	store := new(failedFrontierRefresh)
+	if report, err := readFreshFrontier(store, 1, 5); report != nil || err == nil || store.reads != 0 {
+		t.Fatalf("used stale summary after refresh error: %+v %v reads=%d", report, err, store.reads)
+	}
+}

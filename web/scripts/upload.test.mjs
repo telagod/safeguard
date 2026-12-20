@@ -13,8 +13,16 @@ const transpile = (file) =>
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
 const output = transpile("src/lib/api.ts");
-// api.ts sends its requests through these two modules; they run for real.
-const helpers = { "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"), "@/lib/auth": transpile("src/lib/auth.ts") };
+// Run the actual API client helpers in the test context.
+const helpers = {
+  "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"),
+  "@/lib/auth": transpile("src/lib/auth.ts"),
+  "@/lib/delivery-review": transpile("src/lib/delivery-review.ts"),
+  "@/lib/schedule-review": transpile("src/lib/schedule-review.ts"),
+  "@/lib/dispatch-settings": transpile("src/lib/dispatch-settings.ts"),
+  "@/lib/report-localization": transpile("src/lib/report-localization.ts"),
+  "@/lib/output-languages": transpile("src/lib/output-languages.ts"),
+};
 const MiB = 1024 * 1024;
 
 function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ attachments: [] }) })) {

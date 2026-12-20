@@ -281,6 +281,19 @@ RETURNING id, finding_id, task_id, verifier_key, gate_stage, verdict, liveness, 
 				gate1Code = c
 			}
 		}
+		var disposition, currentVerification string
+		var poe int
+		if err := tx.QueryRow(`SELECT status,verification_status,poe_level FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(&disposition, &currentVerification, &poe); err != nil {
+			return nil, err
+		}
+		if disposition == FindingPending {
+			switch {
+			case verdict == "confirmed":
+				disposition = FindingConfirmed
+			case verdict == "rejected" && out.VerifierKey == "gate1" && gate1Code != "insufficient_context":
+				disposition = FindingFalsePositive
+			}
+		}
 		if _, err := tx.Exec(`
 UPDATE findings SET
     funnel_stage = $2,
@@ -288,19 +301,26 @@ UPDATE findings SET
     funnel_reason = $4,
     verifier_key = $5,
     value_tier = CASE WHEN $6 <> '' THEN $6 ELSE value_tier END,
-    verified_at = now(),
-    status = CASE
-        WHEN $3 = 'confirmed' AND status = 'pending' THEN 'confirmed'
-        WHEN $3 = 'rejected' AND status = 'pending' AND $7 = 'gate1' AND $9 <> 'insufficient_context' THEN 'false_positive'
-        ELSE status
-    END,
-    verification_status = CASE
-        WHEN $3 = 'confirmed' THEN 'verified'
-        WHEN $3 = 'rejected' AND verification_status = 'unverified' AND $9 <> 'insufficient_context' THEN 'false_positive'
-        ELSE verification_status
-    END,
-    poe_level = CASE WHEN $3 = 'confirmed' AND $8 <> '' THEN GREATEST(poe_level, 3) ELSE poe_level END
-WHERE id = $1`, findingID, stage, verdict, out.Summary, out.VerifierKey, out.ValueTier, out.VerifierKey, evidenceSnapshotID, gate1Code); err != nil {
+    verified_at = now()
+WHERE id = $1`, findingID, stage, verdict, out.Summary, out.VerifierKey, out.ValueTier); err != nil {
+			return nil, err
+		}
+		var assessment string
+		switch {
+		case verdict == "confirmed":
+			assessment = VerificationVerified
+			if evidenceSnapshotID != "" && poe < 3 {
+				poe = 3
+			}
+		case verdict == "rejected" && currentVerification == VerificationUnverified && gate1Code != "insufficient_context":
+			assessment = VerificationFalsePositive
+		}
+		if assessment != "" {
+			if _, err := recordVerificationTx(tx, findingID, verificationRecord{Source: "verifier", Claim: verdict, Status: assessment, Note: out.Summary, POE: &poe, Reference: run.ID}); err != nil {
+				return nil, err
+			}
+		}
+		if err := applyAutomatedDispositionTx(tx, findingID, disposition); err != nil {
 			return nil, err
 		}
 	}

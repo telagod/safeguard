@@ -85,7 +85,7 @@ func workerPublicEgressNoApproval(pg *db.DB) bool {
 	if intercept.WorkerPublicEgressEnvDisabled() || pg == nil {
 		return false
 	}
-	v, ok, err := pg.GetSettingCached("worker_public_egress_no_approval", 2*time.Second)
+	v, ok, err := pg.GetSetting("worker_public_egress_no_approval")
 	if err != nil || !ok {
 		return false
 	}
@@ -97,6 +97,13 @@ func workerPublicEgressNoApproval(pg *db.DB) bool {
 func attachSourceTaskRefresh(info *agent.SandboxRunInfo, pg *db.DB, dataDir, srcTaskID string) {
 	if info == nil || pg == nil || strings.TrimSpace(srcTaskID) == "" {
 		return
+	}
+	info.DispatchRevision = func(ctx context.Context, consumer string) (int64, error) {
+		taskID, err := strconv.ParseInt(srcTaskID, 10, 64)
+		if err != nil || taskID <= 0 {
+			return 0, db.ErrSandboxRevocationPending
+		}
+		return pg.SandboxDispatchRevision(ctx, taskID, consumer)
 	}
 	info.ResolveScope = func() ([]string, []string) {
 		fresh, _ := taskSandboxRunInfoChecked(pg, dataDir, srcTaskID)
@@ -164,6 +171,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
 	info := agent.SandboxRunInfo{
 		TaskID:  taskID,
+		RunDir:  "main",
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
 	}
 	if pg == nil {
@@ -276,7 +284,11 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 				errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 			} else {
 				switch kind {
-				case "exact_domain", "domain_suffix":
+				case "exact_domain":
+					if host := db.CanonicalInterceptDomain(pat); host != "" {
+						addDom(sandbox.ExactDomainPrefix + host)
+					}
+				case "domain_suffix":
 					addDom(pat)
 				// The single-address kind is exact_ip (asset_intercept_match.go);
 				// NewEgressPolicy reads a bare address as a host prefix.
@@ -291,7 +303,9 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	} else {
 		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
-	if workerPublicEgressNoApproval(pg) {
+	// Blocks apply to explicit grants too. A failed deny-list read must
+	// never turn a partial policy into a broader allow-list.
+	{
 		var rawDeny []sandbox.EgressDenyRule
 		denyFailed := false
 		if globalRules, err := pg.ListAssetInterceptRules(); err != nil {
@@ -326,10 +340,14 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 			if canonDeny, err := sandbox.ValidateDenyRules(rawDeny); err != nil {
 				errs = append(errs, fmt.Errorf("deny_rules: %w", err))
 			} else {
-				info.AllowPublicEgress = true
+				info.AllowPublicEgress = workerPublicEgressNoApproval(pg)
 				info.DenyRules = canonDeny
 			}
 		}
+	}
+	if len(errs) > 0 {
+		info.ScopeDomains, info.ScopeCIDRs = nil, nil
+		info.AllowPublicEgress = false
 	}
 	return info, errors.Join(errs...)
 }

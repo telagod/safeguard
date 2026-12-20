@@ -82,11 +82,11 @@ export function priorityTierForScore(tier?: string, score?: number): "P0" | "P1"
 export function priorityTierClass(tier: "P0" | "P1" | "P2" | "P3"): string {
   switch (tier) {
     case "P0":
-      return "border-rose-500/40 bg-rose-500/12 text-rose-600 dark:text-rose-300";
+      return "border-rose-500/40 bg-rose-500/12 text-rose-700 dark:text-rose-300";
     case "P1":
-      return "border-orange-500/40 bg-orange-500/12 text-orange-600 dark:text-orange-300";
+      return "border-orange-500/40 bg-orange-500/12 text-orange-800 dark:text-orange-300";
     case "P2":
-      return "border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300";
+      return "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300";
     default:
       return "border-border bg-muted text-muted-foreground";
   }

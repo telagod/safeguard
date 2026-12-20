@@ -140,6 +140,15 @@ func (f *notifyFixture) channel(t *testing.T, id int64) *db.NotificationChannel 
 	return ch
 }
 
+func (f *notifyFixture) settings(t *testing.T) db.NotificationSettings {
+	t.Helper()
+	settings, err := f.pg.NotificationSettings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return settings
+}
+
 // deliver fans out events and runs one delivery round for the specified channel
 // only.
 func (f *notifyFixture) deliver(t *testing.T, chID int64, baseURL string) {
@@ -148,7 +157,13 @@ func (f *notifyFixture) deliver(t *testing.T, chID int64, baseURL string) {
 	if _, _, err := f.pg.FanOutPendingEvents(ctx, 500); err != nil {
 		t.Fatalf("fan-out failed: %v", err)
 	}
-	f.n.stepRealtime(ctx, f.channel(t, chID), 50, baseURL)
+	if baseURL != "" {
+		if err := f.pg.SetSetting(settingNotifyPublicBaseURL, baseURL); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.pg.Exec(`DELETE FROM settings WHERE key=$1`, settingNotifyPublicBaseURL) })
+	}
+	f.n.stepRealtime(ctx, f.channel(t, chID), 50, f.settings(t))
 }
 
 // createChannel creates a channel through the HTTP API, also covering the API's
@@ -330,7 +345,7 @@ func TestNotifyChannelAPIMasksSecretsAndPreservesOnUpdate(t *testing.T) {
 		"name":   "renamed",
 		"config": map[string]any{"webhook": fmt.Sprint(mine.Config["webhook"]), "secret": fmt.Sprint(mine.Config["secret"])},
 	})
-	if r := f.request("PATCH", fmt.Sprintf("/api/notify/channels/%d", chID), string(body)); r.Code != 200 {
+	if r := f.channelRequest(t, "PATCH", fmt.Sprintf("/api/notify/channels/%d", chID), string(body), f.channelTag(t, chID)); r.Code != 200 {
 		t.Fatalf("update failed %d: %s", r.Code, r.Body)
 	}
 	cfg := f.channelConfig(t, chID)
@@ -347,7 +362,7 @@ func TestNotifyChannelAPIMasksSecretsAndPreservesOnUpdate(t *testing.T) {
 	// Explicitly clearing the secret should take effect (as opposed to
 	// "echoing back the mask = keep unchanged").
 	body, _ = json.Marshal(map[string]any{"config": map[string]any{"secret": ""}})
-	if r := f.request("PATCH", fmt.Sprintf("/api/notify/channels/%d", chID), string(body)); r.Code != 200 {
+	if r := f.channelRequest(t, "PATCH", fmt.Sprintf("/api/notify/channels/%d", chID), string(body), f.channelTag(t, chID)); r.Code != 200 {
 		t.Fatalf("clearing secret failed %d: %s", r.Code, r.Body)
 	}
 	if _, still := f.channelConfig(t, chID)["secret"]; still {
@@ -414,7 +429,7 @@ func TestNotifyFilterBlocksBelowThreshold(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("weaknesses below the threshold should not produce deliveries, got %d", n)
 	}
-	f.n.stepRealtime(context.Background(), f.channel(t, chID), 50, "")
+	f.n.stepRealtime(context.Background(), f.channel(t, chID), 50, f.settings(t))
 	if hook.count() != 0 {
 		t.Fatal("filtered weaknesses should not send messages")
 	}
@@ -439,14 +454,14 @@ func TestNotifyDigestBatchesMultipleFindingsIntoOneMessage(t *testing.T) {
 	ch := f.channel(t, chID)
 
 	// Not due yet: do not send.
-	f.n.stepDigest(ctx, ch, 50, "")
+	f.n.stepDigest(ctx, ch, 50, f.settings(t))
 	if hook.count() != 0 {
 		t.Fatal("digest batch sent before it was due")
 	}
 
 	// After aging the batch: three findings merge into one message.
 	f.agePendingBatch(t, chID)
-	f.n.stepDigest(ctx, ch, 50, "")
+	f.n.stepDigest(ctx, ch, 50, f.settings(t))
 	if got := hook.count(); got != 1 {
 		t.Fatalf("three findings should be digested into one message, actually sent %d", got)
 	}
@@ -556,7 +571,7 @@ func TestNotifyTestMessageEndpoint(t *testing.T) {
 		"kind":   notify.KindDingTalk,
 		"config": map[string]any{"webhook": hook.URL},
 	})
-	if r := f.request("POST", fmt.Sprintf("/api/notify/channels/%d/test", chID), ""); r.Code != 200 {
+	if r := f.channelRequest(t, "POST", fmt.Sprintf("/api/notify/channels/%d/test", chID), "", f.channelTag(t, chID)); r.Code != 200 {
 		t.Fatalf("test send failed %d: %s", r.Code, r.Body)
 	}
 	if hook.count() != 1 {
@@ -567,14 +582,17 @@ func TestNotifyTestMessageEndpoint(t *testing.T) {
 	if text := markdownText(t, hook.last(t)); !strings.Contains(text, "Test") {
 		t.Fatalf("the test message should identify itself as a test: %s", text)
 	}
-	// When the configuration is broken, the channel's raw error should be returned
-	// to the user as-is.
+	// A receiver without a valid acknowledgement cannot confirm a test send.
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer bad.Close()
 	badID := f.createChannel(t, map[string]any{
 		"name":   "bad address",
 		"kind":   notify.KindDingTalk,
-		"config": map[string]any{"webhook": "http://127.0.0.1:1/hook"},
+		"config": map[string]any{"webhook": bad.URL},
 	})
-	if r := f.request("POST", fmt.Sprintf("/api/notify/channels/%d/test", badID), ""); r.Code != 502 {
+	if r := f.channelRequest(t, "POST", fmt.Sprintf("/api/notify/channels/%d/test", badID), "", f.channelTag(t, badID)); r.Code != 502 {
 		t.Fatalf("failed delivery should return 502, got %d: %s", r.Code, r.Body)
 	}
 }
@@ -595,7 +613,7 @@ func TestNotifyDeliveriesHistoryAndRetry(t *testing.T) {
 	ch := f.channel(t, chID)
 	// Keep delivering until the retry budget is exhausted.
 	for range db.MaxNotifyAttempts {
-		f.n.stepRealtime(ctx, ch, 50, "")
+		f.n.stepRealtime(ctx, ch, 50, f.settings(t))
 		if _, err := f.pg.Exec(`UPDATE notification_deliveries SET next_attempt_at = now() - interval '1 minute' WHERE channel_id=$1`, chID); err != nil {
 			t.Fatal(err)
 		}
@@ -721,7 +739,7 @@ func TestNotifyLimitSettingsRoundTrip(t *testing.T) {
 			t.Fatalf("%s: settings payload should report %d / %d, got %v / %v", step, summary, assets,
 				payload["notify_summary_max_runes"], payload["notify_assets_max_shown"])
 		}
-		if got := notifyLimits(f.pg); got != (notify.Limits{SummaryRunes: summary, AssetsShown: assets}) {
+		if got := notificationRenderLimits(f.settings(t)); got != (notify.Limits{SummaryRunes: summary, AssetsShown: assets}) {
 			t.Fatalf("%s: the delivery engine should read %d / %d, got %+v", step, summary, assets, got)
 		}
 	}
@@ -891,7 +909,7 @@ func TestNotifyDigestSegmentsAndDefersRemainder(t *testing.T) {
 	f.agePendingBatch(t, chID)
 	ch := f.channel(t, chID)
 
-	f.n.stepDigest(ctx, ch, 50, "")
+	f.n.stepDigest(ctx, ch, 50, f.settings(t))
 	if hook.count() != 1 {
 		t.Fatalf("only one message should be sent, got %d", hook.count())
 	}
@@ -950,7 +968,7 @@ WHERE channel_id=$1 AND state <> $2 AND state <> $3`, chID, db.NotifyStateSent, 
 			t.Fatalf("segmented delivery does not converge: after %d rounds there are still %d entries outstanding", rounds, undelivered)
 		}
 		before := hook.count()
-		f.n.stepDigest(ctx, ch, 50, "")
+		f.n.stepDigest(ctx, ch, 50, f.settings(t))
 		if hook.count() == before {
 			t.Fatalf("round %d made no progress; the remaining %d entries would be stuck forever", rounds, undelivered)
 		}

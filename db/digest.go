@@ -5,9 +5,12 @@ package db
 // covers edges that are the source of truth for "which digest folds node X".
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -104,11 +107,95 @@ func (s *ExplorationStore) ContentVersions() (map[int64]int, error) {
 	return out, rows.Err()
 }
 
-// ActiveDigests returns the exploration's live digest nodes (state='active'),
-// oldest first.
+// The input rows supply a digest ID (0 when preparing a new digest) and sorted
+// member IDs. Recompute context from the graph in the same SQL snapshot as
+// membership, reachability and content. "hot" mirrors agent.coldGraph.hotSet:
+// active intents, their ancestors and immediate children, ignoring covers.
+// UNION (distinct) also makes a cyclic graph terminate.
+const digestStampsSQL = `
+, live(id) AS (
+    SELECT id FROM exploration_nodes
+    WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused')
+), ancestors(id) AS (
+    SELECT id FROM live
+    UNION
+    SELECT e.src_id FROM exploration_edges e JOIN ancestors h ON e.dst_id=h.id
+    WHERE e.exploration_id=$1 AND e.rel<>'covers'
+), hot(id) AS (
+    SELECT id FROM ancestors
+    UNION
+    SELECT e.dst_id FROM exploration_edges e JOIN live h ON e.src_id=h.id
+    WHERE e.exploration_id=$1 AND e.rel<>'covers'
+), blocks AS (
+    SELECT i.*, ARRAY(
+        SELECT DISTINCT e.src_id FROM exploration_edges e
+        JOIN exploration_nodes p ON p.id=e.src_id AND p.exploration_id=e.exploration_id
+        WHERE e.exploration_id=$1 AND e.rel<>'covers' AND p.kind<>'digest'
+          AND e.dst_id=ANY(i.members) AND NOT(e.src_id=ANY(i.members))
+        ORDER BY e.src_id
+    ) AS anchors
+    FROM inputs i
+    WHERE cardinality(i.members)>0
+      AND NOT EXISTS (SELECT 1 FROM hot h WHERE h.id=ANY(i.members))
+), valid AS (
+    SELECT b.*, encode(sha256(convert_to(jsonb_build_array(
+        b.members, b.anchors, src.records,
+        (SELECT jsonb_agg(jsonb_build_array(e.src_id,e.rel,e.dst_id) ORDER BY e.src_id,e.rel,e.dst_id)
+         FROM exploration_edges e WHERE e.exploration_id=$1 AND e.rel<>'covers'
+           AND (e.src_id=ANY(b.members) OR e.dst_id=ANY(b.members)))
+    )::text,'UTF8')),'hex') AS stamp
+    FROM blocks b
+    CROSS JOIN LATERAL (
+        SELECT count(*) AS n, jsonb_agg(jsonb_build_array(
+            s.id,s.kind,s.state,s.origin,s.content_version,s.cold_since_round,s.payload
+        ) ORDER BY s.id) AS records
+        FROM exploration_nodes s
+        WHERE s.exploration_id=$1 AND s.id=ANY(b.members || b.anchors)
+          AND (s.kind IN ('intent','fact') OR s.id=ANY(b.anchors))
+    ) src
+    WHERE src.n=cardinality(b.members)+cardinality(b.anchors)
+)
+`
+
+// DigestInputStamp returns "" if the specified block is no longer current.
+// Reuse the same check before generation, under the commit lock and on reads.
+func (s *ExplorationStore) DigestInputStamp(ctx context.Context, members, anchors []int64) (string, error) {
+	return s.digestInputStamp(ctx, s.db, members, anchors)
+}
+
+func (s *ExplorationStore) digestInputStamp(ctx context.Context, q sqlExecQuerier, members, anchors []int64) (string, error) {
+	var stamp string
+	err := q.QueryRowContext(ctx, `WITH RECURSIVE inputs(did,members) AS (VALUES(0::bigint,$2::bigint[]))`+
+		digestStampsSQL+`SELECT stamp FROM valid WHERE anchors=COALESCE($3::bigint[], '{}'::bigint[])`,
+		s.expID, members, anchors).Scan(&stamp)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return stamp, err
+}
+
+// ActiveDigests returns only bodies whose stored snapshot still matches their
+// covers edges and source records. Legacy bodies without a stamp stay in history
+// but cannot conceal source nodes or be reused as current.
 func (s *ExplorationStore) ActiveDigests() ([]*Node, error) {
-	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
-		WHERE exploration_id=$1 AND kind=$2 AND state=$3 ORDER BY id`, s.expID, KindDigest, StateDigestActive)
+	return s.activeDigests(context.Background())
+}
+
+func (s *ExplorationStore) activeDigests(ctx context.Context) ([]*Node, error) {
+	rows, err := s.db.QueryContext(ctx, `
+WITH RECURSIVE inputs(did,members) AS (
+    SELECT d.id, array_agg(e.dst_id ORDER BY e.dst_id)
+    FROM exploration_nodes d JOIN exploration_edges e
+      ON e.src_id=d.id AND e.exploration_id=d.exploration_id AND e.rel='covers'
+    WHERE d.exploration_id=$1 AND d.kind='digest' AND d.state='active'
+      AND d.payload ? 'input_stamp'
+    GROUP BY d.id
+)`+digestStampsSQL+`
+SELECT `+nodeCols+` FROM exploration_nodes d JOIN valid v ON v.did=d.id
+WHERE d.payload->>'input_stamp'=v.stamp
+  AND d.payload->'snapshot_members'=to_jsonb(v.members)
+  AND d.payload->'anchor_ids'=to_jsonb(v.anchors)
+ORDER BY d.id`, s.expID)
 	if err != nil {
 		return nil, err
 	}
@@ -116,62 +203,126 @@ func (s *ExplorationStore) ActiveDigests() ([]*Node, error) {
 	return scanNodes(rows)
 }
 
-// AddDigest writes one digest node and its covers edges (digest→member) in a
-// single transaction. payload is the digest body + member_ids + generation +
-// signature (see cold-digest §1). Returns the new digest id.
+// DigestMemberIDs is the immutable member list checked by ActiveDigests. A
+// second read of covers could pair a body with a newer, different set of IDs.
+func (n *Node) DigestMemberIDs() []int64 {
+	var payload struct {
+		Members []int64 `json:"snapshot_members"`
+	}
+	if n == nil || n.Kind != KindDigest || json.Unmarshal(n.Payload, &payload) != nil {
+		return nil
+	}
+	return payload.Members
+}
+
+// Filter graph/detail results as well as the digest-specific overview. Raw
+// records are retained for historical inspection and archive round trips.
+func (s *ExplorationStore) filterDigestBodies(ctx context.Context, nodes []*Node) error {
+	if !slices.ContainsFunc(nodes, func(n *Node) bool { return n != nil && n.Kind == KindDigest }) {
+		return nil
+	}
+	active, err := s.activeDigests(ctx)
+	if err != nil {
+		return err
+	}
+	byID := map[int64]*Node{}
+	for _, d := range active {
+		byID[d.ID] = d
+	}
+	for _, n := range nodes {
+		if n == nil || n.Kind != KindDigest {
+			continue
+		}
+		if d := byID[n.ID]; d != nil {
+			n.Payload, n.State = d.Payload, d.State
+		} else {
+			n.State = StateDigestSuperseded
+			n.Payload = json.RawMessage(`{"stale":true}`)
+		}
+	}
+	return nil
+}
+
+// AddDigest stores a directly authored body in a single synchronous operation.
+// Background generation must use AddCurrentDigest with its original stamp.
 func (s *ExplorationStore) AddDigest(payload map[string]any, memberIDs []int64) (int64, error) {
-	raw, _ := json.Marshal(payload)
-	tx, err := s.db.Begin()
+	ctx := context.Background()
+	members := slices.Clone(memberIDs)
+	slices.Sort(members)
+	anchors, _ := payload["anchor_ids"].([]int64)
+	stamp, err := s.DigestInputStamp(ctx, members, anchors)
+	if err != nil {
+		return 0, err
+	}
+	return s.AddCurrentDigest(ctx, payload, members, anchors, stamp)
+}
+
+var ErrDigestStale = errors.New("digest input changed")
+
+// AddCurrentDigest checks the exact input after acquiring the source rows in
+// ID order. No row lock is held while generating a body. Missing, modified or
+// revived sources reject the entire body, leaving their records visible.
+func (s *ExplorationStore) AddCurrentDigest(ctx context.Context, payload map[string]any, members, anchors []int64, expected string) (int64, error) {
+	if expected == "" {
+		return 0, ErrDigestStale
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	var id int64
-	if err := tx.QueryRow(`
-INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
-VALUES ($1, $2, $3, 0, $4, 'compactor') RETURNING id`,
-		s.expID, KindDigest, string(raw), StateDigestActive).Scan(&id); err != nil {
+	ids := append(slices.Clone(members), anchors...)
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM exploration_nodes
+        WHERE exploration_id=$1 AND id=ANY($2::bigint[]) ORDER BY id FOR UPDATE`, s.expID, ids); err != nil {
 		return 0, err
 	}
-	for _, m := range memberIDs {
-		if m == id {
-			continue
-		}
-		if _, err := tx.Exec(`
-INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
-ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, id, RelCovers, m); err != nil {
-			return 0, err
-		}
+	stamp, err := s.digestInputStamp(ctx, tx, members, anchors)
+	if err != nil {
+		return 0, err
+	}
+	if stamp != expected {
+		return 0, ErrDigestStale
+	}
+	record := maps.Clone(payload)
+	if record == nil {
+		return 0, errors.New("empty digest payload")
+	}
+	record["input_stamp"] = stamp
+	record["snapshot_members"] = members
+	record["anchor_ids"] = append([]int64{}, anchors...)
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	if err := tx.QueryRowContext(ctx, `
+INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
+VALUES ($1,$2,$3,0,$4,'compactor') RETURNING id`, s.expID, KindDigest, string(raw), StateDigestActive).Scan(&id); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)
+SELECT $1,$2,$3,unnest($4::bigint[])`, s.expID, id, RelCovers, members); err != nil {
+		return 0, err
 	}
 	return id, tx.Commit()
 }
 
-// CoveredMembers maps member id → covering digest id, for ACTIVE digests only
-// (§6.1 point 1). A node with no entry is not currently folded. Should a member
-// carry covers edges from two digests (a torn major write), the lowest digest id
-// wins deterministically — callers dedupe on this.
+// CoveredMembers uses the same validated snapshot as the bodies, oldest first.
 func (s *ExplorationStore) CoveredMembers() (map[int64]int64, error) {
-	rows, err := s.db.Query(`
-SELECT e.dst_id, e.src_id
-FROM exploration_edges e
-JOIN exploration_nodes d ON d.id=e.src_id AND d.exploration_id=e.exploration_id
-WHERE e.exploration_id=$1 AND e.rel=$2 AND d.kind=$3 AND d.state=$4
-ORDER BY e.src_id`, s.expID, RelCovers, KindDigest, StateDigestActive)
+	active, err := s.ActiveDigests()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := map[int64]int64{}
-	for rows.Next() {
-		var member, digest int64
-		if err := rows.Scan(&member, &digest); err != nil {
-			return nil, err
-		}
-		if _, seen := out[member]; !seen { // first (lowest digest id) wins
-			out[member] = digest
+	for _, d := range active {
+		for _, m := range d.DigestMemberIDs() {
+			if _, seen := out[m]; !seen {
+				out[m] = d.ID
+			}
 		}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // DigestMembers returns the member ids a digest covers (covers edges), sorted.
@@ -199,20 +350,25 @@ func (s *ExplorationStore) DigestMembers(digestID int64) ([]int64, error) {
 // double-counts a member during a major recompaction (§5.1). The digest node
 // itself is kept (node_detail can still resolve it).
 func (s *ExplorationStore) SupersedeDigests(ids []int64) error {
+	return s.SupersedeDigestsContext(context.Background(), ids)
+}
+
+// SupersedeDigestsContext rolls back if the owning planner stops.
+func (s *ExplorationStore) SupersedeDigestsContext(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
-		if _, err := tx.Exec(`DELETE FROM exploration_edges
+		if _, err := tx.ExecContext(ctx, `DELETE FROM exploration_edges
 			WHERE exploration_id=$1 AND src_id=$2 AND rel=$3`, s.expID, id, RelCovers); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE exploration_nodes SET state=$1 WHERE id=$2 AND exploration_id=$3 AND kind=$4`,
+		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET state=$1 WHERE id=$2 AND exploration_id=$3 AND kind=$4`,
 			StateDigestSuperseded, id, s.expID, KindDigest); err != nil {
 			return err
 		}

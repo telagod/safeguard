@@ -161,10 +161,12 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	ctx = llmrec.WithDefaultWorker(ctx, "mainagent")
 	base := tsx.DropCoverageTools(tsx.MainAgentTools())
 	ctx = WithRunInfo(WithToolQuery(ctx, message), RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
+	mainDir, dirErr := prepareRunDir(m.workDir, taskID, 0)
+	if dirErr != nil {
+		return "", dirErr
+	}
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
-	// the main run directory <workDir>/tasks/<taskID>/main, created up front.
-	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
 	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir), def)
 	opts := agentcore.Options{

@@ -190,12 +190,11 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 	t.Cleanup(func() { SetToolAugment(prevAugment) })
 
 	workDir := t.TempDir()
-	runWorker := func(intent *db.Node, lessons string) llm.CompletionRequest {
+	runWorker := func(intent *db.Node) llm.CompletionRequest {
 		t.Helper()
 		prov := &captureReqProvider{}
 		w := NewWorker(prov, "test-model", workDir, nil, 0, 2)
 		w.SetProxy("127.0.0.1:8788", "/ca.pem")
-		w.SetLessonsBlock(lessons)
 		if _, _, err := w.Execute(t.Context(), "work#1", task.ID, as, ts, intent, passHooks{}, nil, nil, nil); err != nil {
 			t.Fatalf("Worker.Execute(intent=%d): %v", intent.ID, err)
 		}
@@ -207,8 +206,8 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 	// and norma's UntrustedOutputBoundary (on by default) appends its fixed note as
 	// System[2], giving len=3 and boundary=2.
 	t.Setenv(CachePrefixEnv, "")
-	req1Off := runWorker(intent1, "")
-	req2Off := runWorker(intent2, "")
+	req1Off := runWorker(intent1)
+	req2Off := runWorker(intent2)
 	if req1Off.DynamicBoundary != 2 || len(req1Off.System) != 3 {
 		t.Fatalf("flag off worker 1: boundary=%d len=%d, want 2/3", req1Off.DynamicBoundary, len(req1Off.System))
 	}
@@ -220,8 +219,8 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 	// visible text byte-identical, tools unchanged, deferred block inside dynamic,
 	// norma's appended untrusted-output note preserved as System[2].
 	t.Setenv(CachePrefixEnv, "1")
-	req1On := runWorker(intent1, "")
-	req2On := runWorker(intent2, "")
+	req1On := runWorker(intent1)
+	req2On := runWorker(intent2)
 
 	if req1On.DynamicBoundary != 1 || req2On.DynamicBoundary != 1 || len(req1On.System) != 3 || len(req2On.System) != 3 {
 		t.Fatalf("flag on shape: w1=(%d,%d) w2=(%d,%d), want (1,3)",
@@ -276,16 +275,11 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 		t.Fatalf("worker 2 visible prompt changed under SAFEGUARD_CACHE_PREFIX=1")
 	}
 
-	// With RSI lessons enabled (framed with a per-run random nonce), lessons stay in
-	// System[1] so System[0] remains byte-identical across sibling workers.
-	const sampleLessons = "- [positive, 1 evidence] sqli: verified"
-	req1Lessons := runWorker(intent1, sampleLessons)
-	req2Lessons := runWorker(intent2, sampleLessons)
-	if req1Lessons.System[0] != req1On.System[0] || req2Lessons.System[0] != req1On.System[0] {
-		t.Fatalf("lessons block leaked into static prefix")
-	}
-	if !strings.Contains(req1Lessons.System[1], sampleLessons) || !strings.Contains(req2Lessons.System[1], sampleLessons) {
-		t.Fatalf("lessons block missing from dynamic segment")
+	// Revocable data is now selected only by the task runtime at dispatch.
+	for _, req := range []llm.CompletionRequest{req1On, req2On, req1Off, req2Off} {
+		if strings.Contains(strings.Join(req.System, ""), "field=lessons]]") {
+			t.Fatal("static worker cached revocable lesson data")
+		}
 	}
 
 	toolsOffJSON, _ := json.Marshal(req1Off.Tools)

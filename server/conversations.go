@@ -20,6 +20,7 @@ import (
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/internal/localfiles"
 	"github.com/telagod/safeguard/llmrec"
 	"github.com/telagod/safeguard/sandbox"
 	"github.com/telagod/safeguard/sidequestion"
@@ -236,10 +237,29 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 // removeConversationSpill removes the command-output spill directory of a deleted
 // conversation's chat session (<data>/spill/sessions/conv-<id>).
 func (s *Server) removeConversationSpill(id int64) {
-	dir := agent.SessionSpillDir(s.m.dir, s.convBusyKey(id))
-	if err := os.RemoveAll(dir); err != nil {
-		log.Printf("[conv %d] remove the spill directory %s: %v", id, dir, err)
+	if err := removeSessionSpill(s.m.dir, s.convBusyKey(id)); err != nil {
+		log.Printf("[conv %d] remove the spill directory: %v", id, err)
 	}
+}
+
+func removeSessionSpill(dataDir, session string) error {
+	root, err := os.OpenRoot(dataDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	parent, err := localfiles.OpenDataDir(root, filepath.Join("spill", "sessions"), 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return localfiles.RemoveTree(parent, session)
 }
 
 const maxConversationDeleteBatch = 100
@@ -834,31 +854,30 @@ type triggerBehavior struct {
 	maxParallel int    // per-agent concurrency cap used by parallel; <=0 = unlimited
 }
 
-// readTriggerBehavior loads an agent's policy, falling back to safe defaults
-// (serial / all / 5) on any error or unknown enum value.
-func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
-	b := triggerBehavior{runMode: "serial", mergeMode: "all", maxParallel: 5}
+// readTriggerBehavior reports failed or disabled policies to scheduled callers.
+func (s *Server) readTriggerBehavior(agentKey string) (triggerBehavior, bool) {
+	b := triggerBehavior{runMode: "serial", mergeMode: "none", maxParallel: 5}
 	if s.m.pg == nil {
-		return b
+		return b, false
 	}
 	a, err := s.m.pg.GetAgentByKey(agentKey)
 	if err != nil || a == nil {
-		return b
+		return b, false
 	}
 	if a.TriggerRunMode == "parallel" {
 		b.runMode = "parallel"
 	}
 	switch a.TriggerMergeMode {
-	case "by_task", "all", "none":
-		b.mergeMode = a.TriggerMergeMode
+	case "by_task", "all":
+		b.mergeMode = "by_task"
 	}
 	b.maxParallel = a.TriggerMaxParallel
-	return b
+	return b, a.Enabled
 }
 
 // StartTriggeredRun enqueues a P3 trigger fire for agentKey and pumps the queue. The
 // agent's policy decides concurrency + merge: serial → run one at a time (optionally
-// merging by task / all / none); parallel → run each fire in its own concurrent
+// merging compatible events within one task); parallel → run each fire in its own concurrent
 // conversation up to trigger_max_parallel. Distinct agents always run concurrently.
 func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) {
 	s.StartTriggeredFindingRun(agentKey, title, message, taskID, 0, "", mergeable, taskDesc, taskGoal)
@@ -868,10 +887,35 @@ func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64
 // a standalone findingID (and contextKey), so automated agent threads surface in
 // the finding's linked chat history.
 func (s *Server) StartTriggeredFindingRun(agentKey, title, message string, taskID, findingID int64, contextKey string, mergeable bool, taskDesc, taskGoal string) {
-	if s.m.pg == nil || s.chatAgentRef() == nil {
+	s.enqueueTriggeredRun(triggeredRun{agentKey: agentKey, title: title, message: message, taskID: taskID,
+		taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable, findingID: findingID, findingContextKey: strings.TrimSpace(contextKey)})
+}
+
+func (s *Server) finishTrigger(item triggeredRun, outcome, reason string, conversationID int64) bool {
+	if len(item.deliveryIDs) == 0 {
+		return true
+	}
+	if s.m == nil || s.m.pg == nil {
+		return false
+	}
+	if err := s.m.pg.FinishTriggerDeliveries(item.deliveryIDs, outcome, reason, conversationID); err != nil {
+		log.Printf("[trigger] delivery status unconfirmed for %d event(s)", len(item.deliveryIDs))
+		return false
+	}
+	return true
+}
+
+func (s *Server) enqueueTriggeredRun(item triggeredRun) {
+	if s.m == nil || s.m.pg == nil || s.chatAgentRef() == nil || s.ctx == nil || s.ctx.Err() != nil {
+		s.finishTrigger(item, "failed", "runtime_unavailable", 0)
 		return
 	}
-	cfg := s.readTriggerBehavior(agentKey) // DB read BEFORE the lock (never under queueMu)
+	agentKey, taskID := item.agentKey, item.taskID
+	cfg, active := s.readTriggerBehavior(agentKey)
+	if !active && len(item.deliveryIDs) > 0 {
+		s.finishTrigger(item, "failed", "agent_unavailable", 0)
+		return
+	}
 	// A conversation triggered by a gated task is gated (the flag only, never pins),
 	// except automated post-confirmation report writing (reporter).
 	gated := false
@@ -886,19 +930,8 @@ func (s *Server) StartTriggeredFindingRun(agentKey, title, message string, taskI
 	if taskID > 0 {
 		sourceTaskIDs = []int64{taskID}
 	}
-	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{
-		agentKey:          agentKey,
-		title:             title,
-		message:           message,
-		taskID:            taskID,
-		taskDesc:          taskDesc,
-		taskGoal:          taskGoal,
-		mergeable:         mergeable,
-		sourceTaskIDs:     sourceTaskIDs,
-		targetGate:        gated,
-		findingID:         findingID,
-		findingContextKey: strings.TrimSpace(contextKey),
-	})
+	item.sourceTaskIDs, item.targetGate = sourceTaskIDs, gated
+	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], item)
 	s.pumpLocked(agentKey)
 	s.queueMu.Unlock()
 }
@@ -943,36 +976,32 @@ func (s *Server) runAndPump(agentKey string, item triggeredRun) {
 	s.queueMu.Unlock()
 }
 
-// nextTriggerRun pops the next run from the agent's queue per the merge mode:
-//
-//	parallel / none → one head item, no merge
-//	by_task         → head + all queued same-task mergeable fires merged into one
-//	all             → the ENTIRE queue merged into one run (regardless of task/type)
-//
-// Caller holds queueMu.
+// A trigger may only share a conversation with other events from its own
+// task and policy snapshot. Finding-specific threads keep their identity even
+// if a caller accidentally marks one mergeable. An unknown scope stays alone.
+func shareableTrigger(item triggeredRun) bool {
+	return item.mergeable && item.taskID > 0 && item.findingID == 0 && item.findingContextKey == "" &&
+		len(item.sourceTaskIDs) == 1 && item.sourceTaskIDs[0] == item.taskID
+}
+
+// nextTriggerRun dequeues one compatible group under queueMu. "all" is the
+// legacy name for a burst and is now subject to the same boundary as by_task.
 func (s *Server) nextTriggerRun(agentKey string, cfg triggerBehavior) triggeredRun {
 	q := s.triggerQ[agentKey]
-	if cfg.runMode == "parallel" || cfg.mergeMode == "none" {
-		s.triggerQ[agentKey] = q[1:]
-		return q[0]
-	}
-	if cfg.mergeMode == "all" {
-		s.triggerQ[agentKey] = q[:0:0]
-		return mergeAllRuns(q)
-	}
-	// by_task: head + same-task mergeable fires.
 	head := q[0]
-	if !head.mergeable || head.taskID == 0 {
-		s.triggerQ[agentKey] = q[1:]
+	s.triggerQ[agentKey] = q[1:]
+	if cfg.runMode != "serial" || (cfg.mergeMode != "by_task" && cfg.mergeMode != "all") || !shareableTrigger(head) {
 		return head
 	}
 	group := []triggeredRun{head}
-	rest := q[:0:0] // keep non-matching items in order
-	for _, it := range q[1:] {
-		if it.mergeable && it.taskID == head.taskID {
-			group = append(group, it)
+	rest := q[:0:0]
+	for _, item := range q[1:] {
+		if item.taskID == head.taskID && item.agentKey == head.agentKey && shareableTrigger(item) &&
+			(len(item.deliveryIDs) > 0) == (len(head.deliveryIDs) > 0) &&
+			item.targetGate == head.targetGate && item.taskDesc == head.taskDesc && item.taskGoal == head.taskGoal {
+			group = append(group, item)
 		} else {
-			rest = append(rest, it)
+			rest = append(rest, item)
 		}
 	}
 	s.triggerQ[agentKey] = rest
@@ -1016,6 +1045,10 @@ func mergeTriggeredRuns(items []triggeredRun) triggeredRun {
 		return items[0]
 	}
 	first := items[0]
+	var deliveryIDs []int64
+	for _, it := range items {
+		deliveryIDs = append(deliveryIDs, it.deliveryIDs...)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "[This conversation merges task #%d's %d trigger events; handle them together]\n", first.taskID, len(items))
 	if h := taskContextHeader(first.taskID, first.taskDesc, first.taskGoal); h != "" {
@@ -1026,6 +1059,7 @@ func mergeTriggeredRuns(items []triggeredRun) triggeredRun {
 	}
 	return triggeredRun{
 		agentKey:      first.agentKey,
+		deliveryIDs:   deliveryIDs,
 		title:         fmt.Sprintf("Merged triggers · task#%d · %d items", first.taskID, len(items)),
 		message:       b.String(),
 		taskID:        first.taskID,
@@ -1062,50 +1096,6 @@ func anyTriggerGated(items []triggeredRun) bool {
 	return false
 }
 
-// mergeAllRuns folds the ENTIRE queued burst into one run (merge_mode='all'),
-// regardless of type. Events are grouped by task (tasks in first-appearance order,
-// events in their original order within a task), so each task's context header — and
-// its possibly long description/goal — is written exactly ONCE even when fires from
-// different tasks interleave in the queue. Cross-task chronology is not preserved
-// (event bodies carry no timestamps, so per-task grouping reads better for the agent).
-func mergeAllRuns(items []triggeredRun) triggeredRun {
-	if len(items) == 1 {
-		return items[0]
-	}
-	first := items[0]
-	order := []int64{}
-	groups := map[int64][]triggeredRun{}
-	for _, it := range items {
-		if _, seen := groups[it.taskID]; !seen {
-			order = append(order, it.taskID)
-		}
-		groups[it.taskID] = append(groups[it.taskID], it)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "[This conversation merges %d queued trigger events across %d tasks; handle them together]\n", len(items), len(order))
-	seq := 0
-	for _, tid := range order {
-		g := groups[tid]
-		if h := taskContextHeader(tid, g[0].taskDesc, g[0].taskGoal); h != "" {
-			fmt.Fprintf(&b, "\n%s\n", h) // same task → context appears once, even if interleaved
-		}
-		for _, it := range g {
-			seq++
-			fmt.Fprintf(&b, "\n── trigger %d (task#%d) ──\n%s\n", seq, tid, it.message)
-		}
-	}
-	return triggeredRun{
-		agentKey:      first.agentKey,
-		title:         fmt.Sprintf("Merged triggers · all · %d items", len(items)),
-		message:       b.String(),
-		taskID:        first.taskID,
-		mergeable:     true,
-		sourceTaskIDs: triggerSourceTasks(items),
-		targetGate:    anyTriggerGated(items),
-		// taskDesc/taskGoal left empty: per-task headers already embedded above.
-	}
-}
-
 // runTriggeredRun creates the conversation for one queued fire, records the human
 // turn, and runs it synchronously (blocks until the run ends). recover keeps a
 // panic from killing the drain loop and wedging the agent's queue.
@@ -1116,20 +1106,44 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		}
 	}()
 	pg := s.m.pg
+	msg := finalTriggerMessage(item)
 	var c *db.Conversation
 	var err error
-	if item.findingID > 0 {
-		c, err = pg.CreateFindingConversation(item.agentKey, firstLine(item.title, 60), nil, item.targetGate, item.findingID, item.findingContextKey)
+	if len(item.deliveryIDs) > 0 {
+		if s.ctx == nil || s.ctx.Err() != nil || s.chatAgentRef() == nil {
+			s.finishTrigger(item, "failed", "runtime_unavailable", 0)
+			return
+		}
+		c, err = pg.RecordTriggerInput(s.ctx, db.TriggerInput{
+			DeliveryIDs: item.deliveryIDs, AgentKey: item.agentKey, TaskID: item.taskID, FindingID: item.findingID,
+			TargetGate: item.targetGate, FindingContext: item.findingContextKey, Title: firstLine(item.title, 60),
+			Summary: firstLine(msg, 200), Message: msg,
+		})
+		if errors.Is(err, db.ErrTriggerInputConflict) {
+			s.finishTrigger(item, "skipped", "subscription_or_source_changed", 0)
+			return
+		}
+		if err != nil {
+			// A late error may be a lost commit acknowledgement. The
+			// guarded transition cannot replace a durable input receipt.
+			s.finishTrigger(item, "failed", "input_not_recorded", 0)
+			return
+		}
 	} else {
-		c, err = pg.CreateConversationGated(item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
-	}
-	if err != nil {
-		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
-		return
-	}
-	msg := finalTriggerMessage(item) // prepend the task-context header for single (non-merged) fires
-	if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg}); err != nil {
-		log.Printf("[trigger] append msg failed: %v", err)
+		// Unscheduled handoffs do not carry scheduler receipt IDs.
+		if item.findingID > 0 {
+			c, err = pg.CreateFindingConversation(item.agentKey, firstLine(item.title, 60), nil, item.targetGate, item.findingID, item.findingContextKey)
+		} else {
+			c, err = pg.CreateConversationGated(item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
+		}
+		if err != nil {
+			log.Printf("[trigger] conversation creation failed for %s", item.agentKey)
+			return
+		}
+		if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg}); err != nil {
+			log.Printf("[trigger] conversation input unavailable")
+			return
+		}
 	}
 	busyKey := s.convBusyKey(c.ID)
 	s.chatMu.Lock()

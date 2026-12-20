@@ -26,20 +26,19 @@ const snapshotCompanyEgressSQL = `
 INSERT INTO task_scope_egress(task_id, kind, value, company_id)
 SELECT $1, e.kind, e.value, e.company_id
 FROM (
-    SELECT 'domain' AS kind, lower(trim(cs.domain)) AS value, cs.company_id
+    SELECT 'domain' AS kind, lower(trim(cs.domain)) AS value, cs.company_id,cs.created_at AS member_since
     FROM company_scope cs
     JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = cs.company_id
     WHERE cs.kind = 'domain' AND COALESCE(cs.domain, '') <> ''
       AND cs.approved_by_operator = TRUE
     UNION ALL
-    SELECT 'cidr', cs.net::text, cs.company_id
+    SELECT 'cidr', cs.net::text, cs.company_id,cs.created_at
     FROM company_scope cs
     JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = cs.company_id
     WHERE cs.kind IN ('ip', 'cidr') AND cs.net IS NOT NULL
       AND cs.approved_by_operator = TRUE
 ) e
-WHERE e.value <> ''
-ON CONFLICT DO NOTHING`
+WHERE e.value <> ''`
 
 // snapshotCompanyEgress records the current inventory of every given company as
 // task egress. Call it only from an operator-approval path.
@@ -47,7 +46,7 @@ func snapshotCompanyEgress(ex egressExecer, taskID int64, companyIDs []int64) er
 	if taskID <= 0 || len(companyIDs) == 0 {
 		return nil
 	}
-	_, err := ex.Exec(snapshotCompanyEgressSQL, taskID, companyIDs)
+	_, err := ex.Exec(snapshotCompanyEgressSQL+" ON CONFLICT DO NOTHING", taskID, companyIDs)
 	return err
 }
 
@@ -55,32 +54,31 @@ const snapshotCollectionEgressSQL = `
 INSERT INTO task_scope_egress(task_id, kind, value, collection_id)
 SELECT $1, e.kind, e.value, e.collection_id
 FROM (
-    SELECT 'domain' AS kind, lower(trim(a.root_domain)) AS value, m.collection_id
+    SELECT 'domain' AS kind, lower(trim(a.root_domain)) AS value, m.collection_id,m.added_at AS member_since
     FROM asset_collection_members m
     JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = m.collection_id
     JOIN assets a ON a.id = m.asset_id
     WHERE COALESCE(a.root_domain, '') <> '' AND try_inet(a.root_domain) IS NULL
     UNION ALL
-    SELECT 'domain', lower(trim(a.domain)), m.collection_id
+    SELECT 'domain', lower(trim(a.domain)), m.collection_id,m.added_at
     FROM asset_collection_members m
     JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = m.collection_id
     JOIN assets a ON a.id = m.asset_id
     WHERE COALESCE(a.domain, '') <> '' AND try_inet(a.domain) IS NULL
     UNION ALL
-    SELECT 'cidr', trim(a.domain), m.collection_id
+    SELECT 'cidr', trim(a.domain), m.collection_id,m.added_at
     FROM asset_collection_members m
     JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = m.collection_id
     JOIN assets a ON a.id = m.asset_id
     WHERE COALESCE(a.domain, '') <> '' AND try_inet(a.domain) IS NOT NULL
     UNION ALL
-    SELECT 'cidr', trim(a.ip), m.collection_id
+    SELECT 'cidr', trim(a.ip), m.collection_id,m.added_at
     FROM asset_collection_members m
     JOIN unnest($2::bigint[]) AS ids(id) ON ids.id = m.collection_id
     JOIN assets a ON a.id = m.asset_id
     WHERE COALESCE(a.ip, '') <> '' AND try_inet(a.ip) IS NOT NULL
 ) e
-WHERE e.value <> ''
-ON CONFLICT DO NOTHING`
+WHERE e.value <> ''`
 
 // snapshotCollectionEgress freezes the domains and IPs belonging to every given
 // asset collection at operator-approval time so later member additions cannot
@@ -89,7 +87,7 @@ func snapshotCollectionEgress(ex egressExecer, taskID int64, collectionIDs []int
 	if taskID <= 0 || len(collectionIDs) == 0 {
 		return nil
 	}
-	_, err := ex.Exec(snapshotCollectionEgressSQL, taskID, collectionIDs)
+	_, err := ex.Exec(snapshotCollectionEgressSQL+" ON CONFLICT DO NOTHING", taskID, collectionIDs)
 	return err
 }
 

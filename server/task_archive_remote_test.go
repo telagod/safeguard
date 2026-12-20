@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -31,13 +32,10 @@ func TestRemoteArchiveLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
-	s.archiveWG.Wait()
-	s.ctx = context.Background()
+	// Drive jobs synchronously without replacing a context already shared
+	// with the other background workers started by New.
 	client := &stubSandboxClient{}
-	s.sandboxClient, s.sandboxMode = client, sandbox.ModeRequired
+	s := &Server{ctx: t.Context(), m: m, engine: NewEngine(m), sandboxClient: client, sandboxMode: sandbox.ModeRequired}
 	var mu sync.Mutex
 	objects := map[string][]byte{}
 	corrupt, failDelete := false, false
@@ -298,7 +296,7 @@ func TestTaskArchiveStageRecoveryAfterCommit(t *testing.T) {
 				committed := state != pgdb.ArchiveQueued
 				checksum := ""
 				if committed {
-					checksum = strings.Repeat("a", 64)
+					checksum = fmt.Sprintf("%x", sha256.Sum256([]byte("verified package")))
 				}
 				packagePath := taskArchivePath(m.dir, job.ID, task.ID)
 				if err := os.MkdirAll(filepath.Dir(packagePath), 0700); err != nil {
@@ -325,7 +323,22 @@ func TestTaskArchiveStageRecoveryAfterCommit(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := recoverTaskArchiveStages(m.dir, m.pg); err != nil {
+				if backend == "local" && committed {
+					if err := os.WriteFile(packagePath, []byte("corrupt package"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := recoverTaskArchiveStages(m.dir, m.pg, ExecPrivilege{}); err == nil {
+						t.Fatal("accepted a changed package while discarding staged originals")
+					}
+					original := filepath.Join(stage.payload, "files", "tasks", task.ID, "workspace", "remaining.txt")
+					if data, err := os.ReadFile(original); err != nil || string(data) != "retain until commit" {
+						t.Fatal("missing staged original after failed recovery", err)
+					}
+					if err := os.WriteFile(packagePath, []byte("verified package"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := recoverTaskArchiveStages(m.dir, m.pg, ExecPrivilege{}); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := os.Stat(stage.root); !os.IsNotExist(err) {

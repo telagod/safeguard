@@ -65,6 +65,36 @@ func TestPermissionMigrationWarmStartDoesNotOpenDescendantsAsRoot(t *testing.T) 
 	checkDir(t, f.work, DefaultExecGID, leafDirMode)
 }
 
+func TestPermissionMigrationOldRunModeRecordAsRoot(t *testing.T) {
+	f, file := permissionFixture(t)
+	if err := os.Chmod(f.work, 0o775|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(f.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	old := fmt.Sprintf("%d %d\n%d %d %d %d %o %d\n", DefaultExecUID, DefaultExecGID,
+		st.Dev, st.Ino, st.Uid, st.Gid, fi.Mode(), fi.ModTime().UnixNano())
+	cache := filepath.Join(f.data, execPermissionCacheDir)
+	entries, err := os.ReadDir(cache)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("records: %v, %v", entries, err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, entries[0].Name()), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err != nil {
+		t.Fatal(err)
+	}
+	checkDir(t, f.work, DefaultExecGID, leafDirMode)
+	assertSharedPermissionFile(t, file, DefaultExecGID)
+}
+
 // A completed migration is not an audit of subsequent nested writes. Operators
 // can invalidate it explicitly to repair an external, in-place import.
 func TestPermissionMigrationNestedAdditionsRequireInvalidationAsRoot(t *testing.T) {
@@ -140,7 +170,7 @@ func TestPermissionMigrationRecordsAreProtectedAsRoot(t *testing.T) {
 }
 
 func TestPermissionMigrationInvalidationAsRoot(t *testing.T) {
-	for _, reason := range []string{"group", "replacement", "new-entry", "root-mode", "missing-record", "corrupt-record", "record-symlink", "record-hardlink", "record-owner"} {
+	for _, reason := range []string{"group", "replacement", "new-entry", "restored-mtime", "root-mode", "missing-record", "corrupt-record", "record-symlink", "record-local-symlink", "record-hardlink", "record-owner", "record-fifo"} {
 		t.Run(reason, func(t *testing.T) {
 			f, file := permissionFixture(t)
 			if err := os.Chmod(file, 0o600); err != nil {
@@ -166,6 +196,17 @@ func TestPermissionMigrationInvalidationAsRoot(t *testing.T) {
 				}
 			case "new-entry":
 				err = os.WriteFile(filepath.Join(f.work, "new"), nil, 0o600)
+			case "restored-mtime":
+				before, statErr := os.Stat(f.work)
+				if statErr != nil {
+					t.Fatal(statErr)
+				}
+				// Allow a kernel clock tick before changing and restoring mtime.
+				time.Sleep(20 * time.Millisecond)
+				err = os.WriteFile(filepath.Join(f.work, "new"), nil, 0o600)
+				if err == nil {
+					err = os.Chtimes(f.work, before.ModTime(), before.ModTime())
+				}
 			case "root-mode":
 				err = os.Chmod(f.work, 0o700)
 			case "missing-record":
@@ -174,6 +215,14 @@ func TestPermissionMigrationInvalidationAsRoot(t *testing.T) {
 				err = os.WriteFile(record, []byte("incomplete"), 0o600)
 			case "record-owner":
 				err = os.Chown(record, DefaultExecUID, DefaultExecGID)
+			case "record-fifo":
+				if err = os.Remove(record); err == nil {
+					err = syscall.Mkfifo(record, 0o600)
+				}
+			case "record-local-symlink":
+				if err = os.Rename(record, filepath.Join(cacheDir, "copy")); err == nil {
+					err = os.Symlink("copy", record)
+				}
 			case "record-symlink", "record-hardlink":
 				err = os.Rename(record, filepath.Join(f.data, "saved-record"))
 				if err == nil {

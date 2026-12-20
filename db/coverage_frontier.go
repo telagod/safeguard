@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ const (
 	FrontierStateUntested      = "untested"
 	FrontierStateRunning       = "running"
 	FrontierStateVerifiedClean = "verified_clean"
+	FrontierStateReportedClean = "reported_clean"
 	FrontierStateVulnerable    = "vulnerable"
 	FrontierStateWaived        = "waived"
 	FrontierStateOutOfScope    = "out_of_scope"
@@ -134,6 +136,7 @@ type FrontierKey struct {
 
 // FrontierCell is one row in coverage_frontier.
 type FrontierCell struct {
+	missingAsset   bool
 	Surface        string    `json:"surface"`
 	RiskArea       string    `json:"risk_area"`
 	Vector         string    `json:"vector,omitempty"`
@@ -199,7 +202,9 @@ func FrontierStateForOutcome(e CoverageEntry) string {
 		return FrontierStateVulnerable
 	case OutcomeNoIssueFound:
 		if strings.TrimSpace(e.Evidence) != "" {
-			return FrontierStateVerifiedClean
+			// A narrative or a referenced exchange documents the report.
+			// Neither independently establishes a clean result.
+			return FrontierStateReportedClean
 		}
 		return FrontierStateUntested
 	case OutcomeRuledOut, OutcomeNotApplicable:
@@ -324,8 +329,12 @@ func (s *AssetStore) TaskCoverageConfig(taskID int64) (mode, profile string, cla
 	if s == nil || s.db == nil || taskID <= 0 {
 		return TaskModeGoal, "", nil, nil
 	}
+	return readCoverageConfig(context.Background(), s.db, taskID)
+}
+
+func readCoverageConfig(ctx context.Context, q coverageReader, taskID int64) (mode, profile string, classes []string, err error) {
 	var rawClasses []byte
-	err = s.db.QueryRow(`SELECT COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)
+	err = q.QueryRowContext(ctx, `SELECT COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)
 FROM tasks WHERE id=$1`, taskID).Scan(&mode, &profile, &rawClasses)
 	if err == sql.ErrNoRows {
 		return TaskModeGoal, "", nil, nil
@@ -334,7 +343,9 @@ FROM tasks WHERE id=$1`, taskID).Scan(&mode, &profile, &rawClasses)
 		return TaskModeGoal, "", nil, err
 	}
 	if len(rawClasses) > 0 {
-		_ = json.Unmarshal(rawClasses, &classes)
+		if err = json.Unmarshal(rawClasses, &classes); err != nil {
+			return mode, profile, nil, err
+		}
 	}
 	if mode == "" {
 		mode = TaskModeGoal
@@ -741,8 +752,8 @@ SET state = CASE
       WHEN state = 'waived' AND $6 <> 'vulnerable' THEN state
       ELSE $6
     END,
-    intent_id = COALESCE($7, intent_id),
-    evidence = CASE WHEN $8 <> '' THEN $8 ELSE evidence END,
+    intent_id = $7,
+    evidence = $8,
     updated_at = now()
 WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4 AND vector=$5`,
 		taskID, e.Surface, e.RiskArea, e.Actor, e.Vector, nextState, nullID(e.IntentID), e.Evidence)
@@ -765,8 +776,8 @@ SET state = CASE
       WHEN state = 'waived' AND $5 <> 'vulnerable' THEN state
       ELSE $5
     END,
-    intent_id = COALESCE($6, intent_id),
-    evidence = CASE WHEN $7 <> '' THEN $7 ELSE evidence END,
+    intent_id = $6,
+    evidence = $7,
     updated_at = now()
 WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor='' AND vector=$4`,
 			taskID, e.Surface, e.RiskArea, e.Vector, nextState, nullID(e.IntentID), e.Evidence)
@@ -857,8 +868,20 @@ func (s *AssetStore) CoverageFrontierSummary(taskID int64, topN int) (*CoverageF
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT surface, risk_area, COALESCE(vector,''), COALESCE(actor,''), requires_device, state, COALESCE(asset_id,0), COALESCE(intent_id,0),
-COALESCE(evidence,''), COALESCE(waiver_reason,''), COALESCE(waived_by,''), updated_at
+	cells, err := readFrontierCells(context.Background(), s.db, taskID, false)
+	if err != nil {
+		return nil, err
+	}
+	return BuildFrontierSummary(mode, profile, classes, cells, topN), nil
+}
+
+func readFrontierCells(ctx context.Context, q coverageReader, taskID int64, inspect bool) ([]FrontierCell, error) {
+	invalidAsset := "false"
+	if inspect {
+		invalidAsset = `asset_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.id=coverage_frontier.asset_id)`
+	}
+	rows, err := q.QueryContext(ctx, `SELECT surface, risk_area, COALESCE(vector,''), COALESCE(actor,''), requires_device, state, COALESCE(asset_id,0), COALESCE(intent_id,0),
+COALESCE(evidence,''), COALESCE(waiver_reason,''), COALESCE(waived_by,''), updated_at, `+invalidAsset+`
 FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vector`, taskID)
 	if err != nil {
 		return nil, err
@@ -867,7 +890,7 @@ FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vect
 	var cells []FrontierCell
 	for rows.Next() {
 		var c FrontierCell
-		if err := rows.Scan(&c.Surface, &c.RiskArea, &c.Vector, &c.Actor, &c.RequiresDevice, &c.State, &c.AssetID, &c.IntentID, &c.Evidence, &c.WaiverReason, &c.WaivedBy, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.Surface, &c.RiskArea, &c.Vector, &c.Actor, &c.RequiresDevice, &c.State, &c.AssetID, &c.IntentID, &c.Evidence, &c.WaiverReason, &c.WaivedBy, &c.UpdatedAt, &c.missingAsset); err != nil {
 			return nil, err
 		}
 		cells = append(cells, c)
@@ -875,5 +898,5 @@ FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vect
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return BuildFrontierSummary(mode, profile, classes, cells, topN), nil
+	return cells, nil
 }

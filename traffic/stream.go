@@ -361,6 +361,10 @@ VALUES(?,?,?,?,?,NULL,NULL)`, id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), 
 	if err := tx.Commit(); err != nil {
 		return "", &recordError{"committing", err}
 	}
+	if t.activeStreams == nil {
+		t.activeStreams = make(map[string]int)
+	}
+	t.activeStreams[id]++
 	return id, nil
 }
 
@@ -492,6 +496,11 @@ func (t *Traffic) finishStream(st *streamState) {
 	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	if t.activeStreams[st.id] <= 1 {
+		delete(t.activeStreams, st.id)
+	} else {
+		t.activeStreams[st.id]--
+	}
 	if _, err := t.db.Exec(`UPDATE exchanges SET req_len=?, resp_len=? WHERE id=?`, st.reqBytes, st.respBytes, st.id); err != nil {
 		slog.Error("[traffic] failed to record stream sizes", "exchange_id", st.id, "err", err)
 	}

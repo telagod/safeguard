@@ -105,6 +105,8 @@ func TestNoRawRouteRegistration(t *testing.T) {
 			}
 			recv, _ := sel.X.(*ast.Ident)
 			switch {
+			case recv != nil && recv.Name == "syscall" && sel.Sel.Name == "Handle" && len(call.Args) == 1:
+				// Windows handle type conversion. HTTP route registration takes two arguments.
 			case name == "routes.go" && recv != nil && recv.Name == "mux":
 			case name == "server.go" && recv != nil && recv.Name == "root" && rootRouteAllowed(sel.Sel.Name, call):
 			default:

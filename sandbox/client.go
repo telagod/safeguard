@@ -8,15 +8,19 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Client is the panel-side HTTP client for safeguard-runner.
 type Client struct {
-	baseURL string
-	token   string
-	http    *http.Client
+	isolation string
+	current   func(context.Context, string, int64) error
+	baseURL   string
+	token     string
+	http      *http.Client
 }
 
 // NewClient constructs a runner client. Ambient HTTP_PROXY is explicitly disabled
@@ -31,7 +35,7 @@ func NewClient(baseURL, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   strings.TrimSpace(token),
-		http:    &http.Client{Transport: tr},
+		http:    &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
@@ -57,6 +61,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	if ticket, ok := ctx.Value(executionTicketKey{}).(string); ok {
+		req.Header.Set(ticketHeader, ticket)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -66,17 +73,40 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	}
 	defer resp.Body.Close()
 
-	// Cap error/JSON reads to 4 MiB (ExecResponse carries <= 2 MiB of stdout+stderr + JSON overhead).
-	respRaw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	// Observe one byte beyond the limit so a valid prefix plus an
+	// oversized tail can never be mistaken for a complete receipt.
+	limit := runnerResponseLimit(out)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		limit = 16 << 10
+	}
+	if resp.ContentLength > limit {
+		return fmt.Errorf("%w: oversized runner response", ErrRunnerUnavailable)
+	}
+	respRaw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("runner response canceled: %w", ctx.Err())
 		}
 		return fmt.Errorf("%w: read response: %v", ErrRunnerUnavailable, err)
 	}
-	if resp.StatusCode >= 400 {
-		msg := strings.TrimSpace(string(respRaw))
+	if int64(len(respRaw)) > limit {
+		return fmt.Errorf("%w: oversized runner response", ErrRunnerUnavailable)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// Never include arbitrary gateway error pages or reflected request
+		// bodies in errors that may reach logs or the operator's console.
+		msg := http.StatusText(resp.StatusCode)
 		switch resp.StatusCode {
+		case http.StatusGone:
+			grant, renewal := reqBody.(leaseGrant)
+			var receipt leaseCompletion
+			if renewal && grant.Ticket != "" && grant.Sequence != 0 &&
+				decodeRunnerResponse(respRaw, &receipt) && receipt.Completed == grant {
+				return errLeaseCompleted
+			}
+			return fmt.Errorf("%w: unexpected completion receipt", ErrRunnerUnavailable)
+		case http.StatusTooEarly:
+			return errWorkerRetiring
 		case http.StatusBadRequest:
 			return fmt.Errorf("%w: %s", ErrBadRequest, msg)
 		case http.StatusUnauthorized:
@@ -91,18 +121,66 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 			return fmt.Errorf("%w: HTTP %d: %s", ErrRunnerUnavailable, resp.StatusCode, msg)
 		}
 	}
-	if out != nil && len(respRaw) > 0 {
-		if err := json.Unmarshal(respRaw, out); err != nil {
-			return fmt.Errorf("decode runner response: %w", err)
+	if out != nil {
+		if resp.StatusCode != http.StatusOK || !decodeRunnerResponse(respRaw, out) {
+			return fmt.Errorf("%w: invalid or incomplete runner response", ErrRunnerUnavailable)
 		}
 	}
 	return nil
+}
+
+type proxyUpdateReceipt struct {
+	OK bool `json:"ok"`
+}
+
+func runnerResponseLimit(out any) int64 {
+	switch out.(type) {
+	case *ExecResponse:
+		// Two streams. One input byte can become a six-byte JSON escape.
+		return 2*6*MaxOutputBytes + 4096
+	case *MCPResponse:
+		return 6*MCPMaxBytes + 4096
+	case *RunnerMetrics:
+		return 4 << 20
+	default:
+		return 64 << 10
+	}
+}
+
+func decodeRunnerResponse(raw []byte, out any) bool {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' || !utf8.Valid(raw) {
+		return false
+	}
+	// Do not return a partially decoded receipt to a caller on failure.
+	target := reflect.ValueOf(out)
+	if target.Kind() != reflect.Pointer || target.IsNil() {
+		return false
+	}
+	typ := target.Elem().Type()
+	value := reflect.New(typ)
+	if err := json.Unmarshal(raw, value.Interface()); err != nil {
+		return false
+	}
+	switch out.(type) {
+	case *RunnerMetrics, *MCPResponse:
+		// Metrics and MCP schemas include provider-defined JSON.
+	default:
+		if !validRunnerFields(raw, typ) {
+			return false
+		}
+	}
+	target.Elem().Set(value.Elem())
+	return true
 }
 
 // Health calls GET /v1/health.
 func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	var out HealthResponse
 	err := c.doJSON(ctx, http.MethodGet, "/v1/health", nil, &out)
+	if err == nil && c.isolation != "" && (out.RunIsolation != c.isolation || out.LeaseProtocol != protocolForIsolation(c.isolation)) {
+		err = fmt.Errorf("%w: incompatible runner lease protocol or run isolation", ErrRunnerUnavailable)
+	}
 	return out, err
 }
 
@@ -112,7 +190,7 @@ func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (Exec
 		return ExecResponse{}, err
 	}
 	var out ExecResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec", req, &out)
+	err := c.executionRequest(ctx, taskID, "exec", req.PolicyRevision, req, &out)
 	return out, err
 }
 
@@ -123,6 +201,9 @@ func (c *Client) Kill(ctx context.Context, taskID string) (KillResponse, error) 
 	}
 	var out KillResponse
 	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/kill", nil, &out)
+	if err == nil && (!out.Killed || c.isolation != "" && out.Consumer != taskID) {
+		err = fmt.Errorf("%w: kill was not confirmed", ErrRunnerUnavailable)
+	}
 	return out, err
 }
 
@@ -133,10 +214,20 @@ func (c *Client) Delete(ctx context.Context, taskID string) (DeleteResponse, err
 	}
 	var out DeleteResponse
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID), nil, &out)
+	if err == nil && (!out.Deleted || c.isolation != "" && out.Consumer != taskID) {
+		err = fmt.Errorf("%w: deletion was not confirmed", ErrRunnerUnavailable)
+	}
 	return out, err
 }
 
 // SetUpstreamProxy pushes the current upstream egress proxy configuration to safeguard-runner.
 func (c *Client) SetUpstreamProxy(ctx context.Context, cfg UpstreamProxyConfig) error {
-	return c.doJSON(ctx, http.MethodPut, "/v1/upstream-proxy", cfg, nil)
+	var out proxyUpdateReceipt
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/upstream-proxy", cfg, &out); err != nil {
+		return err
+	}
+	if !out.OK {
+		return fmt.Errorf("%w: upstream proxy update was not confirmed", ErrRunnerUnavailable)
+	}
+	return nil
 }

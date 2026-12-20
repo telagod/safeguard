@@ -11,7 +11,8 @@ CREATE INDEX CONCURRENTLY idx_activity_tool_result_lookup
     ON public.activity (tool_use_id) INCLUDE (is_error)
     WHERE kind = 'tool_result';
 
--- Match TokenByModel's actual COALESCE(task_id, '') predicate and cover its sums.
+-- Cover the legacy COALESCE(task_id, '') filter and token sums.
+-- Current TokenByModel uses separate predicates. See README.md before applying.
 CREATE INDEX CONCURRENTLY idx_llm_usage_task_model_tokens
     ON public.llm_usage ((COALESCE(task_id, '')), model)
     INCLUDE (task_id, input_tokens, output_tokens, cache_read, cache_write);

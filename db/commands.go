@@ -174,10 +174,24 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
 	return err
 }
 
+// indexedRecordTask is for nonempty task keys. The additional predicate is
+// true for every exact match against a short key, and allows PostgreSQL to
+// use the partial index without imposing a new limit on historical data.
+func indexedRecordTask(task string, arg int) string {
+	clause := fmt.Sprintf("task_id=$%d", arg)
+	if len(task) <= 512 {
+		clause += " AND octet_length(task_id)<=512"
+	}
+	return clause
+}
+
 // ListLLMRecords returns paginated LLM records with optional filters.
 func (d *DB) ListLLMRecords(model, session, task string, page, size int) ([]LLMRecord, int, error) {
 	if size <= 0 {
 		size = 50
+	}
+	if size > 200 || page > int(^uint(0)>>1)/size {
+		return nil, 0, fmt.Errorf("invalid model history page size or offset")
 	}
 	if page < 0 {
 		page = 0
@@ -198,7 +212,7 @@ func (d *DB) ListLLMRecords(model, session, task string, page, size int) ([]LLMR
 		argN++
 	}
 	if task != "" {
-		where += fmt.Sprintf(` AND COALESCE(task_id,'') = $%d`, argN)
+		where += " AND " + indexedRecordTask(task, argN)
 		args = append(args, task)
 		argN++
 	}
@@ -254,7 +268,7 @@ type LLMTask struct {
 // first — powers the LLM-records page's task picker.
 func (d *DB) LLMTasks() ([]LLMTask, error) {
 	rows, err := d.Query(`SELECT task_id, COUNT(*) AS n FROM llm_records
-WHERE COALESCE(task_id,'') <> '' GROUP BY task_id ORDER BY MAX(id) DESC`)
+WHERE task_id <> '' GROUP BY task_id ORDER BY MAX(id) DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +287,10 @@ WHERE COALESCE(task_id,'') <> '' GROUP BY task_id ORDER BY MAX(id) DESC`)
 // DeleteLLMRecords removes every LLM record for one exact task_id — the same
 // match the page's task picker/filter uses. Returns rows deleted.
 func (d *DB) DeleteLLMRecords(task string) (int64, error) {
-	res, err := d.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'') = $1`, task)
+	if task == "" {
+		return 0, fmt.Errorf("task is required")
+	}
+	res, err := d.Exec(`DELETE FROM llm_records WHERE `+indexedRecordTask(task, 1), task)
 	if err != nil {
 		return 0, err
 	}

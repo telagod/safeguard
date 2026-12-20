@@ -1,9 +1,10 @@
 import { t } from "@/i18n";
-import { clearSession } from "@/lib/auth";
+import { auth, clearSession, isCurrentSession } from "@/lib/auth";
 
 export function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("safeguard_token");
+  const token = auth.getToken();
+  if (!isCurrentSession(token)) throw new Error(t("Unauthorized"));
+  return token;
 }
 
 // ApiError is what http() throws for a non-2xx response: the message is the
@@ -58,13 +59,15 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
+  // Ignore a stale response, including a 401 that belongs to an older login.
+  if (token !== getToken()) throw new Error(t("Unauthorized"));
   if (r.status === 401) {
     // /auth/login answers 401 for bad credentials; every other 401 is an
     // expired session. A wrong current password on change-password is a 403.
     if (path === "/auth/login") {
       throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
     }
-    clearSession();
+    clearSession(token);
     throw new Error(t("Unauthorized"));
   }
   if (r.status === 403) {
@@ -80,6 +83,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 const SIGN_OUT_TIMEOUT_MS = 5000;
 
 export async function signOut(): Promise<void> {
+  const token = getToken();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), SIGN_OUT_TIMEOUT_MS);
   try {
@@ -89,5 +93,5 @@ export async function signOut(): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
-  clearSession();
+  clearSession(token);
 }

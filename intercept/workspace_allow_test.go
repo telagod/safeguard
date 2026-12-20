@@ -73,5 +73,42 @@ func TestJudgeFastAllowsRoutineWorkspaceBashOnlyInRuntimeEgress(t *testing.T) {
 	if dec, ok := judgeWithCache(rctx, nil, cfg, nil, f.complete, "Bash", sshCmd); !ok || dec.Action != "ask" || f.calls != 2 {
 		t.Fatalf("non-routine runtime-egress call = (%+v, %v) calls=%d, want completer call", dec, ok, f.calls)
 	}
-	_ = context.Background()
+}
+
+func TestJudgeWorkspaceHonorsOperatorPolicy(t *testing.T) {
+	ctx := WithRuntimeEgress(WithConvID(t.Context(), 9))
+	for _, tc := range []struct{ tool, args string }{
+		{"Bash", `{"command":"pwd"}`},
+		{"ExecuteExtraTool", `{"tool_name":"Bash","params":{"command":"pwd"}}`},
+	} {
+		args := json.RawMessage(tc.args)
+		if ok, _ := isRoutineSandboxWorkspaceBash(tc.tool, args); !ok {
+			t.Fatal("fixture does not exercise the workspace shortcut")
+		}
+		for _, mode := range []string{JudgeModeClosed, JudgeModeFreeform} {
+			t.Run(mode+"/"+tc.tool, func(t *testing.T) {
+				cfg := closedCfg()
+				cfg.Mode = mode
+				cache := &judgeAllowCache{}
+				f := &fakeCompleter{reply: closedReply(map[string]string{QReadOnly: "yes", QOperatorPolicy: "yes"})}
+				reviews := 0
+				rv := func(_ context.Context, _ int64, prompt string, _ ReviewInput) (Decision, error) {
+					reviews++
+					if prompt != EffectiveJudgePrompt(cfg.Prompt) {
+						t.Fatal("unexpected freeform policy")
+					}
+					return Decision{Action: "deny"}, nil
+				}
+				d, ok := judgeWithCache(ctx, cache, cfg, rv, f.complete, tc.tool, args)
+				if !ok || d.Action != "allow" || d.RuleName != "sandbox-workspace" || len(d.ModelInput) != 0 || reviews+f.calls != 0 {
+					t.Fatal("default workspace shortcut lost its identity")
+				}
+				cfg.Prompt = "Do not reveal the working directory."
+				d, ok = judgeWithCache(ctx, cache, cfg, rv, f.complete, tc.tool, args)
+				if !ok || d.Action != "deny" || d.ModelFallback || reviews+f.calls != 1 || (mode == JudgeModeClosed) != (f.calls == 1) {
+					t.Fatal("custom policy bypassed by workspace shortcut")
+				}
+			})
+		}
+	}
 }

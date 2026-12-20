@@ -18,6 +18,11 @@ IPv4-mapped prefixes: mapped addresses leave the pod as IPv4, where the
 {{- $ranges := include "safeguard.sandboxRanges" . | fromJson }}
 {{- $never := without $ranges.never "::ffff:0.0.0.0/96" }}
 {{- $podName := "^safeguard-[wp]-[0-9a-f]{32}-[0-9a-f]{6}$" }}
+{{- /* Worker and proxy names have equally long prefixes in every resource. */}}
+{{- $hashStart := len "safeguard-w-" }}
+{{- $taskHash := printf "substring(%d, %d)" $hashStart (add $hashStart 32) }}
+{{- $validTask := "has(object.metadata.annotations) && 'safeguard.task' in object.metadata.annotations && object.metadata.annotations['safeguard.task'].matches('^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$') && !object.metadata.annotations['safeguard.task'].contains('..')" }}
+{{- $strict := eq (include "safeguard.runIsolation" .) "required" }}
 {{- /* deny("") of waitNetworkReady (sandbox/kube.go): the proxy's probe of
      the API server. */}}
 {{- $proxyDeny := `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo safeguard-probe:noenv; exit; }
@@ -49,7 +54,7 @@ esac; done; echo safeguard-probe:blocked` }}
       (list "http_proxy" $http) (list "https_proxy" $http) (list "all_proxy" $socks) (list "no_proxy" $noProxy) }}
 {{- $proxyEnv := list "SAFEGUARD_TASK_ID" "SAFEGUARD_SCOPE_DOMAINS" "SAFEGUARD_SCOPE_CIDRS" "SAFEGUARD_PROXY_PORT" "SAFEGUARD_SOCKS_PORT" "SAFEGUARD_EGRESS_LOG_PATH" "SAFEGUARD_NEVER_CIDRS" }}
 {{- $defaultToleration := "has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] && has(t.effect) && t.effect == 'NoExecute'" }}
-{{- $taskLabels := "{'safeguard.managed_by': 'safeguard-runner', 'safeguard.task_hash': %s.substring(8, 40), 'safeguard.component': %s.startsWith('safeguard-w-') ? 'worker' : 'egress-proxy'}" }}
+{{- $taskLabels := print "{'safeguard.managed_by': 'safeguard-runner', 'safeguard.task_hash': %s." $taskHash ", 'safeguard.component': %s.startsWith('safeguard-w-') ? 'worker' : 'egress-proxy'}" }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -74,6 +79,8 @@ spec:
       expression: "object.spec.containers[0]"
     - name: workerVolumes
       expression: {{ $workerVolumes | toRawJson | quote }}
+    - name: workerMountPattern
+      expression: {{ ternary "^/workspace/(main|i[1-9][0-9]*)$" "^/workspace$" $strict | toRawJson | quote }}
     - name: workerEnv
       expression: {{ $workerEnv | toRawJson | quote }}
     - name: proxyEnv
@@ -89,7 +96,7 @@ spec:
     - expression: {{ printf "has(object.metadata.labels) && object.metadata.labels == %s" (printf $taskLabels "object.metadata.name" "object.metadata.name") | quote }}
       message: task pod labels are exactly safeguard.managed_by, safeguard.task_hash and safeguard.component of this pod
     # kubernetes.io/limit-ranger is added by the LimitRanger admission plugin.
-    - expression: "has(object.metadata.annotations) && 'safeguard.task' in object.metadata.annotations && object.metadata.annotations.all(k, k == 'safeguard.task' || (k == 'safeguard.scope_hash' && !variables.isWorker) || k == 'kubernetes.io/limit-ranger')"
+    - expression: "{{ $validTask }} && object.metadata.annotations.all(k, k == 'safeguard.task' || (k == 'safeguard.scope_hash' && !variables.isWorker) || k == 'kubernetes.io/limit-ranger')"
       message: task pod annotations are safeguard.task and, on the proxy, safeguard.scope_hash
     - expression: {{ printf "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == '%s-task' && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken && has(object.spec.enableServiceLinks) && !object.spec.enableServiceLinks" $full | quote }}
       message: task pods run as the task service account without its token and without service links
@@ -97,8 +104,12 @@ spec:
       message: no host namespaces, host users or shared process namespace
     - expression: "size(object.spec.containers) == 1 && !has(object.spec.initContainers) && !has(object.spec.ephemeralContainers)"
       message: task pods have exactly one container and no init or ephemeral containers
-    - expression: {{ printf "variables.isWorker ? (variables.c.name == 'worker' && variables.c.image == '%s' && has(variables.c.command) && variables.c.command == ['/usr/local/bin/safeguard-exec-wrap', '--init']) : (variables.c.name == 'egress-proxy' && variables.c.image == '%s' && !has(variables.c.command))" $worker $proxy | quote }}
-      message: a worker pod runs safeguard-exec-wrap --init from the worker image, a proxy pod the egress proxy image
+    - expression: {{ printf "variables.isWorker ? (variables.c.name == 'worker' && variables.c.image == '%s' && has(variables.c.command) && variables.c.command == ['/usr/local/bin/safeguard-exec-wrap', '--init-v2']) : (variables.c.name == 'egress-proxy' && variables.c.image == '%s' && !has(variables.c.command))" $worker $proxy | quote }}
+      message: a worker pod runs safeguard-exec-wrap --init-v2 from the worker image, a proxy pod the egress proxy image
+    - expression: "!variables.isWorker || (object.spec.restartPolicy == 'Never' && has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds > 0 && object.spec.activeDeadlineSeconds <= 7200)"
+      message: task workers require a bounded lifetime without automatic restart
+    - expression: "!variables.isWorker || (has(variables.c.workingDir) && variables.c.workingDir == '/workspace')"
+      message: the worker starts in /workspace
     - expression: "!has(variables.c.args)"
       message: task containers have no args
     - expression: "has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot) && object.spec.securityContext.runAsNonRoot && has(object.spec.securityContext.runAsUser) && object.spec.securityContext.runAsUser == 10001 && has(object.spec.securityContext.runAsGroup) && object.spec.securityContext.runAsGroup == 10001 && has(object.spec.securityContext.seccompProfile) && object.spec.securityContext.seccompProfile.type == 'RuntimeDefault' && !has(object.spec.securityContext.fsGroup) && !has(object.spec.securityContext.supplementalGroups) && !has(object.spec.securityContext.sysctls) && !has(object.spec.securityContext.seLinuxOptions) && !has(object.spec.securityContext.windowsOptions) && (!has(object.spec.securityContext.appArmorProfile) || object.spec.securityContext.appArmorProfile.type == 'RuntimeDefault')"
@@ -155,8 +166,23 @@ spec:
     # so with these sizes the volumes and mounts are exactly the backend's.
     - expression: {{ printf "has(object.spec.volumes) && size(object.spec.volumes) == (variables.isWorker ? 1 + size(variables.workerVolumes) : 1) && object.spec.volumes.all(v, v.name == 'data' ? (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == '%s') : (variables.isWorker && v.name in variables.workerVolumes && has(v.emptyDir) && has(v.emptyDir.medium) && v.emptyDir.medium == 'Memory' && has(dyn(v.emptyDir).sizeLimit) && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity(variables.workerVolumes[v.name].sizeLimit)) == 0))" (include "safeguard.sandboxClaim" .) | quote }}
       message: volumes are the sandbox claim (data) and, for workers, exactly the memory emptyDirs tmp (512Mi), home (128Mi), pycache-workspace, pycache-tmp and pycache-home (64Mi each)
-    - expression: "has(variables.c.volumeMounts) && size(variables.c.volumeMounts) == size(object.spec.volumes) && variables.c.volumeMounts.all(m, !has(m.subPathExpr) && !(has(m.readOnly) && m.readOnly) && (!has(m.mountPropagation) || m.mountPropagation == 'None') && (m.name == 'data' ? (has(m.subPath) && !m.subPath.contains('..') && m.subPath == (variables.isWorker ? 'tasks/' : 'egress-audit/') + object.metadata.annotations['safeguard.task'] && (variables.isWorker ? (m.mountPath == '/workspace' && m.subPath.matches('^tasks/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$')) : (m.mountPath == '/audit' && m.subPath.matches('^egress-audit/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$')))) : (variables.isWorker && m.name in variables.workerVolumes && !has(m.subPath) && m.mountPath == variables.workerVolumes[m.name].mountPath)))"
-      message: each volume is mounted once, read-write; the sandbox claim only at /workspace from tasks/<task> (worker) or /audit from egress-audit/<task> (proxy); tmp at /tmp, home at /home/exec, pycache-workspace, pycache-tmp and pycache-home at /usr/local/lib/safeguard-pycache/workspace, tmp and home/exec
+    # In strict mode a second data mount at a different leaf would have a
+    # distinct mount path. Count data mounts explicitly to reject that case.
+    - expression: >-
+        has(variables.c.volumeMounts) && size(variables.c.volumeMounts) == size(object.spec.volumes) &&
+        size(variables.c.volumeMounts.filter(m, m.name == 'data')) == 1 &&
+        variables.c.volumeMounts.all(m,
+          !has(m.subPathExpr) && !(has(m.readOnly) && m.readOnly) &&
+          (!has(m.mountPropagation) || m.mountPropagation == 'None') &&
+          (m.name == 'data' ?
+            (has(m.subPath) && !m.subPath.contains('..') &&
+              (variables.isWorker ?
+                (m.mountPath.matches(variables.workerMountPattern) &&
+                 m.subPath == 'tasks/' + object.metadata.annotations['safeguard.task']{{ if $strict }} + m.mountPath.substring(size('/workspace')){{ end }}) :
+                (m.mountPath == '/audit' && m.subPath == 'egress-audit/' + object.metadata.annotations['safeguard.task']))) :
+            (variables.isWorker && m.name in variables.workerVolumes && !has(m.subPath) &&
+             m.mountPath == variables.workerVolumes[m.name].mountPath)))
+      message: {{ ternary "a worker mounts only tasks/<task>/<run> at /workspace/<run> and a proxy only egress-audit/<task> at /audit" "a worker mounts only tasks/<task> at /workspace and a proxy only egress-audit/<task> at /audit" $strict | quote }}
 ---
 # Every object the runner touches, exec included, is one of its task objects.
 apiVersion: admissionregistration.k8s.io/v1
@@ -200,9 +226,9 @@ spec:
       message: the runner may only touch its own task pods, proxy services and task policies
     # DELETE and UPDATE: the object carries the runner's labels for the task in
     # its name, as owned() in sandbox/kube.go checks.
-    - expression: "!(request.operation in ['DELETE', 'UPDATE']) || (has(oldObject.metadata.labels) && 'safeguard.managed_by' in oldObject.metadata.labels && oldObject.metadata.labels['safeguard.managed_by'] == 'safeguard-runner' && 'safeguard.task_hash' in oldObject.metadata.labels && oldObject.metadata.labels['safeguard.task_hash'] == request.name.substring(8, 40))"
+    - expression: "!(request.operation in ['DELETE', 'UPDATE']) || (has(oldObject.metadata.labels) && 'safeguard.managed_by' in oldObject.metadata.labels && oldObject.metadata.labels['safeguard.managed_by'] == 'safeguard-runner' && 'safeguard.task_hash' in oldObject.metadata.labels && oldObject.metadata.labels['safeguard.task_hash'] == request.name.{{ $taskHash }})"
       message: the runner deletes or replaces only objects labelled as its own for that task
-    - expression: {{ printf "!(request.operation in ['CREATE', 'UPDATE']) || request.resource.resource == 'pods' || (has(object.metadata.labels) && object.metadata.labels == %s && has(object.metadata.annotations) && object.metadata.annotations.all(k, k == 'safeguard.task') && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))" (printf $taskLabels "request.name" "request.name") | quote }}
+    - expression: {{ printf "!(request.operation in ['CREATE', 'UPDATE']) || request.resource.resource == 'pods' || (has(object.metadata.labels) && object.metadata.labels == %s && %s && object.metadata.annotations.all(k, k == 'safeguard.task') && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))" (printf $taskLabels "request.name" "request.name") $validTask | quote }}
       message: proxy services and task policies carry exactly the labels of their task, the safeguard.task annotation, and no owner references or finalizers
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -253,9 +279,9 @@ spec:
     - name: isWorker
       expression: "object.metadata.name.startsWith('safeguard-w-')"
     - name: workerSel
-      expression: "{'safeguard.managed_by': 'safeguard-runner', 'safeguard.task_hash': object.metadata.name.substring(8, 40), 'safeguard.component': 'worker'}"
+      expression: "{'safeguard.managed_by': 'safeguard-runner', 'safeguard.task_hash': object.metadata.name.{{ $taskHash }}, 'safeguard.component': 'worker'}"
     - name: proxySel
-      expression: "{'safeguard.managed_by': 'safeguard-runner', 'safeguard.task_hash': object.metadata.name.substring(8, 40), 'safeguard.component': 'egress-proxy'}"
+      expression: "{'safeguard.managed_by': 'safeguard-runner', 'safeguard.task_hash': object.metadata.name.{{ $taskHash }}, 'safeguard.component': 'egress-proxy'}"
     - name: proxyPorts
       expression: "[3128, 1080]"
     - name: dns

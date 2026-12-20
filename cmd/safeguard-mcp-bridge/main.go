@@ -19,26 +19,33 @@ import (
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/sandbox"
+	"github.com/telagod/safeguard/sandbox/leasepolicy"
 )
 
 const socket = "/tmp/safeguard-mcp.sock"
 
 func main() {
-	args := os.Args[1:]
-	var err error
-	switch {
-	case len(args) >= 3 && args[0] == "--serve":
-		err = serve(args[1], strings.Join(args[2:], ""))
-	case len(args) >= 2 && args[0] == "--call":
-		err = call(strings.Join(args[1:], ""))
-	default:
-		err = errors.New("invalid invocation")
-	}
+	err := runBridge(os.Args[1:], serve, call, func() { os.Exit(124) })
 	if err != nil {
 		// Transport errors/configuration may contain credentials. The runner
 		// reports a reset and exit code; never echo configuration or tool input.
 		fmt.Fprintln(os.Stderr, "MCP bridge failed")
 		os.Exit(1)
+	}
+}
+
+func runBridge(args []string, serve func(string, string) error, call func(string) error, expire func()) error {
+	switch {
+	case len(args) >= 3 && args[0] == "--serve-v2":
+		// Fail closed even if the runner disappears while the session or
+		// its init is blocked. Docker's init exits with this process.
+		timer := time.AfterFunc(leasepolicy.ContainerLifetime, expire)
+		defer timer.Stop()
+		return serve(args[1], strings.Join(args[2:], ""))
+	case len(args) >= 2 && args[0] == "--call-v2":
+		return call(strings.Join(args[1:], ""))
+	default:
+		return errors.New("invalid invocation")
 	}
 }
 

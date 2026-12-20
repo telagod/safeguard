@@ -18,6 +18,7 @@ import (
 type fakeDocker struct {
 	mu                   sync.Mutex
 	calls                []string
+	execWorkers          map[string]string
 	execStatus           int            // POST /containers/{id}/exec, 0 means 200
 	deleteCode           map[string]int // container name -> status, 0 means 204
 	networkCode          int            // 0 means 204
@@ -47,7 +48,15 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(f.execStatus)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+		worker := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/exec")
+		id := sha256Hex("exec-" + worker)
+		f.mu.Lock()
+		if f.execWorkers == nil {
+			f.execWorkers = make(map[string]string)
+		}
+		f.execWorkers[id] = worker
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/exec/") && strings.HasSuffix(p, "/start"):
 		if f.execStartCode != 0 {
 			w.WriteHeader(f.execStartCode)
@@ -80,7 +89,11 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(f.inspectCode)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ExitCode": f.execExitCode, "Running": f.execRunning})
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/exec/"), "/json")
+		f.mu.Lock()
+		worker := f.execWorkers[id]
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ID": id, "ContainerID": worker, "ExitCode": f.execExitCode, "Running": f.execRunning})
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 		name := strings.TrimPrefix(p, "/containers/")
 		if code := f.deleteCode[name]; code >= 300 {
@@ -88,6 +101,8 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
+		_ = json.NewEncoder(w).Encode(dockerNetworkReceipt{Name: strings.TrimPrefix(p, "/networks/"), Driver: "bridge", Internal: true, dockerInventoryItem: dockerInventoryItem{ID: sha256Hex("network-id"), Labels: map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "t1"}}})
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/networks/"):
 		if f.requireWorkerRemoval && !f.seen("DELETE /containers/worker-1") {
 			http.Error(w, "network has active endpoints", http.StatusForbidden)
@@ -127,7 +142,7 @@ func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 		_ = srv.Close()
 		_ = ln.Close()
 	})
-	return NewDockerBackend(DockerConfig{SocketPath: sock})
+	return NewDockerBackend(DockerConfig{DeploymentID: "fixture", SocketPath: sock})
 }
 
 func seedTask(b *DockerBackend, taskID, workerID, proxyID, netName string) *taskContainers {
@@ -256,7 +271,7 @@ func TestDeleteUnpublishesOnlyAfterFullSuccess(t *testing.T) {
 	if _, ok := b.tasks["t1"]; ok {
 		t.Fatal("Delete left the task in the map after full success")
 	}
-	if !f.seen("DELETE /containers/worker-1") || !f.seen("DELETE /containers/proxy-1") || !f.seen("DELETE /networks/safeguard-task-t1") {
+	if !f.seen("DELETE /containers/worker-1") || !f.seen("DELETE /containers/proxy-1") || !f.seen("DELETE /networks/"+sha256Hex("network-id")) {
 		t.Fatalf("Delete skipped resources: %v", f.calls)
 	}
 }
@@ -307,5 +322,40 @@ func TestDeleteTreatsAbsentResourcesAsSuccess(t *testing.T) {
 	}
 	if _, ok := b.tasks["t1"]; ok {
 		t.Fatal("Delete left the task in the map after proving every resource absent")
+	}
+}
+
+func TestKillRequiresAConfirmedExecExit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		backend   *fakeDocker
+		confirmed bool
+	}{
+		{"stopped", &fakeDocker{}, true},
+		{"still running", &fakeDocker{execRunning: true}, false},
+		{"no code", &fakeDocker{inspectBody: `{"Running":false}`}, false},
+		{"unknown exit", &fakeDocker{inspectBody: `{"Running":false,"ExitCode":null}`}, false},
+		{"no running field", &fakeDocker{inspectBody: `{"ExitCode":0}`}, false},
+		{"start failed", &fakeDocker{execStartCode: 500}, false},
+		{"inspect failed", &fakeDocker{inspectCode: 500, inspectBody: `{"Running":false,"ExitCode":0}`}, false},
+		{"inspect gone", &fakeDocker{inspectCode: 404}, false},
+		{"nonzero", &fakeDocker{execExitCode: 1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.backend
+			f.deleteCode = map[string]int{"worker": 500}
+			b := newFakeDockerBackend(t, f)
+			task := seedTask(b, "t1", "worker", "", "")
+			err := b.Kill(context.Background(), "t1")
+			if (err == nil) != tc.confirmed {
+				t.Fatalf("unexpected stop result: %v", err)
+			}
+			if f.seen("DELETE /containers/worker") == tc.confirmed {
+				t.Fatal("wrong fallback decision")
+			}
+			if task.workerID != "worker" {
+				t.Fatal("missing worker id for retry")
+			}
+		})
 	}
 }

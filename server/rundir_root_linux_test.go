@@ -41,8 +41,43 @@ func checkDir(t *testing.T, path string, gid uint32, mode os.FileMode) {
 
 const (
 	parentDirMode = os.FileMode(0o755)
-	leafDirMode   = 0o775 | os.ModeSetgid
+	leafDirMode   = 0o770 | os.ModeSetgid
 )
+
+func TestRunDirRejectsUnrelatedGroupAsRoot(t *testing.T) {
+	f := newExecRootFixture(t)
+	root, err := os.OpenRoot(f.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	s := &Server{execPriv: f.priv}
+	uploads, err := s.openChatUploads(root, "tasks/2/main", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploads.Close()
+	for _, dir := range []string{f.work, agent.EnsureRunDir(f.data, 1, 5), agent.EnsureSessionDir(f.data, "conv-3"), filepath.Join(f.data, "tasks", "2", "main")} {
+		checkDir(t, dir, DefaultExecGID, leafDirMode)
+		path := filepath.Join(dir, "group-only")
+		if err := os.WriteFile(path, []byte("fixture"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		other := f.priv
+		other.UID++
+		other.GID++
+		cmd := exec.Command("sh", "-c", `test ! -r "$1" && test ! -x "$1" && test ! -r "$2"`, "probe", dir, path)
+		applyExecCredential(cmd, other)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("unrelated group could access %s: %v %s", dir, err, out)
+		}
+		cmd = exec.Command("cat", path)
+		applyExecCredential(cmd, f.priv)
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != "fixture" {
+			t.Fatalf("executor lost access to %s: %v %s", path, err, out)
+		}
+	}
+}
 
 // PrepareExecPrivilege and ensureRunDir, for a task with a main agent and a worker
 // and for a chat session.
@@ -279,6 +314,16 @@ func TestTaskArchiveRestoreRunDirOwnershipAsRoot(t *testing.T) {
 	if err := os.WriteFile(spillFile, []byte("spilled output"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	workerSpill := agent.TaskToolOutputDir(f.data, 1, worker)
+	if workerSpill != filepath.Join(spillDir, "i7") {
+		t.Fatalf("worker output directory: %q", workerSpill)
+	}
+	checkDir(t, spillDir, DefaultExecGID, 0o750)
+	checkDir(t, workerSpill, DefaultExecGID, 0o750)
+	workerOutput := filepath.Join(workerSpill, "output-2-1.txt")
+	if err := os.WriteFile(workerOutput, []byte("intent output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	stage, err := stageTaskArchiveFiles(f.data, 1, taskID, 73)
 	if err != nil {
@@ -336,6 +381,15 @@ func TestTaskArchiveRestoreRunDirOwnershipAsRoot(t *testing.T) {
 		t.Fatal(err)
 	} else if st := fi.Sys().(*syscall.Stat_t); fi.Mode() != 0o640 || st.Uid != 0 || st.Gid != DefaultExecGID {
 		t.Errorf("%s: %v uid %d gid %d, want 0640 root:%d", spillFile, fi.Mode(), st.Uid, st.Gid, DefaultExecGID)
+	}
+	checkDir(t, workerSpill, DefaultExecGID, 0o750)
+	if fi, err := os.Lstat(workerOutput); err != nil || fi.Mode() != 0o640 || fi.Sys().(*syscall.Stat_t).Uid != 0 || fi.Sys().(*syscall.Stat_t).Gid != DefaultExecGID {
+		t.Fatalf("restored intent output permissions: %v %v", fi, err)
+	}
+	read := exec.Command("cat", workerOutput)
+	applyExecCredential(read, f.priv)
+	if out, err := read.CombinedOutput(); err != nil || string(out) != "intent output" {
+		t.Fatalf("restored intent output: %v %q", err, out)
 	}
 	// The executor works in the restored run directory again, and reads the spill.
 	c := exec.Command("sh", "-c", "echo more >> uploads/evidence.txt && echo new > after-restore.txt && test \"$(cat '"+spillFile+"')\" = 'spilled output' && ! touch '"+spillDir+"/planted' 2>/dev/null && id -u")
@@ -456,4 +510,73 @@ attempt("read_key", lambda: open(os.path.join(task, "old-key")).close())
 	}
 	checkDir(t, task, 0, parentDirMode)
 	checkDir(t, worker, DefaultExecGID, leafDirMode)
+}
+
+// A screenshot is copied for the operator's transcript. A legacy uploads
+// directory still supports ordinary executor files, including after restore.
+func TestPermissionMigrationKeepsOperatorImagesPrivateAsRoot(t *testing.T) {
+	f := newExecRootFixture(t)
+	task := filepath.Dir(f.work)
+	uploads := filepath.Join(task, "uploads")
+	if err := os.Mkdir(uploads, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(uploads, 0, DefaultExecGID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(uploads, os.ModeSetgid|0770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.work, "shot.png"), []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure migration actually visits multiple batches.
+	for n := 0; n < 260; n++ {
+		if err := os.WriteFile(filepath.Join(uploads, fmt.Sprintf("legacy-%d", n)), []byte("ordinary"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	att, err := stageAskOperatorImage(f.data, 1, 0, "shot.png")
+	if err != nil || len(att) != 1 {
+		t.Fatal("staging failed", err)
+	}
+	image := filepath.Join(task, att[0].Path)
+	check := func(migrated bool) {
+		t.Helper()
+		st, err := os.Lstat(image)
+		if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
+			t.Fatal("operator image exposed", st, err)
+		}
+		if data, err := os.ReadFile(image); err != nil || string(data) != "synthetic" {
+			t.Fatal("panel lost evidence", err)
+		}
+		cmd := exec.Command("sh", "-ec", `test -x "$1"; test ! -r "$2"; test ! -w "$2"`, "probe", uploads, image)
+		applyExecCredential(cmd, f.priv)
+		if err := cmd.Run(); err != nil {
+			t.Fatal("executor can access operator screenshot or parent is unavailable", err)
+		}
+		if migrated {
+			for _, n := range []int{0, 128, 259} {
+				assertSharedPermissionFile(t, filepath.Join(uploads, fmt.Sprintf("legacy-%d", n)), DefaultExecGID)
+			}
+		}
+	}
+	check(false)
+	// Simulate a legacy copy with the executor group's previous broad mode.
+	if err := os.Chmod(image, 0660); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err != nil {
+			t.Fatal(err)
+		}
+		check(true)
+	}
+	if err := os.Chmod(image, 0660); err != nil {
+		t.Fatal(err)
+	}
+	if err := shareRestoredTaskDir(f.priv, task); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
 }

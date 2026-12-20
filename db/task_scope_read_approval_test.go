@@ -61,14 +61,12 @@ func TestAgentScopeDoesNotGrantReadsUntilOperatorApproved(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cleanupCompany(d, companyID) })
-	lessonCue := fmt.Sprintf("scope-lesson-%d", stamp)
-	var lessonID int64
-	if err := d.QueryRow(`INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,company_id)
-		VALUES ($1,'positive',$2,'company lesson', $3) RETURNING id`, lessonCue, lessonCue, companyID).Scan(&lessonID); err != nil {
+	source, err := d.CreateTaskWithOptions("synthetic lesson source", "fixture", TaskCreateOptions{CompanyIDs: []int64{companyID}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, lessonID) })
-
+	t.Cleanup(func() { cleanupErr(t, "lesson source", d.DeleteTask(source.ID)) })
+	lessonID := seedBoundLesson(t, d, source.ID)
 	if _, err := assets.AddAgentScope(task.ID, "company", strconv.FormatInt(companyID, 10), "planner widened company", "agent"); err != nil {
 		t.Fatal(err)
 	}

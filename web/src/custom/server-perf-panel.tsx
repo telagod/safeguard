@@ -17,16 +17,18 @@ import {
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { snapshotLabel, useSnapshot } from "@/hooks/use-snapshot";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
-import type { SystemMetrics } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+import { BudgetDiagnostics, DispatchStatus } from "./dispatch-diagnostics";
 
 const perfChartConfig = {
   cpu_percent: { label: t("CPU"), color: "hsl(217 91% 60%)" },
@@ -70,8 +72,10 @@ function pressureBadgeClass(pressure: string): string {
       return "border-orange-500/30 bg-orange-500/10 text-orange-400";
     case "elevated":
       return "border-amber-500/30 bg-amber-500/10 text-amber-400";
-    default:
+    case "normal":
       return "border-emerald-500/30 bg-emerald-500/10 text-emerald-400";
+    default:
+      return "text-muted-foreground";
   }
 }
 
@@ -83,8 +87,10 @@ function pressureLabel(pressure: string): string {
       return t("High");
     case "elevated":
       return t("Elevated");
-    default:
+    case "normal":
       return t("Normal");
+    default:
+      return t("Unknown");
   }
 }
 
@@ -95,33 +101,8 @@ function progressBarTone(pct: number, warn = 70, high = 85): string {
 }
 
 export function ServerPerfPanel() {
-  const [data, setData] = React.useState<SystemMetrics | null>(null);
-  const [error, setError] = React.useState(false);
-
-  React.useEffect(() => {
-    let alive = true;
-    let loading = false;
-    const load = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const res = await api.systemMetrics();
-        if (!alive) return;
-        setData(res);
-        setError(false);
-      } catch {
-        if (alive) setError(true);
-      } finally {
-        loading = false;
-      }
-    };
-    void load();
-    const stop = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      stop();
-    };
-  }, []);
+  const snapshot = useSnapshot("system-metrics", api.systemMetrics);
+  const { value: data, error } = snapshot;
 
   const chartData = React.useMemo(() => {
     const hist = Array.isArray(data?.history) ? data.history : [];
@@ -131,17 +112,18 @@ export function ServerPerfPanel() {
     }));
   }, [data?.history]);
 
-  const host = data?.host;
+  const telemetryFault = data?.autoscaler?.dispatch_block_reason?.startsWith("telemetry_");
+  const host = telemetryFault ? undefined : data?.host;
   const proc = data?.process;
   const runner = data?.runner;
   const auto = data?.autoscaler;
   const runnerContainers = runner?.containers ?? [];
   const autoTasks = auto?.tasks ?? [];
-  const pressure = host?.pressure ?? auto?.pressure ?? "normal";
+  const pressure = error || telemetryFault ? "" : (host?.pressure ?? auto?.pressure ?? "");
   const effectiveMemPct = host ? Math.max(host.mem_percent, host.cgroup_mem_percent ?? 0) : 0;
 
   return (
-    <Card className="p-4">
+    <Card className="min-w-0 p-4 [overflow-wrap:anywhere]">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold">
@@ -161,6 +143,11 @@ export function ServerPerfPanel() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-[10px] text-muted-foreground">
+          {!!data?.timestamp_unix && (
+            <span>
+              {t("Host sample")} · {fmtSampleTime(data.timestamp_unix)}
+            </span>
+          )}
           {host && (
             <span className="font-mono">
               {t("{cores} vCPU · Load {l1} / {l5} / {l15}", {
@@ -186,12 +173,21 @@ export function ServerPerfPanel() {
         </div>
       </div>
 
-      {!data && error ? (
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive text-xs">
+          <span>{snapshotLabel(snapshot)}</span>
+          <Button variant="outline" size="xs" disabled={snapshot.refreshing} onClick={() => void snapshot.refresh()}>
+            {t("Retry")}
+          </Button>
+        </div>
+      )}
+      {!data ? (
         <div className="rounded-lg border bg-muted/20 px-3 py-6 text-center text-xs text-muted-foreground">
-          {t("Server telemetry unavailable")}
+          {error ? t("Server telemetry unavailable") : t("Loading…")}
         </div>
       ) : (
         <div className="flex flex-col gap-3">
+          <DispatchStatus auto={auto} stale={!!error} />
           {/* Top 4 compact metric cards */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {/* CPU */}
@@ -205,10 +201,13 @@ export function ServerPerfPanel() {
                   {host ? `${host.cpu_percent.toFixed(1)}%` : "—"}
                 </span>
               </div>
-              <Progress
-                value={host?.cpu_percent ?? 0}
-                className={cn("h-1.5", progressBarTone(host?.cpu_percent ?? 0, 65, auto?.cpu_high_percent ?? 80))}
-              />
+              {host && (
+                <Progress
+                  aria-label={t("CPU")}
+                  value={host.cpu_percent}
+                  className={cn("h-1.5", progressBarTone(host.cpu_percent, 65, auto?.cpu_high_percent ?? 80))}
+                />
+              )}
               <div className="mt-1.5 flex items-center justify-between text-[10px] text-muted-foreground">
                 <span>{host ? t("EMA {ema}%", { ema: host.cpu_ema.toFixed(1) }) : "—"}</span>
                 <span className="font-mono">{host ? t("{cores} cores", { cores: host.cpu_cores }) : ""}</span>
@@ -226,10 +225,13 @@ export function ServerPerfPanel() {
                   {host ? `${effectiveMemPct.toFixed(1)}%` : "—"}
                 </span>
               </div>
-              <Progress
-                value={effectiveMemPct}
-                className={cn("h-1.5", progressBarTone(effectiveMemPct, 73, auto?.mem_high_percent ?? 85))}
-              />
+              {host && (
+                <Progress
+                  aria-label={t("Memory")}
+                  value={effectiveMemPct}
+                  className={cn("h-1.5", progressBarTone(effectiveMemPct, 73, auto?.mem_high_percent ?? 85))}
+                />
+              )}
               <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
                 <span className="truncate font-mono">
                   {host ? `${fmtSize(host.mem_used_bytes)} / ${fmtSize(host.mem_total_bytes)}` : "—"}
@@ -253,15 +255,18 @@ export function ServerPerfPanel() {
                   {host ? `${host.disk_percent.toFixed(1)}%` : "—"}
                 </span>
               </div>
-              <Progress
-                value={host?.disk_percent ?? 0}
-                className={cn("h-1.5", progressBarTone(host?.disk_percent ?? 0, 80, 95))}
-              />
+              {host && (
+                <Progress
+                  aria-label={t("Disk")}
+                  value={host.disk_percent}
+                  className={cn("h-1.5", progressBarTone(host.disk_percent, 80, 95))}
+                />
+              )}
               <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
                 <span className="truncate font-mono">
                   {host ? `${fmtSize(host.disk_used_bytes)} / ${fmtSize(host.disk_total_bytes)}` : "—"}
                 </span>
-                <span className="truncate font-mono">{host?.disk_path ?? "/"}</span>
+                <span className="truncate font-mono">{host?.disk_path ?? "—"}</span>
               </div>
             </div>
 
@@ -426,10 +431,10 @@ export function ServerPerfPanel() {
               )}
             </div>
 
-            <div className="rounded-lg border bg-muted/10 p-3 lg:col-span-6">
+            <div className="min-w-0 rounded-lg border bg-muted/10 p-3 lg:col-span-6">
               <Tabs defaultValue="scaling" className="h-full">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <TabsList className="h-7">
+                <div className="mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <TabsList className="h-auto max-w-full flex-wrap">
                     <TabsTrigger value="scaling" className="px-2.5 text-[11px]">
                       {t("Worker scaling")}
                     </TabsTrigger>
@@ -447,10 +452,13 @@ export function ServerPerfPanel() {
                   )}
                 </div>
 
-                <TabsContent value="scaling" className="mt-0">
+                <TabsContent value="scaling" className="mt-0 min-w-0 space-y-2">
+                  <p className="text-muted-foreground text-xs">{t("Paused tasks may be absent from these metrics.")}</p>
                   {!auto || autoTasks.length === 0 ? (
                     <div className="flex h-36 flex-col items-center justify-center gap-1 rounded-md border border-dashed px-3 text-center">
-                      <span className="text-xs text-muted-foreground">{t("No active tasks running")}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {error || !Array.isArray(auto?.tasks) ? t("Unavailable") : t("No active tasks running")}
+                      </span>
                       {auto && (
                         <span className="font-mono text-[10px] text-muted-foreground">
                           {auto.mode === "auto"
@@ -465,17 +473,16 @@ export function ServerPerfPanel() {
                       )}
                     </div>
                   ) : (
-                    <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto pr-1">
+                    <div className="flex max-h-[min(55dvh,30rem)] min-w-0 flex-col gap-1.5 overflow-y-auto pr-1">
                       {autoTasks.map((tk) => (
-                        <Link
-                          key={tk.task_id}
-                          href={`/function/tasks?id=${tk.task_id}`}
-                          className="rounded-md border bg-background/60 px-2.5 py-2 transition-colors hover:bg-muted/40"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="min-w-0 truncate font-medium">
+                        <div key={tk.task_id} className="min-w-0 rounded-md border bg-background/60 px-2.5 py-2">
+                          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">
+                            <Link
+                              href={`/function/tasks/detail?id=${encodeURIComponent(tk.task_id)}`}
+                              className="min-w-0 font-medium underline underline-offset-2"
+                            >
                               #{tk.task_id} {tk.task_name || t("Unnamed task")}
-                            </span>
+                            </Link>
                             <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
                               {tk.rate_limit_backoff > 0 && (
                                 <Badge
@@ -494,13 +501,14 @@ export function ServerPerfPanel() {
                             </div>
                           </div>
                           <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                            <span className="truncate">{tk.reason}</span>
+                            <span>{tk.reason}</span>
                             <span className="shrink-0 font-mono">
                               {t("LLM {lc} · Host {sc}", { lc: tk.llm_cap, sc: tk.server_cap })}
                               {tk.effective_rpm > 0 ? ` · ${tk.effective_rpm.toFixed(0)} RPM` : ` · ${t("Unlimited")}`}
                             </span>
                           </div>
-                        </Link>
+                          <BudgetDiagnostics budget={tk.budget} stale={!!error} />
+                        </div>
                       ))}
                     </div>
                   )}

@@ -34,9 +34,12 @@ func nat64Prefix(p netip.Prefix) netip.Prefix {
 // allow the prefix for non-global IPv4 (private, loopback, link-local).
 func withNAT64Never(never, extraDenied []netip.Prefix) (_, denied []netip.Prefix) {
 	denied = mustParsePrefixes(DefaultProxyDeniedCIDRs)
-	for _, p := range append(slices.Clone(never), extraDenied...) {
-		if p.Addr().Is4() && !slices.ContainsFunc(denied, func(d netip.Prefix) bool { return d.Bits() <= p.Bits() && d.Contains(p.Addr()) }) {
-			denied = append(denied, p)
+	add := prefixAppender(&denied)
+	for _, group := range [][]netip.Prefix{never, extraDenied} {
+		for _, p := range group {
+			if p.Addr().Is4() {
+				add(p)
+			}
 		}
 	}
 	for _, p := range denied {
@@ -52,4 +55,35 @@ func joinPrefixes(ps []netip.Prefix) string {
 		out[i] = p.String()
 	}
 	return strings.Join(out, ",")
+}
+
+// Docker adds one gateway address per bridge. Keep exact addresses out of
+// the covering-prefix scan so a long list of distinct bridges is linear.
+func prefixAppender(dst *[]netip.Prefix) func(netip.Prefix) {
+	hosts := make(map[netip.Addr]struct{})
+	var ranges []netip.Prefix
+	remember := func(p netip.Prefix) {
+		if p.IsSingleIP() {
+			hosts[p.Addr()] = struct{}{}
+		} else {
+			ranges = append(ranges, p)
+		}
+	}
+	for _, p := range *dst {
+		remember(p)
+	}
+	return func(p netip.Prefix) {
+		if p.IsSingleIP() {
+			if _, ok := hosts[p.Addr()]; ok {
+				return
+			}
+		}
+		if slices.ContainsFunc(ranges, func(q netip.Prefix) bool {
+			return q.Bits() <= p.Bits() && q.Contains(p.Addr())
+		}) {
+			return
+		}
+		remember(p)
+		*dst = append(*dst, p)
+	}
 }

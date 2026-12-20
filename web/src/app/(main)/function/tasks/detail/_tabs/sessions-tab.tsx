@@ -65,6 +65,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { MOCK } from "@/lib/mock/enabled";
+import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
@@ -371,7 +372,12 @@ function SessionItem({
             {t("Deleted")}
           </Badge>
         )}
-        {hasPending && <ShieldAlertIcon className="size-3.5 shrink-0 text-amber-500" />}
+        {hasPending && (
+          <span className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300">
+            <ShieldAlertIcon className="size-3.5 shrink-0" />
+            {t("Pending approval")}
+          </span>
+        )}
         {!active && unread ? (
           <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-blue-500/15 px-1 text-[10px] font-medium tabular-nums text-blue-600 dark:text-blue-400">
             {unread > 99 ? "99+" : unread}
@@ -468,6 +474,14 @@ export function SessionsTab({
   pendingIntercepts: InterceptPendingSummary["agents"];
 }) {
   const approvalFocus = useApprovalFocus({ taskId });
+  const closeApprovalFocus = () => {
+    // A direct approval link can omit tab. Keep the selected session mounted
+    // when closing focus removes the only reason to default to Sessions.
+    if (new URLSearchParams(window.location.search).get("tab") !== "sessions") {
+      updateQuery({ tab: "sessions" }, "replace");
+    }
+    approvalFocus.close();
+  };
   const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
   const { store } = state;
   const { selectedSessionId, locatedSession, listOpen } = state.nav;
@@ -1520,7 +1534,7 @@ export function SessionsTab({
                     hasPending={hasPendingForSession(s)}
                     unread={store[keyForSession(s)]?.unread}
                     onClick={() => {
-                      approvalFocus.close();
+                      closeApprovalFocus();
                       // Selecting a session also closes the mobile Sheet drawer.
                       dispatch({ type: "sessionSelected", id: s.id });
                     }}
@@ -1578,7 +1592,7 @@ export function SessionsTab({
 
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="flex h-[calc(100dvh-11rem)] min-h-[24rem] min-w-0 overflow-hidden rounded-lg border bg-card sm:h-[calc(100dvh-11.25rem)] lg:h-[calc(100dvh-10.75rem)]">
+      <div className="flex h-full min-h-0 min-w-0 overflow-hidden rounded-lg border bg-card">
         {/* Desktop left rail (collapsible) */}
         {desktopRailOpen && (
           <aside className="hidden min-h-0 shrink-0 flex-col overflow-hidden border-r bg-muted/20 lg:flex lg:w-64 xl:w-72">
@@ -1849,7 +1863,7 @@ export function SessionsTab({
                 ...approvalFocus,
                 close: () => {
                   dispatch({ type: "navChanged", patch: { selectedSessionId: activeId } });
-                  approvalFocus.close();
+                  closeApprovalFocus();
                 },
               }}
               history={focusHistory}

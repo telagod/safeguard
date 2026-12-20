@@ -9,17 +9,18 @@ import {
   ArchiveIcon,
   ArrowLeftIcon,
   BrainIcon,
-  CheckIcon,
+  ChevronDownIcon,
   CircleAlertIcon,
   ClockIcon,
   FolderOpenIcon,
   MoreVerticalIcon,
   PauseIcon,
   PlayIcon,
+  ShieldAlertIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { TargetGatePostureNotification } from "@/app/(main)/_components/target-gate-posture-banner";
+import { PlaintextNotice } from "@/components/plaintext-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -49,46 +50,61 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
+import { snapshotLabel, useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
+import { ApiError, api } from "@/lib/api";
+import {
+  controlMessage,
+  receiptHeading,
+  reviewBlocksControl,
+  type TaskControlNotice,
+  workRevision,
+} from "@/lib/task-control";
 import type { LLMProfile, Task } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
+import { ScopeReviewDialog, useTaskScope } from "./_components/scope-review-dialog";
+import { defaultTaskTab, TASK_TABS, TaskNavigation, type TaskTab } from "./_components/task-navigation";
+import { TaskReviewGuidance, TaskWorkRevision } from "./_components/task-work-status";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
-import { AssetsTab } from "./_tabs/assets-tab";
-import { BroadcastTab } from "./_tabs/broadcast-tab";
-import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
-import { CredentialsTab } from "./_tabs/credentials-tab";
 import { FindingsTab } from "./_tabs/findings-tab";
-import { GraphTab } from "./_tabs/graph-tab";
-import { InterceptTab } from "./_tabs/intercept-tab";
 import { OverviewTab } from "./_tabs/overview-tab";
-import { ReportTab } from "./_tabs/report-tab";
-import { RetestsTab } from "./_tabs/retests-tab";
-import { SessionsTab } from "./_tabs/sessions-tab";
 
-const TABS = [
-  { value: "sessions", label: t("Sessions") },
-  { value: "overview", label: t("Overview") },
-  { value: "graph", label: t("Exploration graph") },
-  { value: "broadcast", label: t("Broadcast") },
-  { value: "findings", label: t("Findings") },
-  { value: "retests", label: t("Retests") },
-  { value: "assets", label: t("Test assets") },
-  { value: "credentials", label: t("Credentials") },
-  { value: "coverage", label: t("Asset coverage") },
-  { value: "intercept", label: t("Interception approval") },
-  { value: "report", label: t("Report") },
-];
+// Keep the default view and the direct jump to task goals synchronous.
+// Heavy secondary panels load only when Radix mounts their active content.
+const AssetsTab = React.lazy(() => import("./_tabs/assets-tab").then((m) => ({ default: m.AssetsTab })));
+const BroadcastTab = React.lazy(() => import("./_tabs/broadcast-tab").then((m) => ({ default: m.BroadcastTab })));
+const CoverageGraphTab = React.lazy(() =>
+  import("./_tabs/coverage-graph-tab").then((m) => ({ default: m.CoverageGraphTab })),
+);
+const CredentialsTab = React.lazy(() => import("./_tabs/credentials-tab").then((m) => ({ default: m.CredentialsTab })));
+const GraphTab = React.lazy(() => import("./_tabs/graph-tab").then((m) => ({ default: m.GraphTab })));
+const InterceptTab = React.lazy(() => import("./_tabs/intercept-tab").then((m) => ({ default: m.InterceptTab })));
+const ReportTab = React.lazy(() => import("./_tabs/report-tab").then((m) => ({ default: m.ReportTab })));
+const RetestsTab = React.lazy(() => import("./_tabs/retests-tab").then((m) => ({ default: m.RetestsTab })));
+const SessionsTab = React.lazy(() => import("./_tabs/sessions-tab").then((m) => ({ default: m.SessionsTab })));
+
+function TaskPanel({ children, ...props }: React.ComponentProps<typeof TabsContent>) {
+  return (
+    <TabsContent {...props}>
+      <React.Suspense
+        fallback={
+          <p role="status" aria-busy="true" className="py-4 text-center text-sm text-muted-foreground">
+            {t("Loading…")}
+          </p>
+        }
+      >
+        {children}
+      </React.Suspense>
+    </TabsContent>
+  );
+}
 
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
@@ -189,23 +205,24 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
-          size="sm"
-          variant={exhausted ? "destructive" : "outline"}
+          size="icon-sm"
+          variant={exhausted ? "destructive" : "ghost"}
           aria-label={t("View or switch the task LLM config")}
           title={currentTitle}
         >
-          <BrainIcon data-icon="inline-start" />
-          <span className="hidden max-w-36 truncate xl:inline">{currentLabel}</span>
-          {!task.llm_rotate && backupCount > 0 && (
-            <span className="hidden text-muted-foreground xl:inline">+{backupCount}</span>
-          )}
+          <BrainIcon />
         </Button>
       </PopoverTrigger>
-      <PopoverContent ref={popoverContentRef} align="end" className="w-[min(28rem,calc(100vw-2rem))] gap-4 p-4">
+      <PopoverContent
+        ref={popoverContentRef}
+        align="end"
+        className="max-h-[80dvh] w-[min(28rem,calc(100vw-2rem))] gap-4 overflow-y-auto p-4"
+      >
         <PopoverHeader>
           <PopoverTitle>
             {task.llm_rotate ? t("Task LLM config chain · Worker rotation on") : t("Task LLM config chain")}
           </PopoverTitle>
+          <p className="text-sm [overflow-wrap:anywhere]">{currentTitle}</p>
           <PopoverDescription>{editorDescription}</PopoverDescription>
         </PopoverHeader>
 
@@ -252,22 +269,83 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
   );
 }
 
-function TaskDetailInner() {
+function TaskDetailRoute() {
+  const id = useSearchParams().get("id")?.trim();
+  if (!id) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
+        <p role="alert" className="text-muted-foreground">
+          {t("Missing task ID")}
+        </p>
+        <Button asChild variant="outline">
+          <Link href="/function/tasks">
+            <ArrowLeftIcon /> {t("Back to task list")}
+          </Link>
+        </Button>
+      </div>
+    );
+  }
+  return <TaskDetailInner key={id} id={id} />;
+}
+
+function TaskDetailInner({ id }: { id: string }) {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const id = searchParams.get("id") ?? "";
   const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
-  const { task, paused, loaded } = state.detail;
-  const [tab, setTab] = useQueryState(
-    "tab",
-    "sessions",
-    TABS.map((tab) => tab.value),
-  );
-  const { pendingSummary, profiles } = state;
-  const interceptPendingCount = pendingSummary.total;
+  const detail = useSnapshot(id, async (signal) => {
+    const task = await api.task(id, signal);
+    if (task.id !== id) throw new Error(t("Request changed. Review it again."));
+    return task;
+  });
+  const scopeState = useTaskScope(id);
+  const stats = useSnapshot(id, (signal) => api.stats(id, signal));
+  const task = detail.value;
+  const active = stats.value?.active_task;
+  const currentEngine = !stats.error && active?.id === task?.id ? active?.engine_mode : undefined;
+  const paused = task?.paused ?? task?.status === "paused";
+  const load = () => {
+    void detail.refresh(true);
+    void stats.refresh(true);
+  };
+  const [controlling, setControlling] = React.useState(false);
+  const [receipt, setReceipt] = React.useState<TaskControlNotice>();
+  const revision = workRevision(task);
+  const unconfirmed = task?.status === "stop_unconfirmed";
+  const stopping = task?.status === "stopping";
+  const unavailable = Boolean(detail.error || controlling || stopping);
+  const primaryControl = paused && !unconfirmed ? "resume" : "pause";
+  const controlNeedsReview = reviewBlocksControl(task, primaryControl);
+  const plannerNeedsReview = reviewBlocksControl(task, "resume_planning");
+  const approvals = useSnapshot(id, (signal) => api.interceptTaskPendingSummary(id, signal));
+  const approval = useSearchParams().get("approval");
+  const [tab, setTab] = useQueryState("tab", defaultTaskTab(approval), TASK_TABS);
+  const contentRef = React.useRef<HTMLDivElement>(null);
+
+  // Shortcuts leave their button behind. Move focus into the destination,
+  // while the tab strip itself keeps its normal arrow-key focus behavior.
+  function openPanel(next: TaskTab, goals = false) {
+    setTab(next);
+    requestAnimationFrame(() => {
+      const panel = contentRef.current?.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"]');
+      const target = goals ? panel?.querySelector<HTMLElement>("#task-goals") : panel;
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      if (goals) target.scrollIntoView({ block: "start" });
+      else if (contentRef.current) contentRef.current.scrollTop = 0;
+    });
+  }
+
+  const { profiles } = state;
+  const pendingSummary = approvals.value;
+  const interceptPendingCount = pendingSummary?.total ?? 0;
   const archiving = state.requests.archive.pending;
-  const resumingPlanning = state.requests.resumePlanning.pending;
   const [archiveOpen, setArchiveOpen] = React.useState(false);
+  const mounted = React.useRef(false);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   React.useEffect(() => {
     api
@@ -276,99 +354,40 @@ function TaskDetailInner() {
       .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
   }, []);
 
-  React.useEffect(() => {
-    let alive = true;
-    let inFlight = false;
-    const controller = new AbortController();
-    dispatch({ type: "pendingSummaryLoaded", summary: { total: 0, agents: [] } });
-    const load = async () => {
-      // The initial load and a visibility refresh must not overlap.
-      if (inFlight || !alive) return;
-      inFlight = true;
-      try {
-        const summary = await api.interceptTaskPendingSummary(id, controller.signal);
-        if (alive) dispatch({ type: "pendingSummaryLoaded", summary });
-      } catch {
-        // Keep the last snapshot; the next visible poll retries.
-      } finally {
-        inFlight = false;
-      }
-    };
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      controller.abort();
-      stopPolling();
-    };
-  }, [id]);
-
-  const taskLoadInFlight = React.useRef<string | null>(null);
-  const load = React.useCallback(() => {
-    if (taskLoadInFlight.current === id) return;
-    taskLoadInFlight.current = id;
-    Promise.all([api.task(id), api.stats(id).catch(() => null)])
-      .then(([task, s]) => {
-        if (taskLoadInFlight.current !== id) return;
-        const base = { ...task };
-        const at = s?.active_task;
-        if (at) {
-          base.in_flight = at.in_flight;
-          base.goals_total = at.goals_total;
-          base.goals_met = at.goals_met;
-          base.engine_mode = s?.engine_mode ?? at.engine_mode;
-          base.paused = at.paused;
-        }
-        dispatch({ type: "detailChanged", patch: { task: base, paused: at?.paused ?? base.paused ?? false } });
-      })
-      .catch(() => {
-        // Keep the last rendered task state during a transient poll failure.
-      })
-      .finally(() => {
-        if (taskLoadInFlight.current === id) {
-          taskLoadInFlight.current = null;
-          dispatch({ type: "detailChanged", patch: { loaded: true } });
-        }
+  async function control(action: "pause" | "resume" | "resume_planning") {
+    if (
+      !task ||
+      unavailable ||
+      (unconfirmed && action !== "pause") ||
+      reviewBlocksControl(task, action) ||
+      ["done", "failed", "timeout"].includes(task.status)
+    )
+      return;
+    setControlling(true);
+    setReceipt(undefined);
+    try {
+      const result = await api.controlTask(task.id, action);
+      const notice = controlMessage(result);
+      setReceipt({ text: notice.text, submittedRevision: revision });
+      if (notice.warning) toast.warning(notice.text);
+      else toast.success(notice.text);
+    } catch (e) {
+      setReceipt({
+        text: e instanceof ApiError && e.status === 409 ? e.message : t("Receipt unknown"),
+        submittedRevision: revision,
       });
-  }, [id]);
-  React.useEffect(() => {
-    load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return stopPolling;
-  }, [load]);
-
-  async function togglePause() {
-    if (task && ["done", "failed", "timeout"].includes(task.status)) return;
-    const next = !paused;
-    try {
-      await api.controlTask(id, next ? "pause" : "resume");
-      dispatch({ type: "detailChanged", patch: { paused: next } });
-      toast.success(next ? t("Exploration paused") : t("Exploration resumed"));
-    } catch (e) {
-      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
-    }
-  }
-
-  // resume_planning clears the planner recovery state of a running task; the
-  // server turns it into the full resume for a paused one.
-  async function resumePlanning() {
-    dispatch({ type: "request/started", key: "resumePlanning" });
-    try {
-      await api.controlTask(id, "resume_planning");
-      dispatch({ type: "detailChanged", patch: { paused: false } });
-      toast.success(t("Exploration resumed"));
-      load();
-    } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
     } finally {
-      dispatch({ type: "request/finished", key: "resumePlanning" });
+      void stats.refresh(true);
+      await detail.refresh(true);
+      setControlling(false);
     }
   }
 
   async function extendTaskTimeout(seconds: number) {
-    if (!task || ["done", "failed", "timeout"].includes(task.status)) return;
+    if (!task || unavailable || unconfirmed || ["done", "failed", "timeout"].includes(task.status)) return;
     try {
-      await api.extendTask(id, seconds);
+      await api.extendTask(task.id, seconds);
       toast.success(t("Task extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
       load();
     } catch (e) {
@@ -377,13 +396,15 @@ function TaskDetailInner() {
   }
 
   async function archiveTask() {
-    if (!task || archiving) return;
+    if (!task || archiving || unavailable || unconfirmed) return;
     dispatch({ type: "request/started", key: "archive" });
     try {
       await api.archiveTask(task.id);
+      if (!mounted.current) return;
       toast.success(t("Task queued for archiving"));
       router.push("/function/tasks");
     } catch (error) {
+      if (!mounted.current) return;
       toast.error(t("Archive failed: {error}", { error: (error as Error).message }));
       dispatch({ type: "request/finished", key: "archive" });
     }
@@ -393,9 +414,16 @@ function TaskDetailInner() {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
         <p className="text-muted-foreground">
-          {loaded ? t("Task {id} was deleted, archived, or does not exist", { id }) : t("Loading…")}
+          {detail.error instanceof ApiError && detail.error.status === 404
+            ? t("Task {id} was deleted, archived, or does not exist", { id })
+            : snapshotLabel(detail)}
         </p>
-        {loaded && (
+        {detail.error && (
+          <Button disabled={detail.refreshing} onClick={load}>
+            {t("Retry")}
+          </Button>
+        )}
+        {detail.error && (
           <Button asChild variant="outline">
             <Link href="/function/tasks">
               <ArrowLeftIcon /> {t("Back to task list")}
@@ -406,10 +434,9 @@ function TaskDetailInner() {
     );
   }
 
-  const completed = task.status === "done";
   const terminal = ["done", "failed", "timeout"].includes(task.status);
   const archiveLifecycleEligible = terminal || paused || task.status === "paused";
-  const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id;
+  const canArchive = !unavailable && !unconfirmed && archiveLifecycleEligible && !task.archive_blocked_by_task_id;
   let archiveDisabledReason = task.queued
     ? t("Queued tasks must be paused first")
     : t("Running tasks must be paused first");
@@ -424,200 +451,228 @@ function TaskDetailInner() {
     !terminal && task.planning && ["stalled", "retrying", "needs_attention"].includes(task.planning.state)
       ? task.planning
       : null;
-  const engineMode = paused ? "paused" : (task.engine_mode ?? "idle");
+  const engineMode = paused ? "paused" : (currentEngine ?? task.engine_mode);
   let controlVariant: "default" | "secondary" | "outline" = "outline";
   let controlIcon = <PauseIcon data-icon="inline-start" />;
   let controlLabel = t("Pause");
-  if (terminal) {
-    controlVariant = "secondary";
-    controlIcon = <CheckIcon data-icon="inline-start" />;
-    controlLabel = completed ? t("Completed") : t("Ended");
+  if (unconfirmed || stopping) {
+    controlVariant = unconfirmed ? "default" : "secondary";
+    controlLabel = unconfirmed ? t("Retry pause") : t("Stopping");
   } else if (paused) {
     controlVariant = "default";
     controlIcon = <PlayIcon data-icon="inline-start" />;
     controlLabel = t("Resume");
   }
-  const archiveTrigger = (
-    <Button
-      size="icon-sm"
-      variant="ghost"
-      disabled={!canArchive || archiving}
-      aria-label={canArchive ? t("Archive task") : archiveDisabledReason}
-      onClick={() => {
-        if (canArchive && !archiving) setArchiveOpen(true);
-      }}
-    >
-      {archiving ? <Spinner /> : <ArchiveIcon />}
-    </Button>
-  );
-
+  const showTaskStatus = terminal || unconfirmed || stopping || task.queued || !engineMode;
+  const approvalsUnavailable = Boolean(approvals.error || !pendingSummary);
+  const llmExhausted = task.llm_failover_state === "chain_exhausted";
   const taskFilesHref = `/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`;
 
   return (
-    <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col gap-0">
-      {/* Top fixed area */}
-      <header className="sticky top-0 z-20 flex min-w-0 flex-col gap-1.5 border-b bg-background/95 px-3 py-2 backdrop-blur sm:gap-2 sm:px-4 sm:py-2.5 lg:px-6">
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+    <Tabs
+      value={tab}
+      onValueChange={setTab}
+      data-viewport-lock="true"
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-0 overflow-hidden"
+    >
+      <header className="@container/task-header sticky top-0 z-20 flex max-h-[60dvh] min-w-0 shrink-0 flex-col gap-2 overflow-y-auto border-b bg-background px-3 py-2 sm:px-4 lg:px-6">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+          <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-1.5">
             <SidebarTrigger className="-ml-1 shrink-0" />
-            <Button asChild variant="ghost" size="icon" className="size-7 shrink-0">
+            <Button asChild variant="ghost" size="icon-sm">
               <Link href="/function/tasks" aria-label={t("Tasks")}>
                 <ArrowLeftIcon />
               </Link>
             </Button>
-            <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
-              {task.name || task.description}
+            <h1 className="min-w-0 truncate text-base font-semibold" title={task.name || task.description}>
+              {task.name || task.description || t("Task #{id}", { id: task.id })}
             </h1>
-            <code className="hidden shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground lg:inline">
-              {task.id}
-            </code>
-          </div>
-
-          {/* Desktop action bar */}
-          <div className="hidden shrink-0 items-center gap-1.5 md:flex">
-            <Separator orientation="vertical" className="mx-0.5 hidden h-4 lg:block" />
-            <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
-            <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
-            {planning && (
-              <>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span className="inline-flex">
-                      <StatusBadge domain="planning" value={planning.state} dot />
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-sm break-words">{planning.reason}</TooltipContent>
-                </Tooltip>
-                {/* A paused task has the normal resume in the control button. */}
-                {!paused && (
-                  <Button size="sm" variant="outline" onClick={() => void resumePlanning()} disabled={resumingPlanning}>
-                    {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
-                    {t("Resume planning")}
-                  </Button>
-                )}
-              </>
-            )}
-            {/* The task's working files live under tasks/<id> in the shared workspace. */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button asChild size="icon-sm" variant="ghost">
-                  <Link href={taskFilesHref} aria-label={t("Task files")}>
-                    <FolderOpenIcon />
-                  </Link>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label={t("Task #{id}", { id: task.id })}
+                  className="max-w-[26%] gap-0.5 px-1 font-mono font-normal text-muted-foreground"
+                >
+                  <span className="truncate">#{task.id}</span>
+                  <ChevronDownIcon />
                 </Button>
-              </TooltipTrigger>
-              <TooltipContent>{t("Task files")}</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">{archiveTrigger}</span>
-              </TooltipTrigger>
-              <TooltipContent>{canArchive ? t("Archive task") : archiveDisabledReason}</TooltipContent>
-            </Tooltip>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void extendTaskTimeout(900)}
-              disabled={terminal}
-              title={t("Extend task timeout by 15 minutes")}
-            >
-              {t("+15m")}
-            </Button>
-            <Button size="sm" variant={controlVariant} onClick={() => void togglePause()} disabled={terminal}>
-              {controlIcon}
-              {controlLabel}
-            </Button>
-            <TargetGatePostureNotification compact />
+              </PopoverTrigger>
+              <PopoverContent align="start" className="max-h-[65dvh] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto">
+                <PopoverHeader>
+                  <PopoverTitle>{t("Task #{id}", { id: task.id })}</PopoverTitle>
+                  <PopoverDescription className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {task.description}
+                  </PopoverDescription>
+                </PopoverHeader>
+                {task.goal && <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{task.goal}</p>}
+                <div className="flex flex-wrap gap-2 text-muted-foreground text-xs">
+                  {!task.company_ids?.length && <span>{t("No linked company")}</span>}
+                  {task.company_ids?.map((companyID) => (
+                    <span key={companyID}>{t("Company #{id}", { id: companyID })}</span>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+            <StatusBadge
+              domain={showTaskStatus ? "task" : "engine"}
+              value={showTaskStatus ? task.status : (engineMode ?? task.status)}
+              dot
+              className="shrink-0"
+            />
           </div>
-
-          {/* Mobile & narrow-tablet action bar */}
-          <div className="flex shrink-0 items-center gap-1 md:hidden">
-            <TargetGatePostureNotification compact />
+          <div className="flex min-w-0 flex-wrap items-center grow gap-1 @2xl/task-header:grow-0">
             <Button
+              type="button"
               size="sm"
-              variant={controlVariant}
-              onClick={() => void togglePause()}
-              disabled={terminal}
-              className="px-2"
+              variant={interceptPendingCount || approvalsUnavailable ? "outline" : "ghost"}
+              className={cn(
+                "mr-auto tabular-nums",
+                interceptPendingCount || approvalsUnavailable
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                  : "text-muted-foreground",
+              )}
+              onClick={() => openPanel("intercept")}
             >
-              {controlIcon}
-              {controlLabel}
+              {(interceptPendingCount > 0 || approvalsUnavailable) && <ShieldAlertIcon />}
+              {t("Pending approvals ({count})", { count: approvalsUnavailable ? "?" : interceptPendingCount })}
             </Button>
+            <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+            {!terminal && (
+              <Button
+                size="sm"
+                variant={controlVariant}
+                onClick={() => void control(primaryControl)}
+                disabled={unavailable || controlNeedsReview}
+                aria-describedby={controlNeedsReview ? "task-review-guidance" : undefined}
+              >
+                {controlling ? <Spinner data-icon="inline-start" /> : controlIcon}
+                {controlLabel}
+              </Button>
+            )}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button size="icon-sm" variant="ghost" aria-label={t("More actions")}>
                   <MoreVerticalIcon />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-44">
+              <DropdownMenuContent align="end" className="w-60 max-w-[calc(100vw-2rem)]">
                 <DropdownMenuItem asChild>
                   <Link href={taskFilesHref}>
-                    <FolderOpenIcon className="size-4" />
+                    <FolderOpenIcon />
                     {t("Task files")}
                   </Link>
                 </DropdownMenuItem>
-                <DropdownMenuItem disabled={terminal} onSelect={() => void extendTaskTimeout(900)}>
-                  <ClockIcon className="size-4" />
+                <DropdownMenuItem
+                  disabled={terminal || unavailable || unconfirmed}
+                  onSelect={() => void extendTaskTimeout(900)}
+                  title={t("Extend task timeout by 15 minutes")}
+                >
+                  <ClockIcon />
                   {t("Extend +15m")}
                 </DropdownMenuItem>
-                {planning && !paused && (
-                  <DropdownMenuItem disabled={resumingPlanning} onSelect={() => void resumePlanning()}>
-                    <PlayIcon className="size-4" />
-                    {t("Resume planning")}
-                  </DropdownMenuItem>
-                )}
                 <DropdownMenuSeparator />
-                <DropdownMenuItem disabled={!canArchive || archiving} onSelect={() => setArchiveOpen(true)}>
-                  <ArchiveIcon className="size-4" />
+                <DropdownMenuItem
+                  disabled={!canArchive || archiving}
+                  onSelect={() => {
+                    if (canArchive && !archiving) setArchiveOpen(true);
+                  }}
+                >
+                  {archiving ? <Spinner /> : <ArchiveIcon />}
                   {t("Archive task")}
                 </DropdownMenuItem>
+                {!canArchive && !unavailable && !unconfirmed && (
+                  <p className="px-1.5 pb-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    {archiveDisabledReason}
+                  </p>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
         </div>
 
-        {/* Mobile & narrow-tablet metadata row */}
-        <div className="flex flex-wrap items-center gap-1.5 md:hidden">
-          <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{task.id}</code>
-          <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
-          {planning && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">
-                  <StatusBadge domain="planning" value={planning.state} dot />
-                </span>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-sm break-words">{planning.reason}</TooltipContent>
-            </Tooltip>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          {task.goal && (
+            <p className="min-w-0 flex-1 truncate" title={task.goal}>
+              {task.goal}
+            </p>
           )}
+          <TaskWorkRevision revision={revision} />
+          {!detail.error && <span>{snapshotLabel(detail)}</span>}
         </div>
-
-        {task.goal ? (
-          <p className="line-clamp-2 text-xs text-muted-foreground sm:truncate" title={task.goal}>
-            {task.goal}
-          </p>
-        ) : null}
-        <ScopeApprovalBanner taskId={id} />
-        {/* Tabs */}
-        <div className="no-scrollbar -mx-3 min-w-0 overflow-x-auto px-3 sm:mx-0 sm:px-0">
-          <TabsList variant="default" className="min-w-max">
-            {TABS.map((tabItem) => (
-              <TabsTrigger key={tabItem.value} value={tabItem.value}>
-                {tabItem.label}
-                {tabItem.value === "intercept" && interceptPendingCount > 0 && (
-                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
-                    {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
-                  </span>
+        {(detail.error || stats.error || approvals.error) && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+            {detail.error && (
+              <span>
+                {t("Task #{id}", { id: task.id })} · {snapshotLabel(detail)}
+              </span>
+            )}
+            {stats.error && (
+              <span>
+                {t("Engine")} · {snapshotLabel(stats)}
+              </span>
+            )}
+            {approvals.error && (
+              <span>
+                {t("Pending approvals")} · {snapshotLabel(approvals)}
+              </span>
+            )}
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                if (detail.error) void detail.refresh();
+                if (stats.error) void stats.refresh();
+                if (approvals.error) void approvals.refresh();
+              }}
+            >
+              {t("Retry")}
+            </Button>
+          </div>
+        )}
+        {(planning || llmExhausted || unconfirmed || (task.queued && task.status !== "queued")) && (
+          <div role="status" className="flex flex-wrap items-center gap-2 text-xs [overflow-wrap:anywhere]">
+            {unconfirmed && (
+              <span role="alert" className="text-destructive">
+                {task.stop_error || t("Stop unconfirmed")}
+              </span>
+            )}
+            {llmExhausted && <span className="text-destructive">{t("Configuration chain exhausted")}</span>}
+            {task.queued && task.status !== "queued" && <StatusBadge domain="task" value="queued" />}
+            {planning && (
+              <>
+                <StatusBadge domain="planning" value={planning.state} dot />
+                <span className="min-w-0 flex-1">{planning.reason}</span>
+                {!paused && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void control("resume_planning")}
+                    disabled={unavailable || unconfirmed || plannerNeedsReview}
+                    aria-describedby={plannerNeedsReview ? "task-review-guidance" : undefined}
+                  >
+                    {controlling ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
+                    {t("Resume planning")}
+                  </Button>
                 )}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </div>
+              </>
+            )}
+          </div>
+        )}
+        <TaskReviewGuidance task={task} onReview={(next) => openPanel(next, next === "overview")} />
+        {receipt && (
+          <p role="status" className="text-xs [overflow-wrap:anywhere]">
+            {receiptHeading(receipt, revision)} · {receipt.text}
+          </p>
+        )}
+        <ScopeApprovalBanner state={scopeState} />
+        <ScopeReviewDialog state={scopeState} />
+        <TaskNavigation tab={tab} onNavigate={setTab} pendingCount={approvalsUnavailable ? 0 : interceptPendingCount} />
       </header>
 
       <AlertDialog open={archiveOpen} onOpenChange={setArchiveOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent className="max-h-[90dvh] overflow-y-auto">
           <AlertDialogHeader>
             <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -626,9 +681,10 @@ function TaskDetailInner() {
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <PlaintextNotice archive />
           <AlertDialogFooter>
             <AlertDialogCancel disabled={archiving}>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void archiveTask()} disabled={archiving}>
+            <AlertDialogAction onClick={() => void archiveTask()} disabled={archiving || !canArchive}>
               {t("Confirm archive")}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -636,40 +692,52 @@ function TaskDetailInner() {
       </AlertDialog>
 
       {/* Tab content */}
-      <div className={cn("min-w-0 flex-1", tab === "sessions" ? "p-2 sm:p-4 lg:p-5" : "p-3 sm:p-4 lg:p-6")}>
-        <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
-        </TabsContent>
-        <TabsContent value="overview" className="mt-0">
-          <OverviewTab taskId={id} />
-        </TabsContent>
-        <TabsContent value="graph" className="mt-0">
+      <div
+        key={tab}
+        ref={contentRef}
+        className={cn(
+          "min-h-0 min-w-0 flex-1 overflow-y-auto",
+          tab === "sessions" ? "p-2 sm:p-3 lg:px-6" : "p-3 sm:p-4 lg:px-6",
+        )}
+      >
+        <TaskPanel value="sessions" className="mt-0 h-full min-h-[19rem]">
+          <SessionsTab taskId={id} taskPaused={paused} pendingIntercepts={pendingSummary?.agents ?? []} />
+        </TaskPanel>
+        <TaskPanel value="overview" className="mt-0">
+          <OverviewTab
+            taskId={id}
+            scopeState={scopeState}
+            coverageMode={task.task_mode === "coverage"}
+            onNavigate={openPanel}
+          />
+        </TaskPanel>
+        <TaskPanel value="graph" className="mt-0">
           <GraphTab taskId={id} />
-        </TabsContent>
-        <TabsContent value="broadcast" className="mt-0">
+        </TaskPanel>
+        <TaskPanel value="broadcast" className="mt-0">
           <BroadcastTab taskId={id} />
-        </TabsContent>
-        <TabsContent value="findings" className="mt-0">
-          <FindingsTab taskId={id} />
-        </TabsContent>
-        <TabsContent value="retests" className="mt-0">
+        </TaskPanel>
+        <TaskPanel value="findings" className="mt-0">
+          <FindingsTab taskId={id} onNavigate={openPanel} />
+        </TaskPanel>
+        <TaskPanel value="retests" className="mt-0">
           <RetestsTab key={id} taskId={id} />
-        </TabsContent>
-        <TabsContent value="assets" className="mt-0">
+        </TaskPanel>
+        <TaskPanel value="assets" className="mt-0">
           <AssetsTab taskId={id} />
-        </TabsContent>
-        <TabsContent value="credentials" className="mt-0">
+        </TaskPanel>
+        <TaskPanel value="credentials" className="mt-0">
           <CredentialsTab taskId={id} />
-        </TabsContent>
-        <TabsContent value="coverage" className="mt-0">
+        </TaskPanel>
+        <TaskPanel value="coverage" className="mt-0">
           <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />
-        </TabsContent>
-        <TabsContent value="intercept" className="mt-0">
-          <InterceptTab taskId={id} />
-        </TabsContent>
-        <TabsContent value="report" className="mt-0">
-          <ReportTab taskId={id} />
-        </TabsContent>
+        </TaskPanel>
+        <TaskPanel value="intercept" className="mt-0">
+          <InterceptTab taskId={id} onRefresh={approvals.refresh} />
+        </TaskPanel>
+        <TaskPanel value="report" className="mt-0">
+          <ReportTab taskId={id} onNavigate={openPanel} />
+        </TaskPanel>
       </div>
     </Tabs>
   );
@@ -679,7 +747,7 @@ function TaskDetailInner() {
 export default function TaskDetailPage() {
   return (
     <React.Suspense fallback={null}>
-      <TaskDetailInner />
+      <TaskDetailRoute />
     </React.Suspense>
   );
 }

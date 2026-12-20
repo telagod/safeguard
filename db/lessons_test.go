@@ -128,30 +128,17 @@ func TestTaskLessonsUsesTaskScopeAndRanksCompanyFirst(t *testing.T) {
 	}
 	t.Cleanup(func() { cleanupErr(t, "task B", d.DeleteTask(taskB.ID)) })
 
-	genericKey := fmt.Sprintf("lesson-generic-%d", stamp)
-	aKey := fmt.Sprintf("lesson-a-%d", stamp)
-	bKey := fmt.Sprintf("lesson-b-%d", stamp)
-	var genericID, aID, bID int64
-	if err := d.QueryRow(`
-		INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,company_id)
-		VALUES ($1,'positive','xss','company A prior',$2) RETURNING id`, aKey, companyA).Scan(&aID); err != nil {
+	bare, err := d.CreateTaskWithOptions("lesson scope none", "goal", TaskCreateOptions{
+		Name: fmt.Sprintf("lesson-none-%d", stamp),
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, aID) })
-	if err := d.QueryRow(`
-		INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,company_id)
-		VALUES ($1,'positive','xss','company B prior',$2) RETURNING id`, bKey, companyB).Scan(&bID); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, bID) })
-	// Generic last: without the company rank term, id DESC would put this first.
-	if err := d.QueryRow(`
-		INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,company_id)
-		VALUES ($1,'positive','xss','generic prior',NULL) RETURNING id`, genericKey).Scan(&genericID); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, genericID) })
-
+	t.Cleanup(func() { cleanupErr(t, "task none", d.DeleteTask(bare.ID)) })
+	aID := seedBoundLesson(t, d, taskA.ID)
+	bID := seedBoundLesson(t, d, taskB.ID)
+	// Generic last: without scope checks, id DESC would put this first.
+	genericID := seedBoundLesson(t, d, bare.ID)
 	got, err := d.TaskLessons(t.Context(), taskA.ID, 8)
 	if err != nil {
 		t.Fatal(err)
@@ -180,13 +167,6 @@ func TestTaskLessonsUsesTaskScopeAndRanksCompanyFirst(t *testing.T) {
 		t.Fatal("task A saw company B's lesson")
 	}
 
-	bare, err := d.CreateTaskWithOptions("lesson scope none", "goal", TaskCreateOptions{
-		Name: fmt.Sprintf("lesson-none-%d", stamp),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cleanupErr(t, "task none", d.DeleteTask(bare.ID)) })
 	gotNone, err := d.TaskLessons(t.Context(), bare.ID, 8)
 	if err != nil {
 		t.Fatal(err)
@@ -379,23 +359,16 @@ func TestTaskLessonsRanksCategoryBeforeGeneric(t *testing.T) {
 	}
 	t.Cleanup(func() { cleanupErr(t, "category task", d.DeleteTask(task.ID)) })
 
-	var catID, genericID int64
-	if err := d.QueryRow(`
-		INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,category_id)
-		VALUES ($1,'positive','xss','category prior',$2) RETURNING id`,
-		fmt.Sprintf("lesson-cat-%d", stamp), category.ID).Scan(&catID); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, catID) })
+	catID := seedBoundLesson(t, d, task.ID)
 	// Generic last: without the category rank term, id DESC would put this first.
-	if err := d.QueryRow(`
-		INSERT INTO rsi_lessons(dedupe_key,kind,cue,action)
-		VALUES ($1,'positive','xss','generic prior') RETURNING id`,
-		fmt.Sprintf("lesson-cat-generic-%d", stamp)).Scan(&genericID); err != nil {
+	bare, err := d.CreateTaskWithOptions("lesson scope none", "goal", TaskCreateOptions{
+		Name: fmt.Sprintf("lesson-none-%d", stamp),
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, genericID) })
-
+	t.Cleanup(func() { cleanupErr(t, "task none", d.DeleteTask(bare.ID)) })
+	genericID := seedBoundLesson(t, d, bare.ID)
 	got, err := d.TaskLessons(t.Context(), task.ID, 8)
 	if err != nil {
 		t.Fatal(err)
@@ -1665,7 +1638,7 @@ func TestLessonExtractionFailureRollsBackStatusAndRetest(t *testing.T) {
 	if _, err := d.StartFindingRetest(ctx, retest.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.RecordFindingRetestResult(ctx, conv.ID, "fixed", "patched", "verified 400 on payload"); err != nil {
+	if err := d.RecordFindingRetestResult(ctx, conv.ID, "fixed", "patched", "verified 400 on payload", "benign control request returned 200"); err != nil {
 		t.Fatal(err)
 	}
 

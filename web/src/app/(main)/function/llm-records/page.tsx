@@ -13,6 +13,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import {
@@ -37,21 +38,14 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
 import type { LLMRecordItem } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, copyText } from "@/lib/utils";
 
+import { formatRecordRequest, parseRecordResponse, RecordTraceNote } from "./_components/record-trace";
 import { initialLLMRecordsPageState, llmRecordsPageReducer } from "./_state/llm-records-page.reducer";
 
 function fmtLatency(ms: number) {
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
-}
-
-function tryFormatJSON(s: string): string {
-  try {
-    return JSON.stringify(JSON.parse(s), null, 2);
-  } catch {
-    return s;
-  }
 }
 
 // Small button that copies the text in the current pane. Shows a brief checkmark after copying. Disabled when text is empty/only placeholders.
@@ -68,22 +62,10 @@ function CopyButton({ text }: { text: string }) {
   const disabled = !text;
   const copy = async () => {
     if (disabled) return;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      // navigator.clipboard is unavailable in non-secure contexts (e.g. http LAN); fall back to execCommand.
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand("copy");
-      } catch {
-        /* ignore: stay silent if unsupported */
-      }
-      document.body.removeChild(ta);
+    if (!(await copyText(text))) {
+      setCopied(false);
+      toast.error(t("Copy failed. Select the text and copy it manually."));
+      return;
     }
     setCopied(true);
     if (timer.current) clearTimeout(timer.current);
@@ -94,7 +76,8 @@ function CopyButton({ text }: { text: string }) {
     <Button
       variant="ghost"
       size="icon"
-      className="size-5 shrink-0"
+      className="size-7 shrink-0 sm:size-5"
+      aria-label={copied ? t("Copied") : t("Copy content")}
       disabled={disabled}
       title={copied ? t("Copied") : t("Copy content")}
       onClick={copy}
@@ -120,12 +103,22 @@ export default function LLMRecordsPage() {
   // claim "recording is off" while the answer is still in flight.
   const { enabled: recEnabled, known: recKnown, busy: recBusy } = state.recording;
 
-  // Inline detail panel (Burp-style split, not a dialog), tracked in the URL and synced into the reducer.
+  // The URL also drives the inspector on back and forward navigation.
   const [urlSelected, setUrlSelected] = useRecordHistory<LLMRecordItem>("record", records);
   React.useEffect(() => {
     dispatch({ type: "recordSelected", record: urlSelected });
   }, [urlSelected]);
   const selected = urlSelected;
+  const inspector = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const panel = inspector.current;
+    if (!panel || selected?.id == null) return;
+    // The list shrinks as the inspector opens. Follow its actual height
+    // through layout changes without a timer or a fixed navigation offset.
+    const observer = new ResizeObserver(() => panel.scrollIntoView({ block: "nearest" }));
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [selected?.id]);
   const selectRecord = React.useCallback(
     (record: LLMRecordItem | null) => {
       setUrlSelected(record);
@@ -133,19 +126,21 @@ export default function LLMRecordsPage() {
     },
     [setUrlSelected],
   );
-  // Normalized view / raw HTTP view. The raw exchange is the only authoritative source when debugging
-  // provider-side issues: the normalized view lacks tool schemas and the response has no tool_use blocks.
-  const { data: detail, loading: detailLoading, rawView } = state.detail;
-
+  // Avoid showing the previous call's payload or diagnostics while the selection changes.
+  const { data, loading: detailLoading, rawView } = state.detail;
+  const detail = data?.id === selected?.id ? data : null;
   const hasRaw = !!(detail?.raw_request || detail?.raw_response);
   // The toggle keeps the user's choice, but switching to an old record without raw data falls back to the parsed view instead of showing blank.
   const showRaw = rawView && hasRaw;
-  // The raw request body is JSON; pretty-printing only reflows it without changing meaning, for readability.
-  // The raw response is SSE frames; tryFormatJSON returns failed parses as-is, so one shared function serves both.
-  const reqText = showRaw
-    ? detail?.raw_request && tryFormatJSON(detail.raw_request)
-    : detail?.request_body && tryFormatJSON(detail.request_body);
-  const respText = showRaw ? detail?.raw_response : detail?.response_body && tryFormatJSON(detail.response_body);
+  const requestBody = showRaw ? detail?.raw_request : detail?.request_body;
+  const reqText = React.useMemo(() => formatRecordRequest(requestBody, showRaw), [requestBody, showRaw]);
+  const response = React.useMemo(() => parseRecordResponse(detail?.response_body), [detail?.response_body]);
+  const hasTraceNote = !!(response.truncated || response.repaired || response.unconfirmed);
+  const rawViewHint = hasTraceNote
+    ? t("View recorded HTTP data")
+    : t("View the raw HTTP actually exchanged with the provider");
+  // Raw responses can contain SSE frames. Keep their exact recorded text for both display and copy.
+  const respText = showRaw ? detail?.raw_response : response.text;
 
   // Per-task delete (task picker + confirm dialog)
   const deleteOpen = state.deleteDialogOpen;
@@ -253,9 +248,13 @@ export default function LLMRecordsPage() {
   const totalPages = Math.max(1, Math.ceil(total / size));
   const rangeStart = total === 0 ? 0 : page * size + 1;
   const rangeEnd = page * size + records.length;
+  const emptyMessage =
+    !recKnown || recEnabled
+      ? t("No LLM call records yet")
+      : t("LLM call recording is off. Turn on the Recording toggle above to start capturing calls.");
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
+    <div data-viewport-lock="true" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-px sm:gap-4">
       {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2">
@@ -266,10 +265,11 @@ export default function LLMRecordsPage() {
       </div>
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
         <div className="relative max-w-sm flex-1">
           <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
+            aria-label={t("Search Session ID...")}
             placeholder={t("Search Session ID...")}
             value={session}
             onChange={(e) => dispatch({ type: "sessionChanged", session: e.target.value })}
@@ -277,8 +277,9 @@ export default function LLMRecordsPage() {
           />
         </div>
         <Input
+          aria-label={t("Model")}
           placeholder={t("Model")}
-          className="h-8 w-48"
+          className="h-8 w-[38%] sm:w-48"
           value={model}
           onChange={(e) => dispatch({ type: "modelFilterChanged", model: e.target.value })}
         />
@@ -356,6 +357,7 @@ export default function LLMRecordsPage() {
             variant="outline"
             size="icon"
             className="size-8"
+            aria-label={t("Previous page")}
             disabled={page <= 0}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
           >
@@ -368,6 +370,7 @@ export default function LLMRecordsPage() {
             variant="outline"
             size="icon"
             className="size-8"
+            aria-label={t("Next page")}
             disabled={page + 1 >= totalPages}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: Math.min(totalPages - 1, page + 1) })}
           >
@@ -376,9 +379,14 @@ export default function LLMRecordsPage() {
         </div>
       </div>
 
-      {/* History table + inline detail (Burp-style split) */}
-      <div className="flex h-[calc(100dvh-15rem)] min-h-[24rem] flex-col gap-3 md:h-[calc(100vh-13rem)]">
-        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+      {/* Keep the inspector above the mobile navigation as filters wrap. */}
+      <div className={cn("flex min-h-80 flex-1 flex-col gap-3", selected && "max-sm:min-h-[32rem]")}>
+        <Card
+          className={cn(
+            "flex min-h-0 flex-1 flex-col overflow-hidden py-0",
+            selected && "max-sm:h-32 max-sm:flex-none",
+          )}
+        >
           <div className="min-h-0 flex-1 overflow-auto">
             <Table>
               <TableHeader className="sticky top-0 z-10 bg-card">
@@ -394,18 +402,14 @@ export default function LLMRecordsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {loading && records.length === 0 ? (
+                {records.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center">
-                      <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
-                    </TableCell>
-                  </TableRow>
-                ) : records.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                      {!recKnown || recEnabled
-                        ? t("No LLM call records yet")
-                        : t("LLM call recording is off. Turn on the Recording toggle above to start capturing calls.")}
+                    <TableCell colSpan={8} className="py-12 text-center text-muted-foreground text-sm">
+                      {loading ? (
+                        <Loader2Icon aria-label={t("Loading…")} className="mx-auto size-5 animate-spin" />
+                      ) : (
+                        emptyMessage
+                      )}
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -416,7 +420,13 @@ export default function LLMRecordsPage() {
                       onClick={() => selectRecord(rec)}
                     >
                       <TableCell className="text-xs text-muted-foreground tabular-nums">
-                        {formatShortDateTime(rec.ts)}
+                        <button
+                          type="button"
+                          aria-expanded={selected?.id === rec.id}
+                          className="cursor-pointer rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring"
+                        >
+                          {formatShortDateTime(rec.ts)}
+                        </button>
                       </TableCell>
                       <TableCell className="text-xs font-mono text-muted-foreground">
                         {rec.task_id ? `#${rec.task_id}` : "-"}
@@ -463,27 +473,45 @@ export default function LLMRecordsPage() {
 
         {/* Inline detail panel */}
         {selected && (
-          <Card className="flex h-[42%] min-h-0 flex-col overflow-hidden py-0">
+          <Card
+            ref={inspector}
+            className={cn(
+              "flex min-h-0 min-w-0 flex-col gap-0 overflow-hidden py-0 max-sm:flex-1 sm:h-[45%]",
+              hasTraceNote && "sm:min-h-52",
+            )}
+          >
             {/* Detail header */}
-            <div className="flex items-center gap-2 border-b px-3 py-2">
-              <Badge variant="outline" className="text-xs font-mono">
-                #{selected.id}
-              </Badge>
-              <Badge variant="outline" className="text-xs font-mono">
-                {selected.profile_name || "-"}
-              </Badge>
-              <Badge variant="outline" className="text-xs font-mono">
-                {selected.model || "-"}
-              </Badge>
-              {selected.task_id && (
-                <Badge variant="outline" className="text-xs font-mono">
-                  {t("Task #{id}", { id: selected.task_id })}
-                </Badge>
+            <div className="flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap">
+                <span className="truncate font-mono text-xs lg:hidden" title={selected.model}>
+                  #{selected.id} · {selected.model || "-"}
+                </span>
+                <div className="hidden items-center gap-2 lg:flex">
+                  <Badge variant="outline" className="text-xs font-mono">
+                    #{selected.id}
+                  </Badge>
+                  <Badge variant="outline" className="text-xs font-mono">
+                    {selected.profile_name || "-"}
+                  </Badge>
+                  <Badge variant="outline" className="text-xs font-mono">
+                    {selected.model || "-"}
+                  </Badge>
+                  {selected.task_id && (
+                    <Badge variant="outline" className="text-xs font-mono">
+                      {t("Task #{id}", { id: selected.task_id })}
+                    </Badge>
+                  )}
+                  <span className="text-xs text-muted-foreground">{formatShortDateTime(selected.ts)}</span>
+                  <span className={cn("text-xs", selected.latency_ms > 30000 && "text-amber-500")}>
+                    {fmtLatency(selected.latency_ms)}
+                  </span>
+                </div>
+              </div>
+              {hasTraceNote && (
+                <span className="sr-only shrink-0 text-muted-foreground text-xs sm:not-sr-only">
+                  {t("Call status")}
+                </span>
               )}
-              <span className="text-xs text-muted-foreground">{formatShortDateTime(selected.ts)}</span>
-              <span className={cn("text-xs", selected.latency_ms > 30000 && "text-amber-500")}>
-                {fmtLatency(selected.latency_ms)}
-              </span>
               {selected.status === "ok" ? (
                 <Badge variant="secondary" className="text-xs text-emerald-600">
                   {t("OK")}
@@ -498,27 +526,35 @@ export default function LLMRecordsPage() {
               <Button
                 variant={showRaw ? "secondary" : "ghost"}
                 size="sm"
-                className="ml-auto h-7 shrink-0 text-xs"
+                className="h-7 shrink-0 text-xs"
+                aria-pressed={showRaw}
                 disabled={!hasRaw}
-                title={
-                  hasRaw
-                    ? t("View the raw HTTP actually exchanged with the provider")
-                    : t("This record was captured before the feature launched; no raw data")
-                }
+                title={hasRaw ? rawViewHint : t("This record was captured before the feature launched; no raw data")}
                 onClick={() => dispatch({ type: "rawViewToggled" })}
               >
                 {t("Raw")}
               </Button>
-              <Button variant="ghost" size="icon" className="size-7 shrink-0" onClick={() => selectRecord(null)}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7 shrink-0"
+                aria-label={t("Close")}
+                onClick={() => selectRecord(null)}
+              >
                 <XIcon />
               </Button>
             </div>
+            <RecordTraceNote
+              truncated={response.truncated}
+              repaired={response.repaired}
+              unconfirmed={response.unconfirmed}
+            />
             {/* Request / Response split */}
-            <div className="grid min-h-0 flex-1 grid-cols-2 divide-x">
+            <div className="grid min-h-0 flex-1 grid-rows-2 divide-y sm:grid-cols-2 sm:grid-rows-1 sm:divide-x sm:divide-y-0">
               <div className="flex min-h-0 min-w-0 flex-col">
                 <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
                   <span>{showRaw ? t("Request · raw") : t("Request")}</span>
-                  <CopyButton text={reqText || ""} />
+                  <CopyButton key={`request-${selected.id}-${showRaw}`} text={reqText} />
                 </div>
                 <ScrollToEndArea contentKey={reqText} className="min-h-0 flex-1">
                   {detailLoading ? (
@@ -534,7 +570,7 @@ export default function LLMRecordsPage() {
               <div className="flex min-h-0 min-w-0 flex-col">
                 <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
                   <span>{showRaw ? t("Response · raw (SSE)") : t("Response")}</span>
-                  <CopyButton text={respText || ""} />
+                  <CopyButton key={`response-${selected.id}-${showRaw}`} text={respText || ""} />
                 </div>
                 <ScrollToEndArea contentKey={respText} className="min-h-0 flex-1">
                   {detailLoading ? (

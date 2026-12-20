@@ -26,6 +26,17 @@ x-logging: &default-logging
 services:
   postgres:
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    # Spread checkpoint writes over time and compress full-page WAL images.
+    command:
+      - postgres
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_compression=on
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-safeguard}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
@@ -68,6 +79,8 @@ services:
       SAFEGUARD_LLM_PROVIDER: ${SAFEGUARD_LLM_PROVIDER:-}
       SAFEGUARD_LLM_MODEL: ${SAFEGUARD_LLM_MODEL:-}
       SAFEGUARD_LLM_BASE_URL: ${SAFEGUARD_LLM_BASE_URL:-}
+      SAFEGUARD_LLM_API_KEY: ${SAFEGUARD_LLM_API_KEY:-}
+      SAFEGUARD_LLM_CUSTOM_HEADERS: ${SAFEGUARD_LLM_CUSTOM_HEADERS:-}
       SAFEGUARD_LLM_PROXY: ${SAFEGUARD_LLM_PROXY:-}
       # Exact host:port list the model-list fetch may reach on private addresses
       # (e.g. host.docker.internal:11434 for Ollama).
@@ -87,11 +100,16 @@ services:
       # Hierarchical run budgets: unset or 0 = unlimited. See README.
       SAFEGUARD_TASK_BUDGET_TOKENS: ${SAFEGUARD_TASK_BUDGET_TOKENS:-}
       SAFEGUARD_TASK_BUDGET_TURNS: ${SAFEGUARD_TASK_BUDGET_TURNS:-}
+      SAFEGUARD_TASK_BUDGET_COST: ${SAFEGUARD_TASK_BUDGET_COST:-}
+      SAFEGUARD_TASK_BUDGET_USD: ${SAFEGUARD_TASK_BUDGET_USD:-}
       SAFEGUARD_INTENT_BUDGET_TOKENS: ${SAFEGUARD_INTENT_BUDGET_TOKENS:-}
       SAFEGUARD_INTENT_BUDGET_TURNS: ${SAFEGUARD_INTENT_BUDGET_TURNS:-}
+      SAFEGUARD_INTENT_BUDGET_COST: ${SAFEGUARD_INTENT_BUDGET_COST:-}
+      SAFEGUARD_INTENT_BUDGET_USD: ${SAFEGUARD_INTENT_BUDGET_USD:-}
       # Agent execution runs in disposable per-task worker containers. The
       # sandbox images are published beside the panel image.
       SAFEGUARD_SANDBOX: ${SAFEGUARD_SANDBOX:-required}
+      SAFEGUARD_RUN_ISOLATION: ${SAFEGUARD_RUN_ISOLATION:-required}
       SAFEGUARD_RUNNER_URL: ${SAFEGUARD_RUNNER_URL:-http://safeguard-runner:8789}
       SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_RUNNER_TOKEN:?Please set SAFEGUARD_RUNNER_TOKEN in .env}
     ports:
@@ -123,6 +141,8 @@ services:
       SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_RUNNER_TOKEN:?Please set SAFEGUARD_RUNNER_TOKEN in .env}
       SAFEGUARD_WORKER_IMAGE: ${SAFEGUARD_WORKER_IMAGE:-ghcr.io/telagod/safeguard-worker:${SAFEGUARD_IMAGE_TAG:-0.7.1}}
       SAFEGUARD_EGRESS_PROXY_IMAGE: ${SAFEGUARD_EGRESS_PROXY_IMAGE:-ghcr.io/telagod/safeguard-egress-proxy:${SAFEGUARD_IMAGE_TAG:-0.7.1}}
+      SAFEGUARD_DEPLOYMENT_ID: ${SAFEGUARD_DEPLOYMENT_ID:-}
+      SAFEGUARD_RUN_ISOLATION: ${SAFEGUARD_RUN_ISOLATION:-required}
       SAFEGUARD_WORKSPACE_ROOT: /app/data/tasks
       SAFEGUARD_HOST_WORKSPACE_ROOT: ${SAFEGUARD_HOST_WORKSPACE_ROOT:-./data/tasks}
       SAFEGUARD_AUDIT_ROOT: /app/data/egress-audit

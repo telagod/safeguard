@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -166,13 +167,16 @@ func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSe
 // TaskCreateOptions contains the task data that must be committed atomically
 // with the task/exploration row.
 type TaskCreateOptions struct {
-	Name                 string // optional task name; empty=unnamed
-	CategoryID           *int64
-	SourceTaskIDs        []int64
-	CompanyIDs           []int64
-	LLMProfileIDs        []int64
-	TimeoutSeconds       int
-	PlanHeartbeatSeconds int
+	RequireInitialization bool                  `json:"-"`
+	Credentials           []TaskCredentialInput `json:"-"`
+	Schedule              *ScheduledLaunch      `json:"-"`
+	Name                  string                // optional task name; empty=unnamed
+	CategoryID            *int64
+	SourceTaskIDs         []int64
+	CompanyIDs            []int64
+	LLMProfileIDs         []int64
+	TimeoutSeconds        int
+	PlanHeartbeatSeconds  int
 	// PlanQuietMode is the per-task quiet-mode switch; nil = default on (#86).
 	PlanQuietMode *bool
 	// CoverageEnabled is the "asset coverage" feature switch; nil=default on (true), letting
@@ -228,7 +232,15 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 		return nil, err
 	}
 	opts.CollectionIDs = collectionIDs
-	tx, err := d.Begin()
+	credentials := make([]TaskCredentialInput, len(opts.Credentials))
+	for i, in := range opts.Credentials {
+		normalized, err := in.normalize()
+		if err != nil {
+			return nil, fmt.Errorf("%w (entry %d)", ErrTaskCredentialInvalid, i+1)
+		}
+		credentials[i] = normalized
+	}
+	tx, err := d.beginDispatchTx(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +363,32 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	} else {
 		t.LLMFailoverState = "ready"
 	}
-	return t, tx.Commit()
+	for i, credential := range credentials {
+		if _, err := upsertTaskCredential(tx, t.ID, credential); err != nil {
+			// A PostgreSQL constraint error may contain row data. Return a safe
+			// location to the caller without reflecting any account material.
+			return nil, fmt.Errorf("could not store task credential %d", i+1)
+		}
+	}
+	if opts.RequireInitialization {
+		if _, err := tx.Exec(`UPDATE tasks SET initialization_pending=true WHERE id=$1`, t.ID); err != nil {
+			return nil, err
+		}
+	}
+	var run *ScheduledJobRun
+	if opts.Schedule != nil {
+		run, err = recordScheduledLaunch(tx, opts.Schedule.Job, t.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if opts.Schedule != nil {
+		opts.Schedule.Run = run
+	}
+	return t, nil
 }
 
 func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedByOperator bool, callerTaskID int64) error {
@@ -449,6 +486,9 @@ SET source=EXCLUDED.source,
 		// sandbox proxy reads the snapshot, not live company_scope/assets. For
 		// an agent spawn that is only the inherited companies; the snapshot
 		// itself copies 0025-approved rows only.
+		if !approvedByOperator {
+			return inheritFrozenScope(tx, taskID, callerTaskID, "company", grantIDs)
+		}
 		if err := snapshotCompanyEgress(tx, taskID, grantIDs); err != nil {
 			return err
 		}
@@ -572,6 +612,9 @@ SET source = EXCLUDED.source,
 		return err
 	}
 	if len(grantIDs) > 0 {
+		if !approvedByOperator {
+			return inheritFrozenScope(tx, taskID, callerTaskID, "collection", grantIDs)
+		}
 		if err := snapshotCollectionEgress(tx, taskID, grantIDs); err != nil {
 			return err
 		}
@@ -797,7 +840,7 @@ func (d *DB) GetTask(id int64) (*Task, error) {
 
 // SetPaused persists a task's paused flag.
 func (d *DB) SetPaused(id int64, paused bool) error {
-	_, err := d.Exec(`UPDATE tasks SET paused=$1 WHERE id=$2`, paused, id)
+	_, err := d.execDispatch(`UPDATE tasks SET paused=$1 WHERE id=$2`, paused, id)
 	return err
 }
 
@@ -807,7 +850,7 @@ func (d *DB) Enqueue(id int64, mode string) error {
 	if mode != "bootstrap" && mode != "resume" {
 		return fmt.Errorf("invalid queue mode %q", mode)
 	}
-	_, err := d.Exec(`UPDATE tasks
+	_, err := d.execDispatch(`UPDATE tasks
 SET queued=true,
     queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
     queue_mode=CASE
@@ -821,7 +864,7 @@ WHERE id=$1`, id, mode)
 // Dequeue removes the concurrency hold. clearMode is false when a user pauses a
 // queued task, preserving whether its next admission must bootstrap or resume.
 func (d *DB) Dequeue(id int64, clearMode bool) error {
-	_, err := d.Exec(`UPDATE tasks
+	_, err := d.execDispatch(`UPDATE tasks
 SET queued=false,
     queued_at=NULL,
     queue_mode=CASE WHEN $2 THEN '' ELSE queue_mode END
@@ -843,7 +886,7 @@ func (d *DB) SetQueued(id int64, queued bool) error {
 // stable); moving back to a non-terminal state clears it, so a re-run has no stale
 // finish time (and no stale end_reason).
 func (d *DB) SetStatus(id int64, status string) error {
-	_, err := d.Exec(`
+	_, err := d.execDispatch(`
 UPDATE tasks
    SET status = $1,
        completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
@@ -859,7 +902,7 @@ UPDATE tasks
 // endReason is stored with the status in the same statement (empty = normal end,
 // EndReasonBudget = run-budget wrap-up); a losing writer stores nothing.
 func (d *DB) SetTerminalStatusGuarded(id int64, status, endReason string) (won bool, err error) {
-	res, err := d.Exec(`
+	res, err := d.execDispatch(`
 UPDATE tasks
    SET status = $1,
        completed_at = COALESCE(completed_at, now()),
@@ -875,7 +918,7 @@ UPDATE tasks
 // ClearRunEndReason drops the end_reason of a task that is running again (a
 // revived run). A terminal task keeps its reason.
 func (d *DB) ClearRunEndReason(id int64) error {
-	_, err := d.Exec(`UPDATE tasks SET end_reason='' WHERE id=$1 AND end_reason<>'' AND status NOT IN ('done','failed','timeout')`, id)
+	_, err := d.execDispatch(`UPDATE tasks SET end_reason='' WHERE id=$1 AND end_reason<>'' AND status NOT IN ('done','failed','timeout')`, id)
 	return err
 }
 
@@ -885,7 +928,7 @@ func (d *DB) ClearRunEndReason(id int64) error {
 // leaves deadline_at NULL (no limit). Returns the resulting deadline (nil = unlimited/unchanged).
 func (d *DB) StampFirstRun(id int64, timeoutSeconds int) (*time.Time, error) {
 	var deadline *time.Time
-	err := d.QueryRow(`
+	const stamp = `
 UPDATE tasks
    SET first_run_at = COALESCE(first_run_at, now()),
        deadline_at  = CASE
@@ -893,8 +936,14 @@ UPDATE tasks
            WHEN $2 > 0 THEN now() + make_interval(secs => $2)
            ELSE NULL END
  WHERE id = $1
- RETURNING deadline_at`, id, timeoutSeconds).Scan(&deadline)
-	return deadline, err
+ RETURNING deadline_at`
+	err := d.CommitTaskTransition(context.Background(), func(tx *sql.Tx) error {
+		return tx.QueryRow(stamp, id, timeoutSeconds).Scan(&deadline)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return deadline, nil
 }
 
 // DeleteTask preserves the historical behavior: remove the task and its
@@ -929,7 +978,7 @@ func (d *DB) DeleteTaskCascadePrepared(
 	prepare func(TaskDeletePreparation) error,
 ) (TaskDeleteResult, error) {
 	var result TaskDeleteResult
-	tx, err := d.Begin()
+	tx, err := d.beginDispatchTx(context.Background())
 	if err != nil {
 		return result, err
 	}
@@ -1012,7 +1061,7 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		result.FindingsDeleted, _ = res.RowsAffected()
 	}
 	if deleteLLMRecords {
-		res, err := tx.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(id, 10))
+		res, err := tx.Exec(`DELETE FROM llm_records WHERE task_id=$1 AND octet_length(task_id)<=512`, strconv.FormatInt(id, 10))
 		if err != nil {
 			return result, err
 		}
@@ -1045,7 +1094,7 @@ func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error
 	}
 	var timeoutSeconds int
 	var deadline *time.Time
-	err := d.QueryRow(`
+	const extend = `
 UPDATE tasks
    SET timeout_seconds = CASE
            WHEN timeout_seconds > 0 THEN timeout_seconds + $2
@@ -1055,6 +1104,12 @@ UPDATE tasks
            WHEN first_run_at IS NOT NULL THEN now() + make_interval(secs => $2)
            ELSE NULL END
  WHERE id = $1 AND deleted_at IS NULL
- RETURNING timeout_seconds, deadline_at`, id, addSeconds).Scan(&timeoutSeconds, &deadline)
-	return timeoutSeconds, deadline, err
+ RETURNING timeout_seconds, deadline_at`
+	err := d.CommitTaskTransition(context.Background(), func(tx *sql.Tx) error {
+		return tx.QueryRow(extend, id, addSeconds).Scan(&timeoutSeconds, &deadline)
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return timeoutSeconds, deadline, nil
 }

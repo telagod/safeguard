@@ -14,14 +14,14 @@ import (
 // server test suite so cross-package DELETE cleanup races with db/agent
 // packages are avoided when running `go test ./...`.
 func TestMain(m *testing.M) {
+	// Subprocesses must see the environment explicitly prepared by the test
+	// parent. It already cleared ambient proxies before starting any tests.
+	RunExecShimIfRequested(os.Args)
 	// Ambient HTTP(S)_PROXY values from a developer shell must not leak into tests
 	// that exercise pinned dialers, target-gate approvals, or direct WebFetch.
 	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
 		_ = os.Unsetenv(k)
 	}
-	// The executor tests (execpriv_root_linux_test.go) start this binary as the bash
-	// shim and as the MCP drop shim, the way cmd/safeguard's main does.
-	RunExecShimIfRequested(os.Args)
 	// Norma keeps background-task output in os.TempDir()/norma. The tests get a temp
 	// directory of their own, so a session they start never writes the host's
 	// <temp>/norma. It is world-writable and sticky like /tmp: MkdirTemp makes it

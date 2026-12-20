@@ -80,7 +80,7 @@ func clipToolJSON(raw json.RawMessage) string {
 	if len(raw) <= ghidraMaxToolBytes {
 		return string(raw)
 	}
-	return string(raw[:ghidraMaxToolBytes]) + "\n... result truncated at " + strconv.Itoa(ghidraMaxToolBytes) + " bytes; narrow the query with offset/limit or a search term"
+	return cutRunes(string(raw), ghidraMaxToolBytes) + "\n... result truncated at " + strconv.Itoa(ghidraMaxToolBytes) + " bytes; narrow the query with offset/limit or a search term"
 }
 
 func (t *ToolSet) ghidraStatus() actool.CoreTool {
@@ -145,6 +145,9 @@ func (t *ToolSet) ghidraAnalyze() actool.CoreTool {
 			root := ""
 			if tc != nil {
 				root = tc.WorkingDir
+			}
+			if err := t.checkImportRoot(ctx, root); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			f, err := openScanOutputInBase(t.workBase, root, a.Path)
 			if err != nil {

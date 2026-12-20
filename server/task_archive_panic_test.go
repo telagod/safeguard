@@ -31,10 +31,9 @@ func TestReview318ArchiveWorkerSurvivesUploadPanic(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
-	s.archiveWG.Wait()
+	workerCtx, stopWorker := context.WithCancel(t.Context())
+	defer stopWorker()
+	s := &Server{ctx: workerCtx, m: m, engine: NewEngine(m), archiveWake: make(chan struct{}, 1)}
 
 	var creates, unexpected atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,8 +85,6 @@ func TestReview318ArchiveWorkerSurvivesUploadPanic(t *testing.T) {
 	}
 
 	// Run the server's own worker goroutine, as New starts it.
-	workerCtx, stopWorker := context.WithCancel(context.Background())
-	s.ctx = workerCtx
 	s.startTaskArchiveWorker()
 	defer func() { stopWorker(); s.archiveWG.Wait() }()
 

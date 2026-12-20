@@ -136,10 +136,10 @@ func askOperatorRunDirs(t *testing.T) (dir, taskDir string) {
 }
 
 // The copy of a worker's and of the main agent's image goes to tasks/<id>/uploads
-// under a name that is not predictable, as a new 0640 file.
+// under an unpredictable name as a new panel-only file.
 func TestStageAskOperatorImageNameAndMode(t *testing.T) {
 	dir, taskDir := askOperatorRunDirs(t)
-	nameRE := regexp.MustCompile(`^ask-operator-\d+-[0-9a-f]{8}\.png$`)
+	nameRE := regexp.MustCompile(`^ask-operator-\d+-[0-9a-f]{8}-sha256-[0-9a-f]{64}\.png$`)
 	seen := map[string]bool{}
 	for _, c := range []struct {
 		intent int64
@@ -161,8 +161,8 @@ func TestStageAskOperatorImageNameAndMode(t *testing.T) {
 		if err != nil || !fi.Mode().IsRegular() {
 			t.Fatalf("%s/shot.png: staged copy: %v %v", c.leaf, fi, err)
 		}
-		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o640 {
-			t.Fatalf("%s/shot.png: staged copy has mode %v, want 0640", c.leaf, fi.Mode().Perm())
+		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s/shot.png: staged copy has mode %v, want 0600", c.leaf, fi.Mode().Perm())
 		}
 	}
 	if fi, err := os.Lstat(filepath.Join(taskDir, "uploads")); err != nil || !fi.IsDir() {

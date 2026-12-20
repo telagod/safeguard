@@ -575,13 +575,13 @@ func TestWorkspaceUploadSymlinkConfinement(t *testing.T) {
 			t.Fatalf("uploaded file = %q, want HELLO_UPLOAD", got)
 		}
 	})
-	t.Run("allow_overwrite_inside_file_symlink", func(t *testing.T) {
+	t.Run("reject_unconfirmed_overwrite_inside_file_symlink", func(t *testing.T) {
 		rr := doUploadReq(t, s, "", "in-file-rel", "VIA_LINK")
-		if rr.Code != http.StatusOK {
-			t.Fatalf("wsUpload('', in-file-rel) = %d (%s), want 200", rr.Code, rr.Body.String())
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("wsUpload('', in-file-rel) = %d (%s), want 400", rr.Code, rr.Body.String())
 		}
-		if got, _ := os.ReadFile(filepath.Join(f.root, "inside.txt")); string(got) != "VIA_LINK" {
-			t.Fatalf("inside.txt = %q, want VIA_LINK", got)
+		if got, _ := os.ReadFile(filepath.Join(f.root, "inside.txt")); string(got) != "INSIDE_OK" {
+			t.Fatalf("inside.txt = %q, want INSIDE_OK", got)
 		}
 	})
 }

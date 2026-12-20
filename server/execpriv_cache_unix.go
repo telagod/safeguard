@@ -13,11 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/telagod/safeguard/internal/localfiles"
 )
 
-// Bump the version when recursive permission migration rules change. This state
-// is outside task archives and agent-writable workspaces. It records completed
-// migrations, not a security audit of arbitrary files agents create afterwards.
+// Records include the required run mode. A permission policy change invalidates
+// records in place, so a stricter startup never reuses the older 02775 layout.
 const execPermissionCacheDir = ".exec-permissions-v1"
 
 var errExecPermissionTreeChanged = errors.New("directory changed during permission migration")
@@ -27,6 +28,12 @@ type execPermissionCache struct {
 	dataDir          string
 	uid              uint32
 	reused, migrated int
+}
+
+func (c *execPermissionCache) record(gid int, signature string) string {
+	// v4 also removes access for unrelated accounts on legacy task entries.
+	// Revisit older uploads even when their directory metadata is unchanged.
+	return fmt.Sprintf("v4 %d %d %o\n%s", c.uid, gid, runDirMode, signature)
 }
 
 func openExecPermissionCache(dataDir string) (*execPermissionCache, error) {
@@ -60,11 +67,24 @@ func openExecPermissionCache(dataDir string) (*execPermissionCache, error) {
 	if !ok || !info.IsDir() || st.Uid != 0 || info.Mode().Perm() != 0o700 {
 		return nil, fmt.Errorf("%s must be a root-owned 0700 directory", execPermissionCacheDir)
 	}
-	root, err := data.OpenRoot(execPermissionCacheDir)
+	root, err := localfiles.OpenChild(data, execPermissionCacheDir, 0)
 	if err != nil {
 		return nil, err
 	}
+	got, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, got) {
+		root.Close()
+		return nil, fmt.Errorf("permission migration cache changed while opening")
+	}
 	return &execPermissionCache{root: root, dataDir: dataDir}, nil
+}
+
+func (c *execPermissionCache) sync() error {
+	dir, err := c.root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 // share checks only the directory itself on a warm start. Changed/replaced roots,
@@ -79,26 +99,32 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 		}
 		return err
 	}
+	rel, err := filepath.Rel(c.dataDir, path)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return fmt.Errorf("permission migration path %s is outside %s", path, c.dataDir)
+	}
+	name := fmt.Sprintf("%x", sha256.Sum256([]byte(rel)))
 	before, signature, err := execPermissionSignature(path)
 	if err != nil {
 		return err
 	}
-	if signature == "" { // Files and links immediately inside old task roots.
-		return migrate()
-	}
-	rel, err := filepath.Rel(c.dataDir, path)
-	if err != nil || !filepath.IsLocal(rel) {
-		return fmt.Errorf("permission migration path %s is outside %s", path, c.dataDir)
-	}
-	name := fmt.Sprintf("%x", sha256.Sum256([]byte(rel)))
-	if c.matches(name, fmt.Sprintf("%d %d\n%s", c.uid, gid, signature)) {
+	if signature != "" && c.matches(name, c.record(gid, signature)) {
 		c.reused++
 		return nil
 	}
 	// Remove an obsolete record before starting: a failed or interrupted pass
 	// must never leave a completion record that could become valid again.
-	if err := c.root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := c.root.Remove(name); err == nil {
+		// Make invalidation durable before changing any permissions. A crash
+		// during migration must not resurrect the previous completion.
+		if err := c.sync(); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	if signature == "" { // A former directory may now be a file or a link.
+		return migrate()
 	}
 	if err := migrate(); err != nil {
 		if errors.Is(err, errExecPermissionTreeChanged) {
@@ -113,7 +139,7 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 	if signature == "" || !os.SameFile(before, after) {
 		return fmt.Errorf("permission migration directory changed: %s", path)
 	}
-	if !before.ModTime().Equal(after.ModTime()) {
+	if !samePermissionDirectoryEntries(before, after) {
 		// The walk may have missed entries added after ReadDir. Do not certify
 		// that newer directory snapshot; retry on the next start instead.
 		return nil
@@ -125,7 +151,7 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 		return err
 	}
 	defer c.root.Remove(tmp)
-	_, writeErr := io.WriteString(f, fmt.Sprintf("%d %d\n%s", c.uid, gid, signature))
+	_, writeErr := io.WriteString(f, c.record(gid, signature))
 	syncErr := f.Sync()
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
@@ -134,8 +160,21 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 	if err := c.root.Rename(tmp, name); err != nil {
 		return err
 	}
+	if err := c.sync(); err != nil {
+		return errors.Join(err, c.root.Remove(name))
+	}
 	c.migrated++
 	return nil
+}
+
+// On tmpfs, multiple directory entries can change within a single kernel
+// tick. The size tracks entry additions even when both timestamps collide.
+// Link counts also detect child directory changes on other filesystems.
+// Migration may change the root's permissions, owner and ctime itself.
+func samePermissionDirectoryEntries(before, after os.FileInfo) bool {
+	a, aok := before.Sys().(*syscall.Stat_t)
+	b, bok := after.Sys().(*syscall.Stat_t)
+	return aok && bok && a.Nlink == b.Nlink && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
 }
 
 func execPermissionSignature(path string) (os.FileInfo, string, error) {
@@ -147,17 +186,17 @@ func execPermissionSignature(path string) (os.FileInfo, string, error) {
 	if !ok {
 		return info, "", fmt.Errorf("no ownership information for %s", path)
 	}
-	return info, fmt.Sprintf("%d %d %d %d %o %d\n", st.Dev, st.Ino, st.Uid, st.Gid, info.Mode(), info.ModTime().UnixNano()), nil
+	return info, fmt.Sprintf("%d %d %d %d %o %d %s %d %d\n", st.Dev, st.Ino, st.Uid, st.Gid, info.Mode(), info.ModTime().UnixNano(), execPermissionChangeTime(st), info.Size(), st.Nlink), nil
 }
 
 func (c *execPermissionCache) matches(name, signature string) bool {
-	f, err := c.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := localfiles.OpenRegular(c.root, name, nil)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+	if err != nil || info.Mode() != 0o600 || info.Size() != int64(len(signature)) {
 		return false
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)

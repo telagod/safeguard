@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	pgdb "github.com/telagod/safeguard/db"
 )
 
 // leaveTaskFileStage stages task 78 without committing or rolling back, as a crash
@@ -27,14 +29,19 @@ func leaveTaskFileStage(t *testing.T, dataDir string) []string {
 	return stage.stageDirs
 }
 
-func taskAliveFunc(alive map[int64]bool) func(int64) (bool, error) {
-	return func(id int64) (bool, error) { return alive[id], nil }
+func taskAliveFunc(alive map[int64]bool) func(int64) (*pgdb.Task, error) {
+	return func(id int64) (*pgdb.Task, error) {
+		if !alive[id] {
+			return nil, nil
+		}
+		return &pgdb.Task{ID: id, ExplorationID: 5}, nil
+	}
 }
 
 func TestRecoverTaskFileStagesRemovesStagingOfDeletedTask(t *testing.T) {
 	dataDir := t.TempDir()
 	stages := leaveTaskFileStage(t, dataDir)
-	if err := recoverTaskFileStages(dataDir, taskAliveFunc(nil)); err != nil {
+	if err := recoverTaskFileStages(dataDir, ExecPrivilege{}, taskAliveFunc(nil)); err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range stages {
@@ -48,7 +55,7 @@ func TestRecoverTaskFileStagesRemovesStagingOfDeletedTask(t *testing.T) {
 func TestRecoverTaskFileStagesRestoresLiveTask(t *testing.T) {
 	dataDir := t.TempDir()
 	stages := leaveTaskFileStage(t, dataDir)
-	if err := recoverTaskFileStages(dataDir, taskAliveFunc(map[int64]bool{78: true})); err != nil {
+	if err := recoverTaskFileStages(dataDir, ExecPrivilege{}, taskAliveFunc(map[int64]bool{78: true})); err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range stages {
@@ -72,7 +79,7 @@ func TestRecoverTaskFileStagesKeepsConflictUnsharedAsRoot(t *testing.T) {
 	stages := leaveTaskFileStage(t, dataDir)
 	writeStageFixture(t, filepath.Join(dataDir, "tasks", "78", "main", "new.txt"), "new workspace")
 
-	err := recoverTaskFileStages(dataDir, taskAliveFunc(map[int64]bool{78: true}))
+	err := recoverTaskFileStages(dataDir, ExecPrivilege{}, taskAliveFunc(map[int64]bool{78: true}))
 	if err == nil || !strings.Contains(err.Error(), "restore destination already exists") {
 		t.Fatalf("recovery err = %v, want the conflict reported", err)
 	}
@@ -137,9 +144,9 @@ func TestRecoverTaskFileStagesIgnoresOtherNames(t *testing.T) {
 	writeStageFixture(t, filepath.Join(tasks, ".delete-staging-78-556"), "a file")
 
 	called := false
-	err := recoverTaskFileStages(dataDir, func(int64) (bool, error) {
+	err := recoverTaskFileStages(dataDir, ExecPrivilege{}, func(int64) (*pgdb.Task, error) {
 		called = true
-		return false, nil
+		return nil, nil
 	})
 	if err != nil || called {
 		t.Fatalf("recovery err=%v, task lookup called=%v; want neither", err, called)
@@ -163,11 +170,11 @@ func TestRecoverTaskFileStagesKeepsUnexpectedEntriesAndLookupErrors(t *testing.T
 	writeStageFixture(t, filepath.Join(tasks, ".delete-staging-80-3", "80", "keep"), "lookup failed")
 
 	lookupErr := errors.New("database unavailable")
-	err := recoverTaskFileStages(dataDir, func(id int64) (bool, error) {
+	err := recoverTaskFileStages(dataDir, ExecPrivilege{}, func(id int64) (*pgdb.Task, error) {
 		if id == 80 {
-			return false, lookupErr
+			return nil, lookupErr
 		}
-		return true, nil
+		return &pgdb.Task{ID: id, ExplorationID: 5}, nil
 	})
 	if err == nil || !errors.Is(err, lookupErr) || !strings.Contains(err.Error(), "unexpected entry") {
 		t.Fatalf("recovery err = %v, want the unexpected entries and the lookup error", err)
@@ -178,4 +185,131 @@ func TestRecoverTaskFileStagesKeepsUnexpectedEntriesAndLookupErrors(t *testing.T
 	assertPathMissing(t, filepath.Join(dataDir, "transcripts", "notes.jsonl"))
 	assertPathExists(t, filepath.Join(tasks, ".delete-staging-80-3", "80", "keep"))
 	assertPathMissing(t, filepath.Join(tasks, "80"))
+}
+
+func TestRecoverTaskFileStagesBindsExploration(t *testing.T) {
+	data := t.TempDir()
+	path := filepath.Join(data, "transcripts", "exp5-main.jsonl")
+	writeStageFixture(t, path, "transcript")
+	stage, err := stageTaskFiles(data, "78", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverTaskFileStages(data, ExecPrivilege{}, func(id int64) (*pgdb.Task, error) {
+		return &pgdb.Task{ID: id, ExplorationID: 51}, nil
+	}); err == nil || !strings.Contains(err.Error(), "unexpected entry") {
+		t.Fatalf("wrong exploration: %v", err)
+	}
+	assertPathMissing(t, path)
+	assertPathExists(t, stage.moves[0].staged)
+	if err := recoverTaskFileStages(data, ExecPrivilege{}, taskAliveFunc(map[int64]bool{78: true})); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "transcript" {
+		t.Fatal("could not restore the original transcript")
+	}
+}
+
+func TestStageTaskFilesRefusesLinkedAndReplacedParents(t *testing.T) {
+	for _, mode := range []string{"stage", "rollback", "commit", "recover"} {
+		t.Run(mode, func(t *testing.T) {
+			data := t.TempDir()
+			dir := filepath.Join(data, "tasks")
+			spare := filepath.Join(data, "other")
+			writeStageFixture(t, filepath.Join(dir, "78", "saved"), "here")
+			writeStageFixture(t, filepath.Join(spare, "78", "saved"), "there")
+			var stage *taskFileDeleteStage
+			var err error
+			if mode != "stage" {
+				stage, err = stageTaskFiles(data, "78", 5)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeStageFixture(t, filepath.Join(spare, filepath.Base(stage.stageDirs[0]), "78", "other"), "pending")
+			}
+			if err := os.Rename(dir, dir+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("other", dir); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "stage":
+				_, err = stageTaskFiles(data, "78", 5)
+			case "rollback":
+				err = stage.rollback()
+			case "commit":
+				err = stage.commit()
+			case "recover":
+				err = recoverTaskFileStages(data, ExecPrivilege{}, taskAliveFunc(nil))
+			}
+			if err == nil {
+				t.Fatalf("%s followed a linked parent", mode)
+			}
+			if got, err := os.ReadFile(filepath.Join(spare, "78", "saved")); err != nil || string(got) != "there" {
+				t.Fatal("modified the replacement tree")
+			}
+			if stage != nil {
+				name := filepath.Base(stage.stageDirs[0])
+				assertPathExists(t, filepath.Join(spare, name, "78", "other"))
+				assertPathExists(t, filepath.Join(dir+".old", name, "78", "saved"))
+			}
+		})
+	}
+}
+
+func TestRecoverTaskFileStagesPreservesUnknownEntries(t *testing.T) {
+	for _, volume := range []string{"tasks", "spill/tasks", "transcripts"} {
+		t.Run(volume, func(t *testing.T) {
+			data := t.TempDir()
+			name, unexpected := "78/marker", "79"
+			if volume == "transcripts" {
+				name, unexpected = "exp5-main.jsonl", "exp51-main.jsonl"
+			}
+			writeStageFixture(t, filepath.Join(data, volume, name), "stage")
+			stage, err := stageTaskFiles(data, "78", 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			extra := filepath.Join(stage.stageDirs[0], unexpected)
+			writeStageFixture(t, extra, "keep")
+			if err := stage.commit(); err == nil {
+				t.Fatal("commit removed an unexpected entry")
+			}
+			if err := recoverTaskFileStages(data, ExecPrivilege{}, taskAliveFunc(nil)); err == nil {
+				t.Fatal("recovery removed an unexpected entry")
+			}
+			assertPathExists(t, extra)
+			assertPathExists(t, stage.moves[0].staged)
+			if err := os.Remove(extra); err != nil {
+				t.Fatal(err)
+			}
+			if err := recoverTaskFileStages(data, ExecPrivilege{}, taskAliveFunc(nil)); err != nil {
+				t.Fatal(err)
+			}
+			assertPathMissing(t, stage.stageDirs[0])
+		})
+	}
+}
+
+func TestStageTaskFilesRefusesChangedStageIdentity(t *testing.T) {
+	for _, restore := range []bool{false, true} {
+		data := t.TempDir()
+		writeStageFixture(t, filepath.Join(data, "tasks", "78", "marker"), "first")
+		stage, err := stageTaskFiles(data, "78", 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := stage.stageDirs[0]
+		if err := os.Rename(dir, dir+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		writeStageFixture(t, filepath.Join(dir, "78", "marker"), "replacement")
+		if err := stage.finish(restore); err == nil {
+			t.Fatal("different stage identity was accepted")
+		}
+		assertPathExists(t, filepath.Join(dir, "78", "marker"))
+		assertPathExists(t, filepath.Join(dir+".saved", "78", "marker"))
+		assertPathMissing(t, stage.moves[0].source)
+	}
 }

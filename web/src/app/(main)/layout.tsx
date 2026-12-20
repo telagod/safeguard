@@ -5,7 +5,9 @@ import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
-import { auth } from "@/lib/auth";
+import { ApprovalQueueProvider } from "@/hooks/use-approval-queue";
+import { type Locale, locale } from "@/i18n";
+import { auth, bindSession, isCurrentSession } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
 import {
   SIDEBAR_COLLAPSIBLE_VALUES,
@@ -18,6 +20,10 @@ import { cn } from "@/lib/utils";
 
 import { MainContent } from "./_components/main-content";
 import { MobileBottomNav } from "./_components/mobile-bottom-nav";
+
+// Reserve room for the longer translated navigation labels without measuring
+// the DOM on mount or allowing a company name to resize the workspace.
+const sidebarWidths: Partial<Record<Locale, string>> = { fr: "17rem", "pt-BR": "18rem", vi: "16rem" };
 
 // Reads a layout-critical preference from the browser cookie (falls back to the
 // default during static-export prerender where document is unavailable). Kept
@@ -35,15 +41,30 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
   // protected UI (or its API calls) flashes for a logged-out visitor.
   const [authed, setAuthed] = React.useState(false);
   React.useEffect(() => {
-    if (auth.getToken()) {
-      setAuthed(true);
-    } else {
+    const token = auth.getToken();
+    if (!token) {
       // When the client-side guard sees a logged-out state, the cookie must be cleared too: otherwise proxy.ts, going
       // by "cookie exists" alone, would bounce us from /login back to the main UI and ping-pong with this guard
       // in an infinite redirect → blank screen (triggered when cookie and localStorage disagree).
       auth.clearToken();
-      window.location.href = "/login";
+      window.location.replace("/login");
+      return;
     }
+    bindSession(token);
+    const checkSession = () => {
+      const current = auth.getToken();
+      if (isCurrentSession(current)) return;
+      setAuthed(false);
+      window.location.replace(current ? "/dashboard" : "/login");
+    };
+    window.addEventListener("storage", checkSession);
+    window.addEventListener("pageshow", checkSession);
+    setAuthed(true);
+    checkSession();
+    return () => {
+      window.removeEventListener("storage", checkSession);
+      window.removeEventListener("pageshow", checkSession);
+    };
   }, []);
 
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";
@@ -66,25 +87,27 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
       className="has-data-[viewport-lock=true]:h-dvh has-data-[viewport-lock=true]:min-h-0 has-data-[viewport-lock=true]:overflow-hidden"
       style={
         {
-          "--sidebar-width": "calc(var(--spacing) * 68)",
+          "--sidebar-width": sidebarWidths[locale] ?? "14.5rem",
         } as React.CSSProperties
       }
     >
-      <AppSidebar variant={variant} collapsible={collapsible} />
-      <SidebarInset
-        className={cn(
-          "[html[data-content-layout=centered]_&>*]:mx-auto",
-          "[html[data-content-layout=centered]_&>*]:w-full",
-          "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
-          "peer-data-[variant=inset]:border",
-          "[--dashboard-header-height:--spacing(12)]",
-          "min-w-0 overflow-x-hidden",
-          "has-data-[viewport-lock=true]:h-full has-data-[viewport-lock=true]:min-h-0 has-data-[viewport-lock=true]:overflow-hidden md:peer-data-[variant=inset]:has-data-[viewport-lock=true]:h-[calc(100%-1rem)]",
-        )}
-      >
-        <MainContent>{children}</MainContent>
-      </SidebarInset>
-      <MobileBottomNav />
+      <ApprovalQueueProvider>
+        <AppSidebar variant={variant} collapsible={collapsible} />
+        <SidebarInset
+          className={cn(
+            "[html[data-content-layout=centered]_&>*]:mx-auto",
+            "[html[data-content-layout=centered]_&>*]:w-full",
+            "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
+            "peer-data-[variant=inset]:border",
+            "[--dashboard-header-height:--spacing(12)]",
+            "min-w-0 overflow-x-hidden",
+            "has-data-[viewport-lock=true]:h-full has-data-[viewport-lock=true]:min-h-0 has-data-[viewport-lock=true]:overflow-hidden md:peer-data-[variant=inset]:has-data-[viewport-lock=true]:h-[calc(100%-1rem)]",
+          )}
+        >
+          <MainContent>{children}</MainContent>
+        </SidebarInset>
+        <MobileBottomNav />
+      </ApprovalQueueProvider>
     </SidebarProvider>
   );
 }

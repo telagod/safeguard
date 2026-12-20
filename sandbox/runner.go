@@ -1,15 +1,19 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"reflect"
 	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
 )
 
 // Backend is the container lifecycle backend used by RunnerServer (DockerBackend in production,
@@ -25,10 +29,14 @@ type Backend interface {
 
 // RunnerServer implements the pinned HTTP API from CONTRACT.md §3.
 type RunnerServer struct {
-	token   string
-	version string
-	backend Backend
-	mux     *http.ServeMux
+	owner     *ActiveRunner // coordinates HTTP and delayed cleanup with lock release
+	isolation string
+	fences    sync.Map // sandbox ID -> *policyFence
+	fenceDir  string   // durable revision state, initialized before serving
+	token     string
+	version   string
+	backend   Backend
+	mux       *http.ServeMux
 }
 
 // NewRunnerServer builds an authenticated RunnerServer. Empty token is refused.
@@ -46,11 +54,20 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 		backend: backend,
 		mux:     http.NewServeMux(),
 	}
+	if _, managed := backend.(managedLeaseBackend); managed {
+		if err := rs.RequireExecutionLeases(); err != nil {
+			return nil, err
+		}
+	}
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
 	rs.mux.HandleFunc("PUT /v1/upstream-proxy", rs.withAuth(rs.handleSetUpstreamProxy))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
 	rs.mux.HandleFunc("GET /v1/metrics", rs.withAuth(rs.handleMetrics))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
+	rs.mux.HandleFunc("POST /v2/tasks/{id}/lease", rs.withAuth(rs.handleLease))
+	rs.mux.HandleFunc("POST /v2/tasks/{id}/exec", rs.withAuth(rs.handleExec))
+	rs.mux.HandleFunc("POST /v2/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
+	rs.mux.HandleFunc("POST /v1/tasks/{id}/revoke", rs.withAuth(rs.handleRevoke))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
 	return rs, nil
@@ -82,16 +99,153 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		workers = rs.backend.WorkerCount()
 	}
 	resp := HealthResponse{
-		OK:      dockerOK,
-		Docker:  dockerOK,
-		Workers: workers,
-		Version: rs.version,
+		RunIsolation: rs.isolation,
+		OK:           dockerOK,
+		Docker:       dockerOK,
+		Workers:      workers,
+		Version:      rs.version,
+	}
+	if rs.isolation != "" {
+		resp.LeaseProtocol = protocolForIsolation(rs.isolation)
 	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, resp)
+}
+
+// Read the complete bounded document before admission. A valid prefix of a
+// larger request must never stand in for a policy. Do not echo the body or
+// parser errors because requests may contain credentials.
+func readRunnerJSON[T any](w http.ResponseWriter, r *http.Request, limit int64, out *T) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil || !utf8.Valid(raw) {
+		return false
+	}
+	var value T
+	if json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	if !validRunnerFields(raw, reflect.TypeFor[T]()) {
+		return false
+	}
+	*out = value
+	return true
+}
+
+// Call after unmarshalling a complete document to check field identities
+// on both requests and control receipts.
+func validRunnerFields(raw []byte, typ reflect.Type) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // opaque MCP input may contain numbers outside float64
+	return checkRunnerJSONFields(dec, typ)
+}
+
+// Unmarshal checks syntax, types, nesting depth and EOF, but accepts repeated
+// keys and case-insensitive aliases. Match the exact JSON tags of runner
+// structs. Environment keys and opaque MCP arguments are case-sensitive data.
+// Only the opaque arguments may contain JSON null.
+func checkRunnerJSONFields(d *json.Decoder, typ reflect.Type) bool {
+	if typ == reflect.TypeFor[json.RawMessage]() {
+		typ = nil
+	}
+	token, err := d.Token()
+	if err != nil {
+		return false
+	}
+	switch token {
+	case nil:
+		return typ == nil
+	case json.Delim('['):
+		var elem reflect.Type
+		if typ != nil {
+			if typ.Kind() != reflect.Slice {
+				return false
+			}
+			elem = typ.Elem()
+		}
+		for d.More() {
+			if !checkRunnerJSONFields(d, elem) {
+				return false
+			}
+		}
+	case json.Delim('{'):
+		seen := make(map[string]bool)
+		for d.More() {
+			k, err := d.Token()
+			name, ok := k.(string)
+			if err != nil || !ok || seen[name] {
+				return false
+			}
+			seen[name] = true
+			var field reflect.Type
+			switch {
+			case typ == nil:
+			case typ.Kind() == reflect.Map:
+				field = typ.Elem()
+			case typ.Kind() == reflect.Struct:
+				for i := 0; i < typ.NumField(); i++ {
+					f := typ.Field(i)
+					key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+					if f.IsExported() && key != "" && key != "-" && key == name {
+						field = f.Type
+						break
+					}
+				}
+				if field == nil {
+					return false
+				}
+			default:
+				return false
+			}
+			if !checkRunnerJSONFields(d, field) {
+				return false
+			}
+		}
+		// A missing exit status must never imply a successful command.
+		if typ == reflect.TypeFor[ExecResponse]() && !seen["exit_code"] {
+			return false
+		}
+	default:
+		return true
+	}
+	_, err = d.Token() // closing delimiter
+	return err == nil
+}
+
+// An accepted result remains admitted until it is sent. A stalled reader
+// must not prevent revocation from draining that call. Start the write budget
+// only after execution, never during backend setup or a long command.
+const runnerReplyTimeout = 15 * time.Second
+
+func boundRunnerReply(ctx context.Context, w http.ResponseWriter) func() {
+	ctl := http.NewResponseController(w)
+	if err := ctl.SetWriteDeadline(time.Now().Add(runnerReplyTimeout)); err != nil {
+		// In-memory response recorders have no underlying connection.
+		return func() {}
+	}
+	var stop func() bool
+	var interrupted chan struct{}
+	if ctx.Err() == nil {
+		interrupted = make(chan struct{})
+		stop = context.AfterFunc(ctx, func() {
+			defer close(interrupted)
+			_ = ctl.SetWriteDeadline(time.Now())
+		})
+	}
+	return func() {
+		// Flush while the deadline is still in force, then stop the callback
+		// before releasing admission or reusing the connection. A call
+		// already cancelled before writing can still send its 409 response.
+		err := ctl.Flush()
+		if stop != nil && !stop() {
+			<-interrupted
+		}
+		if err == nil || errors.Is(err, http.ErrNotSupported) {
+			_ = ctl.SetWriteDeadline(time.Time{})
+		}
+	}
 }
 
 func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
@@ -101,24 +255,51 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req ExecRequest
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
-	if err := dec.Decode(&req); err != nil {
-		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+	if !readRunnerJSON(w, r, 1<<20, &req) {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid exec request")
 		return
+	}
+	var digest string
+	if rs.isolation == ModeRequired {
+		digest = executionDigest(req)
 	}
 	if err := ValidateExecRequest(&req); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if d := req.droppedScope; len(d) > 0 {
-		if len(d) > 20 {
-			d = append(d[:20:20], fmt.Sprintf("... %d more", len(req.droppedScope)-20))
-		}
-		log.Printf("[runner] task %s: dropped %d invalid scope entries: %q", taskID, len(req.droppedScope), d)
+	if req.droppedScope > 0 {
+		log.Printf("[runner] task %s: dropped %d invalid scope entries", taskID, req.droppedScope)
 	}
-	res, err := rs.backend.Exec(r.Context(), taskID, req)
+	ctx, release, err := rs.admit(r, taskID, req.PolicyRevision, digest)
+	if err != nil {
+		writeRunnerErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	defer release()
+	req.leased = rs.isolation != ""
+	if rs.isolation == ModeRequired {
+		if err := req.applyRunPolicy(true); err != nil {
+			release()
+			defer boundRunnerReply(ctx, w)()
+			rs.writeBackendErr(w, err)
+			return
+		}
+		// The backend verifies the directory under its lifecycle lock after
+		// queued calls reach the head and before it binds or reuses a worker.
+	}
+	res, err := rs.backend.Exec(ctx, taskID, req)
+	defer boundRunnerReply(ctx, w)()
+	if !rs.resultAllowed(ctx, r, taskID) {
+		release()
+		writeRunnerErr(w, http.StatusConflict, "execution lease expired or revoked")
+		return
+	}
 	if err != nil {
 		rs.writeBackendErr(w, err)
+		return
+	}
+	if rs.isolation == ModeRequired && res.ExitCode == 125 && strings.HasPrefix(res.Stderr, "run isolation unavailable:") {
+		writeRunnerErr(w, http.StatusConflict, "worker could not enforce run isolation")
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, res)
@@ -130,11 +311,15 @@ func (rs *RunnerServer) handleKill(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := rs.backend.Kill(r.Context(), taskID); err != nil {
+	stop := rs.backend.Kill
+	if rs.isolation != "" {
+		stop = rs.verifiedDelete
+	}
+	if err := rs.drainConsumer(r.Context(), taskID, 0, stop); err != nil {
 		rs.writeBackendErr(w, err)
 		return
 	}
-	writeRunnerJSON(w, http.StatusOK, KillResponse{Killed: true})
+	writeRunnerJSON(w, http.StatusOK, KillResponse{Killed: true, Consumer: taskID})
 }
 
 func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -143,15 +328,18 @@ func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := rs.backend.Delete(r.Context(), taskID); err != nil {
+	if err := rs.drainConsumer(r.Context(), taskID, 0, rs.verifiedDelete); err != nil {
 		rs.writeBackendErr(w, err)
 		return
 	}
-	writeRunnerJSON(w, http.StatusOK, DeleteResponse{Deleted: true})
+	writeRunnerJSON(w, http.StatusOK, DeleteResponse{Deleted: true, Consumer: taskID})
 }
 
 func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errUntrustedRun):
+		log.Print("[runner] run directory verification failed")
+		writeRunnerErr(w, http.StatusConflict, errUntrustedRun.Error())
 	case errors.Is(err, ErrBadRequest):
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNotFound):
@@ -161,8 +349,10 @@ func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrProxyBlocked):
 		writeRunnerErr(w, http.StatusBadGateway, err.Error())
 	default:
-		log.Printf("[runner] backend error: %v", err)
-		writeRunnerErr(w, http.StatusInternalServerError, fmt.Sprintf("runner error: %v", err))
+		// A runtime or filesystem error can contain request data, paths
+		// or credentials. Keep the error category, never its raw body.
+		log.Printf("[runner] backend operation failed (%T)", err)
+		writeRunnerErr(w, http.StatusInternalServerError, "runner backend operation failed")
 	}
 }
 
@@ -172,9 +362,8 @@ type upstreamProxyBackend interface {
 
 func (rs *RunnerServer) handleSetUpstreamProxy(w http.ResponseWriter, r *http.Request) {
 	var cfg UpstreamProxyConfig
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
-	if err := dec.Decode(&cfg); err != nil {
-		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+	if !readRunnerJSON(w, r, 1<<20, &cfg) || strings.TrimSpace(cfg.Mode) == "" {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid upstream proxy request")
 		return
 	}
 	if err := ValidateUpstreamProxyConfig(cfg); err != nil {

@@ -61,7 +61,7 @@ func (i *Interceptor) lookupAllowed(ctx context.Context, scope TargetScope, host
 	if rule, hit := blockRule(rules, ct); hit {
 		return lookupRefused(TargetRuleBlocked, h, "an asset rule blocks it. "+rule.Reason())
 	}
-	ex, err := i.loadExemptions()
+	ex, err := i.loadExemptions(c.ref.TaskID)
 	if err != nil {
 		return lookupRefused(TargetGateUnavailable, h, "the exemption list could not be read: "+err.Error())
 	}

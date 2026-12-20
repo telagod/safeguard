@@ -133,11 +133,12 @@ func (t *Traffic) RecordRawTCPStream(rec RawTCPCapture, previewBytes int) (strin
 	}
 	durMs := max(ended.Sub(started).Milliseconds(), 0)
 
-	c2sPrev, c2sBlob := t.spillRawDir(rec.C2SData, previewBytes)
-	s2cPrev, s2cBlob := t.spillRawDir(rec.S2CData, previewBytes)
-
+	// Publish local body files and their SQLite references under the
+	// same lock as GC, including when reusing an existing digest.
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	c2sPrev, c2sBlob := t.spillRawDir(rec.C2SData, previewBytes)
+	s2cPrev, s2cBlob := t.spillRawDir(rec.S2CData, previewBytes)
 
 	id := t.newRawTCPStreamID(started)
 	trunc := 0

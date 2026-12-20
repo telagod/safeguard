@@ -17,7 +17,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
+import { api, PendingRevocationError } from "@/lib/api";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
 
 import {
@@ -126,6 +126,12 @@ export default function AssetInterceptPage() {
       dispatch({ type: "editorOpenChanged", open: false });
       void load();
     } catch (e) {
+      if (e instanceof PendingRevocationError) {
+        dispatch({ type: "editorOpenChanged", open: false });
+        toast.warning(e.message);
+        void load();
+        return;
+      }
       toast.error((e as Error).message);
     } finally {
       dispatch({ type: "request/finished", key: "save" });
@@ -144,6 +150,11 @@ export default function AssetInterceptPage() {
       toast.success(t("Rule deleted"));
       void load();
     } catch (e) {
+      if (e instanceof PendingRevocationError) {
+        toast.warning(e.message);
+        void load();
+        return;
+      }
       toast.error((e as Error).message);
     }
   }
@@ -153,6 +164,11 @@ export default function AssetInterceptPage() {
       await api.toggleAssetInterceptRule(rule.id, !rule.enabled);
       void load();
     } catch (e) {
+      if (e instanceof PendingRevocationError) {
+        toast.warning(e.message);
+        void load();
+        return;
+      }
       toast.error((e as Error).message);
     }
   }

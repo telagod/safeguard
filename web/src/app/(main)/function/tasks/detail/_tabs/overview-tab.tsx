@@ -5,11 +5,9 @@ import * as React from "react";
 import Link from "next/link";
 
 import {
-  ActivityIcon,
   AlertTriangleIcon,
-  BugIcon,
   CheckIcon,
-  ClockIcon,
+  ChevronRightIcon,
   CoinsIcon,
   KeyRoundIcon,
   ListChecksIcon,
@@ -28,13 +26,14 @@ import {
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
+import { snapshotLabel, useSnapshot } from "@/hooks/use-snapshot";
 import { intlLocale, t } from "@/i18n";
-import { api, type TaskEgressView } from "@/lib/api";
+import { ApiError, api, PendingRevocationError } from "@/lib/api";
+import { outcomeLabel } from "@/lib/coverage-evidence";
 import {
   canSubmitWaiver,
   frontierCellKey,
@@ -46,17 +45,16 @@ import {
 import { engagementModeMeta, vulnClassLabel } from "@/lib/finding-taxonomy-meta";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
-import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
   egressRecentLimit,
   newestFirstEgressEntries,
   olderEgressEntriesHidden,
+  validEgressView,
 } from "@/lib/task-egress-view";
 import type {
   AssetInterceptKind,
   AssetInterceptRule,
-  NewAssetType,
   TaskBlackboardResponse,
   TaskConstraint,
   TaskGoal,
@@ -64,6 +62,10 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { CoverageEvidence } from "../_components/coverage-evidence";
+import type { TaskScopeState } from "../_components/scope-review-dialog";
+import type { TaskTab } from "../_components/task-navigation";
+import { TaskProgress } from "../_components/task-progress";
 import { initialOverviewTabState, overviewTabReducer } from "../_state/overview-tab.reducer";
 import {
   initialTaskInterceptRulesCardState,
@@ -81,12 +83,14 @@ function scopeValue(row: TaskScopeRow): string {
   if (row.value) return row.value;
   if (row.domain) return row.domain;
   if (row.net) return row.net;
+  if (row.collection_id) return row.collection_name ?? "#" + row.collection_id;
   if (row.company_id) return row.company_name?.trim() ? row.company_name : t("Company #{id}", { id: row.company_id });
   return "—";
 }
 
 const SCOPE_KIND_LABELS: Record<TaskScopeRow["kind"], string> = {
   company: t("Company"),
+  collection: t("Collection"),
   root_domain: t("Root domain"),
   subdomain: t("Subdomain"),
   ip: "IP",
@@ -101,47 +105,91 @@ const SCOPE_SOURCE_LABELS: Record<TaskScopeRow["source"], string> = {
   manual: t("Manual"),
 };
 
-function StatCard({
-  label,
-  value,
-  sub,
-  icon: Icon,
-}: {
-  label: string;
-  value: React.ReactNode;
-  sub?: string;
-  icon: React.ElementType;
-}) {
+type SectionRead = "loading" | "ready" | "failed";
+
+function SectionReadNotice({ state, retry }: { state: SectionRead; retry: () => Promise<void> }) {
+  if (state === "ready") return null;
+  if (state === "loading")
+    return (
+      <p role="status" className="text-xs text-muted-foreground">
+        {t("Loading…")}
+      </p>
+    );
   return (
-    <Card className="gap-1.5">
-      <CardHeader className="pb-0">
-        <CardDescription className="flex items-center gap-1.5">
-          <Icon className="size-3.5" /> {label}
-        </CardDescription>
-        <CardTitle className="text-2xl tabular-nums">{value}</CardTitle>
-      </CardHeader>
-      {sub && <CardContent className="text-xs text-muted-foreground">{sub}</CardContent>}
-    </Card>
+    <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+      {t("Unavailable")}
+      <Button size="xs" variant="outline" onClick={() => void retry()}>
+        {t("Retry")}
+      </Button>
+    </div>
   );
 }
 
-export function OverviewTab({ taskId }: { taskId: string }) {
+// The shared reader keeps a stable snapshot for unchanged scope. Re-read
+// dependent views on a confirmed change without adding another polling loop.
+function useRefreshOnScopeChange(
+  scope: TaskScopeState["scope"]["value"],
+  refresh: (invalidate?: boolean) => Promise<void>,
+) {
+  const previous = React.useRef(scope);
+  React.useEffect(() => {
+    const changed = previous.current !== undefined && previous.current !== scope;
+    previous.current = scope;
+    if (changed && scope) void refresh(true);
+  }, [scope, refresh]);
+}
+
+export function OverviewTab({
+  taskId,
+  scopeState,
+  coverageMode,
+  onNavigate,
+}: {
+  taskId: string;
+  scopeState: TaskScopeState;
+  coverageMode: boolean;
+  onNavigate: (tab: TaskTab) => void;
+}) {
   const [state, dispatch] = React.useReducer(overviewTabReducer, initialOverviewTabState);
   const { data, rerunning, modelTokens } = state;
-  const { task, stats, intents, findings, coverage, frontier } = data;
+  const { task, intents, findings, coverage, frontier } = data;
+  const [overviewError, setOverviewError] = React.useState(false);
+  // Keep the evidence read independent from the activity poll. Older servers
+  // may provide the frontier separately from the same task's coverage.
+  const evidence = useSnapshot(
+    taskId + ":" + coverageMode,
+    async (signal) => {
+      const snapshot = await api.taskCoverage(taskId, signal);
+      if (typeof snapshot?.enabled !== "boolean") throw new Error(t("Unavailable"));
+      if (coverageMode && snapshot.enabled && !snapshot.frontier) {
+        const fallback = await api.taskCoverageFrontier(taskId, 50, signal).catch(() => null);
+        if (fallback) return { ...snapshot, frontier: fallback };
+      }
+      return snapshot;
+    },
+    15000,
+  );
+  React.useEffect(() => {
+    if (evidence.value) dispatch({ type: "coverageLoaded", coverage: evidence.value });
+  }, [evidence.value]);
   const { cell: waiveCell, reason: waiveReason } = state.frontierWaive;
   const { pending: waiveBusy, error: waiveErr } = state.requests.frontierWaive;
   // Test scope list + add-form state.
-  const { rows: scope } = state.scope;
+  const scopeRead = scopeState.scope;
+  useRefreshOnScopeChange(scopeRead.value, evidence.refresh);
+  const scope = scopeRead.value?.scope ?? [];
+  const unavailableScope = !!scopeRead.error || !scopeRead.value;
   const { pending: scopeBusy, error: scopeErr } = state.requests.scope;
   const { kind: scopeKind, value: scopeValueInput } = state.scope.form;
   // Goal management: goal list + add form + inline edit state.
   const { items: goals } = state.goals;
+  const [goalsRead, setGoalsRead] = React.useState<SectionRead>("loading");
   const { pending: goalBusy, error: goalErr } = state.requests.goals;
   const { text: goalText, vulnclass: goalVuln } = state.goals.form;
   const { id: editingGoalId, text: editText, vulnclass: editVuln } = state.goals.editor;
   // Constraint management: constraint list + add form + inline edit state.
   const { items: constraints } = state.constraints;
+  const [constraintsRead, setConstraintsRead] = React.useState<SectionRead>("loading");
   const { pending: conBusy, error: conErr } = state.requests.constraints;
   const { text: conText, kind: conKind } = state.constraints.form;
   const { id: editingConId, text: editConText, kind: editConKind } = state.constraints.editor;
@@ -166,21 +214,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   }, [taskId]);
 
-  const loadScope = React.useCallback(async () => {
-    try {
-      const resp = await api.taskScope(taskId);
-      dispatch({ type: "scopeLoaded", rows: resp.scope });
-    } catch {
-      // Ignore: without an asset store the endpoint 503s and the scope card stays empty
-    }
-  }, [taskId]);
-
   const loadGoals = React.useCallback(async () => {
     try {
       const resp = await api.taskGoals(taskId);
       dispatch({ type: "goalsLoaded", goals: resp.goals });
+      setGoalsRead("ready");
     } catch {
-      // Ignore: transient error, the next poll retries
+      setGoalsRead("failed");
     }
   }, [taskId]);
 
@@ -227,8 +267,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     try {
       const resp = await api.taskConstraints(taskId);
       dispatch({ type: "constraintsLoaded", constraints: resp.constraints });
+      setConstraintsRead("ready");
     } catch {
-      // Ignore: transient error, the next poll retries
+      setConstraintsRead("failed");
     }
   }, [taskId]);
 
@@ -281,25 +322,60 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 
   const addScope = async () => {
     const value = scopeValueInput.trim();
-    if (!value) return;
+    if (!value || unavailableScope || scopeBusy) return;
+    const effect =
+      scopeKind === "company"
+        ? t("Approval grants network access to the selected scope. Company grants use current members.")
+        : scopeKind === "root_domain" || scopeKind === "subdomain"
+          ? t("Includes this domain and its subdomains.")
+          : "";
+    if (
+      !window.confirm(
+        [`${t("Add scope to task #{id}", { id: taskId })} · ${scopeKind} · ${value}?`, effect]
+          .filter(Boolean)
+          .join("\n"),
+      )
+    )
+      return;
     dispatch({ type: "request/started", key: "scope" });
     try {
       await api.addTaskScope(taskId, scopeKind, value);
       dispatch({ type: "scopeAdded" });
-      await loadScope();
+      await scopeRead.refresh(true);
     } catch (e) {
-      dispatch({ type: "request/failed", key: "scope", error: e instanceof Error ? e.message : t("Failed to add") });
+      if (e instanceof ApiError && e.status === 409 && !(e instanceof PendingRevocationError)) {
+        await scopeRead.refresh(true);
+        dispatch({ type: "request/failed", key: "scope", error: t("Review historical access") });
+      } else
+        dispatch({ type: "request/failed", key: "scope", error: e instanceof Error ? e.message : t("Failed to add") });
     } finally {
       dispatch({ type: "request/finished", key: "scope" });
     }
   };
 
   const removeScope = async (row: TaskScopeRow) => {
-    dispatch({ type: "scopeRemoved", id: row.id });
+    if (
+      unavailableScope ||
+      scopeBusy ||
+      row.pending_operator_review ||
+      row.review_rejected ||
+      String(row.task_id) !== taskId
+    )
+      return;
+    if (!window.confirm(`${t("Task #{id}", { id: taskId })} · ${t("Remove")} · ${row.kind} · ${scopeValue(row)}?`))
+      return;
+    dispatch({ type: "request/started", key: "scope" });
     try {
       await api.deleteTaskScope(taskId, row.id);
-    } catch {
-      await loadScope(); // delete failed: re-fetch to restore
+    } catch (e) {
+      dispatch({
+        type: "request/failed",
+        key: "scope",
+        error: e instanceof PendingRevocationError ? e.message : t("Receipt unknown"),
+      });
+    } finally {
+      await scopeRead.refresh(true);
+      dispatch({ type: "request/finished", key: "scope" });
     }
   };
 
@@ -344,56 +420,33 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           api.findings(taskId),
         ]);
         if (cancelled) return;
-        const activeTask = statsResp.active_task;
+        if (taskResp.id !== taskId) throw new Error(t("Request changed. Review it again."));
+        setOverviewError(false);
+        const activeTask = statsResp.active_task?.id === taskId ? statsResp.active_task : null;
         dispatch({
           type: "overviewLoaded",
           task: activeTask
             ? {
                 ...taskResp,
-                in_flight: activeTask.in_flight,
-                goals_total: activeTask.goals_total,
-                goals_met: activeTask.goals_met,
-                engine_mode: statsResp.engine_mode ?? activeTask.engine_mode,
-                paused: activeTask.paused,
+                in_flight: taskResp.in_flight ?? activeTask.in_flight,
+                goals_total: taskResp.goals_total ?? activeTask.goals_total,
+                goals_met: taskResp.goals_met ?? activeTask.goals_met,
+                engine_mode: statsResp.engine_mode ?? activeTask.engine_mode ?? taskResp.engine_mode,
+                paused: activeTask.paused ?? taskResp.paused,
               }
             : taskResp,
           stats: statsResp,
           intents: intentsResp,
           findings: findingsResp,
         });
-        // coverage is independent + may 503 when no asset store — fetch separately so
-        // its failure never blocks the others. GET /tasks/{id}/coverage already embeds
-        // `frontier` in coverage mode; only fall back to /coverage/frontier if absent.
-        api
-          .taskCoverage(taskId)
-          .then((c) => {
-            if (cancelled) return;
-            dispatch({ type: "coverageLoaded", coverage: c });
-            if (c.frontier) {
-              dispatch({ type: "frontierLoaded", frontier: c.frontier });
-            } else if (taskResp.task_mode === "coverage") {
-              api
-                .taskCoverageFrontier(taskId)
-                .then((f) => {
-                  if (!cancelled) dispatch({ type: "frontierLoaded", frontier: f });
-                })
-                .catch(() => {
-                  // Degrade gracefully when frontier endpoint is unavailable or transient.
-                });
-            }
-          })
-          .catch(() => {
-            // A transient coverage failure is retried by the next poll.
-          });
       } catch {
-        // transient errors are ignored; the next poll will retry
+        if (!cancelled) setOverviewError(true);
       } finally {
         loading = false;
       }
     };
 
     void load();
-    void loadScope();
     void loadTokens();
     void loadGoals();
     void loadConstraints();
@@ -409,20 +462,20 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       cancelled = true;
       stopPolling();
     };
-  }, [taskId, loadScope, loadTokens, loadGoals, loadConstraints, loadBlackboard]);
+  }, [taskId, loadTokens, loadGoals, loadConstraints, loadBlackboard]);
 
   const running = intents.filter((i) => i.state === "running");
   const open = intents.filter((i) => i.state === "open");
   const blocked = intents.filter((i) => i.state === "blocked");
-  const taskFindings = findings.filter((f) => f.task_id === taskId);
-  const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
+  const taskFindings = findings.filter((f) => f.task_id === taskId && !f.inherited);
   const frontierPct = frontier ? frontierProgressPct(frontier) : null;
   const submitFrontierWaive = async () => {
-    if (!waiveCell || !canSubmitWaiver(waiveReason)) return;
+    if (!waiveCell || waiveBusy || evidence.error || !canSubmitWaiver(waiveReason)) return;
     dispatch({ type: "request/started", key: "frontierWaive" });
     try {
       const resp = await api.waiveTaskCoverageFrontier(taskId, [frontierWaiveKey(waiveCell)], waiveReason.trim());
       dispatch({ type: "frontierWaived", frontier: resp.frontier });
+      await evidence.refresh(true);
     } catch (e) {
       dispatch({ type: "request/failed", key: "frontierWaive", error: (e as Error).message });
     } finally {
@@ -443,212 +496,132 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   );
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* Original task description and goal (as filled in at creation), pinned at the top for reference. */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-            <TargetIcon className="size-4 text-primary" /> {t("Task description & goal")}
-            <Badge
-              variant="outline"
-              className={cn(
-                "text-xs font-normal",
-                engagementModeMeta(blackboard?.engagement_mode ?? task?.engagement_mode).badgeClass,
-              )}
-            >
-              {engagementModeMeta(blackboard?.engagement_mode ?? task?.engagement_mode).label}
-            </Badge>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <div className="text-xs font-medium text-muted-foreground">{t("Description")}</div>
-            <p className="text-sm whitespace-pre-wrap break-words">{task?.description?.trim() || "—"}</p>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <div className="text-xs font-medium text-muted-foreground">{t("Goal")}</div>
-            <p className="text-sm whitespace-pre-wrap break-words">{task?.goal?.trim() || "—"}</p>
-          </div>
-        </CardContent>
-      </Card>
-      {/* V3 Intelligence Blackboard: capability handles, EV leads, and surface circuit breakers. */}
-      {blackboard && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-              <RadarIcon className="size-4 text-primary" />
-              {t("Intelligence Blackboard")}
-              <span className="text-muted-foreground text-xs font-normal tabular-nums">
-                {t("{handles} handles · {leads} leads · {deadEnds} circuit breakers", {
-                  handles: blackboard.capability_handles.length,
-                  leads: blackboard.leads.length,
-                  deadEnds: blackboard.dead_ends.length,
-                })}
+    <div className="flex min-w-0 flex-col">
+      {overviewError ? (
+        <p role="alert" className="mb-3 text-sm text-destructive">
+          {t("Overview")} · {t("Unavailable")}
+        </p>
+      ) : !task ? (
+        <p role="status" className="mb-3 text-sm text-muted-foreground">
+          {t("Loading…")}
+        </p>
+      ) : null}
+      <TaskProgress
+        task={task}
+        stats={data.stats}
+        running={running}
+        blocked={blocked.length}
+        open={open.length}
+        total={intents.length}
+        findings={taskFindings}
+        onNavigate={onNavigate}
+      />
+      {/* Blocked intents — errored/blocked intents (e.g. LLM network issues) that can be re-run in one click: set back to open,
+          a worker re-claims and re-runs from scratch (data already written to the graph is kept); a terminal/paused task is revived automatically. */}
+      {blocked.length > 0 && (
+        <section className="min-w-0 space-y-3 border-t border-destructive/40 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex flex-wrap items-center gap-2 text-sm font-medium">
+              <AlertTriangleIcon className="size-4 text-red-500" /> {t("Blocked/errored intents")}
+              <span className="text-xs font-normal text-muted-foreground">
+                {t("{count} shown", { count: blocked.length })}
               </span>
-            </CardTitle>
-            {blackboard.seed_finding_ids && blackboard.seed_finding_ids.length > 0 && (
-              <CardDescription className="flex flex-wrap items-center gap-1.5 text-xs">
-                <span>{t("Locked seed findings:")}</span>
-                {blackboard.seed_finding_ids.map((fid) => (
-                  <Link
-                    key={fid}
-                    href={`/function/findings/detail?id=${fid}`}
-                    className="rounded border bg-muted/50 px-1.5 py-0.5 font-mono text-primary hover:underline"
-                  >
-                    #{fid}
-                  </Link>
-                ))}
-              </CardDescription>
+            </h2>
+            <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
+              <RefreshCwIcon className={`size-3.5 ${rerunning.has("__all__") ? "animate-spin" : ""}`} />
+              {t("Re-run all")}
+            </Button>
+          </div>
+          <div className="flex flex-col gap-2">
+            {blocked.slice(0, 20).map((i) => (
+              <div key={i.id} className="flex items-center gap-2 text-sm">
+                <StatusBadge domain="intent" value={i.state} />
+                <span className="min-w-0 flex-1 truncate" title={i.payload}>
+                  {i.payload}
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 shrink-0 px-2 text-xs"
+                  disabled={rerunning.has(i.id)}
+                  onClick={() => void rerunOne(i.id)}
+                >
+                  <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
+                  {t("Re-run")}
+                </Button>
+              </div>
+            ))}
+            {blocked.length > 20 && (
+              <p className="text-xs text-muted-foreground">
+                {t('Only the first 20 are shown; click "Re-run all" to handle the remaining {count}.', {
+                  count: blocked.length - 20,
+                })}
+              </p>
             )}
-          </CardHeader>
-          <CardContent className="grid gap-4 md:grid-cols-3">
-            {/* Capability Handles */}
-            <div className="flex flex-col gap-2 rounded-md border p-3">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <KeyRoundIcon className="size-3.5 text-amber-500" />
-                  {t("Capability Handles")}
-                </span>
-                <Badge variant="secondary" className="font-mono text-[10px]">
-                  {blackboard.capability_handles.length}
-                </Badge>
-              </div>
-              {blackboard.capability_handles.length === 0 ? (
-                <p className="text-xs text-muted-foreground">{t("No verified capability handles yet.")}</p>
-              ) : (
-                <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1 text-xs">
-                  {blackboard.capability_handles.map((h) => (
-                    <div key={h.id} className="rounded border bg-muted/20 p-2">
-                      <div className="flex flex-wrap items-center justify-between gap-1">
-                        <span className="font-medium">{h.label}</span>
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          {h.liveness}
-                        </Badge>
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                        <code>{h.kind}</code>
-                        {h.target_scope && <span>· {h.target_scope}</span>}
-                        {h.secret_masked && <code className="rounded bg-muted px-1">{h.secret_masked}</code>}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Exploration Leads */}
-            <div className="flex flex-col gap-2 rounded-md border p-3">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <RadarIcon className="size-3.5 text-sky-500" />
-                  {t("EV Exploration Leads")}
-                </span>
-                <Badge variant="secondary" className="font-mono text-[10px]">
-                  {blackboard.leads.length}
-                </Badge>
-              </div>
-              {blackboard.leads.length === 0 ? (
-                <p className="text-xs text-muted-foreground">{t("No exploration leads recorded.")}</p>
-              ) : (
-                <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1 text-xs">
-                  {blackboard.leads.slice(0, 20).map((lead) => (
-                    <div key={lead.id} className="rounded border bg-muted/20 p-2">
-                      <div className="flex flex-wrap items-center justify-between gap-1">
-                        <Badge variant="default" className="h-4 px-1.5 font-mono text-[10px]">
-                          EV {lead.ev_score}
-                        </Badge>
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          {lead.state}
-                        </Badge>
-                      </div>
-                      <p className="mt-1 line-clamp-2 font-medium">{lead.hypothesis}</p>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                        {lead.vulnclass && <span>{vulnClassLabel(lead.vulnclass)}</span>}
-                        {lead.target_url && <code className="truncate">{lead.target_url}</code>}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Dead Ends & Circuit Breakers */}
-            <div className="flex flex-col gap-2 rounded-md border p-3">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <OctagonAlertIcon className="size-3.5 text-rose-500" />
-                  {t("Surface Circuit Breakers")}
-                </span>
-                <Badge variant="secondary" className="font-mono text-[10px]">
-                  {blackboard.dead_ends.length}
-                </Badge>
-              </div>
-              {blackboard.dead_ends.length === 0 ? (
-                <p className="text-xs text-muted-foreground">{t("No cooled-off dead ends triggered.")}</p>
-              ) : (
-                <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1 text-xs">
-                  {blackboard.dead_ends.map((de) => (
-                    <div key={de.id} className="rounded border bg-muted/20 p-2">
-                      <div className="flex flex-wrap items-center justify-between gap-1">
-                        <code className="truncate font-mono text-[11px]">{de.surface_key}</code>
-                        <Badge variant={de.cooled_off ? "destructive" : "outline"} className="font-mono text-[10px]">
-                          {de.cooled_off ? t("Cooled off") : `${de.strike_count}x`}
-                        </Badge>
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                        <span>{de.blocker_kind}</span>
-                        {de.vulnclass && <span>· {vulnClassLabel(de.vulnclass)}</span>}
-                      </div>
-                      {de.unlock_hint && <p className="mt-0.5 text-[11px] text-muted-foreground">{de.unlock_hint}</p>}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
+          </div>
+        </section>
       )}
+
       {/* Goal management: view/add/edit/delete this task's exploration goals. Adds and edits notify the planner and revive the task;
           deletes only notify the planner (no revival). A goal = a final deliverable/verifiable outcome, not an assessment step or enumeration action. */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-            <ListChecksIcon className="size-4 text-primary" /> {t("Goal management")}
+      <section className="min-w-0 space-y-3 border-t py-4">
+        <div>
+          <h2
+            id="task-goals"
+            tabIndex={-1}
+            className="flex scroll-mt-2 flex-wrap items-center gap-2 rounded-sm text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ListChecksIcon className="size-4 text-muted-foreground" /> {t("Goal management")}
             <span className="text-muted-foreground text-xs font-normal">
               {t("(final verifiable goals, {count} in total; adds/edits notify the planner and revive the task)", {
-                count: goals.length,
+                count: goalsRead === "ready" ? goals.length : "—",
               })}
             </span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          {/* Add form */}
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
-              placeholder={t("Add a goal, e.g. 'gain unauthorized access with an admin account'")}
-              value={goalText}
-              onChange={(e) => dispatch({ type: "goalFormChanged", patch: { text: e.target.value } })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addGoal();
-              }}
-              disabled={goalBusy}
-            />
-            <Input
-              className="h-7 w-full text-sm sm:w-32"
-              placeholder={t("Weakness class (optional)")}
-              value={goalVuln}
-              onChange={(e) => dispatch({ type: "goalFormChanged", patch: { vulnclass: e.target.value } })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addGoal();
-              }}
-              disabled={goalBusy}
-            />
-            <Button size="sm" variant="outline" disabled={goalBusy || !goalText.trim()} onClick={() => void addGoal()}>
-              <PlusIcon className="size-3.5" /> {t("Add")}
-            </Button>
-            {goalErr && <span className="text-xs text-red-500">{goalErr}</span>}
-          </div>
+          </h2>
+        </div>
+        <div className="flex flex-col gap-3">
+          <details className="group/add min-w-0">
+            <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+              <PlusIcon className="size-3.5 transition-transform group-open/add:rotate-45" />
+              {t("Add")} · {t("Goal")}
+            </summary>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Input
+                className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
+                placeholder={t("Add a goal, e.g. 'gain unauthorized access with an admin account'")}
+                value={goalText}
+                onChange={(e) => dispatch({ type: "goalFormChanged", patch: { text: e.target.value } })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addGoal();
+                }}
+                disabled={goalBusy}
+              />
+              <Input
+                className="h-7 w-full text-sm sm:w-32"
+                placeholder={t("Weakness class (optional)")}
+                value={goalVuln}
+                onChange={(e) => dispatch({ type: "goalFormChanged", patch: { vulnclass: e.target.value } })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addGoal();
+                }}
+                disabled={goalBusy}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={goalBusy || !goalText.trim()}
+                onClick={() => void addGoal()}
+              >
+                <PlusIcon className="size-3.5" /> {t("Add")}
+              </Button>
+            </div>
+          </details>
+          {goalErr && (
+            <p role="alert" className="text-xs text-destructive">
+              {goalErr}
+            </p>
+          )}
+          <SectionReadNotice state={goalsRead} retry={loadGoals} />
           {/* Goal list */}
           {goals.length > 0 ? (
             <div className="flex flex-col gap-1.5">
@@ -657,6 +630,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
                     <Input
                       className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
+                      aria-label={t("Goal")}
                       value={editText}
                       onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { text: e.target.value } })}
                       onKeyDown={(e) => {
@@ -682,6 +656,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={goalBusy || !editText.trim()}
+                      aria-label={`${t("Save")} · ${g.text}`}
                       onClick={() => void saveEditGoal(g)}
                     >
                       <CheckIcon className="size-3.5 text-emerald-500" />
@@ -691,17 +666,21 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={goalBusy}
+                      aria-label={`${t("Cancel")} · ${g.text}`}
                       onClick={() => dispatch({ type: "goalEditCancelled" })}
                     >
                       <XIcon className="size-3.5" />
                     </Button>
                   </div>
                 ) : (
-                  <div key={g.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                  <div
+                    key={g.id}
+                    className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0"
+                  >
                     <StatusBadge domain="goal" value={g.state} />
-                    <span className="min-w-0 flex-1 break-words">{g.text}</span>
+                    <span className="min-w-0 grow basis-44 [overflow-wrap:anywhere]">{g.text}</span>
                     {g.vulnclass && (
-                      <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs">
+                      <span className="max-w-full text-muted-foreground text-xs [overflow-wrap:anywhere]">
                         {g.vulnclass}
                       </span>
                     )}
@@ -710,6 +689,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={goalBusy}
+                      aria-label={`${t("Edit")} · ${g.text}`}
                       onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
                     >
                       <PencilIcon className="size-3.5" />
@@ -719,6 +699,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={goalBusy}
+                      aria-label={`${t("Delete")} · ${g.text}`}
                       onClick={() => void removeGoal(g)}
                     >
                       <Trash2Icon className="size-3.5 text-red-500" />
@@ -727,63 +708,232 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 ),
               )}
             </div>
-          ) : (
+          ) : goalsRead === "ready" ? (
             <p className="text-muted-foreground text-sm">
               {t(
                 "No goals yet. Once added, the planner dispatches exploration intents from them and judges completion.",
               )}
             </p>
+          ) : null}
+        </div>
+      </section>
+      {/* Original task description and goal as supplied at creation. */}
+      <details className="group/section min-w-0 space-y-3 border-t py-3">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-sm text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+          <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-open/section:rotate-90" />
+          <TargetIcon className="size-4 text-muted-foreground" /> {t("Task description & goal")}
+          <Badge
+            variant="outline"
+            className={cn(
+              "text-xs font-normal",
+              engagementModeMeta(blackboard?.engagement_mode ?? task?.engagement_mode).badgeClass,
+            )}
+          >
+            {engagementModeMeta(blackboard?.engagement_mode ?? task?.engagement_mode).label}
+          </Badge>
+        </summary>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <div className="text-xs font-medium text-muted-foreground">{t("Description")}</div>
+            <p className="text-sm whitespace-pre-wrap break-words">{task?.description?.trim() || "—"}</p>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <div className="text-xs font-medium text-muted-foreground">{t("Goal")}</div>
+            <p className="text-sm whitespace-pre-wrap break-words">{task?.goal?.trim() || "—"}</p>
+          </div>
+        </div>
+      </details>
+      {/* Test scope: coverage denominator (only approved entries grant egress); can be edited manually. */}
+      <section className="min-w-0 space-y-3 border-t py-4">
+        <div>
+          <h2 className="flex flex-wrap items-center gap-2 text-sm font-medium">
+            <ShieldCheckIcon className="size-4 text-muted-foreground" /> {t("Test scope")}
+            <span className="text-muted-foreground text-xs font-normal">
+              {snapshotLabel(scopeRead)} ·{" "}
+              {t("(coverage scope; only approved entries grant worker egress, {count} in total)", {
+                count: unavailableScope ? "—" : scope.length,
+              })}
+            </span>
+          </h2>
+        </div>
+        <div className="flex flex-col gap-3">
+          <details className="group/add min-w-0">
+            <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+              <PlusIcon className="size-3.5 transition-transform group-open/add:rotate-45" />
+              {t("Add")} · {t("Test scope")}
+            </summary>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <NativeSelect
+                size="sm"
+                aria-label={t("Type")}
+                value={scopeKind}
+                onChange={(e) =>
+                  dispatch({ type: "scopeFormChanged", patch: { kind: e.target.value as TaskScopeRow["kind"] } })
+                }
+              >
+                <NativeSelectOption value="root_domain">{t("Root domain")}</NativeSelectOption>
+                <NativeSelectOption value="subdomain">{t("Subdomain")}</NativeSelectOption>
+                <NativeSelectOption value="ip">IP</NativeSelectOption>
+                <NativeSelectOption value="cidr">CIDR</NativeSelectOption>
+                <NativeSelectOption value="icp">ICP</NativeSelectOption>
+                <NativeSelectOption value="keyword">{t("Keyword")}</NativeSelectOption>
+                <NativeSelectOption value="company">{t("Company")}</NativeSelectOption>
+              </NativeSelect>
+              <Input
+                className="h-7 w-full text-sm sm:w-56"
+                placeholder={
+                  scopeKind === "company"
+                    ? t("Company name or id")
+                    : scopeKind === "ip" || scopeKind === "cidr"
+                      ? t("e.g. 10.0.0.1 or 10.0.0.0/24")
+                      : scopeKind === "icp"
+                        ? t("e.g. Beijing ICP No.12345678-1")
+                        : scopeKind === "keyword"
+                          ? t("e.g. a company-name keyword")
+                          : t("e.g. example.com")
+                }
+                aria-label={t("Test scope")}
+                value={scopeValueInput}
+                onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addScope();
+                }}
+                disabled={scopeBusy || unavailableScope}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={scopeBusy || unavailableScope || !scopeValueInput.trim()}
+                onClick={() => void addScope()}
+              >
+                <PlusIcon className="size-3.5" /> {t("Add")}
+              </Button>
+            </div>
+          </details>
+          {scopeErr && (
+            <p role="alert" className="text-xs text-destructive">
+              {scopeErr}
+            </p>
           )}
-        </CardContent>
-      </Card>
+          {/* Scope list */}
+          {scope.length > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              {scope.map((row) => (
+                <div
+                  key={row.task_id + ":" + row.id}
+                  className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0"
+                >
+                  <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs">
+                    {SCOPE_KIND_LABELS[row.kind]}
+                  </span>
+                  <span className="min-w-0 grow basis-36 font-mono text-xs [overflow-wrap:anywhere]">
+                    {scopeValue(row)}
+                  </span>
+                  <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
+                  {row.pending_operator_review && <Badge variant="outline">{t("Awaiting review")}</Badge>}
+                  {row.review_rejected && <Badge variant="outline">{t("Rejected")}</Badge>}
+                  {row.task_id.toString() === taskId && (row.pending_operator_review || row.review_rejected) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-auto max-w-full whitespace-normal py-1.5"
+                      disabled={scopeBusy || unavailableScope}
+                      onClick={() => scopeState.select(row)}
+                    >
+                      {row.pending_operator_review ? t("Review historical access") : t("New grant after rejection")}
+                    </Button>
+                  )}
+                  {row.task_id.toString() === taskId ? (
+                    !row.pending_operator_review &&
+                    !row.review_rejected && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 shrink-0 px-1.5"
+                        aria-label={`${t("Remove")} · ${scopeValue(row)}`}
+                        disabled={scopeBusy || unavailableScope}
+                        onClick={() => void removeScope(row)}
+                      >
+                        <Trash2Icon className="size-3.5 text-red-500" />
+                      </Button>
+                    )
+                  ) : (
+                    <span className="text-muted-foreground text-xs">
+                      {t("Inherited")} · {t("Task #{id}", { id: row.task_id })}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-muted-foreground text-sm">
+              {unavailableScope ? snapshotLabel(scopeRead) : t("No test scope recorded.")}
+            </p>
+          )}
+        </div>
+      </section>
+      {/* Egress: what the per-task proxy enforces and its recent decisions */}
+      <TaskEgressCard taskId={taskId} scope={scopeRead.value} />
+      <TaskInterceptRulesCard taskId={taskId} />
       {/* Operation constraints: allow / deny. Constraints are injected into the planner/worker system prompt at the next
           planning round to bound exploration (injection can be toggled per planner/worker in system settings). Changes do not interrupt
           immediately; the next planning round picks them up naturally. */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-            <ShieldAlertIcon className="size-4 text-amber-500" /> {t("Operation constraints")}
+      <section className="min-w-0 space-y-3 border-t py-4">
+        <div>
+          <h2 className="flex flex-wrap items-center gap-2 text-sm font-medium">
+            <ShieldAlertIcon className="size-4 text-muted-foreground" /> {t("Operation constraints")}
             <span className="text-muted-foreground text-xs font-normal">
               {t(
                 "(bounds planner/worker exploration, {count} in total; changes take effect at the next planning round)",
-                { count: constraints.length },
+                { count: constraintsRead === "ready" ? constraints.length : "—" },
               )}
             </span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          {/* Add form */}
-          <div className="flex flex-wrap items-center gap-2">
-            <NativeSelect
-              size="sm"
-              value={conKind}
-              onChange={(e) =>
-                dispatch({ type: "constraintFormChanged", patch: { kind: e.target.value as TaskConstraint["kind"] } })
-              }
-            >
-              <NativeSelectOption value="deny">{t("Deny")}</NativeSelectOption>
-              <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
-            </NativeSelect>
-            <Input
-              className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
-              placeholder={t("One operation constraint, e.g. 'test only the current port, do not scan other ports'")}
-              value={conText}
-              onChange={(e) => dispatch({ type: "constraintFormChanged", patch: { text: e.target.value } })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addConstraint();
-              }}
-              disabled={conBusy}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={conBusy || !conText.trim()}
-              onClick={() => void addConstraint()}
-            >
-              <PlusIcon className="size-3.5" /> {t("Add")}
-            </Button>
-            {conErr && <span className="text-xs text-red-500">{conErr}</span>}
-          </div>
+          </h2>
+        </div>
+        <div className="flex flex-col gap-3">
+          <details className="group/add min-w-0">
+            <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+              <PlusIcon className="size-3.5 transition-transform group-open/add:rotate-45" />
+              {t("Add")} · {t("Operation constraints")}
+            </summary>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <NativeSelect
+                size="sm"
+                aria-label={t("Type")}
+                value={conKind}
+                onChange={(e) =>
+                  dispatch({ type: "constraintFormChanged", patch: { kind: e.target.value as TaskConstraint["kind"] } })
+                }
+              >
+                <NativeSelectOption value="deny">{t("Deny")}</NativeSelectOption>
+                <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
+              </NativeSelect>
+              <Input
+                className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
+                placeholder={t("One operation constraint, e.g. 'test only the current port, do not scan other ports'")}
+                value={conText}
+                onChange={(e) => dispatch({ type: "constraintFormChanged", patch: { text: e.target.value } })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addConstraint();
+                }}
+                disabled={conBusy}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={conBusy || !conText.trim()}
+                onClick={() => void addConstraint()}
+              >
+                <PlusIcon className="size-3.5" /> {t("Add")}
+              </Button>
+            </div>
+          </details>
+          {conErr && (
+            <p role="alert" className="text-xs text-destructive">
+              {conErr}
+            </p>
+          )}
+          <SectionReadNotice state={constraintsRead} retry={loadConstraints} />
           {/* Constraint list */}
           {constraints.length > 0 ? (
             <div className="flex flex-col gap-1.5">
@@ -792,6 +942,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
                     <NativeSelect
                       size="sm"
+                      aria-label={t("Type")}
                       value={editConKind}
                       onChange={(e) =>
                         dispatch({
@@ -805,6 +956,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     </NativeSelect>
                     <Input
                       className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
+                      aria-label={t("Operation constraints")}
                       value={editConText}
                       onChange={(e) => dispatch({ type: "constraintEditorChanged", patch: { text: e.target.value } })}
                       onKeyDown={(e) => {
@@ -819,6 +971,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={conBusy || !editConText.trim()}
+                      aria-label={`${t("Save")} · ${c.text}`}
                       onClick={() => void saveEditConstraint(c)}
                     >
                       <CheckIcon className="size-3.5 text-emerald-500" />
@@ -828,13 +981,17 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={conBusy}
+                      aria-label={`${t("Cancel")} · ${c.text}`}
                       onClick={() => dispatch({ type: "constraintEditCancelled" })}
                     >
                       <XIcon className="size-3.5" />
                     </Button>
                   </div>
                 ) : (
-                  <div key={c.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                  <div
+                    key={c.id}
+                    className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0"
+                  >
                     <span
                       className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
                         c.kind === "allow"
@@ -844,12 +1001,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     >
                       {c.kind === "allow" ? t("Allow") : t("Deny")}
                     </span>
-                    <span className="min-w-0 flex-1 break-words">{c.text}</span>
+                    <span className="min-w-0 grow basis-44 [overflow-wrap:anywhere]">{c.text}</span>
                     <Button
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={conBusy}
+                      aria-label={`${t("Edit")} · ${c.text}`}
                       onClick={() => dispatch({ type: "constraintEditStarted", constraint: c })}
                     >
                       <PencilIcon className="size-3.5" />
@@ -859,6 +1017,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={conBusy}
+                      aria-label={`${t("Delete")} · ${c.text}`}
                       onClick={() => void removeConstraint(c)}
                     >
                       <Trash2Icon className="size-3.5 text-red-500" />
@@ -867,32 +1026,47 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 ),
               )}
             </div>
-          ) : (
+          ) : constraintsRead === "ready" ? (
             <p className="text-muted-foreground text-sm">
               {t(
                 "No operation constraints yet. They are extracted automatically from the description/goal at task creation; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
               )}
             </p>
+          ) : null}
+        </div>
+      </section>
+      {(coverage?.enabled || !coverage || evidence.error) && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t py-3 text-muted-foreground text-xs">
+          <span role={evidence.error ? "alert" : undefined} className={evidence.error ? "text-destructive" : undefined}>
+            {t("Coverage and evidence")} · {snapshotLabel(evidence)}
+          </span>
+          {coverageMode && coverage?.enabled && !frontier && (
+            <span>
+              {t("Coverage frontier")} · {t("Unavailable")}
+            </span>
           )}
-        </CardContent>
-      </Card>
-      <TaskInterceptRulesCard taskId={taskId} />
-      {task?.task_mode === "coverage" && frontier && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-              <TargetIcon className="size-4 text-sky-500" /> {t("Coverage frontier")}
+          <Button size="xs" variant="outline" disabled={evidence.refreshing} onClick={() => void evidence.refresh()}>
+            {evidence.error ? t("Retry") : t("Refresh")}
+          </Button>
+        </div>
+      )}
+      {coverage?.enabled && <CoverageEvidence coverage={coverage} />}
+      {coverageMode && coverage?.enabled && frontier && (
+        <section className="min-w-0 space-y-3 border-t py-4">
+          <div>
+            <h2 className="flex flex-wrap items-center gap-2 text-sm font-medium">
+              <TargetIcon className="size-4 text-muted-foreground" /> {t("Coverage frontier")}
               <Badge variant="secondary">{t("Coverage mode")}</Badge>
               {frontier.coverage_profile && <Badge variant="outline">{frontier.coverage_profile}</Badge>}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
+            </h2>
+          </div>
+          <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-baseline gap-3">
               <span className="text-2xl font-semibold tabular-nums">
                 {frontierPct != null ? `${frontierPct}%` : "—"}
               </span>
               <span className="text-muted-foreground text-sm tabular-nums">
-                {t("Closed {closed} / {total}", {
+                {t("Closed cells {closed} / {total}", {
                   closed: Math.max(0, frontier.total_count - frontier.open_count),
                   total: frontier.total_count,
                 })}
@@ -901,7 +1075,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 {t("Open: {open}", { open: frontier.open_count })}
               </span>
             </div>
-            {frontierPct != null && <Progress value={frontierPct} />}
+            {frontierPct != null && <Progress aria-label={t("Closed cells")} value={frontierPct} />}
+            <p className="text-muted-foreground text-xs">
+              {t("Closed cells include waivers, exclusions and self-reported results.")}
+            </p>
             {frontier.capped && (
               <p className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
                 <AlertTriangleIcon className="size-3.5 shrink-0" />
@@ -912,13 +1089,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <div className="flex flex-wrap gap-1.5 text-xs">
                 {Object.entries(frontier.counts_by_state).map(([st, count]) => (
                   <span key={st} className="bg-muted rounded px-1.5 py-0.5">
-                    <span className="text-muted-foreground">{st}</span>{" "}
+                    <span className="text-muted-foreground">{outcomeLabel(st)}</span>{" "}
                     <span className="tabular-nums font-medium">{count}</span>
                   </span>
                 ))}
               </div>
             )}
-            {frontier.top_uncovered.length > 0 ? (
+            {frontier.top_uncovered?.length > 0 ? (
               <div className="flex flex-col gap-2">
                 <span className="text-xs font-medium">{t("Top uncovered blind spots")}</span>
                 <div className="flex flex-col gap-1.5">
@@ -947,13 +1124,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                               device
                             </Badge>
                           )}
-                          <span className="text-muted-foreground">{cell.state}</span>
+                          <span className="text-muted-foreground">{outcomeLabel(cell.state)}</span>
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
                             className="h-6 px-2 text-xs"
-                            disabled={waiveBusy}
+                            disabled={waiveBusy || !!evidence.error}
                             onClick={() => dispatch({ type: "frontierWaiveOpened", cell })}
                           >
                             {t("Waive")}
@@ -981,7 +1158,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                                 type="button"
                                 size="sm"
                                 className="h-7 px-2.5 text-xs"
-                                disabled={waiveBusy || !canSubmitWaiver(waiveReason)}
+                                disabled={waiveBusy || !!evidence.error || !canSubmitWaiver(waiveReason)}
                                 onClick={() => void submitFrontierWaive()}
                               >
                                 {t("Confirm waive")}
@@ -1006,79 +1183,161 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 </div>
               </div>
             ) : (
-              <p className="text-muted-foreground text-xs">{t("All tracked frontier cells are covered or waived.")}</p>
+              <p className="text-muted-foreground text-xs">
+                {frontier.open_count === 0 ? t("No open cells recorded.") : t("Unavailable")}
+              </p>
             )}
-          </CardContent>
-        </Card>
+          </div>
+        </section>
       )}
-      {coverage && coverage.enabled && (coverage.scope_rows > 0 || (coverage.gaps?.length ?? 0) > 0) && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-              <TargetIcon className="size-4 text-emerald-500" /> {t("Asset test coverage")}
-              <span className="text-muted-foreground text-xs font-normal">
-                {t("(rough estimate, for reference only)")}
-              </span>
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            <div className="flex items-baseline gap-3">
-              <span className="text-2xl font-semibold tabular-nums">
-                {coverage.pct != null ? Math.round(coverage.pct * 100) + "%" : "—"}
-              </span>
-              <span className="text-muted-foreground text-sm">
-                {t("Tested {tested} / in scope {total}", { tested: coverage.tested, total: coverage.denominator })}
-              </span>
+      {/* V3 Intelligence Blackboard: capability handles, EV leads, and surface circuit breakers. */}
+      {blackboard && (
+        <details className="group/section min-w-0 space-y-3 border-t py-3">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-sm text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+            <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-open/section:rotate-90" />
+            <RadarIcon className="size-4 text-muted-foreground" />
+            {t("Intelligence Blackboard")}
+            <span className="text-muted-foreground text-xs font-normal tabular-nums">
+              {t("{handles} handles · {leads} leads · {deadEnds} circuit breakers", {
+                handles: blackboard.capability_handles.length,
+                leads: blackboard.leads.length,
+                deadEnds: blackboard.dead_ends.length,
+              })}
+            </span>
+          </summary>
+          {blackboard.seed_finding_ids && blackboard.seed_finding_ids.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span>{t("Locked seed findings:")}</span>
+              {blackboard.seed_finding_ids.map((fid) => (
+                <Link
+                  key={fid}
+                  href={`/function/findings/detail?id=${fid}&from_task=${encodeURIComponent(taskId)}`}
+                  className="rounded border bg-muted/50 px-1.5 py-0.5 font-mono text-primary hover:underline"
+                >
+                  #{fid}
+                </Link>
+              ))}
             </div>
-            {coverage.pct != null && <Progress value={Math.round(coverage.pct * 100)} />}
-            {coverage.by_type.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 text-xs">
-                {coverage.by_type.map((b) => (
-                  <span key={b.type} className="bg-muted rounded px-1.5 py-0.5">
-                    <span className="text-muted-foreground">
-                      {(taskAssetTypeLabel as (x: NewAssetType) => string | undefined)(b.type as NewAssetType) ||
-                        b.type}
-                    </span>{" "}
-                    <span className="tabular-nums font-medium">
-                      {b.tested}/{b.total}
-                    </span>
-                  </span>
-                ))}
+          )}
+          <div className="grid gap-4 xl:grid-cols-3">
+            {/* Capability Handles */}
+            <div className="flex min-w-0 flex-col gap-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <KeyRoundIcon className="size-3.5 text-amber-500" />
+                  {t("Capability Handles")}
+                </span>
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {blackboard.capability_handles.length}
+                </Badge>
               </div>
-            )}
-            {coverage.completeness && !coverage.completeness.complete && (
-              <p className="text-muted-foreground text-xs">{coverage.completeness.caveat}</p>
-            )}
-            {coverage.gaps && (
-              <div className="text-xs">
-                <span className="font-medium">{t("Coverage gaps: {count}", { count: coverage.gaps.length })}</span>
-                <ul className="text-muted-foreground mt-1 list-disc pl-4">
-                  {coverage.gaps.map((g, i) => (
-                    <li key={i}>
-                      {t(g.kind)} {g.surface ? g.surface + " " : ""}
-                      {g.risk_area}
-                      {g.vector ? ` [vector=${g.vector}]` : ""}
-                    </li>
+              {blackboard.capability_handles.length === 0 ? (
+                <p className="text-xs text-muted-foreground">{t("No verified capability handles yet.")}</p>
+              ) : (
+                <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1 text-xs">
+                  {blackboard.capability_handles.map((h) => (
+                    <div key={h.id} className="border-b py-2 last:border-0">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="font-medium">{h.label}</span>
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {h.liveness}
+                        </Badge>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <code>{h.kind}</code>
+                        {h.target_scope && <span>· {h.target_scope}</span>}
+                        {h.secret_masked && <code className="rounded bg-muted px-1">{h.secret_masked}</code>}
+                      </div>
+                    </div>
                   ))}
-                </ul>
+                </div>
+              )}
+            </div>
+
+            {/* Exploration Leads */}
+            <div className="flex min-w-0 flex-col gap-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <RadarIcon className="size-3.5 text-muted-foreground" />
+                  {t("EV Exploration Leads")}
+                </span>
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {blackboard.leads.length}
+                </Badge>
               </div>
-            )}
-          </CardContent>
-        </Card>
+              {blackboard.leads.length === 0 ? (
+                <p className="text-xs text-muted-foreground">{t("No exploration leads recorded.")}</p>
+              ) : (
+                <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1 text-xs">
+                  {blackboard.leads.slice(0, 20).map((lead) => (
+                    <div key={lead.id} className="border-b py-2 last:border-0">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <Badge variant="default" className="h-4 px-1.5 font-mono text-[10px]">
+                          EV {lead.ev_score}
+                        </Badge>
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {lead.state}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 line-clamp-2 font-medium">{lead.hypothesis}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        {lead.vulnclass && <span>{vulnClassLabel(lead.vulnclass)}</span>}
+                        {lead.target_url && <code className="truncate">{lead.target_url}</code>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Dead Ends & Circuit Breakers */}
+            <div className="flex min-w-0 flex-col gap-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <OctagonAlertIcon className="size-3.5 text-rose-500" />
+                  {t("Surface Circuit Breakers")}
+                </span>
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {blackboard.dead_ends.length}
+                </Badge>
+              </div>
+              {blackboard.dead_ends.length === 0 ? (
+                <p className="text-xs text-muted-foreground">{t("No cooled-off dead ends triggered.")}</p>
+              ) : (
+                <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1 text-xs">
+                  {blackboard.dead_ends.map((de) => (
+                    <div key={de.id} className="border-b py-2 last:border-0">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <code className="truncate font-mono text-[11px]">{de.surface_key}</code>
+                        <Badge variant={de.cooled_off ? "destructive" : "outline"} className="font-mono text-[10px]">
+                          {de.cooled_off ? t("Cooled off") : `${de.strike_count}x`}
+                        </Badge>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <span>{de.blocker_kind}</span>
+                        {de.vulnclass && <span>· {vulnClassLabel(de.vulnclass)}</span>}
+                      </div>
+                      {de.unlock_hint && <p className="mt-0.5 text-[11px] text-muted-foreground">{de.unlock_hint}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </details>
       )}
       {/* LLM token usage: grouped by model, data from llm_records (requires LLM recording enabled). */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-            <CoinsIcon className="size-4 text-amber-500" /> {t("LLM token usage")}
-            <span className="text-muted-foreground text-xs font-normal">
-              {tokenTotals.calls > 0
-                ? t("(per model, {count} calls in total)", { count: tokenTotals.calls })
-                : t("(per model)")}
-            </span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
+      <details className="group/section min-w-0 space-y-3 border-t py-3">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-sm text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+          <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-open/section:rotate-90" />
+          <CoinsIcon className="size-4 text-muted-foreground" /> {t("LLM token usage")}
+          <span className="text-muted-foreground text-xs font-normal">
+            {tokenTotals.calls > 0
+              ? t("(per model, {count} calls in total)", { count: tokenTotals.calls })
+              : t("(per model)")}
+          </span>
+        </summary>
+        <div className="flex flex-col gap-3">
           {modelTokens.length > 0 ? (
             <>
               {/* Totals overview */}
@@ -1139,266 +1398,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               {t("No LLM usage yet (the task has made no calls, or records are still being written).")}
             </p>
           )}
-        </CardContent>
-      </Card>
-      {/* Test scope: coverage denominator (only approved entries grant egress); can be edited manually. */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-            <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Test scope")}
-            <span className="text-muted-foreground text-xs font-normal">
-              {t("(coverage scope; only approved entries grant worker egress, {count} in total)", {
-                count: scope.length,
-              })}
-            </span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          {/* Add form */}
-          <div className="flex flex-wrap items-center gap-2">
-            <NativeSelect
-              size="sm"
-              value={scopeKind}
-              onChange={(e) =>
-                dispatch({ type: "scopeFormChanged", patch: { kind: e.target.value as TaskScopeRow["kind"] } })
-              }
-            >
-              <NativeSelectOption value="root_domain">{t("Root domain")}</NativeSelectOption>
-              <NativeSelectOption value="subdomain">{t("Subdomain")}</NativeSelectOption>
-              <NativeSelectOption value="ip">IP</NativeSelectOption>
-              <NativeSelectOption value="cidr">CIDR</NativeSelectOption>
-              <NativeSelectOption value="icp">ICP</NativeSelectOption>
-              <NativeSelectOption value="keyword">{t("Keyword")}</NativeSelectOption>
-              <NativeSelectOption value="company">{t("Company")}</NativeSelectOption>
-            </NativeSelect>
-            <Input
-              className="h-7 w-full text-sm sm:w-56"
-              placeholder={
-                scopeKind === "company"
-                  ? t("Company name or id")
-                  : scopeKind === "ip" || scopeKind === "cidr"
-                    ? t("e.g. 10.0.0.1 or 10.0.0.0/24")
-                    : scopeKind === "icp"
-                      ? t("e.g. Beijing ICP No.12345678-1")
-                      : scopeKind === "keyword"
-                        ? t("e.g. a company-name keyword")
-                        : t("e.g. example.com")
-              }
-              value={scopeValueInput}
-              onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addScope();
-              }}
-              disabled={scopeBusy}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={scopeBusy || !scopeValueInput.trim()}
-              onClick={() => void addScope()}
-            >
-              <PlusIcon className="size-3.5" /> {t("Add")}
-            </Button>
-            {scopeErr && <span className="text-xs text-red-500">{scopeErr}</span>}
-          </div>
-          {/* Scope list */}
-          {scope.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              {scope.map((row) => (
-                <div key={row.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
-                  <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs">
-                    {SCOPE_KIND_LABELS[row.kind]}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
-                  <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
-                  {row.task_id.toString() === taskId ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      onClick={() => void removeScope(row)}
-                    >
-                      <Trash2Icon className="size-3.5 text-red-500" />
-                    </Button>
-                  ) : (
-                    <span className="text-muted-foreground shrink-0 text-xs">{t("Inherited")}</span>
-                  )}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-muted-foreground text-sm">
-              {t("No test scope yet; once added it serves as the asset coverage denominator.")}
-            </p>
-          )}
-        </CardContent>
-      </Card>
-      {/* Egress: what the per-task proxy enforces and its recent decisions */}
-      <TaskEgressCard taskId={taskId} />
-      {/* Heartbeat */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <ActivityIcon className="size-4 text-blue-500" /> {t("Heartbeat")}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <div>
-            <div className="text-xs text-muted-foreground">{t("Engine state")}</div>
-            <StatusBadge
-              domain="engine"
-              value={stats?.engine_mode ?? task?.engine_mode ?? "idle"}
-              dot
-              className="mt-1"
-            />
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">{t("Running workers")}</div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">{running.length}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">{t("Last activity")}</div>
-            <div className="mt-1 inline-flex items-center gap-1 text-sm">
-              <ClockIcon className="size-3.5" />
-              {task?.last_activity ? new Date(task.last_activity).toLocaleTimeString(intlLocale) : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">
-              {t("Goals {met}/{total}", { met: task?.goals_met ?? 0, total: task?.goals_total ?? 0 })}
-            </div>
-            <Progress value={goalsPct} className="mt-2" />
-          </div>
-          {task?.completed_unix && task.completed_unix > 0 ? (
-            <div>
-              <div className="text-xs text-muted-foreground">{t("Completed at")}</div>
-              <div className="mt-1 inline-flex items-center gap-1 text-sm">
-                <ClockIcon className="size-3.5" />
-                {new Date(task.completed_unix * 1000).toLocaleString(intlLocale)}
-              </div>
-            </div>
-          ) : null}
-        </CardContent>
-      </Card>
-
-      {/* Work set */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <TargetIcon className="size-4" /> {t("Running intents")}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {running.slice(0, 6).map((i) => (
-              <div key={i.id} className="flex items-center gap-2 text-sm">
-                <StatusBadge domain="intent" value={i.state} />
-                <span className="min-w-0 flex-1 truncate">{i.payload}</span>
-              </div>
-            ))}
-            {running.length === 0 && <p className="text-sm text-muted-foreground">{t("No running intents")}</p>}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <AlertTriangleIcon className="size-4 text-amber-500" /> {t("Needs attention")}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="grid grid-cols-2 gap-3 text-sm">
-            <div>
-              <div className="text-2xl font-semibold tabular-nums text-red-600">{taskFindings.length}</div>
-              <div className="text-xs text-muted-foreground">{t("Confirmed weaknesses")}</div>
-            </div>
-            <div>
-              <div className="text-2xl font-semibold tabular-nums text-blue-600">{running.length}</div>
-              <div className="text-xs text-muted-foreground">{t("Running")}</div>
-            </div>
-            <div>
-              <div className="text-2xl font-semibold tabular-nums">{open.length}</div>
-              <div className="text-xs text-muted-foreground">{t("frontier open")}</div>
-            </div>
-            <div>
-              <div className="text-2xl font-semibold tabular-nums text-red-600">{blocked.length}</div>
-              <div className="text-xs text-muted-foreground">{t("Blocked intents")}</div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <BugIcon className="size-4 text-red-500" /> {t("Recent findings")}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {taskFindings.slice(0, 6).map((f) => (
-              <div key={f.id} className="flex items-center gap-2 text-sm">
-                <StatusBadge domain="severity" value={f.severity} dot />
-                <span className="min-w-0 flex-1 truncate">{f.summary}</span>
-              </div>
-            ))}
-            {taskFindings.length === 0 && <p className="text-sm text-muted-foreground">{t("No findings yet")}</p>}
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Blocked intents — errored/blocked intents (e.g. LLM network issues) that can be re-run in one click: set back to open,
-          a worker re-claims and re-runs from scratch (data already written to the graph is kept); a terminal/paused task is revived automatically. */}
-      {blocked.length > 0 && (
-        <Card className="border-red-500/30">
-          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <AlertTriangleIcon className="size-4 text-red-500" /> {t("Blocked/errored intents")}
-              <span className="text-xs font-normal text-muted-foreground">
-                {t("({count} in total, re-runnable)", { count: blocked.length })}
-              </span>
-            </CardTitle>
-            <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
-              <RefreshCwIcon className={`size-3.5 ${rerunning.has("__all__") ? "animate-spin" : ""}`} />
-              {t("Re-run all")}
-            </Button>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {blocked.slice(0, 20).map((i) => (
-              <div key={i.id} className="flex items-center gap-2 text-sm">
-                <StatusBadge domain="intent" value={i.state} />
-                <span className="min-w-0 flex-1 truncate">{i.payload}</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 shrink-0 px-2 text-xs"
-                  disabled={rerunning.has(i.id)}
-                  onClick={() => void rerunOne(i.id)}
-                >
-                  <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
-                  {t("Re-run")}
-                </Button>
-              </div>
-            ))}
-            {blocked.length > 20 && (
-              <p className="text-xs text-muted-foreground">
-                {t('Only the first 20 are shown; click "Re-run all" to handle the remaining {count}.', {
-                  count: blocked.length - 20,
-                })}
-              </p>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Stat cards */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
-        <StatCard label={t("Open intents")} value={open.length} icon={ShieldCheckIcon} sub={t("frontier open")} />
-        <StatCard label={t("Confirmed findings")} value={taskFindings.length} icon={BugIcon} sub={t("this task")} />
-        <StatCard
-          label={t("Total intents")}
-          value={intents.length}
-          icon={AlertTriangleIcon}
-          sub={t("all intents of this task")}
-        />
-      </div>
+        </div>
+      </details>
     </div>
   );
 }
@@ -1411,43 +1412,24 @@ function egressDecisionVariant(decision: string) {
 
 // TaskEgressCard shows what the per-task egress proxy actually enforces (the allowlist it was started
 // with) and what it decided lately, so an operator can tell a blocked host from an unapproved one.
-// Read-only; no polling — refresh re-reads on demand.
-function TaskEgressCard({ taskId }: { taskId: string }) {
-  const [view, setView] = React.useState<TaskEgressView | null>(null);
-  const [err, setErr] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  // Switching between two task details keeps this card mounted, so a response must not land on the
-  // task shown now; the request counter drops a response a newer read has superseded.
-  const taskIdRef = React.useRef(taskId);
-  taskIdRef.current = taskId;
-  const requestRef = React.useRef(0);
-
-  const load = React.useCallback(async () => {
-    const request = ++requestRef.current;
-    setBusy(true);
-    setErr("");
-    try {
-      const next = await api.taskEgress(taskId);
-      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
-      setView(next);
-    } catch (e) {
-      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
-      setErr((e as Error).message);
-    } finally {
-      if (taskIdRef.current === taskId && requestRef.current === request) setBusy(false);
-    }
-  }, [taskId]);
-
-  React.useEffect(() => {
-    setView(null);
-    void load();
-  }, [load]);
-
-  // Until the first answer arrives, every field is unknown: rendering defaults here would warn about an
-  // empty allowlist and a missing audit file that the response has not denied yet.
-  if (!view && !err) return null;
+// The saved scope can change independently of the running proxy.
+function TaskEgressCard({ taskId, scope }: { taskId: string; scope: TaskScopeState["scope"]["value"] }) {
+  const snapshot = useSnapshot(
+    taskId,
+    async (signal) => {
+      const response = await api.taskEgress(taskId, signal);
+      if (!validEgressView(response)) throw new Error(t("Unavailable"));
+      return response;
+    },
+    15000,
+  );
+  useRefreshOnScopeChange(scope, snapshot.refresh);
+  const { value: view, refreshing: busy } = snapshot;
+  const load = snapshot.refresh;
+  const err = snapshot.error?.message;
 
   const domains = view?.domains ?? [];
+  const exactDomains = view?.exact_domains ?? [];
   const cidrs = view?.cidrs ?? [];
   const allowRuleCount = view?.allow_rule_count ?? 0;
   // Newest first, whether the backend appended the entries oldest- or
@@ -1458,96 +1440,140 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
   const olderHidden = olderEgressEntriesHidden(allEntries.length, recent.length, Boolean(view?.entries_truncated));
 
   return (
-    <Card>
-      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
-        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-          <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Task egress")}
+    <section className="min-w-0 space-y-3 border-t py-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex flex-wrap items-center gap-2 text-sm font-medium">
+          <ShieldCheckIcon className="size-4 text-muted-foreground" /> {t("Task egress")}
+          <span className="text-xs">{snapshotLabel(snapshot)}</span>
           {view?.sandbox_mode ? <Badge variant="secondary">{view.sandbox_mode}</Badge> : null}
-          {view?.allow_public_egress ? (
+          {view?.allow_public_egress && !view.revocation_pending && !view.scope_error && !err ? (
             <Badge variant="secondary" className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
               {t("Public egress open")}
             </Badge>
           ) : null}
-        </CardTitle>
+        </h2>
         <Button size="icon-xs" variant="ghost" aria-label={t("Refresh")} disabled={busy} onClick={() => void load()}>
           <RefreshCwIcon className={busy ? "animate-spin" : undefined} />
         </Button>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
+      </div>
+      <div className="flex flex-col gap-3">
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
-        {view?.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
+        {view && (
+          <>
+            {view.revocation_pending && (
+              <p role="alert" className="font-semibold text-sm text-destructive">
+                {t("Scope saved. Stop unconfirmed. Retry pause before resuming.")}
+              </p>
+            )}
+            {!snapshot.error && view.revocation_pending === false && view.revocation_confirmed_at && (
+              <p className="text-muted-foreground text-xs">
+                {t("Previous proxy stopped at {time}. New connections remain unverified.", {
+                  time: formatShortDateTime(view.revocation_confirmed_at, { year: true }),
+                })}
+              </p>
+            )}
+            {view?.scope_error ? (
+              <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p>
+            ) : null}
 
-        <div className="flex flex-col gap-1.5">
-          <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
-          {domains.length + cidrs.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {[...domains, ...cidrs].map((value) => (
-                <Badge key={value} variant="outline" className="font-mono">
-                  {value}
-                </Badge>
-              ))}
-            </div>
-          ) : view?.allow_public_egress ? (
-            <p className="text-xs text-emerald-600 dark:text-emerald-400">
-              {t(
-                "Public internet egress is enabled without approval. Private/loopback/metadata IPs and global/task block rules ({count}) remain enforced.",
-                { count: view.deny_rule_count ?? 0 },
-              )}
-            </p>
-          ) : (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
-              {t("The allowlist is empty: the proxy denies every connection until an operator approves task scope.")}
-            </p>
-          )}
-          {view?.allow_public_egress && domains.length + cidrs.length > 0 ? (
-            <p className="text-xs text-emerald-600 dark:text-emerald-400">
-              {t(
-                "Public internet egress is also open without approval; {count} block rule(s) and private-IP hard-denies remain enforced.",
-                { count: view.deny_rule_count ?? 0 },
-              )}
-            </p>
-          ) : null}
-          {allowRuleCount > 0 ? (
-            <p className="text-muted-foreground text-xs">
-              {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
-            </p>
-          ) : null}
-        </div>
-
-        <div className="text-muted-foreground text-xs">
-          {view?.audit_written ? (
-            <span>
-              {formatBytes(view.audit_size)} ·{" "}
-              {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
-              {t("decisions from egress.jsonl")}
-            </span>
-          ) : (
-            <span>{t("The per-task audit file is not being written yet.")}</span>
-          )}
-        </div>
-
-        {recent.length > 0 ? (
-          <div className="flex flex-col gap-1">
-            {recent.map((entry, i) => (
-              <div
-                key={egressEntryKey(i, entry)}
-                className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
-              >
-                <span className="min-w-0 flex-1 truncate font-mono">
-                  {entry.host}:{entry.port}
-                </span>
-                <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
-                <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
-                <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
+            {!view.scope_error && (
+              <div className="flex flex-col gap-1.5">
+                <div className="text-muted-foreground text-xs">{t("Saved scope · active version unconfirmed")}</div>
+                {exactDomains.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {exactDomains.map((name) => (
+                      <Badge
+                        key={name}
+                        variant="outline"
+                        className="max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                      >
+                        {t("Exact host")} · {name}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+                {domains.length + cidrs.length + exactDomains.length > 0 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {[...domains, ...cidrs].map((value) => (
+                      <Badge
+                        key={value}
+                        variant="outline"
+                        className="max-w-full whitespace-normal font-mono [overflow-wrap:anywhere]"
+                      >
+                        {domains.includes(value) ? t("Domain suffix") + " · " : ""}
+                        {value}
+                      </Badge>
+                    ))}
+                  </div>
+                ) : view.revocation_pending || err ? null : view?.allow_public_egress ? (
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                    {t(
+                      "Public internet egress is enabled without approval. Private/loopback/metadata IPs and global/task block rules ({count}) remain enforced.",
+                      { count: view.deny_rule_count ?? 0 },
+                    )}
+                  </p>
+                ) : (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    {t(
+                      "The allowlist is empty: the proxy denies every connection until an operator approves task scope.",
+                    )}
+                  </p>
+                )}
+                {!view.revocation_pending &&
+                !err &&
+                view?.allow_public_egress &&
+                domains.length + cidrs.length + exactDomains.length > 0 ? (
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                    {t(
+                      "Public internet egress is also open without approval; {count} block rule(s) and private-IP hard-denies remain enforced.",
+                      { count: view.deny_rule_count ?? 0 },
+                    )}
+                  </p>
+                ) : null}
+                {!view.revocation_pending && !err && allowRuleCount > 0 ? (
+                  <p className="text-muted-foreground text-xs">
+                    {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
+                  </p>
+                ) : null}
               </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
+            )}
+
+            <div className="text-muted-foreground text-xs">
+              {view?.audit_written ? (
+                <span>
+                  {formatBytes(view.audit_size)} ·{" "}
+                  {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
+                  {t("decisions from egress.jsonl")}
+                </span>
+              ) : (
+                <span>{t("The per-task audit file is not being written yet.")}</span>
+              )}
+            </div>
+
+            {recent.length > 0 ? (
+              <div className="flex flex-col gap-1">
+                {recent.map((entry, i) => (
+                  <div
+                    key={egressEntryKey(i, entry)}
+                    className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-mono">
+                      {entry.host}:{entry.port}
+                    </span>
+                    <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
+                    <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
+                    <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
+            )}
+            {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
+          </>
         )}
-        {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   );
 }
 
@@ -1571,6 +1597,7 @@ const TASK_RULE_KIND_LABEL: Record<AssetInterceptKind, string> = Object.fromEntr
 function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(taskInterceptRulesCardReducer, initialTaskInterceptRulesCardState);
   const { rules } = state;
+  const [rulesRead, setRulesRead] = React.useState<SectionRead>("loading");
   const { pending: busy, error: err } = state.requests.save;
   const { action: newAction, kind: newKind, pattern: newPattern, note: newNote } = state.form;
   const { id: editId, action: editAction, kind: editKind, pattern: editPattern, note: editNote } = state.editor;
@@ -1596,8 +1623,10 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       const next = await api.taskInterceptRules(taskId);
       if (taskIdRef.current !== taskId || rulesRequestRef.current !== request) return;
       dispatch({ type: "rulesLoaded", rules: next });
+      setRulesRead("ready");
     } catch {
-      // Ignore transient errors
+      if (taskIdRef.current !== taskId || rulesRequestRef.current !== request) return;
+      setRulesRead("failed");
     }
   }, [taskId]);
 
@@ -1664,6 +1693,10 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       await load();
     } catch (e) {
       if (taskIdRef.current !== taskId) return;
+      if (e instanceof PendingRevocationError) {
+        dispatch({ type: "ruleAdded" });
+        await load();
+      }
       dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
     } finally {
       // The pending flag is shared state, so it is always cleared: a request that belongs to the
@@ -1688,27 +1721,27 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       await load();
     } catch (e) {
       if (taskIdRef.current !== taskId) return;
+      if (e instanceof PendingRevocationError) {
+        dispatch({ type: "ruleSaved" });
+        await load();
+      }
       dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
     } finally {
       dispatch({ type: "request/finished", key: "save" });
     }
   }
 
-  async function remove(r: AssetInterceptRule) {
-    dispatch({ type: "ruleRemoved", id: r.id });
+  async function changeRule(r: AssetInterceptRule, action: "toggle" | "remove") {
+    if (busy) return;
+    dispatch({ type: "request/started", key: "save" });
     try {
-      await api.deleteTaskInterceptRule(taskId, r.id);
-    } catch {
+      if (action === "remove") await api.deleteTaskInterceptRule(taskId, r.id);
+      else await api.toggleTaskInterceptRule(taskId, r.id, !r.enabled);
+    } catch (e) {
+      dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
+    } finally {
       await load();
-    }
-  }
-
-  async function toggle(r: AssetInterceptRule) {
-    dispatch({ type: "ruleToggled", id: r.id });
-    try {
-      await api.toggleTaskInterceptRule(taskId, r.id, !r.enabled);
-    } catch {
-      await load();
+      dispatch({ type: "request/finished", key: "save" });
     }
   }
 
@@ -1718,18 +1751,18 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const placeholder = TASK_RULE_KIND_OPTIONS.find((o) => o.value === newKind)?.placeholder ?? "";
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-          <ShieldCheckIcon className="size-4 text-sky-500" /> {t("Task-level asset intercept / allow")}
+    <section className="min-w-0 space-y-3 border-t py-4">
+      <div>
+        <h2 className="flex flex-wrap items-center gap-2 text-sm font-medium">
+          <ShieldCheckIcon className="size-4 text-muted-foreground" /> {t("Task-level asset intercept / allow")}
           <span className="text-muted-foreground text-xs font-normal">
             {t("(this task only, never global; block rules evaluate before allow rules, {count} in total)", {
-              count: rules.length,
+              count: rulesRead === "ready" ? rules.length : "—",
             })}
           </span>
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
+        </h2>
+      </div>
+      <div className="flex flex-col gap-3">
         {/* Target gate: the switch that decides whether the block rules below are matched against outbound
             network endpoints at all. It is editable mid-run; the next tool call reads the new value. */}
         <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
@@ -1782,49 +1815,64 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every destination until an approval pins it.",
           )}
         </p>
-        {/* Add form */}
-        <div className="flex flex-wrap items-center gap-2">
-          <NativeSelect
-            size="sm"
-            value={newAction}
-            onChange={(e) => dispatch({ type: "formChanged", patch: { action: e.target.value as "block" | "allow" } })}
-          >
-            <NativeSelectOption value="block">{t("Block")}</NativeSelectOption>
-            <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
-          </NativeSelect>
-          <NativeSelect
-            size="sm"
-            value={newKind}
-            onChange={(e) => dispatch({ type: "formChanged", patch: { kind: e.target.value as AssetInterceptKind } })}
-          >
-            {TASK_RULE_KIND_OPTIONS.map((o) => (
-              <NativeSelectOption key={o.value} value={o.value}>
-                {o.label}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <Input
-            className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
-            placeholder={placeholder}
-            value={newPattern}
-            onChange={(e) => dispatch({ type: "formChanged", patch: { pattern: e.target.value } })}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void add();
-            }}
-            disabled={busy}
-          />
-          <Input
-            className="h-7 w-full text-sm sm:w-36"
-            placeholder={t("Note (optional)")}
-            value={newNote}
-            onChange={(e) => dispatch({ type: "formChanged", patch: { note: e.target.value } })}
-            disabled={busy}
-          />
-          <Button size="sm" variant="outline" disabled={busy || !newPattern.trim()} onClick={() => void add()}>
-            <PlusIcon className="size-3.5" /> {t("Add")}
-          </Button>
-          {err && <span className="text-xs text-red-500">{err}</span>}
-        </div>
+        <details className="group/add min-w-0">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+            <PlusIcon className="size-3.5 transition-transform group-open/add:rotate-45" />
+            {t("Add")} · {t("Task-level asset intercept / allow")}
+          </summary>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <NativeSelect
+              size="sm"
+              aria-label={t("Actions")}
+              value={newAction}
+              onChange={(e) =>
+                dispatch({ type: "formChanged", patch: { action: e.target.value as "block" | "allow" } })
+              }
+            >
+              <NativeSelectOption value="block">{t("Block")}</NativeSelectOption>
+              <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
+            </NativeSelect>
+            <NativeSelect
+              size="sm"
+              aria-label={t("Type")}
+              value={newKind}
+              onChange={(e) => dispatch({ type: "formChanged", patch: { kind: e.target.value as AssetInterceptKind } })}
+            >
+              {TASK_RULE_KIND_OPTIONS.map((o) => (
+                <NativeSelectOption key={o.value} value={o.value}>
+                  {o.label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <Input
+              className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
+              placeholder={placeholder}
+              aria-label={t("Pattern")}
+              value={newPattern}
+              onChange={(e) => dispatch({ type: "formChanged", patch: { pattern: e.target.value } })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void add();
+              }}
+              disabled={busy}
+            />
+            <Input
+              className="h-7 w-full text-sm sm:w-36"
+              placeholder={t("Note (optional)")}
+              value={newNote}
+              onChange={(e) => dispatch({ type: "formChanged", patch: { note: e.target.value } })}
+              disabled={busy}
+            />
+            <Button size="sm" variant="outline" disabled={busy || !newPattern.trim()} onClick={() => void add()}>
+              <PlusIcon className="size-3.5" /> {t("Add")}
+            </Button>
+          </div>
+        </details>
+        {err && (
+          <p role="alert" className="text-xs text-destructive">
+            {err}
+          </p>
+        )}
+        <SectionReadNotice state={rulesRead} retry={load} />
         {/* Rule list */}
         {rules.length > 0 ? (
           <div className="flex flex-col gap-1.5">
@@ -1833,6 +1881,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                 <div key={r.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
                   <NativeSelect
                     size="sm"
+                    aria-label={t("Actions")}
                     value={editAction}
                     onChange={(e) =>
                       dispatch({ type: "editorChanged", patch: { action: e.target.value as "block" | "allow" } })
@@ -1843,6 +1892,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                   </NativeSelect>
                   <NativeSelect
                     size="sm"
+                    aria-label={t("Type")}
                     value={editKind}
                     onChange={(e) =>
                       dispatch({ type: "editorChanged", patch: { kind: e.target.value as AssetInterceptKind } })
@@ -1856,6 +1906,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                   </NativeSelect>
                   <Input
                     className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
+                    aria-label={t("Pattern")}
                     value={editPattern}
                     onChange={(e) => dispatch({ type: "editorChanged", patch: { pattern: e.target.value } })}
                     onKeyDown={(e) => {
@@ -1877,6 +1928,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
                     disabled={busy || !editPattern.trim()}
+                    aria-label={`${t("Save")} · ${r.pattern}`}
                     onClick={() => void saveEdit(r)}
                   >
                     <CheckIcon className="size-3.5 text-emerald-500" />
@@ -1886,13 +1938,17 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
                     disabled={busy}
+                    aria-label={`${t("Cancel")} · ${r.pattern}`}
                     onClick={() => dispatch({ type: "editCancelled" })}
                   >
                     <XIcon className="size-3.5" />
                   </Button>
                 </div>
               ) : (
-                <div key={r.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                <div
+                  key={r.id}
+                  className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0"
+                >
                   <span
                     className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
                       r.action === "allow"
@@ -1903,16 +1959,22 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     {r.action === "allow" ? t("Allow") : t("Block")}
                   </span>
                   <span className="text-muted-foreground shrink-0 text-xs">{TASK_RULE_KIND_LABEL[r.kind]}</span>
-                  <code className="bg-muted min-w-0 flex-1 truncate rounded px-1.5 py-0.5 text-xs">{r.pattern}</code>
+                  <code className="min-w-0 grow basis-44 text-xs [overflow-wrap:anywhere]">{r.pattern}</code>
                   {r.note && (
-                    <span className="text-muted-foreground max-w-[120px] shrink-0 truncate text-xs">{r.note}</span>
+                    <span className="max-w-full text-muted-foreground text-xs [overflow-wrap:anywhere]">{r.note}</span>
                   )}
-                  <Switch checked={r.enabled} onCheckedChange={() => void toggle(r)} />
+                  <Switch
+                    aria-label={r.pattern}
+                    disabled={busy}
+                    checked={r.enabled}
+                    onCheckedChange={() => void changeRule(r, "toggle")}
+                  />
                   <Button
                     size="sm"
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
                     disabled={busy}
+                    aria-label={`${t("Edit")} · ${r.pattern}`}
                     onClick={() => dispatch({ type: "editStarted", rule: r })}
                   >
                     <PencilIcon className="size-3.5" />
@@ -1922,7 +1984,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
                     disabled={busy}
-                    onClick={() => void remove(r)}
+                    aria-label={`${t("Delete")} · ${r.pattern}`}
+                    onClick={() => void changeRule(r, "remove")}
                   >
                     <Trash2Icon className="size-3.5 text-red-500" />
                   </Button>
@@ -1930,14 +1993,14 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
               ),
             )}
           </div>
-        ) : (
+        ) : rulesRead === "ready" ? (
           <p className="text-muted-foreground text-sm">
             {t(
               'No task-level rules. A "Block" hit forbids testing; "Allow" is a whitelist — once configured, this task only permits assets that match an allow rule (no whitelist when unconfigured).',
             )}
           </p>
-        )}
-      </CardContent>
-    </Card>
+        ) : null}
+      </div>
+    </section>
   );
 }

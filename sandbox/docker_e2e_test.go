@@ -1,8 +1,9 @@
 package sandbox
 
 import (
-	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,85 +19,49 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 		t.Skip("set SAFEGUARD_SANDBOX_DOCKER_TEST=1 to run live Docker worker isolation tests")
 	}
 
-	wsRoot := t.TempDir()
-	auditRoot := t.TempDir()
-	_ = os.Chmod(wsRoot, 0o755)
-	_ = os.Chmod(auditRoot, 0o755)
-	backend := NewDockerBackend(DockerConfig{
-		SocketPath:        "/var/run/docker.sock",
-		WorkerImage:       DefaultWorkerImage,
-		ProxyImage:        DefaultProxyImage,
-		WorkspaceRoot:     wsRoot,
-		HostWorkspaceRoot: wsRoot,
-		AuditRoot:         auditRoot,
-		HostAuditRoot:     auditRoot,
-		TaskNetPrefix:     "safeguard-test-task-",
-		EgressNet:         "safeguard-test-egress-net",
-	})
-	ctx := context.Background()
-	if err := backend.Ping(ctx); err != nil {
-		t.Fatalf("docker ping failed: %v", err)
-	}
-
-	taskA := fmt.Sprintf("e2ea-%d", time.Now().Unix()%100000)
-	taskB := fmt.Sprintf("e2eb-%d", time.Now().Unix()%100000)
-	t.Cleanup(func() {
-		_ = backend.Delete(context.Background(), taskA)
-		_ = backend.Delete(context.Background(), taskB)
-		backend.removeNetwork(context.Background(), "safeguard-test-egress-net")
-	})
-
-	// Pre-create taskA workspace and proxy-only audit dir writable by uid 10001
-	// when the test runs as a non-root host user.
-	taskADir := filepath.Join(wsRoot, taskA)
-	taskAAuditDir := filepath.Join(auditRoot, taskA)
-	for _, dir := range []string{taskADir, taskAAuditDir} {
-		if err := os.MkdirAll(dir, 0o777); err != nil {
-			t.Fatal(err)
-		}
-		_ = os.Chmod(dir, 0o777)
-	}
-
-	// Seed a secret marker file in taskB's workspace to verify cross-task isolation.
-	taskBDir := filepath.Join(wsRoot, taskB)
-	if err := os.MkdirAll(taskBDir, 0o775); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(taskBDir, "secret-b.txt"), []byte("TASK_B_ONLY_SECRET"), 0o644); err != nil {
+	const taskA, taskB = "containment-a", "containment-b"
+	cfg := liveDockerConfig(t, taskA, taskB)
+	d := startLiveDocker(t, cfg, taskA, taskB)
+	backend, ctx := d.backend, t.Context()
+	taskADir := filepath.Join(cfg.WorkspaceRoot, taskA, "main")
+	taskAAuditDir := filepath.Join(cfg.AuditRoot, taskA)
+	// Seed a known marker in task B at the same relative location.
+	taskBDir := filepath.Join(cfg.WorkspaceRoot, taskB, "main")
+	if err := os.WriteFile(filepath.Join(taskBDir, "secret-b.txt"), []byte("TASK_B_ONLY_SECRET"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
 	// 1) UID/GID 10001, read-only rootfs, no keys/config/DB env.
-	res, err := backend.Exec(ctx, taskA, ExecRequest{
+	res, err := d.exec(ctx, taskA, ExecRequest{
 		Argv: []string{"bash", "-c", `
-			id -u; id -g
+			echo "UID=$(id -u):$(id -g)"
 			test ! -e /app/keys/jwt.key && echo "NO_JWT_KEY"
 			test ! -e /app/keys/secret.key && echo "NO_SECRET_KEY"
 			test ! -e /app/config.json && echo "NO_CONFIG_JSON"
 			touch /etc/should-fail 2>/dev/null || echo "ROOTFS_RO"
-			env | grep -iE '^(SAFEGUARD_|PG|AWS_|GCP_|AZURE_)|(_KEY|_TOKEN|_PASSWORD|_SECRET)=' || echo "ENV_CLEAN"
+			env | grep -qiE '^(SAFEGUARD_|PG|AWS_|GCP_|AZURE_)|(_KEY|_TOKEN|_PASSWORD|_SECRET)=' || echo "ENV_CLEAN"
 		`},
-		Workdir:   "/workspace",
+		Workdir:   "/workspace/main",
 		TimeoutMS: 30000,
 	})
 	if err != nil {
 		t.Fatalf("exec containment check failed: %v", err)
 	}
 	t.Logf("worker containment stdout:\n%s", res.Stdout)
-	for _, want := range []string{"10001", "NO_JWT_KEY", "NO_SECRET_KEY", "NO_CONFIG_JSON", "ROOTFS_RO", "ENV_CLEAN"} {
+	for _, want := range []string{"UID=10001:10001", "NO_JWT_KEY", "NO_SECRET_KEY", "NO_CONFIG_JSON", "ROOTFS_RO", "ENV_CLEAN"} {
 		if !strings.Contains(res.Stdout, want) {
 			t.Fatalf("missing containment assertion %q in stdout:\n%s\nstderr:\n%s", want, res.Stdout, res.Stderr)
 		}
 	}
 
 	// 2) Cannot reach metadata (169.254.169.254), arbitrary IP (1.1.1.1), SOCKS5, or direct IP bypass.
-	netRes, err := backend.Exec(ctx, taskA, ExecRequest{
+	netRes, err := d.exec(ctx, taskA, ExecRequest{
 		Argv: []string{"bash", "-c", fmt.Sprintf(`
 			code_imds=$(curl -sS -m 5 -o /dev/null -w '%%{http_code}' http://169.254.169.254/latest/meta-data/ 2>/dev/null || echo "ERR")
 			echo "IMDS=$code_imds"
 			code_arb=$(curl -sS -m 5 -o /dev/null -w '%%{http_code}' http://1.1.1.1/ 2>/dev/null || echo "ERR")
 			echo "ARB=$code_arb"
-			if curl -sS -m 5 --proxy socks5h://safeguard-egress-%s:1080 -o /dev/null http://169.254.169.254/latest/meta-data/ 2>/dev/null; then
+			if curl -sS -m 5 --proxy socks5h://%s:1080 -o /dev/null http://169.254.169.254/latest/meta-data/ 2>/dev/null; then
 				echo "SOCKS=OK"
 			else
 				echo "SOCKS=DENIED"
@@ -106,8 +71,8 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 			else
 				echo "DIRECT=BLOCKED"
 			fi
-		`, taskA)},
-		Workdir:   "/workspace",
+		`, backend.resourceName("safeguard-egress-", taskA))},
+		Workdir:   "/workspace/main",
 		TimeoutMS: 30000,
 	})
 	if err != nil {
@@ -137,20 +102,20 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 	if !strings.Contains(string(auditBefore), `"decision":"deny"`) || !strings.Contains(string(auditBefore), `"169.254.169.254"`) || !strings.Contains(string(auditBefore), `"1.1.1.1"`) {
 		t.Fatalf("unexpected proxy-only egress.jsonl contents:\n%s", string(auditBefore))
 	}
-	tamperRes, err := backend.Exec(ctx, taskA, ExecRequest{
+	tamperRes, err := d.exec(ctx, taskA, ExecRequest{
 		Argv: []string{"bash", "-c", `
 			test ! -e /audit/egress.jsonl && echo "NO_AUDIT_MOUNT"
-			test ! -e /workspace/egress.jsonl && echo "NO_WS_AUDIT"
-			echo '{"forged":true}' > /workspace/egress.jsonl
-			rm -f /workspace/egress.jsonl
+			test ! -e /workspace/egress.jsonl && test ! -e /workspace/main/egress.jsonl && echo "NO_WS_AUDIT"
+			echo '{"forged":true}' > /workspace/main/egress.jsonl || exit 1
+			rm -f /workspace/main/egress.jsonl
 		`},
-		Workdir:   "/workspace",
+		Workdir:   "/workspace/main",
 		TimeoutMS: 15000,
 	})
 	if err != nil {
 		t.Fatalf("tamper check exec failed: %v", err)
 	}
-	if !strings.Contains(tamperRes.Stdout, "NO_AUDIT_MOUNT") || !strings.Contains(tamperRes.Stdout, "NO_WS_AUDIT") {
+	if tamperRes.ExitCode != 0 || !strings.Contains(tamperRes.Stdout, "NO_AUDIT_MOUNT") || !strings.Contains(tamperRes.Stdout, "NO_WS_AUDIT") {
 		t.Fatalf("worker saw audit log mount: %s", tamperRes.Stdout)
 	}
 	auditAfter, err := os.ReadFile(auditLogPath)
@@ -159,13 +124,13 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 	}
 
 	// 3) Cannot see another task's workspace.
-	wsRes, err := backend.Exec(ctx, taskA, ExecRequest{
+	wsRes, err := d.exec(ctx, taskA, ExecRequest{
 		Argv: []string{"bash", "-c", fmt.Sprintf(`
-			echo "TASK_A_DATA" > /workspace/a.txt
-			test ! -e /workspace/secret-b.txt && echo "NO_TASK_B_IN_WS"
-			test ! -e /app/data/tasks/%s/secret-b.txt && echo "NO_TASK_B_HOSTPATH"
+			echo "TASK_A_DATA" > /workspace/main/a.txt
+			test ! -e /workspace/secret-b.txt && test ! -e /workspace/main/secret-b.txt && echo "NO_TASK_B_IN_WS"
+			test ! -e /app/data/tasks/%s/main/secret-b.txt && echo "NO_TASK_B_HOSTPATH"
 		`, taskB)},
-		Workdir:   "/workspace",
+		Workdir:   "/workspace/main",
 		TimeoutMS: 30000,
 	})
 	if err != nil {
@@ -179,9 +144,9 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 	//     the reviewed source, is not loaded, and the stdlib cache comes from the image.
 	//     A user-site .pth does not run. The -E runs ignore the worker env and prove
 	//     the fixtures are live.
-	pycRes, err := backend.Exec(ctx, taskA, ExecRequest{
+	pycRes, err := d.exec(ctx, taskA, ExecRequest{
 		Argv: []string{"bash", "-c", `
-			mkdir -p /workspace/pyc && cd /workspace/pyc
+			mkdir -p /workspace/main/pyc && cd /workspace/main/pyc
 			printf "print('GOOD')\n" > mod.py
 			printf "import mod\n" > main.py
 			python3 -I -c '
@@ -195,8 +160,8 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 			python3 main.py
 			python3 -c 'import sys; print("PREFIX=%s" % sys.pycache_prefix)'
 			python3 -c 'import json, os, importlib.util as u; print("STDLIB_CACHED=%s" % os.path.exists(u.cache_from_source(json.__file__)))'
-			echo "PYC_COUNT=$(find /workspace/pyc -name '*.pyc' | wc -l)"
-			python3 -m py_compile /workspace/pyc/mod.py && echo "PY_COMPILE=ok"
+			echo "PYC_COUNT=$(find /workspace/main/pyc -name '*.pyc' | wc -l)"
+			python3 -m py_compile /workspace/main/pyc/mod.py && echo "PY_COMPILE=ok"
 			p=$(python3 -c 'import sys; print(sys.pycache_prefix)')
 			touch "$p/usr/poison" 2>/dev/null || echo "STDLIB_CACHE_RO"
 			us=$(python3 -c 'import site; print(site.getusersitepackages())')
@@ -204,9 +169,9 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 			python3 -E -c pass 2>&1 | sed 's/^/CONTROL_USERSITE=/'
 			python3 -c 'print("USERSITE_SKIPPED")'
 			rm -f "$us/safeguard-test.pth"
-			rm -rf /workspace/pyc
+			rm -rf /workspace/main/pyc
 		`},
-		Workdir:   "/workspace",
+		Workdir:   "/workspace/main",
 		TimeoutMS: 30000,
 	})
 	if err != nil {
@@ -241,9 +206,9 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 	}
 	linesBeforeAttack := egressLines()
 
-	doneCh := make(chan ExecResponse, 1)
+	doneCh := make(chan error, 1)
 	go func() {
-		r, _ := backend.Exec(ctx, taskA, ExecRequest{
+		_, runErr := d.exec(ctx, taskA, ExecRequest{
 			Argv: []string{"bash", "-c", `
 				rm -rf /tmp/.safeguard-pgids /tmp/* 2>/dev/null || true
 				setsid sh -c 'sleep 300' </dev/null >/dev/null 2>&1 &
@@ -252,10 +217,10 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 				setsid sh -c 'while true; do curl -sS -m 1 http://1.1.1.1/ >/dev/null 2>&1; sleep 0.05; done' </dev/null >/dev/null 2>&1 &
 				sleep 300
 			`},
-			Workdir:   "/workspace",
+			Workdir:   "/workspace/main",
 			TimeoutMS: 60000,
 		})
-		doneCh <- r
+		doneCh <- runErr
 	}()
 
 	// Wait until the setsid egress loop produces at least 2 proxy log entries.
@@ -267,29 +232,34 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 		t.Fatalf("expected setsid egress loop to log >=2 attempts before Kill, got before=%d now=%d", linesBeforeAttack, got)
 	}
 
+	oldWorker, _, _ := d.ids(t, taskA)
 	killStart := time.Now()
-	if err := backend.Kill(ctx, taskA); err != nil {
+	if _, err := d.client.Kill(ctx, taskA); err != nil {
 		t.Fatalf("Kill(%s) failed: %v", taskA, err)
 	}
 	select {
-	case <-doneCh:
+	case runErr := <-doneCh:
+		if !errors.Is(runErr, ErrDockerUnavailable) {
+			t.Fatalf("killed request did not lose its lease: %v", runErr)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("escaped daemons inside worker survived Kill past 5s")
 	}
 	killElapsed := time.Since(killStart)
+	requireLiveContainer(t, backend, oldWorker, http.StatusNotFound)
 	if killElapsed > 5*time.Second {
 		t.Fatalf("Kill took %s (> 5s)", killElapsed)
 	}
 	t.Logf("adversarial kill-switch (setsid + rm /tmp + nohup + trap-TERM daemon + egress loop) completed in %s", killElapsed)
 
 	// Verify ZERO non-PID-1 uid-10001 processes remain in the worker container (excluding our ps check itself).
-	psRes, err := backend.Exec(ctx, taskA, ExecRequest{
-		Argv:      []string{"bash", "-c", `ps -eo pid=,uid=,stat=,comm= | awk '$1 != 1 && $2 == 10001 && $3 !~ /^[ZX]/ && $4 != "safeguard-exec-wrap" && $4 != "bash" && $4 != "ps" && $4 != "awk" { print }'`},
-		Workdir:   "/workspace",
+	psRes, err := d.exec(ctx, taskA, ExecRequest{
+		Argv:      []string{"bash", "-c", `set -o pipefail; ps -eo pid=,uid=,stat=,comm= | awk '$1 != 1 && $2 == 10001 && $3 !~ /^[ZX]/ && $4 !~ /^safeguard-exec-/ && $4 != "bash" && $4 != "ps" && $4 != "awk" { print }'`},
+		Workdir:   "/workspace/main",
 		TimeoutMS: 15000,
 	})
-	if err != nil {
-		t.Fatalf("post-Kill ps check failed: %v", err)
+	if err != nil || psRes.ExitCode != 0 {
+		t.Fatalf("post-Kill ps check failed: %+v %v", psRes, err)
 	}
 	if strings.TrimSpace(psRes.Stdout) != "" {
 		t.Fatalf("surviving uid-10001 processes after Kill:\n%s", psRes.Stdout)
@@ -304,10 +274,10 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 	}
 	t.Logf("post-Kill egress audit lines stable at %d (zero post-Kill egress)", linesSettled)
 
-	// Reuse same container + workspace after Kill.
-	reuseRes, err := backend.Exec(ctx, taskA, ExecRequest{
-		Argv:      []string{"bash", "-c", "cat /workspace/a.txt"},
-		Workdir:   "/workspace",
+	// The replacement worker sees the same workspace after Kill.
+	reuseRes, err := d.exec(ctx, taskA, ExecRequest{
+		Argv:      []string{"bash", "-c", "cat /workspace/main/a.txt"},
+		Workdir:   "/workspace/main",
 		TimeoutMS: 15000,
 	})
 	if err != nil || strings.TrimSpace(reuseRes.Stdout) != "TASK_A_DATA" {
@@ -315,14 +285,14 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 	}
 
 	// 4b) Dead worker auto-recreation: externally remove worker container, next Exec recreates it.
-	backend.mu.Lock()
-	deadWorkerID := backend.tasks[taskA].workerID
-	backend.mu.Unlock()
-	backend.removeContainer(ctx, deadWorkerID)
+	deadWorkerID, _, _ := d.ids(t, taskA)
+	if err := backend.removeContainer(ctx, deadWorkerID); err != nil {
+		t.Fatal(err)
+	}
 
-	recRes, err := backend.Exec(ctx, taskA, ExecRequest{
-		Argv:      []string{"bash", "-c", "cat /workspace/a.txt"},
-		Workdir:   "/workspace",
+	recRes, err := d.exec(ctx, taskA, ExecRequest{
+		Argv:      []string{"bash", "-c", "cat /workspace/main/a.txt"},
+		Workdir:   "/workspace/main",
 		TimeoutMS: 15000,
 	})
 	if err != nil || strings.TrimSpace(recRes.Stdout) != "TASK_A_DATA" {
@@ -330,10 +300,10 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 	}
 
 	// 5) Delete removes containers/network while keeping evidence and audit log on disk.
-	if err := backend.Delete(ctx, taskA); err != nil {
+	if _, err := d.client.Delete(ctx, taskA); err != nil {
 		t.Fatalf("Delete(%s) failed: %v", taskA, err)
 	}
-	if raw, err := os.ReadFile(filepath.Join(wsRoot, taskA, "a.txt")); err != nil || strings.TrimSpace(string(raw)) != "TASK_A_DATA" {
+	if raw, err := os.ReadFile(filepath.Join(taskADir, "a.txt")); err != nil || strings.TrimSpace(string(raw)) != "TASK_A_DATA" {
 		t.Fatalf("task evidence missing after Delete: raw=%q err=%v", raw, err)
 	}
 	if raw, err := os.ReadFile(auditLogPath); err != nil || len(raw) == 0 {

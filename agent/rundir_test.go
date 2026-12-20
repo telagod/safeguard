@@ -1,11 +1,36 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestRunDirectoryCreationFailsClosed(t *testing.T) {
+	base := t.TempDir()
+	want := errors.New("run directory refused")
+	SetRunDirMaker(func(string, string) error { return want })
+	t.Cleanup(func() { SetRunDirMaker(nil) })
+	if dir, err := prepareRunDir(base, 7, 12); !errors.Is(err, want) || dir != "" {
+		t.Fatalf("prepareRunDir returned %q, %v", dir, err)
+	}
+	chat := &ChatAgent{workDir: base}
+	if _, err := chat.Chat(context.Background(), "", "conv-1", "", 0, 0, false, nil); !errors.Is(err, want) {
+		t.Fatalf("chat did not stop at directory refusal: %v", err)
+	}
+}
+
+func TestRunDirectoryRejectsSessionTraversal(t *testing.T) {
+	base := t.TempDir()
+	for _, id := range []string{"", ".", "..", "../tasks", "conv-1/sub"} {
+		if dir := EnsureSessionDir(base, id); dir != "" {
+			t.Fatalf("invalid session %q prepared %q", id, dir)
+		}
+	}
+}
 
 // The main agent and the planner work in tasks/<id>/main, a worker in
 // tasks/<id>/i<N>, a chat in sessions/<id>: no run directory is an ancestor of

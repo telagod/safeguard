@@ -6,6 +6,27 @@
 // built from the entry fields alone (two identical hits in the same timestamp
 // collided).
 
+// In particular, [].entries is a function, not the audit entries array.
+// An invalid response is an unavailable snapshot, never an empty allowlist.
+export function validEgressView(value: unknown): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const view = value as Record<string, unknown>;
+  const strings = (field: unknown) =>
+    field == null || (Array.isArray(field) && field.every((item) => typeof item === "string"));
+  return (
+    typeof view.sandbox_mode === "string" &&
+    strings(view.domains) &&
+    strings(view.exact_domains) &&
+    strings(view.cidrs) &&
+    (view.entries == null ||
+      (Array.isArray(view.entries) &&
+        view.entries.every(
+          (row) =>
+            row && typeof row.ts === "string" && typeof row.host === "string" && typeof row.decision === "string",
+        )))
+  );
+}
+
 // egressRecentLimit is how many decision rows the card renders.
 export const egressRecentLimit = 10;
 

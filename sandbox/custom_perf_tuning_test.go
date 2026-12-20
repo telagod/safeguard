@@ -30,16 +30,16 @@ func TestCustomPerfTuningFastPathAndCPULimits(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && p == "/networks":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"Name": "egress-net", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
-				{"Name": "safeguard-task-tfast", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"}}}},
+				{"Name": "egress-net", "Id": sha256Hex("egress-bridge"), "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
+				{"Name": "safeguard-task-fixture-tfast", "Internal": true, "Id": sha256Hex("network-id"), "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"}}}},
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/safeguard-task-"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"Internal": true,
-				"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "tfast"},
+				"Name": r.URL.Path[len("/networks/"):], "Id": sha256Hex("network-id"), "Driver": "bridge", "Internal": true,
+				"Labels": map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "tfast"},
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
+			_, _ = w.Write([]byte(fixtureEgress))
 		case r.Method == http.MethodPost && p == "/containers/create":
 			name := r.URL.Query().Get("name")
 			var spec struct {
@@ -52,21 +52,21 @@ func TestCustomPerfTuningFastPathAndCPULimits(t *testing.T) {
 			createCPUs[name] = spec.HostConfig.NanoCpus
 			mu.Unlock()
 			if strings.HasPrefix(name, "safeguard-worker-") {
-				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-fast-1"})
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("worker-fast-1")})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-fast-1"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("proxy-fast-1")})
 		case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/start"):
 			startCalls.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && strings.HasSuffix(p, "/exec"):
 			execCreateCalls.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("exec-1")})
 		case r.Method == http.MethodPost && strings.HasPrefix(p, "/exec/") && strings.HasSuffix(p, "/start"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte{1, 0, 0, 0, 0, 0, 0, 3, 'o', 'k', '\n'})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/") && strings.HasSuffix(p, "/json"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"ExitCode": 0, "Running": false})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ID": sha256Hex("exec-1"), "ContainerID": sha256Hex("worker-fast-1"), "ExitCode": 0, "Running": false})
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
@@ -79,7 +79,7 @@ func TestCustomPerfTuningFastPathAndCPULimits(t *testing.T) {
 
 	ws := t.TempDir()
 	au := t.TempDir()
-	b := NewDockerBackend(DockerConfig{
+	b := NewDockerBackend(DockerConfig{DeploymentID: "fixture",
 		SocketPath:        sock,
 		WorkspaceRoot:     ws,
 		HostWorkspaceRoot: ws,
@@ -109,8 +109,8 @@ func TestCustomPerfTuningFastPathAndCPULimits(t *testing.T) {
 	}
 
 	mu.Lock()
-	wCPU := createCPUs["safeguard-worker-tfast"]
-	pCPU := createCPUs["safeguard-egress-tfast"]
+	wCPU := createCPUs["safeguard-worker-fixture-tfast"]
+	pCPU := createCPUs["safeguard-egress-fixture-tfast"]
 	mu.Unlock()
 	if wCPU != 4_000_000_000 {
 		t.Fatalf("worker NanoCpus = %d, want 4000000000", wCPU)
@@ -133,38 +133,38 @@ func TestCustomPerfTuningStaleContainerRetryOn409(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && p == "/networks":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"Name": "egress-net", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
-				{"Name": "safeguard-task-tstale", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"}}}},
+				{"Name": "egress-net", "Id": sha256Hex("egress-bridge"), "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
+				{"Name": "safeguard-task-fixture-tstale", "Internal": true, "Id": sha256Hex("network-id"), "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.31.0.0/24", "Gateway": "172.31.0.1"}}}},
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/safeguard-task-"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"Internal": true,
-				"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "tstale"},
+				"Name": r.URL.Path[len("/networks/"):], "Id": sha256Hex("network-id"), "Driver": "bridge", "Internal": true,
+				"Labels": map[string]string{LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner, LabelTask: "tstale"},
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
+			_, _ = w.Write([]byte(fixtureEgress))
 		case r.Method == http.MethodPost && p == "/containers/create":
 			name := r.URL.Query().Get("name")
 			if strings.HasPrefix(name, "safeguard-worker-") {
 				n := workerSeq.Add(1)
-				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "w-" + string(rune('0'+n))})
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("w-" + string(rune('0'+n)))})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "p-1"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("p-1")})
 		case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/start"):
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPost && p == "/containers/w-1/exec":
+		case r.Method == http.MethodPost && p == "/containers/"+sha256Hex("w-1")+"/exec":
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte("container is not running"))
 		case r.Method == http.MethodPost && strings.HasSuffix(p, "/exec"):
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-ok"})
-		case r.Method == http.MethodPost && p == "/exec/exec-ok/start":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": sha256Hex("exec-ok")})
+		case r.Method == http.MethodPost && p == "/exec/"+sha256Hex("exec-ok")+"/start":
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte{1, 0, 0, 0, 0, 0, 0, 3, 'o', 'k', '\n'})
-		case r.Method == http.MethodGet && p == "/exec/exec-ok/json":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ExitCode": 0, "Running": false})
+		case r.Method == http.MethodGet && p == "/exec/"+sha256Hex("exec-ok")+"/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ID": sha256Hex("exec-ok"), "ContainerID": sha256Hex("w-2"), "ExitCode": 0, "Running": false})
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
@@ -177,7 +177,7 @@ func TestCustomPerfTuningStaleContainerRetryOn409(t *testing.T) {
 
 	ws := t.TempDir()
 	au := t.TempDir()
-	b := NewDockerBackend(DockerConfig{
+	b := NewDockerBackend(DockerConfig{DeploymentID: "fixture",
 		SocketPath:        sock,
 		WorkspaceRoot:     ws,
 		HostWorkspaceRoot: ws,
@@ -186,9 +186,9 @@ func TestCustomPerfTuningStaleContainerRetryOn409(t *testing.T) {
 	})
 	b.tasks["tstale"] = &taskContainers{
 		taskID:     "tstale",
-		workerID:   "w-1",
-		proxyID:    "p-1",
-		netName:    "safeguard-task-tstale",
+		workerID:   sha256Hex("w-1"),
+		proxyID:    sha256Hex("p-1"),
+		netName:    "safeguard-task-fixture-tstale",
 		scopeHash:  scopeFingerprint(nil, nil),
 		verifiedAt: time.Now(),
 	}
@@ -201,7 +201,7 @@ func TestCustomPerfTuningStaleContainerRetryOn409(t *testing.T) {
 	if resp.Stdout != "ok\n" {
 		t.Fatalf("unexpected stdout: %q", resp.Stdout)
 	}
-	if b.tasks["tstale"].workerID != "w-2" {
+	if b.tasks["tstale"].workerID != sha256Hex("w-2") {
 		t.Fatalf("expected workerID refreshed to w-2, got %q", b.tasks["tstale"].workerID)
 	}
 }
@@ -242,7 +242,7 @@ func TestCustomPerfTuningIdleReaperAndInfoCache(t *testing.T) {
 
 	ws := t.TempDir()
 	au := t.TempDir()
-	b := NewDockerBackend(DockerConfig{
+	b := NewDockerBackend(DockerConfig{DeploymentID: "fixture",
 		SocketPath:        sock,
 		WorkspaceRoot:     ws,
 		HostWorkspaceRoot: ws,

@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -12,6 +14,7 @@ import (
 
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/enrich"
 	"github.com/telagod/safeguard/sandbox"
 )
 
@@ -149,6 +152,25 @@ func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
 func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, item assetInputItem) {
 	if t.enrich == nil || id <= 0 {
 		return
+	}
+	ctx = enrich.WithTaskID(ctx, t.taskID)
+	ip := strings.TrimSpace(item.ServiceIP)
+	if ip == "" {
+		ip = strings.TrimSpace(item.IP)
+	}
+	if ip == "" {
+		if u, err := url.Parse(strings.TrimSpace(item.URL)); err == nil {
+			host := u.Hostname()
+			if _, parseErr := netip.ParseAddr(host); parseErr == nil {
+				ip = host
+			}
+		}
+	}
+	ctx = enrich.WithAttributionIP(ctx, ip)
+	if t.as != nil {
+		if cid, err := t.as.AssetCompanyID(ctx, id); err == nil && cid != nil {
+			ctx = enrich.WithOriginCompany(ctx, cid)
+		}
 	}
 	switch typ {
 	case "root_domain", "subdomain":
@@ -352,6 +374,14 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						if svcIP == "" {
 							svcIP = item.IP
 						}
+						if svcIP == "" {
+							if u, uErr := url.Parse(strings.TrimSpace(item.URL)); uErr == nil {
+								host := strings.TrimSpace(u.Hostname())
+								if _, parseErr := netip.ParseAddr(host); parseErr == nil {
+									svcIP = host
+								}
+							}
+						}
 						id, err = t.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 							URL:           item.URL,
 							Technologies:  item.Technologies,
@@ -517,7 +547,7 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			"Supported kinds: company (all assets under the company) / root_domain (a whole root domain, including all subdomains) / subdomain (a single precise subdomain) / ip / cidr / icp / keyword.\n"+
 			"Note: hosts a worker touches one by one are [automatically] added to the scope by the system (precise subdomains), but they count toward coverage and list_untested_assets only under a declared domain or IP root (a root_domain/subdomain/ip/cidr goal destination or scope added here or manually; a company/icp/keyword entry is not such a root); this tool is for [deliberate widening] — pulling in a whole root domain / whole company, or adding a specific subdomain/IP.\n"+
 			"value: for company pass the company name or id (the company must already exist); for root_domain/subdomain pass a domain; for ip/cidr pass an IP or range; for icp/keyword pass an ICP number or company keyword.\n"+
-			"Under worker public-egress mode, public domains/IPs are auto-approved without approval; a broad CIDR that also spans private/denied ranges (e.g. 0.0.0.0/0) is ignored as a no-op instead of creating an approval prompt.\n"+
+			"Temporary public egress and model recommendations never grant permanent scope. Requests await operator approval. Broad CIDRs spanning public and denied addresses remain excluded under public egress.\n"+
 			"Always give reason explaining the basis (auditable). Use the entries array for multiple entries.",
 		obj(map[string]any{
 			"entries": map[string]any{"type": "array", "description": "batch: [{kind, value}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword.", "items": map[string]any{"type": "object"}},
@@ -541,17 +571,15 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 				scopeEntry              // single mode
 				Reason     string       `json:"reason"`
 			}
-			_ = json.Unmarshal(in, &a)
+			decoder := json.NewDecoder(bytes.NewReader(in))
+			decoder.DisallowUnknownFields()
+			if !json.Valid(in) || decoder.Decode(&a) != nil {
+				t.submission.record(nil, true)
+				return actool.Errorf("invalid add_task_scope input"), nil
+			}
 			items := a.Entries
 			if len(items) == 0 {
 				items = []scopeEntry{a.scopeEntry}
-			}
-
-			info, infoErr := CurrentSandboxRunInfo(ctx)
-			var rules []db.AssetInterceptRule
-			var rulesErr error
-			if infoErr == nil && info.NetworkAccessRules != nil {
-				rules, rulesErr = info.NetworkAccessRules(ctx)
 			}
 
 			var added, skipped []map[string]any
@@ -561,17 +589,12 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 				val := strings.TrimSpace(e.Value)
 				idx := strconv.Itoa(i)
 
-				if infoErr == nil && info.NetworkAccessRules != nil && (kind == "root_domain" || kind == "subdomain" || kind == "ip" || kind == "cidr") {
-					if rulesErr != nil {
-						errs[idx] = "cannot read block policy: " + rulesErr.Error()
-						continue
-					}
-					if hitMsg := scopeEntryBlockReason(rules, kind, val); hitMsg != "" {
-						errs[idx] = hitMsg
-						continue
-					}
+				entry, err := submitTaskScopeEntry(ctx, t.as, t.taskID, kind, val, a.Reason)
+				if err != nil {
+					errs[idx] = err.Error()
+					continue
 				}
-				if infoErr == nil && info.AllowPublicEgress && skipBroadPublicEgressCIDR(kind, val) {
+				if entry == nil {
 					skipped = append(skipped, map[string]any{
 						"kind": kind, "value": val,
 						"reason": "public egress already allows public addresses and default-denied ranges stay blocked; broad CIDR adds no reachable scope and needs no approval",
@@ -579,45 +602,9 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 					continue
 				}
 
-				var (
-					ts  db.TaskScope
-					err error
-				)
-				switch {
-				case infoErr == nil && info.AllowPublicEgress && isPublicScopeAutoApprovable(kind, val):
-					ts, err = t.as.AddOperatorScope(t.taskID, kind, val, "Public egress auto-approved: "+a.Reason)
-				case infoErr == nil && info.NetworkAccessReviewer != nil:
-					verdict := info.NetworkAccessReviewer(ctx, t.taskID, kind, val, a.Reason, info.ScopeDomains, info.ScopeCIDRs)
-					switch strings.ToLower(strings.TrimSpace(verdict.Action)) {
-					case "allow":
-						reason := "Task scope approved by AI judge: " + a.Reason
-						if rr := strings.TrimSpace(verdict.Reason); rr != "" {
-							reason += " [" + rr + "]"
-						}
-						ts, err = t.as.AddOperatorScope(t.taskID, kind, val, truncateUTF8Bytes(reason, 2000))
-					case "deny":
-						msg := "denied by AI scope judge"
-						if rr := strings.TrimSpace(verdict.Reason); rr != "" {
-							msg += ": " + rr
-						}
-						errs[idx] = msg
-						continue
-					default:
-						ts, err = t.as.AddAgentScope(t.taskID, kind, val, a.Reason, "agent")
-					}
-				default:
-					ts, err = t.as.AddAgentScope(t.taskID, kind, val, a.Reason, "agent")
-				}
-				if err != nil {
-					errs[idx] = err.Error()
-					continue
-				}
-				added = append(added, map[string]any{
-					"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value,
-					"company_id": ts.CompanyID, "source": ts.Source, "reason": ts.Reason, "expanded": ts.Expanded,
-					"approved_by_operator": ts.ApprovedByOperator,
-				})
+				added = append(added, entry)
 			}
+			t.submission.record(nil, len(errs) > 0)
 			out := map[string]any{"added": added}
 			if len(skipped) > 0 {
 				out["skipped"] = skipped
@@ -628,6 +615,142 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			return jsonResult(out)
 		},
 	)
+}
+
+// Goal initialization can register coverage without a sandbox context. Once a
+// sandbox is bound, validate it before calling any task-specific policy reader.
+// A nil entry with no error means public egress already covers a broad CIDR.
+func submitTaskScopeEntry(ctx context.Context, store networkScopeStore, taskID int64, kind, value, reason string) (map[string]any, error) {
+	var verdict NetworkAccessDecision
+	bound, hasSandbox := SandboxRunInfoFromContext(ctx)
+	if !hasSandbox && bound.NetworkAccessReviewer == nil && bound.NetworkAccessRules == nil {
+		return recordTaskScopeEntry(store, taskID, kind, value, reason, verdict)
+	}
+	if taskID <= 0 || bound.TaskID != strconv.FormatInt(taskID, 10) {
+		return nil, errors.New("current task policy is unavailable")
+	}
+	switch kind {
+	case "company", "collection", "icp", "keyword":
+		return recordTaskScopeEntry(store, taskID, kind, value, reason, verdict)
+	}
+
+	kind, value, err := taskScopeNetworkTarget(kind, value)
+	if err != nil {
+		return nil, err
+	}
+	info, err := CurrentSandboxRunInfo(ctx)
+	if err != nil || info.NetworkAccessRules == nil || ctx.Err() != nil {
+		return nil, errors.New("cannot read task network policy")
+	}
+	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	if err != nil || applyRunInfoToPolicy(policy, info) != nil {
+		return nil, errors.New("invalid task network policy")
+	}
+	rules, err := info.NetworkAccessRules(ctx)
+	if err != nil || ctx.Err() != nil {
+		return nil, errors.New("cannot read block policy")
+	}
+	// A refreshed proxy block must also hold when the rule reader returns a
+	// different snapshot. Avoid mutating slices owned by either callback.
+	rules = rules[:len(rules):len(rules)]
+	for _, rule := range policy.DenyRules {
+		rules = append(rules, db.AssetInterceptRule{Enabled: true, Kind: rule.Kind, Pattern: rule.Pattern})
+	}
+	if info.AllowPublicEgress && skipBroadPublicEgressCIDR(kind, value) {
+		return nil, nil
+	}
+	if msg := scopeEntryBlockReason(rules, kind, value); msg != "" {
+		return nil, errors.New(msg)
+	}
+	if kind == "root_domain" {
+		// AddAgentScope stores the registrable domain. Check both the named
+		// host and the wider root before submitting that root for review.
+		if root, _ := db.RootDomain(value); root != "" && root != value {
+			value = root
+			if msg := scopeEntryBlockReason(rules, kind, value); msg != "" {
+				return nil, errors.New(msg)
+			}
+		}
+	}
+	switch {
+	case info.AllowPublicEgress && publicCoverageEntry(kind, value):
+		reason = truncateUTF8Bytes("Temporary public egress, operator review pending: "+reason, 2000)
+	case info.NetworkAccessReviewer != nil:
+		if strings.TrimSpace(reason) == "" || len(reason) > 2000 {
+			return nil, errors.New("a scope review requires a reason of 1–2000 bytes")
+		}
+		verdict = info.NetworkAccessReviewer(ctx, taskID, kind, value, reason, info.ScopeDomains, info.ScopeCIDRs)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return recordTaskScopeEntry(store, taskID, kind, value, reason, verdict)
+}
+
+// Use the same normalized network target for policy checks, review and storage.
+// A URL contributes only its hostname. Never widen a misaligned network.
+func taskScopeNetworkTarget(kind, value string) (string, string, error) {
+	switch kind {
+	case "root_domain", "subdomain":
+		parsed, err := db.ParseScopeInput(db.ScopeInput{Kind: "domain", Value: value})
+		if err != nil || (kind == "subdomain" && strings.Contains(value, "*.")) {
+			return "", "", errors.New("invalid task scope domain")
+		}
+		host, err := db.ValidInterceptDomain(parsed.Domain)
+		if err != nil {
+			return "", "", errors.New("invalid task scope domain")
+		}
+		return kind, host, nil
+	case "ip", "cidr":
+	default:
+		return "", "", errors.New("unsupported task scope kind")
+	}
+	if prefix, err := netip.ParsePrefix(value); err == nil {
+		if prefix != prefix.Masked() {
+			return "", "", errors.New("invalid task scope network address")
+		}
+		if prefix.Addr().Is4In6() {
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+		}
+		if kind == "ip" && prefix.IsSingleIP() {
+			return "ip", prefix.Addr().String(), nil
+		}
+		return "cidr", prefix.String(), nil
+	}
+	if endpoint, err := netip.ParseAddrPort(value); err == nil && endpoint.Port() != 0 {
+		value = endpoint.Addr().String()
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil || addr.Zone() != "" {
+		return "", "", errors.New("invalid task scope IP or CIDR")
+	}
+	return "ip", addr.Unmap().String(), nil
+}
+
+func recordTaskScopeEntry(store networkScopeStore, taskID int64, kind, value, reason string, verdict NetworkAccessDecision) (map[string]any, error) {
+	action := verdict.action()
+	if action == "deny" {
+		_, message := verdict.denial()
+		if detail := strings.TrimSpace(verdict.Reason); detail != "" {
+			message += ": " + detail
+		}
+		return nil, errors.New(message)
+	}
+	if action == "allow" || verdict.ModelFallback {
+		reason = truncateUTF8Bytes(verdict.pendingReason("Task scope", reason), 2000)
+	}
+	ts, err := store.AddAgentScope(taskID, kind, value, reason, "agent")
+	if err != nil {
+		return nil, err
+	}
+	entry := map[string]any{
+		"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value,
+		"company_id": ts.CompanyID, "source": ts.Source, "reason": ts.Reason, "expanded": ts.Expanded,
+		"approved_by_operator": ts.ApprovedByOperator,
+		"approval_pending":     !ts.ApprovedByOperator,
+	}
+	verdict.addFallbackFields(entry)
+	return entry, nil
 }
 
 // skipBroadPublicEgressCIDR reports whether a cidr entry under public egress
@@ -650,31 +773,16 @@ func scopeEntryBlockReason(rules []db.AssetInterceptRule, kind, val string) stri
 	var domains, ips []string
 	switch kind {
 	case "root_domain", "subdomain":
-		if d := db.DomainKey(stripHostPortScopeVal(val)); d != "" {
-			domains = []string{d}
-		}
-	case "ip":
-		raw := strings.TrimPrefix(strings.TrimSuffix(stripHostPortScopeVal(val), "]"), "[")
-		if pfx, err := netip.ParsePrefix(raw); err == nil && pfx.Addr().IsValid() {
-			if pfx.Bits() == pfx.Addr().BitLen() {
-				ips = []string{pfx.Addr().Unmap().String()}
-			} else {
-				ips = []string{pfx.Masked().Addr().String()}
-			}
-		} else if addr, err := netip.ParseAddr(raw); err == nil {
-			addr = addr.Unmap()
-			if sandbox.IsNeverAllowedIP(addr) {
-				return fmt.Sprintf("address %s is blocked by runner hard-deny policy", addr)
-			}
-			ips = []string{addr.String()}
-		}
-	case "cidr":
+		domains = []string{val}
+	case "ip", "cidr":
+		addr, _ := netip.ParseAddr(val)
 		if pfx, err := netip.ParsePrefix(val); err == nil {
-			ips = []string{pfx.Masked().Addr().String()}
+			addr = pfx.Addr()
 		}
-	}
-	if len(domains) == 0 && len(ips) == 0 {
-		return ""
+		if !addr.IsValid() || sandbox.IsNeverAllowedIP(addr) {
+			return fmt.Sprintf("address %s is blocked by runner hard-deny policy", addr)
+		}
+		ips = []string{addr.String()}
 	}
 	if rule, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, nil); hit {
 		return rule.Reason()
@@ -682,27 +790,12 @@ func scopeEntryBlockReason(rules []db.AssetInterceptRule, kind, val string) stri
 	return ""
 }
 
-func stripHostPortScopeVal(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if idx := strings.LastIndexByte(raw, ':'); idx > 0 && !strings.Contains(raw, "/") {
-		if _, err := netip.ParseAddr(raw); err != nil {
-			return strings.TrimPrefix(strings.TrimSuffix(raw[:idx], "]"), "[")
-		}
-	}
-	return raw
-}
-
-func isPublicScopeAutoApprovable(kind, val string) bool {
+func publicCoverageEntry(kind, val string) bool {
 	switch kind {
 	case "company", "collection", "root_domain", "subdomain", "icp", "keyword":
 		return true
 	case "ip":
-		raw := strings.TrimPrefix(strings.TrimSuffix(stripHostPortScopeVal(val), "]"), "[")
-		if strings.Contains(raw, "/") {
-			pfx, err := netip.ParsePrefix(raw)
-			return err == nil && !sandbox.PrefixOverlapsDefaultDenied(pfx)
-		}
-		addr, err := netip.ParseAddr(raw)
+		addr, err := netip.ParseAddr(val)
 		return err == nil && !sandbox.IsDefaultDeniedAddr(addr)
 	case "cidr":
 		pfx, err := netip.ParsePrefix(strings.TrimSpace(val))

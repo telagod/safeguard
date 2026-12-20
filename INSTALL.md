@@ -1,22 +1,22 @@
 # Install SAFEGUARD
 
-SAFEGUARD is self-hosted. The supported setup is Docker Compose, which starts SAFEGUARD and PostgreSQL
-together. You need an LLM API key for exploration, but the console starts without one and you can
-add it later in the UI.
+SAFEGUARD is self-hosted. Docker Compose starts the panel, PostgreSQL and the runner.
+For existing installations, start with [Update and back up](#update-and-back-up).
+The console starts without an LLM API key. Add one later in the UI for exploration.
 
 | Path | Needs | Use it when |
 | --- | --- | --- |
 | One-click script | Docker with Compose v2, or Go 1.26 and Node 22 | You want the script to choose Docker or a local build |
 | Docker Compose | Docker Engine 24+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
-| Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL | You cannot run Docker or want a single binary |
+| Prebuilt binary or source build | PostgreSQL and a compatible runner for tasks, plus Go 1.26 and Node 22 for source builds | You manage the panel separately |
 
 ## Requirements
 
 - Docker Engine with the Compose v2 plugin and the buildx plugin. Docker Desktop includes both.
   The checkout build stops at `failed to parse platform` when buildx is missing.
-- Rootless Podman works for the container engine when its API socket is reachable as a Unix socket.
-  The runner always dials `/var/run/docker.sock` inside its container, and Compose mounts the host
-  side from `SAFEGUARD_DOCKER_SOCK`; `install.sh` and `update.sh` resolve a rootless Podman socket
+- A reachable rootless Podman API socket covers only the engine connection.
+  The supplied Compose stack mounts `SAFEGUARD_DOCKER_SOCK` at `/var/run/docker.sock`
+  inside the runner. `install.sh` and `update.sh` resolve a rootless Podman socket
   (`podman info`), validate it, and write it to `.env`. Set `SAFEGUARD_DOCKER_SOCK` yourself for any other
   engine path. Task networking, cgroup limits and port publishing under rootless Podman are not
   verified yet (#742), so the scripts still warn rather than claiming full support.
@@ -25,6 +25,31 @@ add it later in the UI.
 - An Anthropic or OpenAI compatible API key for exploration. It can be set in `.env` or later in
   **System, LLM**.
 - Ports 8787 (console) and 8788 (recording proxy) free on the host.
+
+### Execution and storage requirements
+
+Use one active panel per PostgreSQL database and one active runner per deployment.
+The panel needs a dedicated, session-affine PostgreSQL connection for its dispatch
+lock. Transaction pooling can break this requirement. With executor privilege
+dropping enabled, the panel also requires reliable exclusive file locks on its
+data, task and session roots. The runner needs a trusted audit root shared by
+all instances of the same deployment. Keep that root separate from the workspace.
+Keep lock files and the deployment identity in place across restarts.
+
+`SAFEGUARD_SANDBOX=required` routes task commands through the runner. Installing
+only a panel binary does not provide this execution service. The separate
+`SAFEGUARD_RUN_ISOLATION` setting defaults to `required` on both services.
+Worker commands need Linux Landlock ABI 3 or later, a runtime that allows the
+required system calls, readable procfs mount information and a run directory
+prepared by the panel as `0:10001` with mode `02770`. With Docker the runner must
+be able to inspect its actual workspace and audit mounts. A Desktop overlay
+can address volume permissions. The Linux VM must still support these controls.
+
+For deployments that explicitly accept task-wide directory access, `shared`
+is a compatibility mode selected on **both** panel and runner. Switching modes
+requires draining work and restarting the services together. It keeps execution
+leases. `SAFEGUARD_SANDBOX=off` selects degraded local execution separately.
+See the [sandbox guide](docs/SANDBOX.md) for the limits of each mode.
 
 ## Option 1: one-click script, recommended
 
@@ -48,14 +73,36 @@ docker compose logs safeguard | grep "Setup token"
 
 ```bash
 git clone https://github.com/telagod/safeguard.git
-cd SAFEGUARD
-cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
-# set SAFEGUARD_RUNNER_TOKEN too: Compose refuses to start while it is empty
-# (openssl rand -hex 32)
+cd safeguard
+[ -f .env ] || cp .env.example .env
+# Set POSTGRES_PASSWORD and a fresh SAFEGUARD_RUNNER_TOKEN in .env before starting.
+# The panel and runner share this secret. Keep it out of shell history and logs.
 docker compose build safeguard safeguard-runner
 docker compose --profile build-only build safeguard-worker safeguard-egress-proxy
 docker compose up -d
 docker compose logs safeguard | grep "Setup token"
+```
+
+The template leaves `SAFEGUARD_RUNNER_TOKEN` empty so each installation can use a
+different secret. Compose stops when this setting is missing. Use a password
+manager to generate 32 random bytes as 64 hexadecimal characters and save them
+in the empty field. Keep the file private. Preserve an existing value on upgrade.
+
+In PowerShell these commands copy a missing template and fill only an empty
+runner token. Set `POSTGRES_PASSWORD` before starting Compose.
+
+```powershell
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
+$path = (Resolve-Path -LiteralPath .env).Path
+$settings = [IO.File]::ReadAllText($path)
+$empty = '(?m)^SAFEGUARD_RUNNER_TOKEN=[ \t]*(?=\r?$)'
+if ($settings -match $empty) {
+    $bytes = New-Object byte[] 32
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    $hex = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+    [IO.File]::WriteAllText($path, ($settings -replace $empty, "SAFEGUARD_RUNNER_TOKEN=$hex"))
+}
 ```
 
 The two build commands are both needed: `safeguard-worker` and `safeguard-egress-proxy` are build-only
@@ -73,7 +120,12 @@ curl -sS http://127.0.0.1:8787/api/health
 ```
 
 `/api/health` answers `{"ok":true}` without a session. `docker compose port` should show
-`127.0.0.1:8787`.
+`127.0.0.1:8787`. This checks the panel only. On the private runner network,
+the authenticated `GET /v1/health` response must report the same `run_isolation`
+as the panel. Its `lease_protocol` must be 3 for `required` or 2 for `shared`.
+The HTTP lease routes remain under `/v2/tasks/`. The worker kernel and workspace checks
+run when a command is admitted. Verify the complete path in a disposable
+installation with synthetic data before using it for real tasks.
 
 ### Docker Desktop on Windows and macOS
 
@@ -120,8 +172,8 @@ not the console afterwards.
 
 - Prebuilt binaries and release archives: see [Installation](README.md#installation) options 3 and 5.
 - Build the binary from source: see option 4 in the same section.
-- Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
-  [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
+- For prebuilt GHCR images, check the
+  [matching release requirements](README.md#compose-stack-from-the-prebuilt-image).
 
 ## Troubleshooting
 
@@ -203,17 +255,39 @@ does not reset an existing password.
 
 ### The GHCR image cannot be pulled
 
-`ghcr.io/telagod/safeguard:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
-misspelled or predates the first publish: set `SAFEGUARD_IMAGE_TAG` to a published tag (`0.7.1` or
-`latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
+Check registry access and the selected tag. The GHCR Compose file defaults to
+`0.7.1`. Verify that the selected panel, runner, worker and proxy images implement
+the same protocol before starting. If a matching release cannot be verified,
+build the whole set from one checkout using [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up
 
-Update a checkout build with `./update.sh`, or after a `git pull` rebuild the images with the two
-`docker compose … build` commands from [Option 2](#option-2-docker-compose-manual) (the
-`--profile build-only` one rebuilds the per-task sandbox images too) and run `docker compose up -d`.
-Back up PostgreSQL, `./data` and `./keys`: see [Backups](README.md#backups). A database
-dump without `keys/secret.key` cannot restore the encrypted secrets.
+Use a maintenance window for the strict protocol 3 transition. Review the [runner upgrade
+guide](docs/security/runner-leases-and-scope-review.md) and rehearse recovery on
+an isolated copy first.
+
+1. Pause new work and recurring jobs. Reconcile unfinished operations. Stop the
+   old panel, then the old runner and its workers, proxies and sidecars. Verify
+   resource ownership from installation records, especially for legacy containers
+   without deployment labels. Keep the old processes stopped throughout migration.
+2. Preserve a consistent copy of PostgreSQL, capture data, workspaces, keys,
+   skills, archives including external storage, the audit volume and deployment
+   identity. Record image versions and the Compose project name. Retain file
+   ownership and permissions. A database dump alone cannot recover sealed settings.
+   See [Backups](README.md#backups) and the [Desktop volume migration](README.md#docker-desktop-on-windows-and-macos).
+3. Prepare the panel, runner, worker, proxy and any MCP bridge from one compatible
+   revision. For a checkout build, use both build commands from [Option 2](#option-2-docker-compose-manual).
+   Update admission policies with the images on Kubernetes. Verify that the
+   storage supports locking between all candidate nodes. If uncertain, isolate
+   the previous node and verify that all old resources have stopped first.
+4. Start one upgraded panel to apply the database migrations. Migration `0047`
+   locks scope tables and retains the original grants and frozen members for
+   [operator review](docs/security/legacy-scope-review.md). Budget disk space for
+   those rows and PostgreSQL transaction logs. Keep scheduling paused.
+5. Verify the deployment identity, runner health and execution checks above.
+   Review pending scopes, paused tasks and unconfirmed stops before resuming.
+   If a rollback is necessary, stop the new instances and restore the matching
+   old application and complete pre-upgrade snapshot together.
 
 ## Getting help
 

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -69,8 +70,13 @@ func TestTaskScopeOperatorApprovalBackfillMigration0023(t *testing.T) {
 		switch r.Source {
 		case "manual":
 			manualCount++
-			if !r.ApprovedByOperator {
-				t.Errorf("legacy manual row %+v was not backfilled to approved_by_operator=true", r)
+			// 0047 preserves the 0023 backfill in the review record. A
+			// historical manual flag alone no longer suffices for egress.
+			detail, err := d2.ScopeReview(t.Context(), task.ID, r.ID)
+			var original TaskScope
+			if err != nil || json.Unmarshal(detail.Original, &original) != nil || !original.ApprovedByOperator ||
+				r.ApprovedByOperator || !r.PendingOperatorReview {
+				t.Errorf("legacy manual backfill or quarantine incorrect for %+v: %v", r, err)
 			}
 		case "agent":
 			agentCount++

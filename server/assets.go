@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -345,13 +346,45 @@ const (
 	maxAssetPageSize     = 200
 )
 
+type assetQuery struct {
+	url.Values
+	companyID int64
+	taskID    int64
+}
+
+// URL.Query silently drops malformed pairs. An omitted filter is global, but
+// an invalid or ambiguous filter must never widen a scoped read.
+func parseAssetQuery(raw string) (assetQuery, error) {
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return assetQuery{}, errors.New("invalid asset filters")
+	}
+	q := assetQuery{Values: values}
+	for key, id := range map[string]*int64{"company_id": &q.companyID, "task_id": &q.taskID} {
+		if !q.Has(key) {
+			continue
+		}
+		n, err := strconv.ParseUint(q.Get(key), 10, 63)
+		if err != nil || n == 0 || len(values[key]) != 1 {
+			return assetQuery{}, errors.New("invalid " + key)
+		}
+		*id = int64(n)
+	}
+	return q, nil
+}
+
 func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
+	q, err := parseAssetQuery(r.URL.RawQuery)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	as := s.assetStore()
 	if as == nil {
 		writeErr(w, 503, "database unavailable")
 		return
 	}
-	q := r.URL.Query()
+	companyID, taskID := q.companyID, q.taskID
 	typ := q.Get("type")
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
@@ -365,7 +398,6 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	assets := []*db.Asset{}
-	var err error
 	// total is the full match count ignoring limit/offset. Count first so an offset
 	// beyond the last row can return an empty page without an expensive scan.
 	total := 0
@@ -375,8 +407,6 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 	triageStatus := strings.TrimSpace(q.Get("triage_status"))
 	searchQ := strings.TrimSpace(q.Get("q"))
 	if q.Get("dsl") == "" && (category != "" || priority != "" || triageStatus != "" || searchQ != "" || typ == "all" || typ == "surface") {
-		companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
-		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
 		surfaceAssets, surfaceTotal, err := s.m.pg.QueryAssetsBySurface(db.SurfaceAssetFilter{
 			Type:         typ,
 			Category:     category,
@@ -400,24 +430,19 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if dsl := q.Get("dsl"); dsl != "" {
+	// The DSL store accepts an empty expression. Reuse its independent
+	// predicates for a plain company + task intersection, preserving the
+	// usual last-seen ordering, pagination and task source metadata.
+	if dsl := q.Get("dsl"); dsl != "" || (companyID > 0 && taskID > 0) {
 		if err := db.ValidateDSL(dsl); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		// task_id scopes the DSL search to a task's assets (the task detail
-		// "test assets" search); 0 means the global asset view. company_id
-		// narrows it to one company (the sidebar switcher). Both are applied as
-		// SQL clauses next to the compiled DSL, never pasted into the DSL text.
-		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
-		companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
 		total, err = as.CountDSLForCompany(dsl, typ, taskID, companyID)
 		if err == nil && offset < total {
 			assets, err = as.QueryDSLForCompany(dsl, typ, taskID, companyID, limit, offset)
 		}
 	} else {
-		companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
-		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
 		switch {
 		case companyID > 0:
 			total, err = as.CountByCompany(companyID, typ)
@@ -457,14 +482,21 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 // =====================================================================
 
 func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
+	q, err := parseAssetQuery(r.URL.RawQuery)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	companyID, taskID := q.companyID, q.taskID
 	as := s.assetStore()
 	if as == nil {
 		writeErr(w, 503, "database unavailable")
 		return
 	}
 	var counts map[string]int
-	var err error
-	if taskID, _ := strconv.ParseInt(r.URL.Query().Get("task_id"), 10, 64); taskID > 0 {
+	if companyID > 0 {
+		counts, err = as.CountsByTypeForCompany(companyID, taskID)
+	} else if taskID > 0 {
 		counts, err = as.CountsByTypeForTask(taskID)
 	} else {
 		counts, err = as.CountsByType()

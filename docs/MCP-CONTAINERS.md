@@ -1,7 +1,9 @@
 # Task-scoped stdio MCP (Docker)
 
-With `SAFEGUARD_SANDBOX=required`, stdio MCP runs in a dedicated container per task
-and MCP name. The runner's administrator configuration selects the image,
+Task-wide stdio MCP is disabled under the default run isolation policy. It
+requires Docker, `SAFEGUARD_SANDBOX=required` and an explicit choice of
+`SAFEGUARD_RUN_ISOLATION=shared` on both panel and runner. This grants task-wide
+workspace access. Each task and MCP name then gets a dedicated container. The runner's administrator configuration selects the image,
 command, arguments, environment and memory limit. The task/LLM cannot submit
 images, commands, mounts or Docker options through the MCP API. HTTP/SSE MCP
 continues to use the existing remote transport. Kubernetes is not supported by
@@ -12,7 +14,7 @@ this optional runtime; it returns an explicit error without a panel fallback.
 Build on the Docker engine used by the runner:
 
 ```sh
-docker build -f Dockerfile.mcp-rea --destination rea -t safeguard-mcp-rea:local .
+docker build -f Dockerfile.mcp-rea --target rea -t safeguard-mcp-rea:local .
 ```
 
 This installs the lockfile-pinned REA 6.8.0 dependency tree with lifecycle scripts
@@ -67,7 +69,7 @@ profiles; an operator registers the server through the management page.
 
 ## Other MCP images and files
 
-The `runtime` destination of `Dockerfile.mcp-rea` supplies the bridge, exec wrapper,
+The `runtime` build stage of `Dockerfile.mcp-rea` supplies the bridge, exec wrapper,
 Node and Python. Derive an administrator-built image from it and install the
 chosen stdio server. Images must include `/usr/local/bin/safeguard-mcp-bridge` and
 `/usr/local/bin/safeguard-exec-wrap`, support uid/gid 10001 and a read-only rootfs,
@@ -79,7 +81,9 @@ Both Bash and MCP see the same task directory at `/workspace`. Use relative
 paths or `/workspace/input.apk`, as advertised by the task prompt. MCP arguments
 are passed through unchanged. Other tasks, the panel's keys and the
 Docker socket are not mounted. Scratch `/tmp` and `/home/exec` are bounded
-tmpfs with `noexec`; the REA example keeps larger caches in its task workspace.
+tmpfs with `noexec`. REA uses private `/home/exec/.rea-cache` and
+`/home/exec/.rea-tmp` directories created with umask `077`. They disappear
+when the container is removed and do not require write access to the task root.
 
 Bridge arguments contain base64-encoded profile configuration and call inputs.
 Base64 is transport encoding, not encryption: processes in the same MCP container
@@ -110,16 +114,19 @@ Resource isolation does not repair unbounded file searches or recursive data
 expansion, nor prove that a generic exit 137 was OOM. Global scheduling and
 cgroup OOM telemetry remain separate work (see issue #945).
 
-The live fixture test uses temporary workspaces and unique container names:
+Run the live fixture tests as root **only inside a disposable Linux VM**
+with its own local Engine and preloaded test images. Never point the tests
+at a shared Docker socket. The tests use temporary workspaces and unique
+deployment names. The following commands assume an isolated build environment.
 
 ```sh
-docker build -f Dockerfile.mcp-rea --destination runtime -t safeguard-mcp-runtime:test .
+docker build -f Dockerfile.mcp-rea --target runtime -t safeguard-mcp-runtime:test .
 docker build -f Dockerfile.egress-proxy -t safeguard-egress-proxy:local .
-SAFEGUARD_MCP_TEST_IMAGE=safeguard-mcp-runtime:test go test -race ./sandbox -run TestDockerMCPIsolation -count=1 -v
+SAFEGUARD_MCP_TEST_IMAGE=safeguard-mcp-runtime:test SAFEGUARD_MCP_TEST_PROXY_IMAGE=safeguard-egress-proxy:local go test -race ./sandbox -run TestDockerMCPIsolation -count=1 -v
 ```
 
 It checks state reuse/recovery, task separation, workspace visibility, concurrent
 calls, large inputs, proxy denial, resource limits and timeout/crash/OOM/pause/delete
-cleanup. It makes no requests to a business destination. To verify the optional REA
-image, run `SAFEGUARD_REA_TEST_IMAGE=safeguard-mcp-rea:local go test ./sandbox -run TestDockerREAImage -count=1 -v`;
-this inspects a synthetic resource-only APK twice using the bundled JDK/JADX.
+cleanup. No business destination is needed. With the same isolated VM and a
+matching local worker and proxy, `TestDockerREAImage` uses the image selected by
+`SAFEGUARD_REA_TEST_IMAGE` to inspect a synthetic resource-only APK twice.

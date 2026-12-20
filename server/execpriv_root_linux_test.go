@@ -155,6 +155,38 @@ print(subprocess.run(["sh", "-c", os.environ["PROBE"]], capture_output=True, tex
 	f.check(t, "custom tool", out)
 }
 
+func TestExecCredentialNoNewPrivsAndFilteredDefaultEnvironmentAsRoot(t *testing.T) {
+	f := newExecRootFixture(t)
+	t.Setenv("SAFEGUARD_ISOLATION_CANARY", "private")
+	c := exec.Command("sh", "-c", `test -z "$SAFEGUARD_ISOLATION_CANARY" && grep '^NoNewPrivs:' /proc/self/status`)
+	c.Dir = f.work
+	applyExecCredential(c, f.priv)
+	out, err := c.CombinedOutput()
+	if err != nil || strings.Join(strings.Fields(string(out)), " ") != "NoNewPrivs: 1" {
+		t.Fatalf("direct credential isolation: %v, %q", err, out)
+	}
+}
+
+func TestExecCredentialRejectsInvalidIDs(t *testing.T) {
+	for _, id := range [][2]int{{0, 10001}, {10001, 0}, {-1, 10001}, {10001, -1}} {
+		uid, gid := id[0], id[1]
+		t.Setenv(envExecUID, fmt.Sprint(uid))
+		t.Setenv(envExecGID, fmt.Sprint(gid))
+		if _, _, err := execIDsFromEnv(); err == nil {
+			t.Fatalf("accepted shim identity %d:%d", uid, gid)
+		}
+		p := ExecPrivilege{Enabled: true, UID: uint32(uid), GID: uint32(gid)}
+		if _, _, err := execDropCommand(p, "true", nil); err == nil {
+			t.Fatalf("accepted drop identity %d:%d", uid, gid)
+		}
+		c := exec.Command("true")
+		applyExecCredential(c, p)
+		if c.Err == nil {
+			t.Fatalf("direct command accepted identity %d:%d", uid, gid)
+		}
+	}
+}
+
 // The script of a custom tool is written to the root-owned script directory, not
 // under the run directory: the agent turned <run dir>/.tools into a symlink to a
 // root-only directory, and nothing may be written through it. The script runs as

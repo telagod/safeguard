@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -440,8 +441,17 @@ func TestSpawnTaskSeesCallerScopeThroughHarness(t *testing.T) {
 	}
 }
 
+// Hold all execution slots in an isolated queue. The production cancellation
+// guard stays enabled and no asynchronous conversation can start in the fixture.
+func heldTriggerQueue(t *testing.T, g *gateServer, key string) *Server {
+	t.Helper()
+	return &Server{ctx: t.Context(), m: g.m, chatAgent: g.s.chatAgentRef(),
+		triggerQ: map[string][]triggeredRun{}, triggerCfg: map[string]triggerBehavior{},
+		triggerActive: map[string]int{key: math.MaxInt}}
+}
+
 // A conversation started by a trigger of a gated task is gated (D25): a single
-// fire, a by-task merge, and a merge across tasks of which one is gated. A fire
+// fire, a by-task merge, and a legacy "all" burst within that task. A fire
 // of a gate-off task, or with no task, starts it gate off as before. The flag is
 // copied, never pins.
 func TestTriggeredConversationInheritsGate(t *testing.T) {
@@ -456,20 +466,19 @@ func TestTriggeredConversationInheritsGate(t *testing.T) {
 	}
 	gatedID, openID := taskRef(t, gated).TaskID, taskRef(t, open).TaskID
 
-	// The server context is cancelled, so StartTriggeredRun only queues. The test
-	// takes the next run with the merge mode under test and runs it as the pump would.
+	// Dequeue manually with the merge mode under test.
 	trigger := func(t *testing.T, mode string, taskIDs ...int64) *db.Conversation {
 		t.Helper()
 		key := fmt.Sprintf("gate-trigger-%d", time.Now().UnixNano())
+		queue := heldTriggerQueue(t, g, key)
 		for _, id := range taskIDs {
-			g.s.StartTriggeredRun(key, "trigger", "event body", id, id > 0, "desc", "goal")
+			queue.StartTriggeredRun(key, "trigger", "event body", id, id > 0, "desc", "goal")
 		}
-		g.s.queueMu.Lock()
-		item := g.s.nextTriggerRun(key, triggerBehavior{runMode: "serial", mergeMode: mode})
-		left := len(g.s.triggerQ[key])
-		delete(g.s.triggerQ, key)
-		delete(g.s.triggerCfg, key)
-		g.s.queueMu.Unlock()
+		if got := len(queue.triggerQ[key]); got != len(taskIDs) {
+			t.Fatalf("queued %d events, want %d", got, len(taskIDs))
+		}
+		item := queue.nextTriggerRun(key, triggerBehavior{runMode: "serial", mergeMode: mode})
+		left := len(queue.triggerQ[key])
 		if left != 0 {
 			t.Fatalf("%d fires left in the queue, want one run", left)
 		}
@@ -497,7 +506,8 @@ func TestTriggeredConversationInheritsGate(t *testing.T) {
 	}{
 		{"gated task", "none", []int64{gatedID}, true},
 		{"gated task, merged by task", "by_task", []int64{gatedID, gatedID}, true},
-		{"merge across tasks, gated second", "all", []int64{openID, gatedID}, true},
+		{"gated task, legacy all", "all", []int64{gatedID, gatedID}, true},
+		{"open task, legacy all", "all", []int64{openID, openID}, false},
 		{"gate-off task", "none", []int64{openID}, false},
 		{"gate-off task, merged by task", "by_task", []int64{openID, openID}, false},
 		{"no task", "none", []int64{0}, false},

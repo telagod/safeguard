@@ -1,7 +1,9 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -25,13 +27,16 @@ type LLMUsage struct {
 	CacheRead     int    `json:"cache_read"`
 	CacheWrite    int    `json:"cache_write"`
 	Status        string `json:"status"` // ok | error
+	// Nil means pricing was not active. An explicit zero is a priced
+	// receipt and must not be revalued after a profile change.
+	CostMicros *int64 `json:"-"`
 }
 
 // EnsureLLMUsageTable creates the llm_usage metering table if it does not exist,
-// by re-running the idempotent migration 0002_llm_usage.sql (see
-// EnsureLLMRecordsTable for the locking rule).
+// and restores its cost column and run receipt trigger in the same transaction.
+// See EnsureLLMRecordsTable for the locking rule.
 func (d *DB) EnsureLLMUsageTable() error {
-	return d.execEmbeddedMigration(llmUsageMigration)
+	return d.execEmbeddedMigration(llmUsageMigration, llmUsageCostMigration)
 }
 
 // TaskLLMSpend is the token and turn total the in-memory task ledger would
@@ -43,13 +48,117 @@ func (d *DB) EnsureLLMUsageTable() error {
 // input_tokens already includes them. Every status counts, because a failed call
 // is metered too.
 func (d *DB) TaskLLMSpend(taskID string) (tokens, turns int64, err error) {
+	return d.TaskLLMSpendContext(context.Background(), taskID)
+}
+
+// TaskLLMSpendContext allows admission to bound time spent reading history.
+func (d *DB) TaskLLMSpendContext(ctx context.Context, taskID string) (tokens, turns int64, err error) {
 	if d == nil || taskID == "" {
 		return 0, 0, nil
 	}
-	err = d.QueryRow(`SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
+	err = d.QueryRowContext(ctx, `SELECT COALESCE(SUM(GREATEST(0,input_tokens)::bigint + GREATEST(0,output_tokens)::bigint), 0), COUNT(*)
 FROM llm_usage
 WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
 	return tokens, turns, err
+}
+
+// UsageCostMicros computes the cost of one LLM call in micro-units (1,000,000
+// micros = 1.00 currency unit) from the profile's prices per 1M tokens.
+// InputTokens already includes cacheRead and cacheWrite; only the remaining
+// fresh input (clamped at 0) is billed at PriceInputPerM. Returns priced=false
+// when p is nil or has no positive prices configured.
+func UsageCostMicros(inputTokens, outputTokens, cacheRead, cacheWrite int64, p *LLMProfile) (micros int64, priced bool) {
+	if p == nil {
+		return 0, false
+	}
+	price := func(v float64) float64 {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			return 0
+		}
+		return v
+	}
+	inP := price(p.PriceInputPerM)
+	outP := price(p.PriceOutputPerM)
+	crP := price(p.PriceCacheReadPerM)
+	cwP := price(p.PriceCacheWritePerM)
+	if inP == 0 && outP == 0 && crP == 0 && cwP == 0 {
+		return 0, false
+	}
+	inTok := max(inputTokens, 0)
+	outTok := max(outputTokens, 0)
+	crTok := max(cacheRead, 0)
+	cwTok := max(cacheWrite, 0)
+	freshInput := max(max(inTok-crTok, 0)-cwTok, 0)
+	cost := float64(freshInput)*inP +
+		float64(outTok)*outP +
+		float64(crTok)*crP +
+		float64(cwTok)*cwP
+	if cost <= 0 {
+		return 0, true
+	}
+	rounded := math.Round(cost)
+	if math.IsNaN(rounded) || math.IsInf(rounded, 0) || rounded >= float64(math.MaxInt64) {
+		return math.MaxInt64, true
+	}
+	return int64(rounded), true
+}
+
+// RunUsageCost reads only the current rates, independently of provider credentials.
+// A missing or unpriced profile returns (0, false, nil).
+func (d *DB) RunUsageCost(ctx context.Context, profile string, input, output, cacheRead, cacheWrite int64) (int64, bool, error) {
+	var cost sql.NullInt64
+	err := d.QueryRowContext(ctx, `SELECT run_usage_cost_micros($1,$2,$3,$4,$5)`,
+		profile, input, output, cacheRead, cacheWrite).Scan(&cost)
+	return cost.Int64, cost.Valid, err
+}
+
+// TaskLLMSpendWithCost returns the task's spent tokens, turns, and cost (in
+// micro-units) from a single query over llm_usage across the same worker lanes
+// as TaskLLMSpend, so all three counters observe one consistent snapshot. Each
+// call's cost is rounded to the nearest micro-unit before summing to match live
+// per-call metering in UsageCostMicros. Rows whose profile has no prices or is
+// missing contribute 0 cost while still counting toward tokens and turns.
+func (d *DB) TaskLLMSpendWithCost(taskID string) (tokens, turns, costMicros int64, err error) {
+	return d.TaskLLMSpendWithCostContext(context.Background(), taskID)
+}
+
+// TaskLLMSpendWithCostContext values legacy rows at the current profile
+// rates. A saved receipt always wins, even if the profile has been removed.
+func (d *DB) TaskLLMSpendWithCostContext(ctx context.Context, taskID string) (tokens, turns, costMicros int64, err error) {
+	if d == nil || taskID == "" {
+		return 0, 0, 0, nil
+	}
+	err = d.QueryRowContext(ctx, `
+SELECT COALESCE(SUM(GREATEST(0,u.input_tokens)::bigint + GREATEST(0,u.output_tokens)::bigint), 0),
+       COUNT(*),
+       COALESCE(SUM(COALESCE(u.cost_micros,ROUND(
+           GREATEST(u.input_tokens::bigint - GREATEST(u.cache_read::bigint, 0) - GREATEST(u.cache_write::bigint, 0), 0)::numeric * GREATEST(COALESCE(p.price_input_per_m, 0), 0) +
+           GREATEST(u.output_tokens::bigint, 0)::numeric * GREATEST(COALESCE(p.price_output_per_m, 0), 0) +
+           GREATEST(u.cache_read::bigint, 0)::numeric * GREATEST(COALESCE(p.price_cache_read_per_m, 0), 0) +
+           GREATEST(u.cache_write::bigint, 0)::numeric * GREATEST(COALESCE(p.price_cache_write_per_m, 0), 0)
+       ))), 0)::bigint
+FROM llm_usage u
+LEFT JOIN (
+    SELECT DISTINCT ON (name)
+           name,
+           COALESCE(NULLIF(price_input_per_m,'NaN'::numeric), 0) AS price_input_per_m,
+           COALESCE(NULLIF(price_output_per_m,'NaN'::numeric), 0) AS price_output_per_m,
+           COALESCE(NULLIF(price_cache_read_per_m,'NaN'::numeric), 0) AS price_cache_read_per_m,
+           COALESCE(NULLIF(price_cache_write_per_m,'NaN'::numeric), 0) AS price_cache_write_per_m
+    FROM llm_profiles
+    ORDER BY name, id
+) p ON p.name = u.profile_name
+WHERE u.task_id = $1 AND u.worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns, &costMicros)
+	return tokens, turns, costMicros, err
+}
+
+// TaskLLMSpendCostMicros returns the task's total spent cost in micro-units
+// across the same worker lanes as TaskLLMSpend, using each profile's configured
+// per-1M-token prices and rounding each row before summing. Rows whose profile
+// has no prices or is missing contribute 0.
+func (d *DB) TaskLLMSpendCostMicros(taskID string) (int64, error) {
+	_, _, micros, err := d.TaskLLMSpendWithCost(taskID)
+	return micros, err
 }
 
 // InsertLLMUsage appends one metering row. Best-effort: callers log and continue on
@@ -60,10 +169,10 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 		expID = u.ExplorationID
 	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11)`,
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, cost_micros)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12)`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status)
+		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.CostMicros)
 	return err
 }
 

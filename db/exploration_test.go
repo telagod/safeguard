@@ -146,10 +146,8 @@ func TestIntentPauseResumeAndCancelCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := es.ClaimIntent(intentID, "worker-control-test"); err != nil || !claimed {
-		t.Fatalf("initial claim: claimed=%v err=%v", claimed, err)
-	}
-	if err := es.SetIntentState(intentID, "paused"); err != nil {
+	claim := claimIntentToken(t, es, intentID, "worker-control-test")
+	if err := es.SettleIntentClaim(intentID, claim, "paused"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -168,10 +166,8 @@ func TestIntentPauseResumeAndCancelCleanup(t *testing.T) {
 	if err := es.SetIntentState(intentID, "open"); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := es.ClaimIntent(intentID, "worker-after-resume"); err != nil || !claimed {
-		t.Fatalf("resumed intent claim: claimed=%v err=%v", claimed, err)
-	}
-	if err := es.SetIntentState(intentID, "paused"); err != nil {
+	claim = claimIntentToken(t, es, intentID, "worker-after-resume")
+	if err := es.SettleIntentClaim(intentID, claim, "paused"); err != nil {
 		t.Fatal(err)
 	}
 

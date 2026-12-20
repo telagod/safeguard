@@ -148,7 +148,11 @@ func TestOpenAIResponsesBriefingAndActionReportZhCN(t *testing.T) {
 	})
 
 	// Record one confirmed live key finding in English + one dead finding that must be filtered out.
-	recLive, err := s.evidenceStore().Record(ctx, db.RecordFindingInput{
+	// This exercises rendering against an offline fixture. Do not enqueue
+	// asynchronous verification that could overwrite the synthetic result.
+	fixtures := s.evidenceStore()
+	fixtures.OnFindingRecorded = nil
+	recLive, err := fixtures.Record(ctx, db.RecordFindingInput{
 		TaskID:        tid,
 		ExplorationID: task.ExpID,
 		VulnClass:     "api-key-leak",
@@ -165,7 +169,14 @@ func TestOpenAIResponsesBriefingAndActionReportZhCN(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = s.evidenceStore().Record(ctx, db.RecordFindingInput{
+	// A disposition label alone is not verification provenance. Attach an
+	// entirely synthetic historical result scoped to this single test record.
+	if _, err := m.pg.Exec(`INSERT INTO verification_runs(task_id,finding_id,verifier_key,verdict,liveness,value_tier,provider,reason)
+ VALUES($1,$2,'fixture','confirmed','live','P1','google','offline fixture')`, tid, recLive.FindingID); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = fixtures.Record(ctx, db.RecordFindingInput{
 		TaskID:        tid,
 		ExplorationID: task.ExpID,
 		VulnClass:     "api-key-leak",
@@ -193,6 +204,32 @@ func TestOpenAIResponsesBriefingAndActionReportZhCN(t *testing.T) {
 		return w
 	}
 
+	// A configured global model is not a standing grant. Both automatic
+	// refresh and an omitted choice must leave the provider untouched.
+	local, err := s.refreshBriefingLocally(ctx, tid)
+	if err != nil || local == nil || local.GeneratedBy == "briefing-llm" {
+		t.Fatalf("local refresh failed: %v", err)
+	}
+	onePath := "/api/findings/" + strconv.FormatInt(recLive.FindingID, 10) + "/action-report"
+	for _, body := range []string{`{"audience":"bug_bounty","language":"zh-CN"}`, `{"audience":"bug_bounty","language":"zh-CN","use_llm":false}`} {
+		w := do(http.MethodPost, onePath, body)
+		var report db.ActionReport
+		if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &report) != nil || report.GeneratedBy == "finding-llm" || len(report.LootItems) == 0 || report.LootItems[0].SecretPlain == "" {
+			t.Fatalf("local report failed or dropped plaintext: %d", w.Code)
+		}
+	}
+	for _, raw := range []string{`{"task_id":` + task.ID + `,"use_llm":true}`, `{"task_id":` + task.ID + `,"task_id":0}`} {
+		if res, err := s.toolGenerateActionReport().Call(ctx, json.RawMessage(raw), nil); err != nil || !res.IsError {
+			t.Fatalf("agent side request was accepted: %v", err)
+		}
+	}
+	mu.Lock()
+	unexpected := len(userTexts)
+	mu.Unlock()
+	if unexpected != 0 {
+		t.Fatalf("unexpected provider request count: %d", unexpected)
+	}
+
 	// 1. Living Briefing should use briefing-llm in zh-CN even when underlying findings are in English.
 	wGen := do(http.MethodPost, "/api/action-reports/generate", `{"task_id":`+task.ID+`,"use_llm":true}`)
 	if wGen.Code != 201 {
@@ -206,7 +243,7 @@ func TestOpenAIResponsesBriefingAndActionReportZhCN(t *testing.T) {
 		t.Fatalf("expected generated_by=briefing-llm, got %q (note=%q body=%s)", rep.GeneratedBy, rep.SynthesisNote, rep.BodyMD)
 	}
 	if len(rep.LootItems) != 1 || rep.LootItems[0].Title != "可用 Google Gemini API 密钥" {
-		t.Fatalf("expected localized zh-CN loot item, got: %+v", rep.LootItems)
+		t.Fatalf("localized item missing or mismatched (items=%d findings=%d)", len(rep.LootItems), rep.FindingCount)
 	}
 	if rep.LootItems[0].SecretPlain != "AIzaSyMockLiveGeminiKey1234567890ab" {
 		t.Fatalf("expected masked LLM secret restored from deterministic loot, got %q", rep.LootItems[0].SecretPlain)
@@ -219,7 +256,7 @@ func TestOpenAIResponsesBriefingAndActionReportZhCN(t *testing.T) {
 	}
 
 	// 2. Single-finding POE action report with language=zh-CN should localize via finding-llm.
-	wSingle := do(http.MethodPost, "/api/findings/"+strconv.FormatInt(recLive.FindingID, 10)+"/action-report", `{"audience":"bug_bounty","language":"zh-CN"}`)
+	wSingle := do(http.MethodPost, onePath, `{"audience":"bug_bounty","language":"zh-CN","use_llm":true}`)
 	if wSingle.Code != 201 {
 		t.Fatalf("POST /api/findings/{id}/action-report failed: %d %s", wSingle.Code, wSingle.Body.String())
 	}

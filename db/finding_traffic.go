@@ -27,13 +27,18 @@ var (
 // processes sharing the database use it, including readers, exports and GC.
 const findingEvidenceLockKey int64 = 7337741004
 
+func lockEvidenceTx(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, findingEvidenceLockKey)
+	return err
+}
+
 func (d *DB) WithEvidenceTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, findingEvidenceLockKey); err != nil {
+	if err = lockEvidenceTx(ctx, tx); err != nil {
 		return err
 	}
 	if err = fn(tx); err != nil {
@@ -283,8 +288,27 @@ VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingI
 }
 
 func bumpEvidenceVersionTx(tx *sql.Tx, findingID int64) error {
-	_, err := tx.Exec(`UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1`, findingID)
-	return err
+	var dependent bool
+	var nodeID sql.NullInt64
+	err := tx.QueryRow(`UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1
+        RETURNING node_id, verification_evidence_version IS NOT NULL OR
+            (verification_source IS NULL AND verification_status='verified' AND COALESCE(report,'')<>''
+             AND NOT EXISTS(SELECT 1 FROM finding_retests r WHERE r.finding_id=$1 AND r.status='completed'
+                                AND r.verdict IN ('fixed','reproduced')))`, findingID).Scan(&nodeID, &dependent)
+	if err != nil {
+		return err
+	}
+	if dependent {
+		zero := 0
+		if _, err := recordVerificationTx(tx, findingID, verificationRecord{Source: "report", Claim: "evidence_changed",
+			Status: VerificationNotAssessed, Note: "Evidence changed. The previous quote check is historical.", POE: &zero}); err != nil {
+			return err
+		}
+	}
+	if nodeID.Valid {
+		return withdrawGoalProofsTx(context.Background(), tx, nodeID.Int64, true)
+	}
+	return nil
 }
 
 func FindingTrafficTx(tx *sql.Tx, findingID int64) (*FindingTraffic, error) {
@@ -524,6 +548,8 @@ func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
 // FindingProofCheck is the server-side verification result for prove_goal when
 // the evidence node is a finding (#124, P4.3).
 type FindingProofCheck struct {
+	EvidenceVersion   int64
+	assetSnapshot     []byte
 	Proven            bool
 	FindingID         int64
 	MatchedTrafficIDs []string
@@ -549,7 +575,12 @@ func (s *ExplorationStore) VerifyFindingProofForNode(
 		findingID int64
 		assetRaw  []byte
 	)
-	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(asset_ids,'[]'::jsonb) FROM findings WHERE node_id=$1`, nodeID).Scan(&findingID, &assetRaw)
+	var version int64
+	var status string
+	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(asset_ids,'[]'::jsonb),evidence_version,status FROM findings WHERE node_id=$1`, nodeID).Scan(&findingID, &assetRaw, &version, &status)
+	if err == nil && FindingStatusInvalidatesGoal(status) {
+		return &FindingProofCheck{FindingID: findingID, Reason: "finding disposition is " + status}, nil
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return &FindingProofCheck{
 			Proven: false,
@@ -692,6 +723,7 @@ ORDER BY b.position, b.id`, findingID)
 			Proven:            true,
 			FindingID:         findingID,
 			MatchedTrafficIDs: matched,
+			EvidenceVersion:   version, assetSnapshot: assetRaw,
 		}, nil
 	}
 	reason := "finding has no verified bound traffic_ref"

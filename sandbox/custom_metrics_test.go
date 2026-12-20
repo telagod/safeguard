@@ -86,7 +86,7 @@ func TestDockerBackendMetricsOneShotCPUAndStalePrune(t *testing.T) {
 						"Names": []string{"/safeguard-worker-7"},
 						"State": "running",
 						"Labels": map[string]string{
-							LabelManagedBy: ManagedByRunner,
+							LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner,
 							LabelTask:      "7",
 							LabelComponent: ComponentWorker,
 						},
@@ -106,7 +106,7 @@ func TestDockerBackendMetricsOneShotCPUAndStalePrune(t *testing.T) {
 						"Names": []string{"/safeguard-egress-7"},
 						"State": "running",
 						"Labels": map[string]string{
-							LabelManagedBy: ManagedByRunner,
+							LabelDeployment: "fixture", LabelManagedBy: ManagedByRunner,
 							LabelTask:      "7",
 							LabelComponent: ComponentProxy,
 						},
@@ -171,7 +171,7 @@ func TestDockerBackendMetricsOneShotCPUAndStalePrune(t *testing.T) {
 	go func() { _ = srv.Serve(l) }()
 	defer srv.Close()
 
-	b := NewDockerBackend(DockerConfig{SocketPath: sockPath, WorkerMemoryMB: 1536})
+	b := NewDockerBackend(DockerConfig{DeploymentID: "fixture", SocketPath: sockPath, WorkerMemoryMB: 1536})
 	rs, err := NewRunnerServer("tok-metrics", "v-test", b)
 	if err != nil {
 		t.Fatalf("NewRunnerServer: %v", err)

@@ -167,6 +167,10 @@ SELECT $1, s FROM unnest(ARRAY['critical','high','high','medium','low','info']) 
 	a := seed("task-list-metrics-a", 2)
 	b := seed("task-list-metrics-b", 3)
 
+	preview, err := d.TaskPreviewMetricsByID(t.Context(), []int64{a.ID, b.ID, -1})
+	if err != nil || len(preview) != 2 {
+		t.Fatalf("task preview read returned %d rows: %v", len(preview), err)
+	}
 	all, err := d.TaskListMetricsAll()
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +189,10 @@ SELECT $1, s FROM unnest(ARRAY['critical','high','high','medium','low','info']) 
 		}
 		if one != row {
 			t.Fatalf("task %d: TaskListMetrics=%+v, TaskListMetricsAll=%+v", c.task.ID, one, row)
+		}
+		p, ok := preview[c.task.ID]
+		if !ok || p.LastActivity != one.LastActivity || p.Goals != one.Goals || p.RunningIntents != one.RunningIntents {
+			t.Fatalf("task %d: task preview differs from list metrics", c.task.ID)
 		}
 		n := c.n
 		want := TaskListMetrics{

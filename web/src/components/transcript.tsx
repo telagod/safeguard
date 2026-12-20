@@ -2,8 +2,9 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
-  CheckIcon,
   ChevronDown,
   ChevronRight,
   CrosshairIcon,
@@ -15,7 +16,6 @@ import {
   Terminal,
   UserIcon,
   Wrench,
-  XIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -25,15 +25,21 @@ import {
   interceptCardReducer,
 } from "@/components/_state/intercept-card.reducer";
 import { ApprovalDetail } from "@/components/approval-records";
+import { ApprovalSummary, approvalMessage, approvedAction } from "@/components/approval-summary";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { isCurrentRequest } from "@/lib/approval-state";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
+import { selectedMentions } from "@/lib/chat-mentions";
 import { formatBytes } from "@/lib/format";
-import type { Activity } from "@/lib/types";
+import { setVisibleInterval } from "@/lib/polling";
+import { snapshotReader } from "@/lib/snapshot";
+import type { Activity, InterceptDetail } from "@/lib/types";
+import { mentionHref } from "@/navigation/sidebar/links";
 
 // ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
 const workerColors = ["bg-sky-600", "bg-violet-600", "bg-teal-600", "bg-pink-600", "bg-orange-600"];
@@ -187,7 +193,7 @@ function toolInputText(tool: string, raw: string): string {
 
 // InterceptCard renders an inline intercept_request approval card. The pending_id
 // is extracted from the summary (format: "tool X requests approval (#N)") so buttons are
-// available immediately without waiting for the detail load.
+// offered only after the authoritative review loads.
 const InterceptCard = React.memo(function InterceptCard({
   step,
   getDetail,
@@ -237,43 +243,56 @@ const InterceptCard = React.memo(function InterceptCard({
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retry explicitly reloads the same approval after a failed request.
   React.useEffect(() => {
     if (!pendingId) return;
-    let live = true;
-    api
-      .interceptGetOne(pendingId)
-      .then((p) => {
-        if (live) dispatch({ type: "approvalLoaded", pending: p });
-      })
-      .catch((error) => {
-        if (live)
-          dispatch({
-            type: "approvalLoadFailed",
-            error: (error as Error).message || t("Failed to load approval details"),
-          });
-      });
+    const reader = snapshotReader(
+      (signal) => api.interceptGetOne(pendingId, signal),
+      ({ value, error, refreshing }) => {
+        if (refreshing) return;
+        if (error || !value || value.id !== pendingId) {
+          dispatch({ type: "approvalLoadFailed", error: error?.message || t("Failed to load approval details") });
+          return;
+        }
+        dispatch({ type: "approvalLoaded", pending: value });
+        if (value.status !== "pending") stop();
+      },
+    );
+    const stop = setVisibleInterval(() => reader.refresh(), 5000);
+    void reader.refresh();
     return () => {
-      live = false;
+      stop();
+      reader.dispose();
     };
   }, [pendingId, retry]);
 
-  async function decide(decision: "allowed" | "denied") {
+  async function decide(reviewed: InterceptDetail, decision: "allowed" | "denied") {
     if (step.inherited || !pendingId || deciding) return;
     dispatch({ type: "request/started", key: "decide" });
     try {
-      await api.interceptDecide(pendingId, decision);
+      const current = await api.interceptDetail(pendingId, AbortSignal.timeout(15000));
+      if (!isCurrentRequest(reviewed, current)) {
+        dispatch({ type: "approvalLoaded", pending: current });
+        toast.error(t("Request changed. Review it again."));
+        return;
+      }
+      const result = await api.interceptDecide(pendingId, decision, current.review_revision);
+      if (!result.ok) throw new Error(t("Receipt unknown"));
       dispatch({ type: "decided", decision });
-      toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
-    } catch (e) {
-      toast.error((e as Error).message);
+      toast.success(approvalMessage(decision === "allowed", Boolean(result.sandbox_egress_note)));
+    } catch {
+      toast.warning(t("Receipt unknown"));
+      dispatch({ type: "approvalLoadFailed", error: t("Receipt unknown") });
     } finally {
+      dispatch({ type: "retryRequested" });
+
       dispatch({ type: "request/finished", key: "decide" });
     }
   }
 
   const inputStr = detail?.input ? JSON.stringify(detail.input).slice(0, 200) : null;
 
-  const row = pending
-    ? { ...pending, status: decided || pending.status, conv_title: "", conv_agent_key: "", rule_name: "" }
-    : null;
+  const row =
+    pending && pending.id === pendingId
+      ? { ...pending, status: decided || pending.status, conv_title: "", conv_agent_key: "", rule_name: "" }
+      : null;
 
   return (
     <div className="my-2 min-w-0 rounded-lg border border-amber-400/50 bg-amber-50/40 p-3 text-xs dark:bg-amber-950/15">
@@ -308,29 +327,13 @@ const InterceptCard = React.memo(function InterceptCard({
             {decided === "allowed" ? t("Allowed") : decided === "timeout" ? t("Timed out") : t("Denied")}
           </span>
         ) : (
-          <div className="flex shrink-0 gap-1.5">
-            <Button
-              size="sm"
-              className="h-6 px-2 text-xs"
-              disabled={deciding || !pendingId}
-              onClick={() => decide("allowed")}
-            >
-              <CheckIcon className="h-3 w-3" />
-              {t("Allow")}
-            </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              className="h-6 px-2 text-xs"
-              disabled={deciding || !pendingId}
-              onClick={() => decide("denied")}
-            >
-              <XIcon className="h-3 w-3" />
-              {t("Deny")}
-            </Button>
-          </div>
+          <span role="status">
+            {statusError || (!pending ? t("Loading approval details…") : t("Pending approval"))}
+          </span>
         )}
       </div>
+      {row && !decided && <ApprovalSummary row={row} compact />}
+      {row && decided && <p>{t("Final action: {action}", { action: approvedAction(row) })}</p>}
       {pendingId ? (
         <Collapsible
           open={expanded}
@@ -348,11 +351,11 @@ const InterceptCard = React.memo(function InterceptCard({
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent>
-            {expanded && row ? (
+            {expanded && row && !statusError ? (
               <ApprovalDetail
                 row={row}
                 busy={deciding}
-                decide={(_id, decision) => decide(decision)}
+                decide={decide}
                 revision={retry}
                 readOnly={Boolean(step.inherited)}
                 defaultExpanded
@@ -620,6 +623,34 @@ function parseUserBody(body: string): { text: string; attachments: MsgAttachment
   return { text: body, attachments: [] };
 }
 
+function UserMessageText({ text }: { text: string }) {
+  if (!text.includes("@[")) return text;
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  for (const mention of selectedMentions(text)) {
+    const href = mentionHref(mention);
+    if (!href) continue;
+    parts.push(text.slice(cursor, mention.start));
+    parts.push(
+      <Link
+        key={mention.start}
+        href={href}
+        prefetch={false}
+        className="underline decoration-current/60 underline-offset-4 hover:decoration-current"
+      >
+        {mention.token}
+      </Link>,
+    );
+    cursor = mention.start + mention.token.length;
+  }
+  return (
+    <>
+      {parts}
+      {text.slice(cursor)}
+    </>
+  );
+}
+
 // UserRow renders a right-aligned chat bubble: either a human turn (the message you
 // sent the main agent) or, in a worker session, the LLM-generated intent that leads
 // it (intent=true) — same bubble, but a destination icon instead of the human avatar.
@@ -688,7 +719,7 @@ const UserRow = React.memo(function UserRow({
         )}
         {text && (
           <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-sm text-primary-foreground [overflow-wrap:anywhere]">
-            {text}
+            {intent || targetDerivedHosts?.length ? text : <UserMessageText text={text} />}
           </div>
         )}
         <div className="flex items-center gap-1.5">
@@ -812,7 +843,7 @@ function ExecView({
             focused={focusedSeq != null && g.use?.seq === focusedSeq}
           />
         ) : g.type === "intercept" ? (
-          <InterceptCard key={"ic" + g.key} step={g.step} getDetail={getDetail} />
+          <InterceptCard key={`ic${g.key}:${g.step.summary}`} step={g.step} getDetail={getDetail} />
         ) : (
           <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />
         ),

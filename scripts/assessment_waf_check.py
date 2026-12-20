@@ -320,9 +320,10 @@ def reported_request_id(detail):
 
 
 def manifest_activities(manifest):
-    # Only the current snapshot contract is eligible for task attribution.
-    # Its raw activity rows have exploration_id, but no per-row task_id.
-    if not isinstance(manifest, dict) or archive_id(manifest.get("format_version")) != 3:
+    # v3 and v4 use the same task/exploration ownership contract. Their raw
+    # activity rows have exploration_id, but no per-row task_id.
+    version = archive_id(manifest.get("format_version")) if isinstance(manifest, dict) else None
+    if version not in (3, 4):
         raise ValueError("unsupported task manifest format")
     task = archive_id(manifest.get("task_id"))
     exploration = archive_id(manifest.get("exploration_id"))
@@ -336,7 +337,15 @@ def manifest_activities(manifest):
             or archive_id(explorations[0].get("id")) != exploration):
         raise ValueError("inconsistent task manifest ownership")
 
-    return task, exploration, objects(tables.get("activity"), "tables.activity")
+    activities = objects(tables.get("activity"), "tables.activity")
+    if version == 4:
+        counts = manifest.get("data_counts")
+        if not isinstance(counts, dict):
+            raise ValueError("missing task manifest counts")
+        for name, rows in (("tasks", tasks), ("explorations", explorations), ("activity", activities)):
+            if type(counts.get(name)) is not int or counts[name] != len(rows):
+                raise ValueError("inconsistent task manifest counts")
+    return task, exploration, activities
 
 
 def activity_fingerprint(row):

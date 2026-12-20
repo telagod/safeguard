@@ -28,9 +28,8 @@ func (h *countHooks) Stop(context.Context, []llm.Message) (bool, []string, strin
 }
 
 // Without the privilege drop the spill stays in <run dir>/cmd-output and the hooks
-// are not wrapped. With it, a task's agents share <base>/spill/tasks/<taskID> and a
-// chat gets <base>/spill/sessions/<sessionID>: outside every run directory, created
-// through the server's maker.
+// are not wrapped. With it, workers have individual subdirectories of
+// <base>/spill/tasks/<taskID>. Chat sessions keep their own directory.
 func TestToolOutputDir(t *testing.T) {
 	base := t.TempDir()
 	mainDir := filepath.Join(base, "tasks", "7", "main")
@@ -82,7 +81,7 @@ func TestToolOutputDir(t *testing.T) {
 		SessionToolOutputDir(base, "conv-3", session),
 		SessionToolOutputDir(base, "conv-4", filepath.Join(base, "sessions", "conv-4")),
 	}
-	want := []string{task7, task7, task8, conv3, conv4}
+	want := []string{task7, filepath.Join(task7, "i12"), task8, conv3, conv4}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("ToolOutputDir with the drop = %v, want %v", got, want)
 	}
@@ -91,6 +90,9 @@ func TestToolOutputDir(t *testing.T) {
 	}
 	if TaskSpillDir(base, "7") != task7 || SessionSpillDir(base, "conv-3") != conv3 {
 		t.Errorf("spill directories: task %s, session %s", TaskSpillDir(base, "7"), SessionSpillDir(base, "conv-3"))
+	}
+	if got := TaskToolOutputDir(base, 8, worker); got != "" {
+		t.Fatalf("accepted a worker from a different task: %q", got)
 	}
 	sep := string(filepath.Separator)
 	for _, dir := range got {

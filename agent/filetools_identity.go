@@ -16,9 +16,24 @@ type FileToolIdentity struct{ UID, GID uint32 }
 
 var fileToolIdentity atomic.Pointer[FileToolIdentity]
 
-// SetFileToolIdentity sets the identity of the file tools; nil restores the
-// server's own identity.
-func SetFileToolIdentity(id *FileToolIdentity) { fileToolIdentity.Store(id) }
+// SetFileToolIdentity publishes an immutable snapshot for subsequent calls.
+// A caller can reuse its struct without changing the identity of a running call.
+// Only an explicit nil restores the server's own identity.
+func SetFileToolIdentity(id *FileToolIdentity) {
+	if id == nil {
+		fileToolIdentity.Store(nil)
+		return
+	}
+	snapshot := *id
+	fileToolIdentity.Store(&snapshot)
+}
+
+// FileToolIdentityMatches lets the startup probe verify that the expected
+// identity was installed even when the files it checks do not exist yet.
+func FileToolIdentityMatches(want FileToolIdentity) bool {
+	id := fileToolIdentity.Load()
+	return id != nil && *id == want
+}
 
 // FileToolIdentitySupported reports whether the file tools can run as another
 // identity on this platform.

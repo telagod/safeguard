@@ -355,8 +355,8 @@ func TestRecordCoverageCanonicalizesAliasAndCompoundPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"idor_bola", "business_logic", "ssrf"} {
-		if gotFrontier[want] != FrontierStateVerifiedClean {
-			t.Fatalf("coverage_frontier[%q] = %q, want %q; all=%v", want, gotFrontier[want], FrontierStateVerifiedClean, gotFrontier)
+		if gotFrontier[want] != FrontierStateReportedClean {
+			t.Fatalf("coverage_frontier[%q] = %q, want %q; all=%v", want, gotFrontier[want], FrontierStateReportedClean, gotFrontier)
 		}
 	}
 	for _, forbidden := range []string{"broken access control (idor/bola)", "mass assignment / ssrf / business logic"} {

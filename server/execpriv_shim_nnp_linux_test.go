@@ -24,7 +24,11 @@ func TestExecDropShimInheritsNoNewPrivs(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: the shim drops to the executor identity before it execs")
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestExecDropShimNoNewPrivsHelper$")
+	if os.Getenv(nnpShimHelperEnv) == "1" {
+		execDropShimNoNewPrivsChild(t)
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestExecDropShimInheritsNoNewPrivs$")
 	cmd.Env = append(os.Environ(), nnpShimHelperEnv+"=1", "GOMAXPROCS=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -41,12 +45,11 @@ func TestExecDropShimInheritsNoNewPrivs(t *testing.T) {
 	t.Fatalf("no NoNewPrivs line from the exec'd program\n%s", out)
 }
 
-// TestExecDropShimNoNewPrivsHelper is the child side: it wraps the flag setter and
-// runs the drop shim. On success the shim execs /bin/sh, which prints its own status.
-func TestExecDropShimNoNewPrivsHelper(t *testing.T) {
-	if os.Getenv(nnpShimHelperEnv) != "1" {
-		t.Skip("helper process only")
-	}
+// This is the subprocess half of TestExecDropShimInheritsNoNewPrivs. On
+// success the shim execs /bin/sh, which prints its own kernel status.
+func execDropShimNoNewPrivsChild(t *testing.T) {
+	t.Helper()
+	requireClearNoNewPrivsInIsolatedTest(t)
 	orig := setNoNewPrivsFn
 	setNoNewPrivsFn = func() error {
 		if err := orig(); err != nil {

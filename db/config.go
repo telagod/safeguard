@@ -560,14 +560,14 @@ type Agent struct {
 	TaskTimeoutWrapupMaxTurns int    `json:"task_timeout_wrapup_max_turns"`
 	// P3 trigger post-processing policy (only meaningful for custom agents):
 	// TriggerRunMode  serial|parallel — serial queueing / each trigger spawns its own concurrent conversation
-	// TriggerMergeMode by_task|all|none — serial only: merge by task / merge all / no merge
+	// TriggerMergeMode by_task|all|none — serial only. Legacy all is scoped to one task.
 	// TriggerMaxParallel — per-agent concurrency cap for parallel only; 0 = unlimited
 	TriggerRunMode     string `json:"trigger_run_mode"`
 	TriggerMergeMode   string `json:"trigger_merge_mode"`
 	TriggerMaxParallel int    `json:"trigger_max_parallel"`
 }
 
-const agentCols = `id,key,name,COALESCE(description,''),role,builtin,enabled,COALESCE(max_turns,0),COALESCE(run_seconds,1200),COALESCE(web_search,false),COALESCE(interactive_shell,false),COALESCE(wrapup_prompt,''),COALESCE(wrapup_max_turns,0),COALESCE(task_timeout_wrapup_prompt,''),COALESCE(task_timeout_wrapup_max_turns,0),COALESCE(trigger_run_mode,'serial'),COALESCE(trigger_merge_mode,'all'),COALESCE(trigger_max_parallel,5),llm_profile_id`
+const agentCols = `id,key,name,COALESCE(description,''),role,builtin,enabled,COALESCE(max_turns,0),COALESCE(run_seconds,1200),COALESCE(web_search,false),COALESCE(interactive_shell,false),COALESCE(wrapup_prompt,''),COALESCE(wrapup_max_turns,0),COALESCE(task_timeout_wrapup_prompt,''),COALESCE(task_timeout_wrapup_max_turns,0),COALESCE(trigger_run_mode,'serial'),COALESCE(trigger_merge_mode,'by_task'),COALESCE(trigger_max_parallel,5),llm_profile_id`
 
 func scanAgent(sc interface{ Scan(...any) error }) (*Agent, error) {
 	var a Agent
@@ -598,23 +598,24 @@ func (d *DB) ListAgents() ([]*Agent, error) {
 }
 
 func (d *DB) GetAgentByKey(key string) (*Agent, error) {
-	now := time.Now()
-	if cached, found, hit := d.getCachedAgent(key, now); hit {
-		if !found {
-			return nil, nil
+	for range 3 {
+		now := time.Now()
+		cached, _, hit, generation := d.getCachedAgent(key, now)
+		if hit {
+			return cached, nil
 		}
-		return cached, nil
+		a, err := scanAgent(d.QueryRow(`SELECT `+agentCols+` FROM agents WHERE key=$1`, key))
+		if err != nil && err != sql.ErrNoRows {
+			return nil, err
+		}
+		if err == sql.ErrNoRows {
+			a = nil
+		}
+		if d.putCachedAgent(key, a, now, generation) {
+			return cloneAgent(a), nil
+		}
 	}
-	a, err := scanAgent(d.QueryRow(`SELECT `+agentCols+` FROM agents WHERE key=$1`, key))
-	if err == sql.ErrNoRows {
-		d.putCachedAgent(key, nil, now)
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	d.putCachedAgent(key, a, now)
-	return cloneAgent(a), nil
+	return nil, errors.New("agent settings changed repeatedly during lookup")
 }
 
 // AgentBindingCounts returns per-agent binding counts in a few grouped queries
@@ -702,8 +703,8 @@ func (d *DB) DeleteAgent(key string) error {
 
 // SetAgentMaxTurns updates an agent's max_turns (0 = unlimited).
 func (d *DB) SetAgentMaxTurns(key string, maxTurns int) error {
-	if maxTurns < 0 {
-		maxTurns = 0
+	if maxTurns < 0 || maxTurns > 2147483647 {
+		return errors.New("invalid run limit")
 	}
 	_, err := d.Exec(`UPDATE agents SET max_turns=$1 WHERE key=$2`, maxTurns, key)
 	if err == nil {
@@ -815,8 +816,8 @@ func (d *DB) SetAgentTaskTimeoutWrapup(key, prompt string, maxTurns int) error {
 
 // SetAgentRunSeconds updates an agent's run_seconds wall-clock budget (0 = unlimited).
 func (d *DB) SetAgentRunSeconds(key string, runSecs int) error {
-	if runSecs < 0 {
-		runSecs = 0
+	if runSecs < 0 || runSecs > 2147483647 {
+		return errors.New("invalid run limit")
 	}
 	_, err := d.Exec(`UPDATE agents SET run_seconds=$1 WHERE key=$2`, runSecs, key)
 	if err == nil {
@@ -825,23 +826,70 @@ func (d *DB) SetAgentRunSeconds(key string, runSecs int) error {
 	return err
 }
 
-// SetAgentTriggerBehavior stores an agent's P3 trigger post-processing policy:
-// runMode(serial|parallel) / mergeMode(by_task|all|none) / maxParallel (for parallel; 0 = unlimited).
-// Enums are whitelist-validated; invalid values fall back to defaults, so dirty
-// data cannot throw off the scheduling pump.
+// TriggerPolicy is read directly from the agent row, independently of the
+// runtime agent cache. The string ID and opaque revision travel without
+// converting a PostgreSQL bigint to a browser number.
+type TriggerPolicy struct {
+	ID          string `json:"id"`
+	Key         string `json:"key"`
+	RunMode     string `json:"trigger_run_mode"`
+	MergeMode   string `json:"trigger_merge_mode"`
+	MaxParallel int    `json:"trigger_max_parallel"`
+	Revision    string `json:"revision"`
+}
+
+var (
+	ErrTriggerPolicyChanged = errors.New("trigger policy changed, review the current settings")
+	ErrTriggerPolicyInvalid = errors.New("invalid trigger policy or unconfirmed unlimited concurrency")
+)
+
+// Include row identity, row version and all policy values. Comparing the
+// expression in UPDATE protects against a writer racing a reviewed edit.
+// Unrelated changes to this row can also require a fresh review.
+const triggerPolicyVersion = `(id::text || ':' || xmin::text || ':' || trigger_run_mode || ':' ||
+ trigger_merge_mode || ':' || trigger_max_parallel::text)`
+const triggerPolicyFields = `id::text,key,trigger_run_mode,trigger_merge_mode,trigger_max_parallel,` + triggerPolicyVersion
+
+func readTriggerPolicy(row *sql.Row) (*TriggerPolicy, error) {
+	var p TriggerPolicy
+	if err := row.Scan(&p.ID, &p.Key, &p.RunMode, &p.MergeMode, &p.MaxParallel, &p.Revision); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrTriggerPolicyChanged
+		}
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (d *DB) GetTriggerPolicy(ctx context.Context, key string) (*TriggerPolicy, error) {
+	return readTriggerPolicy(d.QueryRowContext(ctx, `SELECT `+triggerPolicyFields+` FROM agents WHERE key=$1`, key))
+}
+
+func validTriggerBehavior(runMode, mergeMode string, maxParallel int) bool {
+	return (runMode == "serial" || runMode == "parallel") &&
+		(mergeMode == "by_task" || mergeMode == "all" || mergeMode == "none") &&
+		maxParallel >= 0 && maxParallel <= 2147483647
+}
+
+func (d *DB) SaveReviewedTriggerPolicy(ctx context.Context, key, revision, runMode, mergeMode string, maxParallel int, confirmUnlimited bool) (*TriggerPolicy, error) {
+	if !validTriggerBehavior(runMode, mergeMode, maxParallel) || (maxParallel == 0 && !confirmUnlimited) {
+		return nil, ErrTriggerPolicyInvalid
+	}
+	policy, err := readTriggerPolicy(d.QueryRowContext(ctx, `UPDATE agents
+ SET trigger_run_mode=$3,trigger_merge_mode=$4,trigger_max_parallel=$5
+ WHERE key=$1 AND `+triggerPolicyVersion+`=$2 RETURNING `+triggerPolicyFields, key, revision, runMode, mergeMode, maxParallel))
+	// A lost acknowledgement does not establish that UPDATE failed. Do
+	// not keep the pre-write policy in cache on an ambiguous result.
+	if !errors.Is(err, ErrTriggerPolicyChanged) {
+		d.invalidateAgentCache()
+	}
+	return policy, err
+}
+
+// SetAgentTriggerBehavior initializes a policy from trusted internal defaults.
 func (d *DB) SetAgentTriggerBehavior(key, runMode, mergeMode string, maxParallel int) error {
-	switch runMode {
-	case "serial", "parallel":
-	default:
-		runMode = "serial"
-	}
-	switch mergeMode {
-	case "by_task", "all", "none":
-	default:
-		mergeMode = "by_task"
-	}
-	if maxParallel < 0 {
-		maxParallel = 0
+	if !validTriggerBehavior(runMode, mergeMode, maxParallel) {
+		return ErrTriggerPolicyInvalid
 	}
 	_, err := d.Exec(`UPDATE agents SET trigger_run_mode=$1, trigger_merge_mode=$2, trigger_max_parallel=$3 WHERE key=$4`,
 		runMode, mergeMode, maxParallel, key)

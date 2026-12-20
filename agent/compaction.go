@@ -13,12 +13,12 @@ package agent
 //	           reusing bodies whose signature is unchanged (§5.3).
 //
 // Concurrency: one compaction per task at a time (mutex), ≥cooldown between runs,
-// and a commit-time liveness recheck drops any member that revived while the body
-// was being generated so a digest never covers a hot node.
+// and a changed input at commit time discards the whole draft.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -75,38 +75,30 @@ func (c *Compactor) SetStreaming(fn func() bool) {
 	}
 }
 
-// OnPlannerRound is the single entry the planner calls each wake-up. It bumps the
-// round, maintains the cold stamps synchronously, then (if a threshold is hit and
-// no compaction is running / cooling down) launches a background compaction that
-// outlives this planner round.
-func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore) {
-	if c == nil || c.prov == nil || ts == nil {
-		return
+// OnPlannerRound starts at most one compaction owned by the planner's context.
+// The returned stop function cancels it and waits briefly for cleanup. Even if
+// the provider ignores cancellation, a late result cannot publish a digest.
+func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore) func() {
+	noop := func() {}
+	if c == nil || c.prov == nil || ts == nil || ctx.Err() != nil {
+		return noop
 	}
-	round, uncompressed, activeDigests, err := c.maintain(ts)
+	_, uncompressed, activeDigests, err := c.maintain(ts)
 	if err != nil {
 		slog.Warn("[compaction] maintain failed", "exp", ts.ID(), "err", err)
-		return
+		return noop
 	}
-	needMinor := uncompressed >= c.n
 	needMajor := activeDigests >= c.m
-	if !needMinor && !needMajor {
-		return
+	if ctx.Err() != nil || (!needMajor && uncompressed < c.n) || !c.tryStart(ts.ID()) {
+		return noop
 	}
-	if !c.tryStart(ts.ID()) {
-		return // already running, or within cooldown — the derived state is eventually consistent; compress next round
-	}
+	bg, cancel := context.WithTimeout(ctx, c.maxDur)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer c.finish(ts.ID())
-		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.maxDur)
 		defer cancel()
-		// Compression is a bare provider call (compress calls prov.Complete directly) and
-		// does not go through agentcore's session loop, so the ctx carries no session id;
-		// gateways that do prompt caching / sticky routing by session-id header
-		// (opencode zen returns 400 when x-opencode-session is missing) would not get it.
-		// Here we attach an id that is stable per exploration: all compression requests
-		// of one exploration share it, so the header is present, and llmrec can attribute
-		// this call's tokens back to that exploration (previously unrecordable).
+		// Preserve task attribution without detaching from the task's lifetime.
 		bg = transcript.WithSessionID(bg, fmt.Sprintf("exp%d-compactor", ts.ID()))
 		if needMajor {
 			c.major(bg, ts)
@@ -114,7 +106,14 @@ func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore)
 			c.minor(bg, ts)
 		}
 	}()
-	_ = round
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			slog.Warn("[compaction] cancellation pending", "exp", ts.ID())
+		}
+	}
 }
 
 // maintain bumps round_no, recomputes hot/cold over the whole graph, and applies
@@ -195,9 +194,15 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 		return // this batch has no ≥2 connected/shared-parent block — nothing to fold (§7)
 	}
 	for _, b := range blocks {
+		if ctx.Err() != nil {
+			return
+		}
 		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, nil))
 	}
 	// A minor may have pushed the segment count over M → merge in the same run.
+	if ctx.Err() != nil {
+		return
+	}
 	if ad, e := ts.ActiveDigests(); e == nil && len(ad) >= c.m {
 		c.major(ctx, ts)
 	}
@@ -257,42 +262,51 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 			stale = append(stale, d.ID)
 		}
 	}
-	if err := ts.SupersedeDigests(stale); err != nil {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := ts.SupersedeDigestsContext(ctx, stale); err != nil {
 		slog.Warn("[compaction] supersede failed", "exp", ts.ID(), "err", err)
+		return
 	}
 	for _, b := range toCreate {
 		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
 	}
 }
 
-// foldBlock compresses one block and writes its digest — with a commit-time
-// liveness recheck (§ concurrency): between grouping and write the graph may have
-// changed, so any member that has since gone hot (revived) is dropped from the
-// covers set. If the block dissolves below K it is skipped.
+// foldBlock binds the body to one input. Any changed member, context anchor,
+// relationship or revival abandons this draft in full. A later maintenance
+// pass recomputes eligible blocks from the original nodes.
 func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) {
+	if ctx.Err() != nil || len(b.Members) < c.params.K {
+		return
+	}
+	stamp, err := ts.DigestInputStamp(ctx, b.Members, b.Anchors)
+	if err != nil || stamp == "" {
+		return
+	}
+	// Grouping may precede this call by multiple other generations. Never
+	// attach the current stamp to a prompt assembled from an older snapshot.
+	fresh, nodes, err := loadColdGraph(ts)
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	versions, err := ts.ContentVersions()
+	sig := blockSignature(b, cvers)
+	if err != nil || sig != blockSignature(b, versions) || buildCompressionInput(g, b, nodeByID) != buildCompressionInput(fresh, b, nodes) {
+		return
+	}
 	body, err := c.compress(ctx, g, b, nodeByID)
-	if err != nil {
-		slog.Warn("[compaction] compress failed", "exp", ts.ID(), "block", b.Members, "err", err)
+	if ctx.Err() != nil {
 		return
 	}
-	// Re-read fresh state and drop any member that revived while we compressed.
-	fresh, _, err := loadColdGraph(ts)
 	if err != nil {
+		slog.Warn("[compaction] compress failed", "exp", ts.ID(), "err", err)
 		return
 	}
-	freshHot := fresh.hotSet()
-	members := make([]int64, 0, len(b.Members))
-	for _, mID := range b.Members {
-		if !freshHot[mID] {
-			members = append(members, mID)
-		}
-	}
-	if len(members) < c.params.K {
-		return // block revived out from under us — leave those nodes hot, don't fold
-	}
-	final := block{Members: members, Anchors: b.Anchors}
-	payload := digestPayload(body, final, nodeByID, generation, blockSignature(final, cvers))
-	if _, err := ts.AddDigest(payload, members); err != nil {
+	payload := digestPayload(body, b, nodeByID, generation, sig)
+	_, err = ts.AddCurrentDigest(ctx, payload, b.Members, b.Anchors, stamp)
+	if err != nil && !errors.Is(err, db.ErrDigestStale) && ctx.Err() == nil {
 		slog.Warn("[compaction] add digest failed", "exp", ts.ID(), "err", err)
 	}
 }
@@ -604,6 +618,9 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 // completeOnce runs one compression completion, either through the streaming
 // provider path (when the active profile streams) or the atomic Complete call.
 func (c *Compactor) completeOnce(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, error) {
+	if err := ctx.Err(); err != nil {
+		return llm.Message{}, "", err
+	}
 	if c.streaming != nil && c.streaming() {
 		acc := llm.NewAccumulator()
 		for ev, err := range c.prov.Stream(ctx, req) {

@@ -875,7 +875,7 @@ CREATE TABLE IF NOT EXISTS agents (
     task_timeout_wrapup_prompt    TEXT NOT NULL DEFAULT '',
     task_timeout_wrapup_max_turns INTEGER NOT NULL DEFAULT 0,
     trigger_run_mode     TEXT    NOT NULL DEFAULT 'serial'  CHECK (trigger_run_mode IN ('serial','parallel')),
-    trigger_merge_mode   TEXT    NOT NULL DEFAULT 'all' CHECK (trigger_merge_mode IN ('by_task','all','none')),
+    trigger_merge_mode   TEXT    NOT NULL DEFAULT 'by_task' CHECK (trigger_merge_mode IN ('by_task','all','none')),
     trigger_max_parallel INTEGER NOT NULL DEFAULT 5,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -884,7 +884,7 @@ CREATE TABLE IF NOT EXISTS agents (
 -- Column-add migration (already released; old databases get the columns; new databases already have them in CREATE.
 -- The migration carries no CHECK: existing rows stay safe + backend write whitelist is the fallback).
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_run_mode     TEXT    NOT NULL DEFAULT 'serial';
-ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_merge_mode   TEXT    NOT NULL DEFAULT 'all';
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_merge_mode   TEXT    NOT NULL DEFAULT 'by_task';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_max_parallel INTEGER NOT NULL DEFAULT 5;
 -- per-agent LLM binding (agent-level default model): the column has been in the CREATE above since the first version;
 -- this ALTER is only a fallback for very old databases (idempotent).
@@ -1702,7 +1702,7 @@ CREATE TABLE IF NOT EXISTS rsi_lesson_usage (
 );
 
 -- Coverage ledger (agent_reported layer, see db/coverage_ledger.go): what a worker
--- examined, ruled out or left open, per (task, surface, risk_area, vector). One
+-- examined, ruled out or left open, per (task, surface, risk_area, actor, vector). One
 -- current row per key; every write is also appended to coverage_ledger_history. A
 -- risk class with no row is unexamined, never clean. Rows exist only for tasks with
 -- coverage_enabled.
@@ -2074,5 +2074,5 @@ BEGIN
 END $$;
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier(task_id, state, risk_area, surface);
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_asset ON coverage_frontier(task_id, state, asset_id);
-CREATE UNIQUE INDEX IF NOT EXISTS coverage_ledger_task_cell_uidx ON coverage_ledger(task_id, surface, risk_area, vector);
+-- The per-actor ledger index is installed by migration 0041. Never recreate its older key here.
 CREATE UNIQUE INDEX IF NOT EXISTS coverage_frontier_task_cell_uidx ON coverage_frontier(task_id, surface, risk_area, actor, vector);

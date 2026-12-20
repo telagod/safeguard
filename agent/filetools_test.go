@@ -354,7 +354,7 @@ func TestConfinedFileToolsSandboxWorkspaceAndSpillPaths(t *testing.T) {
 	base := t.TempDir()
 	taskDir := filepath.Join(base, "tasks", "7")
 	runDir := filepath.Join(taskDir, "i5")
-	spillDir := filepath.Join(base, "spill", "tasks", "7")
+	spillDir := filepath.Join(base, "spill", "tasks", "7", "i5")
 	otherSpill := filepath.Join(base, "spill", "tasks", "8")
 	keys := filepath.Join(base, "keys")
 	for _, d := range []string{runDir, spillDir, otherSpill, keys} {
@@ -405,8 +405,8 @@ func TestConfinedFileToolsSandboxWorkspaceAndSpillPaths(t *testing.T) {
 		t.Fatalf("workspace traversal was not refused: %q", res.Flatten())
 	}
 
-	// The spill notice names <data>/spill/tasks/<id>/output-*.txt. Read/LS can
-	// read this task's spill files; writes and other tasks remain refused.
+	// The spill notice names <data>/spill/tasks/<id>/i5/output-*.txt. Read/LS
+	// reach this worker's output only.
 	if res := call("Read", map[string]any{"file_path": filepath.Join(spillDir, "output-1.txt")}); res.IsError || !strings.Contains(res.Flatten(), "spilled-output") {
 		t.Fatalf("Read own task spill = %q (error %v)", res.Flatten(), res.IsError)
 	}

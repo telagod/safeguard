@@ -138,6 +138,8 @@ spec:
               value: /app/keys
             - name: SAFEGUARD_SANDBOX
               value: required
+            - name: SAFEGUARD_RUN_ISOLATION
+              value: {{ include "safeguard.runIsolation" . | quote }}
             - name: SAFEGUARD_RUNNER_URL
               value: {{ printf "http://%s-runner:8789" $full | quote }}
             - name: SAFEGUARD_RUNNER_TOKEN

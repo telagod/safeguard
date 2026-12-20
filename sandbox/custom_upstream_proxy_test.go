@@ -352,7 +352,11 @@ func TestCustomRunnerUpstreamProxySyncAndBlockedExec(t *testing.T) {
 	ts := httptest.NewServer(rs.Handler())
 	defer ts.Close()
 
-	client := NewClient(ts.URL, "tok-up")
+	stopTestLeaseTimers(t, rs, "42")
+	client, err := NewPolicyClient(PanelConfig{RunnerURL: ts.URL, RunnerToken: "tok-up", RunIsolation: IsolationShared}, func(context.Context, string, int64) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
 	// Reject invalid proxy config with ErrBadRequest.
@@ -386,7 +390,7 @@ func TestCustomRunnerUpstreamProxySyncAndBlockedExec(t *testing.T) {
 	}
 
 	// Client Exec sees ErrProxyBlocked and IsUnavailable == false.
-	_, err = client.Exec(ctx, "42", ExecRequest{Argv: []string{"true"}})
+	_, err = client.Exec(ctx, "42", ExecRequest{Argv: []string{"true"}, PolicyRevision: 1})
 	if !errors.Is(err, ErrProxyBlocked) || IsUnavailable(err) {
 		t.Fatalf("Exec when blocked = %v (IsUnavailable=%v), want ErrProxyBlocked without ErrRunnerUnavailable", err, IsUnavailable(err))
 	}

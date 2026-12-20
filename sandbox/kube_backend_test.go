@@ -540,7 +540,7 @@ func TestKubeFailedSetupLeavesNothing(t *testing.T) {
 	if left != 0 {
 		t.Fatal("failed task still tracked")
 	}
-	if err := b.Delete(context.Background(), "t1"); !errors.Is(err, ErrNotFound) {
+	if err := b.Delete(context.Background(), "t1"); err != nil {
 		t.Fatalf("delete after cleanup = %v", err)
 	}
 }

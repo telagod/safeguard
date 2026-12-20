@@ -4,41 +4,36 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { ArrowRightIcon, CheckIcon, FlameIcon, RefreshCwIcon, ShieldAlertIcon } from "lucide-react";
+import { ArrowRightIcon, CheckIcon, InfoIcon, RefreshCwIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { snapshotLabel } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { priorityTierClass, priorityTierForScore, surfaceCategoryMeta } from "@/lib/asset-triage-meta";
-import type { AssetCategoriesResponse } from "@/lib/types";
+import type { Snapshot } from "@/lib/snapshot";
+import type { AssetPrioritySummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { hitHref } from "@/navigation/sidebar/links";
 
-export function HighPriorityAssetsPanel({ companyId }: { companyId?: number }) {
-  const [data, setData] = React.useState<AssetCategoriesResponse | null>(null);
-  const [loading, setLoading] = React.useState(true);
+export function HighPriorityAssetsPanel({
+  read,
+}: {
+  read: Snapshot<AssetPrioritySummary> & { refresh: (invalidate?: boolean) => Promise<void> };
+}) {
+  const { value: data, refreshing: loading } = read;
   const [busyId, setBusyId] = React.useState<number | null>(null);
-
-  const load = React.useCallback(() => {
-    api
-      .assetCategories(companyId)
-      .then(setData)
-      .catch(() => setData(null))
-      .finally(() => setLoading(false));
-  }, [companyId]);
-
-  React.useEffect(() => {
-    load();
-  }, [load]);
 
   async function markDone(id: number) {
     setBusyId(id);
     try {
       await api.updateAssetTriage(id, { triage_status: "done" });
       toast.success(t("Marked asset done"));
-      load();
+      await read.refresh(true);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -47,47 +42,56 @@ export function HighPriorityAssetsPanel({ companyId }: { companyId?: number }) {
   }
 
   const assets = data?.high_priority_assets ?? [];
-  const p0 = data?.p0_count ?? 0;
-  const p1 = data?.p1_count ?? 0;
+  const counts = [
+    { tier: "P0", count: data?.p0_count ?? 0 },
+    { tier: "P1", count: data?.p1_count ?? 0 },
+  ] as const;
+  const scoring = t("How priorities are calculated");
 
   return (
-    <Card className="p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex size-7 items-center justify-center rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-500">
-            <FlameIcon className="size-4" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-semibold">{t("High-priority assets to inspect")}</h2>
-              {p0 > 0 && (
-                <Badge
-                  variant="outline"
-                  className="border-rose-500/40 bg-rose-500/10 font-mono text-[10px] text-rose-500"
-                >
-                  P0 · {p0}
-                </Badge>
-              )}
-              {p1 > 0 && (
-                <Badge
-                  variant="outline"
-                  className="border-orange-500/40 bg-orange-500/10 font-mono text-[10px] text-orange-500"
-                >
-                  P1 · {p1}
-                </Badge>
-              )}
-            </div>
-            <p className="text-muted-foreground text-xs">
+    <Card className="min-w-0 gap-3 rounded-lg p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <h2 className="text-sm font-semibold">{t("High-priority assets to inspect")}</h2>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                className="text-muted-foreground"
+                aria-label={scoring}
+                title={scoring}
+              >
+                <InfoIcon className="size-3.5" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent aria-label={scoring} className="max-w-[90vw] text-xs leading-5">
               {t("Scored automatically across AI/LLM gateways, admin planes, datastores, auth portals, and APIs.")}
-            </p>
-          </div>
+            </PopoverContent>
+          </Popover>
+          {!read.error &&
+            counts.map(
+              ({ tier, count }) =>
+                count > 0 && (
+                  <Badge key={tier} variant="outline" className={cn("font-mono text-[11px]", priorityTierClass(tier))}>
+                    {tier} · {count}
+                  </Badge>
+                ),
+            )}
         </div>
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="ghost" onClick={load} disabled={loading}>
+          <Button
+            aria-label={t("Refresh")}
+            title={snapshotLabel(read)}
+            size="icon-sm"
+            variant="ghost"
+            onClick={() => void read.refresh()}
+            disabled={loading}
+          >
             <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
           </Button>
           <Button asChild size="sm" variant="outline">
-            <Link href="/function/assets?tab=surface&priority=high">
+            <Link prefetch={false} href="/function/assets?tab=surface&priority=high">
               {t("All high-priority")}
               <ArrowRightIcon className="ml-1 size-3.5" />
             </Link>
@@ -95,7 +99,14 @@ export function HighPriorityAssetsPanel({ companyId }: { companyId?: number }) {
         </div>
       </div>
 
-      {loading && !data ? (
+      {read.error ? (
+        <div role="alert" className="flex items-center justify-between gap-2 text-xs text-destructive">
+          {snapshotLabel(read)}
+          <Button size="xs" variant="outline" disabled={loading} onClick={() => void read.refresh()}>
+            {t("Retry")}
+          </Button>
+        </div>
+      ) : !data ? (
         <div className="text-muted-foreground py-6 text-center text-xs">{t("Loading…")}</div>
       ) : assets.length === 0 ? (
         <div className="text-muted-foreground flex flex-col items-center gap-1 py-6 text-center text-xs">
@@ -107,24 +118,27 @@ export function HighPriorityAssetsPanel({ companyId }: { companyId?: number }) {
           {assets.slice(0, 6).map((a) => {
             const tier = priorityTierForScore(a.priority_tier, a.triage_score);
             const cat = surfaceCategoryMeta(a.triage_category);
-            const target = a.url || a.domain || a.ip || a.app_name || `#${a.id}`;
+            const target = a.target || `#${a.id}`;
             return (
               <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
+                <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-2">
                   <Badge variant="outline" className={cn("shrink-0 font-mono text-[10px]", priorityTierClass(tier))}>
                     {tier} · {a.triage_score ?? 0}
                   </Badge>
                   <Badge variant="secondary" className="shrink-0 text-[10px]">
                     {cat.label}
                   </Badge>
-                  <span className="min-w-0 truncate font-mono font-medium" title={target}>
+                  <Link
+                    prefetch={false}
+                    className="min-w-0 max-w-full flex-1 basis-24 truncate font-mono font-medium underline-offset-4 hover:underline"
+                    title={target}
+                    href={
+                      hitHref({ kind: "asset", id: String(a.id), asset_type: a.type, label: target }) ??
+                      "/function/assets"
+                    }
+                  >
                     {target}
-                  </span>
-                  {a.page_title && (
-                    <span className="text-muted-foreground hidden truncate md:inline" title={a.page_title}>
-                      · {a.page_title}
-                    </span>
-                  )}
+                  </Link>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {a.status_code != null && (
@@ -136,7 +150,7 @@ export function HighPriorityAssetsPanel({ companyId }: { companyId?: number }) {
                     size="sm"
                     variant="ghost"
                     className="h-6 px-2 text-[11px]"
-                    disabled={busyId === a.id}
+                    disabled={busyId !== null || loading}
                     onClick={() => void markDone(a.id)}
                   >
                     <CheckIcon className="mr-1 size-3" />

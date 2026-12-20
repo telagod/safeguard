@@ -3,25 +3,35 @@ package report
 import "github.com/telagod/safeguard/lang"
 
 type localeDict struct {
+	CoverageBasisLine       string
+	CoverageSourceLine      string
+	CoverageCellLine        string
+	CoveragePreviewLine     string
+	MissingExplorationLine  string
+	FrontierDispositionLine string
+	FrontierLimitLine       string
 	// Task report
-	AssessmentReportTitle string // "# Assessment Report — %s\n\n"
-	UnnamedTask           string
-	TaskGoalLabel         string // "- **Task goal**: %s\n"
-	UnspecifiedGoal       string
-	GeneratedAtLabel      string // "- **Generated at**: %s\n\n"
-	SummaryHeading        string // "## Summary\n\n"
-	ConfirmedFindingsLine string // "- Confirmed findings: **%d**\n"
-	ExcludedTriageLine    string // "- Left out after triage (false positive, duplicate or ignored): %d\n"
-	AssetsLinePrefix      string // "- Assets: "
-	FindingsHeading       string // "## Findings\n\n"
-	NoWeaknessesConfirmed string // "_No weaknesses confirmed this time._\n\n"
-	Uncategorized         string
-	PoCEvidenceLabel      string // "**PoC / Evidence:**"
-	DetailedReportLabel   string // "**Detailed report:**"
-	CoverageGapsHeading   string // "## Coverage gaps\n\n"
-	CompletenessLine      string // "- **Completeness**: %s. %s\n"
-	LedgerEntriesLine     string // "- Ledger entries: %d, open gaps: %d\n"
-	MoreGapsLine          string // "- and %d more (see the coverage API)\n"
+	AssessmentReportTitle  string // "# Assessment Report — %s\n\n"
+	UnnamedTask            string
+	TaskGoalLabel          string // "- **Task goal**: %s\n"
+	UnspecifiedGoal        string
+	GeneratedAtLabel       string // "- **Generated at**: %s\n\n"
+	SummaryHeading         string // "## Summary\n\n"
+	PendingGoalReviewLine  string
+	FindingCountsLine      string
+	VerificationSourceLine string
+	ConfirmedFindingsLine  string // "- Confirmed findings: **%d**\n"
+	ExcludedTriageLine     string // "- Left out after triage (false positive, duplicate or ignored): %d\n"
+	AssetsLinePrefix       string // "- Assets: "
+	FindingsHeading        string // "## Findings\n\n"
+	NoWeaknessesConfirmed  string // "_No weaknesses confirmed this time._\n\n"
+	Uncategorized          string
+	PoCEvidenceLabel       string // "**PoC / Evidence:**"
+	DetailedReportLabel    string // "**Detailed report:**"
+	CoverageGapsHeading    string // "## Coverage gaps\n\n"
+	CompletenessLine       string // "- **Completeness**: %s. %s\n"
+	LedgerEntriesLine      string // "- Ledger entries: %d, open gaps: %d\n"
+	MoreGapsLine           string // "- and %d more (see the coverage API)\n"
 
 	// Quality block
 	VerificationUnavailable string // "- **Verification**: unknown (quality lookup failed — proof strength unavailable)\n\n"
@@ -78,6 +88,15 @@ var enDict = localeDict{
 	UnspecifiedGoal:         "(unspecified)",
 	GeneratedAtLabel:        "- **Generated at**: %s\n\n",
 	SummaryHeading:          "## Summary\n\n",
+	CoverageBasisLine:       "- Registered assets %d · Approved here %d · Approved only in a source %d · Unapproved only %d · Fact links only %d · Approved here with local confirmed facts %d · Approved here without linked cell %d · Direct sources %d · Unavailable sources %d\n",
+	CoverageSourceLine:      "- Current entries · Task-owned citations %d · Missing %d · Unavailable %d · Text only %d · No evidence %d\n",
+	CoverageCellLine:        "- Cells with task-owned citations %d · Unmatched results %d · Missing asset references %d · Citation ownership does not establish a verdict.\n",
+	MissingExplorationLine:  "- Local exploration unavailable.\n",
+	FrontierDispositionLine: "- Tracked cells %d · Waived %d · Out of scope %d · Self-reported negatives %d · Static checks open %d · Device checks open %d\n",
+	FrontierLimitLine:       "- The cell limit was reached. Additional scope may be missing.\n",
+	FindingCountsLine:       "- Included **%d** · Pending **%d** · Other **%d**\n",
+	PendingGoalReviewLine:   "- **Goals requiring review after evidence withdrawal** · %d\n",
+	VerificationSourceLine:  "- **Verification source and claim** · %s · %s%s\n",
 	ConfirmedFindingsLine:   "- Confirmed findings: **%d**\n",
 	ExcludedTriageLine:      "- Left out after triage (false positive, duplicate or ignored): %d\n",
 	AssetsLinePrefix:        "- Assets: ",
@@ -87,9 +106,10 @@ var enDict = localeDict{
 	PoCEvidenceLabel:        "**PoC / Evidence:**",
 	DetailedReportLabel:     "**Detailed report:**",
 	CoverageGapsHeading:     "## Coverage gaps\n\n",
-	CompletenessLine:        "- **Completeness**: %s. %s\n",
+	CompletenessLine:        "- **Run outcome** · %s. %s\n",
 	LedgerEntriesLine:       "- Ledger entries: %d, open gaps: %d\n",
 	MoreGapsLine:            "- and %d more (see the coverage API)\n",
+	CoveragePreviewLine:     "- The coverage preview limit hides %d evidence records and %d gaps. Totals include them.\n",
 	VerificationUnavailable: "- **Verification**: unknown (quality lookup failed — proof strength unavailable)\n\n",
 	VerificationMissing:     "- **Verification**: not assessed (no finding record — quality fields unavailable)\n\n",
 	FindingRecordLine:       "- **Finding record**: #%d\n",
@@ -141,6 +161,15 @@ var reportDicts = map[string]localeDict{
 		UnspecifiedGoal:         "（未指定）",
 		GeneratedAtLabel:        "- **生成时间**: %s\n\n",
 		SummaryHeading:          "## 摘要\n\n",
+		CoverageBasisLine:       "- 登记资产合计 %d · 本任务已批准 %d · 仅来源已批准 %d · 仅未批准 %d · 仅事实关联 %d · 本任务批准且关联本地已确认事实 %d · 批准但无关联单元 %d · 直接来源 %d · 不可用来源 %d\n",
+		CoverageSourceLine:      "- 当前台账 · 引用归属本任务 %d · 缺失 %d · 无法核对 %d · 仅文字 %d · 无证据 %d\n",
+		CoverageCellLine:        "- 引用归属本任务的结果单元 %d · 无法匹配的结果 %d · 资产引用缺失 %d · 引用归属不能证明结论成立。\n",
+		MissingExplorationLine:  "- 本任务探索记录不可用。\n",
+		FrontierDispositionLine: "- 已跟踪单元 %d · 豁免 %d · 范围外 %d · 自述未发现问题 %d · 静态待核 %d · 依赖设备待核 %d\n",
+		FrontierLimitLine:       "- 已达单元上限，部分范围可能尚未纳入。\n",
+		FindingCountsLine:       "- 纳入 **%d** · 待审 **%d** · 其他 **%d**\n",
+		PendingGoalReviewLine:   "- **依据已撤回，目标待复核** · %d\n",
+		VerificationSourceLine:  "- **核验来源与结论** · %s · %s%s\n",
 		ConfirmedFindingsLine:   "- 已确认漏洞: **%d**\n",
 		ExcludedTriageLine:      "- 经分诊排除（误报、重复或忽略）: %d\n",
 		AssetsLinePrefix:        "- 资产统计: ",
@@ -150,9 +179,10 @@ var reportDicts = map[string]localeDict{
 		PoCEvidenceLabel:        "**PoC / 证据：**",
 		DetailedReportLabel:     "**详细报告：**",
 		CoverageGapsHeading:     "## 覆盖缺口\n\n",
-		CompletenessLine:        "- **完整度**: %s. %s\n",
+		CompletenessLine:        "- **运行结果** · %s. %s\n",
 		LedgerEntriesLine:       "- 覆盖账本条目: %d，未关闭缺口: %d\n",
 		MoreGapsLine:            "- 另有 %d 项（详见覆盖率 API）\n",
+		CoveragePreviewLine:     "- 受预览条数限制，覆盖接口省略了 %d 条证据记录和 %d 个缺口。总数包含这些记录。\n",
 		VerificationUnavailable: "- **验证状态**: 未知（质量查询失败 — 证明强度不可用）\n\n",
 		VerificationMissing:     "- **验证状态**: 未评估（无漏洞记录 — 质量字段不可用）\n\n",
 		FindingRecordLine:       "- **漏洞记录**: #%d\n",
@@ -201,6 +231,15 @@ var reportDicts = map[string]localeDict{
 		UnspecifiedGoal:         "（未指定）",
 		GeneratedAtLabel:        "- **產生時間**: %s\n\n",
 		SummaryHeading:          "## 摘要\n\n",
+		CoverageBasisLine:       "- 登記資產合計 %d · 本任務已核准 %d · 僅來源已核准 %d · 僅未核准 %d · 僅事實關聯 %d · 本任務核准且關聯本地已確認事實 %d · 核准但無關聯單元 %d · 直接來源 %d · 不可用來源 %d\n",
+		CoverageSourceLine:      "- 目前台帳 · 引用歸屬本任務 %d · 缺失 %d · 無法核對 %d · 僅文字 %d · 無證據 %d\n",
+		CoverageCellLine:        "- 引用歸屬本任務的結果單元 %d · 無法匹配的結果 %d · 資產引用缺失 %d · 引用歸屬無法證明結論成立。\n",
+		MissingExplorationLine:  "- 本任務探索記錄不可用。\n",
+		FrontierDispositionLine: "- 已追蹤單元 %d · 豁免 %d · 範圍外 %d · 自述未發現問題 %d · 靜態待核 %d · 依賴裝置待核 %d\n",
+		FrontierLimitLine:       "- 已達單元上限，部分範圍可能尚未納入。\n",
+		FindingCountsLine:       "- 納入 **%d** · 待審 **%d** · 其他 **%d**\n",
+		PendingGoalReviewLine:   "- **依據已撤回，目標待複核** · %d\n",
+		VerificationSourceLine:  "- **驗證來源與結論** · %s · %s%s\n",
 		ConfirmedFindingsLine:   "- 已確認弱點: **%d**\n",
 		ExcludedTriageLine:      "- 經分診排除（誤報、重複或忽略）: %d\n",
 		AssetsLinePrefix:        "- 資產統計: ",
@@ -210,9 +249,10 @@ var reportDicts = map[string]localeDict{
 		PoCEvidenceLabel:        "**PoC / 證據：**",
 		DetailedReportLabel:     "**詳細報告：**",
 		CoverageGapsHeading:     "## 覆蓋缺口\n\n",
-		CompletenessLine:        "- **完整度**: %s. %s\n",
+		CompletenessLine:        "- **執行結果** · %s. %s\n",
 		LedgerEntriesLine:       "- 覆蓋帳本項目: %d，未關閉缺口: %d\n",
 		MoreGapsLine:            "- 另有 %d 項（詳見覆蓋率 API）\n",
+		CoveragePreviewLine:     "- 受預覽筆數限制，涵蓋範圍介面省略了 %d 筆證據記錄和 %d 個缺口。總數包含這些記錄。\n",
 		VerificationUnavailable: "- **驗證狀態**: 未知（品質查詢失敗 — 證明強度不可用）\n\n",
 		VerificationMissing:     "- **驗證狀態**: 未評估（無弱點記錄 — 品質欄位不可用）\n\n",
 		FindingRecordLine:       "- **弱點記錄**: #%d\n",
@@ -261,6 +301,15 @@ var reportDicts = map[string]localeDict{
 		UnspecifiedGoal:         "（未指定）",
 		GeneratedAtLabel:        "- **生成日時**: %s\n\n",
 		SummaryHeading:          "## サマリー\n\n",
+		CoverageBasisLine:       "- 登録資産のみ %d · 本タスクで承認済み %d · 参照元のみで承認済み %d · 未承認のみ %d · 事実との関連のみ %d · 本タスクで承認済みかつ確認済み事実あり %d · セルのない承認資産 %d · 直接参照元 %d · 利用できない参照元 %d\n",
+		CoverageSourceLine:      "- 現在の記録 · 本タスクの参照 %d · 欠落 %d · 照合不可 %d · 説明のみ %d · 証拠なし %d\n",
+		CoverageCellLine:        "- 本タスクの参照付き結果セル %d · 不一致の結果 %d · 資産参照の欠落 %d · 参照の帰属は結論を裏付けません。\n",
+		MissingExplorationLine:  "- 探索記録を取得できません。\n",
+		FrontierDispositionLine: "- 追跡対象 %d · 免除 %d · 対象外 %d · 問題なしとの申告 %d · 静的未確認 %d · デバイス未確認 %d\n",
+		FrontierLimitLine:       "- 上限に達しました。対象の一部が未登録の可能性があります。\n",
+		FindingCountsLine:       "- 対象 **%d** · 審査待ち **%d** · その他 **%d**\n",
+		PendingGoalReviewLine:   "- **証拠撤回により再確認が必要な目標** · %d\n",
+		VerificationSourceLine:  "- **検証元と結論** · %s · %s%s\n",
 		ConfirmedFindingsLine:   "- 確定済み検出事項: **%d**\n",
 		ExcludedTriageLine:      "- トリアージ除外（誤検知・重複・無視）: %d\n",
 		AssetsLinePrefix:        "- 資産内訳: ",
@@ -270,9 +319,10 @@ var reportDicts = map[string]localeDict{
 		PoCEvidenceLabel:        "**PoC / 証跡:**",
 		DetailedReportLabel:     "**詳細レポート:**",
 		CoverageGapsHeading:     "## カバレッジギャップ\n\n",
-		CompletenessLine:        "- **網羅性**: %s. %s\n",
+		CompletenessLine:        "- **実行結果** · %s. %s\n",
 		LedgerEntriesLine:       "- 台帳エントリ: %d、未解決ギャップ: %d\n",
 		MoreGapsLine:            "- 他 %d 件（カバレッジ API を参照）\n",
+		CoveragePreviewLine:     "- プレビューの上限により、証拠記録 %d 件と未対応項目 %d 件を省略しています。合計には含まれています。\n",
 		VerificationUnavailable: "- **検証状態**: 不明（品質照会失敗 — 証明強度を利用できません）\n\n",
 		VerificationMissing:     "- **検証状態**: 未評価（検出レコードなし — 品質フィールドを利用できません）\n\n",
 		FindingRecordLine:       "- **検出レコード**: #%d\n",
@@ -321,6 +371,15 @@ var reportDicts = map[string]localeDict{
 		UnspecifiedGoal:         "(지정되지 않음)",
 		GeneratedAtLabel:        "- **생성 일시**: %s\n\n",
 		SummaryHeading:          "## 요약\n\n",
+		CoverageBasisLine:       "- 등록 자산만 집계 %d · 현재 작업 승인 %d · 출처에서만 승인 %d · 미승인만 %d · 사실 연결만 %d · 현재 작업 승인 및 확인된 로컬 사실 연결 %d · 셀 없는 승인 자산 %d · 직접 출처 %d · 사용 불가 출처 %d\n",
+		CoverageSourceLine:      "- 현재 기록 · 현재 작업 인용 %d · 누락 %d · 확인 불가 %d · 설명만 %d · 증거 없음 %d\n",
+		CoverageCellLine:        "- 현재 작업 인용이 있는 결과 셀 %d · 불일치 결과 %d · 자산 참조 누락 %d · 인용 소유권은 결론의 근거가 아닙니다.\n",
+		MissingExplorationLine:  "- 탐색 기록을 사용할 수 없습니다.\n",
+		FrontierDispositionLine: "- 추적 셀 %d · 면제 %d · 범위 외 %d · 문제 없음 자체 보고 %d · 정적 미확인 %d · 기기 미확인 %d\n",
+		FrontierLimitLine:       "- 셀 한도에 도달하여 일부 범위가 누락될 수 있습니다.\n",
+		FindingCountsLine:       "- 포함 **%d** · 검토 대기 **%d** · 기타 **%d**\n",
+		PendingGoalReviewLine:   "- **증거 철회로 재검토할 목표** · %d\n",
+		VerificationSourceLine:  "- **검증 출처 및 결론** · %s · %s%s\n",
 		ConfirmedFindingsLine:   "- 확인된 취약점: **%d**\n",
 		ExcludedTriageLine:      "- 트리아지 제외(오탐, 중복 또는 무시됨): %d\n",
 		AssetsLinePrefix:        "- 자산: ",
@@ -330,9 +389,10 @@ var reportDicts = map[string]localeDict{
 		PoCEvidenceLabel:        "**PoC / 증거:**",
 		DetailedReportLabel:     "**상세 보고서:**",
 		CoverageGapsHeading:     "## 커버리지 공백\n\n",
-		CompletenessLine:        "- **완전성**: %s. %s\n",
+		CompletenessLine:        "- **실행 결과** · %s. %s\n",
 		LedgerEntriesLine:       "- 원장 항목: %d, 미해결 공백: %d\n",
 		MoreGapsLine:            "- 외 %d건(커버리지 API 참조)\n",
+		CoveragePreviewLine:     "- 미리보기 제한으로 증거 기록 %d건과 공백 %d건이 생략되었습니다. 총계에는 포함됩니다.\n",
 		VerificationUnavailable: "- **검증 상태**: 알 수 없음(품질 조회 실패 — 증명 수준 사용 불가)\n\n",
 		VerificationMissing:     "- **검증 상태**: 평가되지 않음(취약점 레코드 없음 — 품질 필드 사용 불가)\n\n",
 		FindingRecordLine:       "- **취약점 레코드**: #%d\n",
@@ -381,6 +441,15 @@ var reportDicts = map[string]localeDict{
 		UnspecifiedGoal:         "(belirtilmedi)",
 		GeneratedAtLabel:        "- **Oluşturulma zamanı**: %s\n\n",
 		SummaryHeading:          "## Özet\n\n",
+		CoverageBasisLine:       "- Yalnız kayıtlı varlıklar %d · Burada onaylı %d · Yalnız kaynakta onaylı %d · Onaysız %d · Yalnız olgu bağlantısı %d · Yerel olgusu doğrulanmış onaylı varlıklar %d · Hücresiz onaylı %d · Doğrudan kaynak %d · Erişilemeyen kaynak %d\n",
+		CoverageSourceLine:      "- Güncel kayıtlar · Göreve ait referans %d · Eksik %d · Denetlenemeyen %d · Yalnız metin %d · Kanıtsız %d\n",
+		CoverageCellLine:        "- Göreve ait referanslı sonuç hücresi %d · Eşleşmeyen sonuç %d · Eksik varlık referansı %d · Referansın aidiyeti sonucu kanıtlamaz.\n",
+		MissingExplorationLine:  "- Yerel inceleme kaydı kullanılamıyor.\n",
+		FrontierDispositionLine: "- İzlenen hücre %d · Muaf %d · Kapsam dışı %d · Sorun bulunmadığı bildirildi %d · Açık statik %d · Açık cihaz %d\n",
+		FrontierLimitLine:       "- Hücre sınırına ulaşıldı. Kapsamın bir kısmı eksik olabilir.\n",
+		FindingCountsLine:       "- Dahil **%d** · Bekleyen **%d** · Diğer **%d**\n",
+		PendingGoalReviewLine:   "- **Kanıt geri çekildikten sonra incelenecek hedefler** · %d\n",
+		VerificationSourceLine:  "- **Doğrulama kaynağı ve sonucu** · %s · %s%s\n",
 		ConfirmedFindingsLine:   "- Doğrulanan bulgular: **%d**\n",
 		ExcludedTriageLine:      "- Triyaj sonrası hariç tutulan (yanlış pozitif, mükerrer veya yok sayılan): %d\n",
 		AssetsLinePrefix:        "- Varlıklar: ",
@@ -390,9 +459,10 @@ var reportDicts = map[string]localeDict{
 		PoCEvidenceLabel:        "**PoC / Kanıt:**",
 		DetailedReportLabel:     "**Ayrıntılı rapor:**",
 		CoverageGapsHeading:     "## Kapsam boşlukları\n\n",
-		CompletenessLine:        "- **Tamlık**: %s. %s\n",
+		CompletenessLine:        "- **Çalıştırma sonucu** · %s. %s\n",
 		LedgerEntriesLine:       "- Defter kayıtları: %d, açık boşluklar: %d\n",
 		MoreGapsLine:            "- ve %d tane daha (kapsam API'sine bakın)\n",
+		CoveragePreviewLine:     "- Önizleme sınırı nedeniyle %d kanıt kaydı ve %d eksik gösterilmiyor. Toplamlar bunları içerir.\n",
 		VerificationUnavailable: "- **Doğrulama**: bilinmiyor (kalite sorgusu başarısız — kanıt gücü kullanılamıyor)\n\n",
 		VerificationMissing:     "- **Doğrulama**: değerlendirilmedi (bulgu kaydı yok — kalite alanları kullanılamıyor)\n\n",
 		FindingRecordLine:       "- **Bulgu kaydı**: #%d\n",
@@ -441,6 +511,15 @@ var reportDicts = map[string]localeDict{
 		UnspecifiedGoal:         "(non spécifié)",
 		GeneratedAtLabel:        "- **Généré le**: %s\n\n",
 		SummaryHeading:          "## Résumé\n\n",
+		CoverageBasisLine:       "- Actifs enregistrés uniquement %d · Approuvés ici %d · Approuvés uniquement à la source %d · Non approuvés %d · Liés à un fait uniquement %d · Approuvés avec fait local confirmé %d · Approuvés sans cellule %d · Sources directes %d · Sources indisponibles %d\n",
+		CoverageSourceLine:      "- Registre actuel · Références de cette tâche %d · Manquantes %d · Indisponibles %d · Texte seul %d · Sans preuve %d\n",
+		CoverageCellLine:        "- Résultats avec référence de cette tâche %d · Résultats sans correspondance %d · Actifs référencés absents %d · L’origine des références ne valide pas le verdict.\n",
+		MissingExplorationLine:  "- Exploration locale indisponible.\n",
+		FrontierDispositionLine: "- Cellules suivies %d · Dispensées %d · Hors périmètre %d · Absence de problème déclarée %d · Statique en attente %d · Appareil en attente %d\n",
+		FrontierLimitLine:       "- Le plafond a été atteint. Le périmètre peut être incomplet.\n",
+		FindingCountsLine:       "- Inclus **%d** · En attente **%d** · Autres **%d**\n",
+		PendingGoalReviewLine:   "- **Objectifs à réexaminer après retrait des preuves** · %d\n",
+		VerificationSourceLine:  "- **Source et conclusion de la vérification** · %s · %s%s\n",
 		ConfirmedFindingsLine:   "- Constats confirmés: **%d**\n",
 		ExcludedTriageLine:      "- Écartés après tri (faux positif, doublon ou ignoré): %d\n",
 		AssetsLinePrefix:        "- Actifs: ",
@@ -450,9 +529,10 @@ var reportDicts = map[string]localeDict{
 		PoCEvidenceLabel:        "**PoC / Preuve:**",
 		DetailedReportLabel:     "**Rapport détaillé:**",
 		CoverageGapsHeading:     "## Lacunes de couverture\n\n",
-		CompletenessLine:        "- **Complétude**: %s. %s\n",
+		CompletenessLine:        "- **Résultat de l’exécution** · %s. %s\n",
 		LedgerEntriesLine:       "- Entrées du registre: %d, lacunes ouvertes: %d\n",
 		MoreGapsLine:            "- et %d de plus (voir l'API de couverture)\n",
+		CoveragePreviewLine:     "- La limite d’aperçu masque %d enregistrements de preuves et %d lacunes. Les totaux les incluent.\n",
 		VerificationUnavailable: "- **Vérification**: inconnue (échec de lecture qualité — niveau de preuve indisponible)\n\n",
 		VerificationMissing:     "- **Vérification**: non évaluée (aucun enregistrement de constat — champs qualité indisponibles)\n\n",
 		FindingRecordLine:       "- **Enregistrement du constat**: #%d\n",
@@ -501,6 +581,15 @@ var reportDicts = map[string]localeDict{
 		UnspecifiedGoal:         "(não especificado)",
 		GeneratedAtLabel:        "- **Gerado em**: %s\n\n",
 		SummaryHeading:          "## Resumo\n\n",
+		CoverageBasisLine:       "- Somente ativos registrados %d · Aprovados aqui %d · Aprovados apenas na origem %d · Sem aprovação %d · Somente vínculo a fato %d · Aprovados com fato local confirmado %d · Aprovados sem célula %d · Fontes diretas %d · Fontes indisponíveis %d\n",
+		CoverageSourceLine:      "- Registros atuais · Referências desta tarefa %d · Ausentes %d · Indisponíveis %d · Somente texto %d · Sem evidência %d\n",
+		CoverageCellLine:        "- Resultados com referência desta tarefa %d · Resultados sem correspondência %d · Ativos referenciados ausentes %d · A origem da referência não comprova o resultado.\n",
+		MissingExplorationLine:  "- Exploração local indisponível.\n",
+		FrontierDispositionLine: "- Células monitoradas %d · Dispensadas %d · Fora do escopo %d · Sem problemas declarados %d · Estáticas pendentes %d · Dispositivo pendente %d\n",
+		FrontierLimitLine:       "- Limite de células atingido. Parte do escopo pode estar ausente.\n",
+		FindingCountsLine:       "- Incluídos **%d** · Pendentes **%d** · Outros **%d**\n",
+		PendingGoalReviewLine:   "- **Objetivos para revisar após retirada de evidências** · %d\n",
+		VerificationSourceLine:  "- **Fonte e conclusão da verificação** · %s · %s%s\n",
 		ConfirmedFindingsLine:   "- Achados confirmados: **%d**\n",
 		ExcludedTriageLine:      "- Excluídos após triagem (falso positivo, duplicado ou ignorado): %d\n",
 		AssetsLinePrefix:        "- Ativos: ",
@@ -510,9 +599,10 @@ var reportDicts = map[string]localeDict{
 		PoCEvidenceLabel:        "**PoC / Evidência:**",
 		DetailedReportLabel:     "**Relatório detalhado:**",
 		CoverageGapsHeading:     "## Lacunas de cobertura\n\n",
-		CompletenessLine:        "- **Completude**: %s. %s\n",
+		CompletenessLine:        "- **Resultado da execução** · %s. %s\n",
 		LedgerEntriesLine:       "- Registros no livro: %d, lacunas abertas: %d\n",
 		MoreGapsLine:            "- e mais %d (consulte a API de cobertura)\n",
+		CoveragePreviewLine:     "- O limite da prévia oculta %d registros de evidências e %d lacunas. Os totais incluem esses dados.\n",
 		VerificationUnavailable: "- **Verificação**: desconhecida (falha na consulta de qualidade — força da prova indisponível)\n\n",
 		VerificationMissing:     "- **Verificação**: não avaliada (sem registro do achado — campos de qualidade indisponíveis)\n\n",
 		FindingRecordLine:       "- **Registro do achado**: #%d\n",
@@ -561,6 +651,15 @@ var reportDicts = map[string]localeDict{
 		UnspecifiedGoal:         "(chưa chỉ định)",
 		GeneratedAtLabel:        "- **Thời gian tạo**: %s\n\n",
 		SummaryHeading:          "## Tóm tắt\n\n",
+		CoverageBasisLine:       "- Chỉ tài sản đã đăng ký %d · Được duyệt tại đây %d · Chỉ được duyệt ở nguồn %d · Chưa duyệt %d · Chỉ liên kết dữ kiện %d · Đã duyệt và có dữ kiện cục bộ xác nhận %d · Đã duyệt nhưng thiếu ô %d · Nguồn trực tiếp %d · Nguồn không khả dụng %d\n",
+		CoverageSourceLine:      "- Bản ghi hiện tại · Tham chiếu thuộc tác vụ %d · Thiếu %d · Không kiểm tra được %d · Chỉ văn bản %d · Không có bằng chứng %d\n",
+		CoverageCellLine:        "- Ô kết quả có tham chiếu thuộc tác vụ %d · Kết quả không khớp %d · Thiếu tài sản tham chiếu %d · Quyền sở hữu tham chiếu không xác nhận kết luận.\n",
+		MissingExplorationLine:  "- Không có dữ liệu khám phá cục bộ.\n",
+		FrontierDispositionLine: "- Ô được theo dõi %d · Miễn %d · Ngoài phạm vi %d · Tự báo cáo không có vấn đề %d · Tĩnh còn mở %d · Thiết bị còn mở %d\n",
+		FrontierLimitLine:       "- Đã đạt giới hạn ô. Có thể còn thiếu phạm vi.\n",
+		FindingCountsLine:       "- Đã đưa vào **%d** · Chờ xử lý **%d** · Khác **%d**\n",
+		PendingGoalReviewLine:   "- **Mục tiêu cần xem lại sau khi rút bằng chứng** · %d\n",
+		VerificationSourceLine:  "- **Nguồn và kết luận xác minh** · %s · %s%s\n",
 		ConfirmedFindingsLine:   "- Phát hiện đã xác nhận: **%d**\n",
 		ExcludedTriageLine:      "- Loại sau phân loại (dương tính giả, trùng lặp hoặc bỏ qua): %d\n",
 		AssetsLinePrefix:        "- Tài sản: ",
@@ -570,9 +669,10 @@ var reportDicts = map[string]localeDict{
 		PoCEvidenceLabel:        "**PoC / Bằng chứng:**",
 		DetailedReportLabel:     "**Báo cáo chi tiết:**",
 		CoverageGapsHeading:     "## Khoảng trống độ phủ\n\n",
-		CompletenessLine:        "- **Mức độ hoàn thiện**: %s. %s\n",
+		CompletenessLine:        "- **Kết quả chạy** · %s. %s\n",
 		LedgerEntriesLine:       "- Mục sổ cái: %d, khoảng trống mở: %d\n",
 		MoreGapsLine:            "- và %d mục nữa (xem API độ phủ)\n",
+		CoveragePreviewLine:     "- Giới hạn xem trước ẩn %d bản ghi bằng chứng và %d khoảng trống. Tổng số vẫn bao gồm các mục này.\n",
 		VerificationUnavailable: "- **Xác minh**: không rõ (truy vấn chất lượng thất bại — không có mức độ bằng chứng)\n\n",
 		VerificationMissing:     "- **Xác minh**: chưa đánh giá (chưa có bản ghi phát hiện — không có trường chất lượng)\n\n",
 		FindingRecordLine:       "- **Bản ghi phát hiện**: #%d\n",

@@ -96,6 +96,11 @@ runner:
   tolerations: []
 
 sandbox:
+  # "required" uses protocol 3 and mounts one run directory per worker.
+  # It requires Linux Landlock ABI 3 or newer and procfs mount information.
+  # Only set "shared" to opt both the panel and runner into compatibility mode.
+  # The chart reserves SAFEGUARD_RUN_ISOLATION in panel.env.
+  runIsolation: required
   # Optional RuntimeClass for task pods (gvisor, kata, ...). Its scheduling
   # (node selector, tolerations) is allowed on task pods.
   runtimeClassName: ""
