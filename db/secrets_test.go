@@ -60,18 +60,18 @@ func TestSecretBoxCrypto(t *testing.T) {
 type secretRows struct{ llm, mcp, cred, ch, task int64 }
 
 var plainSecrets = []string{"sk-plain-llm", "mcp-plain-tok", "plain-pass", "hook-plain-secret", "llmproxy-plain-pass",
-	"dnslog-plain", "brave-plain", "tavily-plain", "keenable-plain", "wsproxy-plain-pass", "gproxy-plain-pass",
+	"dnslog-plain", "brave-plain", "tavily-plain", "keenable-plain", "wsproxy-plain-pass", "gproxy-plain-pass", "egress-plain-pass",
 	"shodan-plain", "shproxy-plain-pass"}
 
 // secretSettingValues cover every secret setting written by the fixture.
 var secretSettingValues = map[string]string{
-	"private_egress_proxy":    "http://isolated.invalid:8888",
 	"dnslog_config":           `{"enabled":true,"server":"https://dnslog.example","token":"dnslog-plain"}`,
 	"brave_search_api_key":    "brave-plain",
 	"tavily_search_api_key":   "tavily-plain",
 	"keenable_search_api_key": "keenable-plain",
 	"web_search_proxy":        "socks5://u:wsproxy-plain-pass@ws.example:1080",
 	"global_proxy":            "http://u:gproxy-plain-pass@gp.example:3128",
+	"private_egress_proxy":    "http://u:egress-plain-pass@proxy.example:8080",
 	"shodan_api_key":          "shodan-plain",
 	"shodan_proxy":            "socks5://u:shproxy-plain-pass@sh.example:1080",
 	"fofa_api_key":            "fofa-plain",
@@ -82,6 +82,20 @@ var secretSettingValues = map[string]string{
 const llmProxyPlain = "http://u:llmproxy-plain-pass@llm-proxy.example:3128"
 
 const deleteSecretSettings = `DELETE FROM settings WHERE key IN ('brave_search_api_key','tavily_search_api_key','keenable_search_api_key','web_search_proxy','global_proxy','private_egress_proxy','shodan_api_key','shodan_proxy','fofa_api_key','fofa_proxy','update_github_token','dnslog_config')`
+
+// Keep fixture drift visible even when PostgreSQL integration tests cannot run.
+func TestSecretSettingFixtureCoverage(t *testing.T) {
+	for _, key := range secretSettingKeys {
+		if secretSettingValues[key] == "" {
+			t.Errorf("missing secret fixture for %s", key)
+		}
+	}
+	for key := range secretSettingValues {
+		if _, ok := secretSetting(key); !ok {
+			t.Errorf("fixture %s is not registered as a secret setting", key)
+		}
+	}
+}
 
 // secretFixture writes one secret to each location, through the db API or, for
 // a legacy database, as raw plaintext SQL.
@@ -255,7 +269,7 @@ func TestSecretsBackfillLegacyAndKeyChecks(t *testing.T) {
 	}
 	assertPlainReads(t, d, r) // the active key is unchanged
 
-	// The no-key refusal counts the four encrypted settings.
+	// The no-key refusal counts all encrypted settings.
 	t.Setenv(secretKeyEnv, "")
 	withSettings := encryptedCount(t, d, dir)
 	if _, err := d.Exec(deleteSecretSettings); err != nil {
